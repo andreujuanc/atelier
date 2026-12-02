@@ -84,7 +84,7 @@ func RunContext(parent context.Context, a *app.App) error {
 	}
 	m.learnCmd = func() *exec.Cmd { return exec.Command(bin, "learn") }
 	m.imageCmd = func(list string) *exec.Cmd { return exec.Command(bin, "image", "build", "--agents", list, "--yes") }
-	m.tokenCmd = func() *exec.Cmd { return exec.Command(bin, "token") }
+	m.tokenCmd = func(agent string) *exec.Cmd { return exec.Command(bin, tokenArgs(agent)...) }
 	p := tea.NewProgram(m, tea.WithContext(ctx))
 
 	// Progress and warnings from the app would corrupt the screen: route

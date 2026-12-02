@@ -7,7 +7,7 @@ worktrees, the sandbox, the gate, crash recovery) is the same for both.
 | name          | binary   | instructions file | hooks file                        | config dir in the container           |
 |---------------|----------|-------------------|-----------------------------------|---------------------------------------|
 | `claude`      | `claude` | `CLAUDE.md`       | `<taskdir>/.claude/settings.json` | `run/claude/<hash>` (`CLAUDE_CONFIG_DIR`) |
-| `antigravity` | `agy`    | `AGENTS.md`       | `<taskdir>/.agents/hooks.json`    | `run/agy/<hash>` at `~/.gemini`       |
+| `antigravity` | `agy`    | `AGENTS.md`       | `<taskdir>/.agents/hooks.json`    | `run/agy/<hash>` at `~/.gemini` (login: `run/agy/auth`, read-only) |
 
 Aliases accepted on input: `claude-code` → `claude`; `agy` → `antigravity`. Window names are
 `<prefix>-<session id>`: `claude-12`, `agy-13`.
@@ -95,7 +95,7 @@ keeps its column name but holds the harness's conversation id (Antigravity's
 
 ## Antigravity
 
-Verified against agy 1.5.21.
+Verified against agy 1.5.21 (the login and its read-only mount: 1.5.22).
 
 ### Launch
 
@@ -120,7 +120,10 @@ not a JSON object is backed up to `hooks.json.bak` and replaced; reached through
 `{"type":"command","command":"'<atl>' hook --harness antigravity <Event>","timeout":30}`.
 Tool events take matcher groups (`PreToolUse` and `PostToolUse`, matcher `*`), the others a
 plain handler list (agy ignores their matcher). Input is camelCase JSON, keys matched in any
-case; agy's `transcriptPath` is not recorded (atl reads only Claude Code transcripts).
+case; agy's `transcriptPath` is not recorded: atl finds a conversation's log by its id
+(`antigravity-cli/brain/<id>/.system_generated/logs/transcript_full.jsonl`), for `atl learn`,
+conversation titles and the session picker; the ids a row leaves (`/clear`) are recorded in
+`session_transcripts` ([learning.md](learning.md#antigravity-sessions)).
 
 | agy event       | atl event        | effect |
 |-----------------|------------------|--------|
@@ -201,37 +204,124 @@ agy keeps settings, login and conversations in `~/.gemini`, which only `$HOME` m
   never created without the mount and replaced later (losing its conversations). Containers
   of an image without agy keep the spec they had. A container that predates agy in its image
   and is kept for sessions still running in it lacks the mount: an agy session there is
-  refused until those sessions quit and the container is replaced. The dir is removed when
-  the task closes.
+  refused until those sessions quit and the container is replaced. When the task closes the
+  dir is emptied but for its conversation logs (see Kept after close below).
 - Before each launch the dir is seeded through `internal/nofollow` (the container writes it):
-  the task dir in `antigravity-cli/settings.json`'s `trustedWorkspaces`, the first-run screens
+  some of the user's settings copied from their own `~/.gemini/antigravity-cli/settings.json`
+  over what agy wrote there: only an allow-list of keys (`agyUserSettingKeys`) for how agy
+  looks and behaves, each only with a plain value (string, number, bool): `colorScheme`,
+  `altScreenMode`, `artifactReviewPolicy`, `notifications`, `showTips`, `showFeedbackSurvey`,
+  `editorMode`, `vimInsertFirst`, `useG1Credits`, `verbosity`, `runningLightSpeed`,
+  `copyOnSelect`, `hideActiveItems`, `pickerGrouping`, `queuedMessages`,
+  `clearScrollbackOnResize`, `disableSlashCommands`, `historySize`, `model`,
+  `useTerminalCursor`. Never copied: what decides what the agent may do unasked
+  (`permissions`, whose rules can also hold command lines with secrets, `agentMode`,
+  `toolPermission`, `allowNonWorkspaceAccess`, `enableTerminalSandbox`: a task starts from
+  agy's defaults, and keeps what is set inside it), what atl sets (`trustedWorkspaces`,
+  `modelProvider`), host commands and paths (`editor`, `statusLine`, `title`), what can hold
+  credentials or endpoints (`sandboxProxy`, `customModelsConfig`, `gcp`), and any key not
+  listed. The keys copied are listed in `.atl-user-settings`, so one the user removes goes
+  from the task's too. Then the task
+  dir in `trustedWorkspaces`, the first-run screens
   marked done in `antigravity-cli/cache/onboarding.json` (unless agy recorded them), and
   `"modelProvider":"gemini"` while `GEMINI_API_KEY` is set and the settings name no provider
   (a marker file, `.atl-model-provider`, records that atl set it, so it is taken out again
-  once the key is gone; a provider the user or agy chose is never touched).
+  once the key is gone; a provider agy or the task chose is never touched). Copied too, each
+  replaced or removed with its source: `config/rules/*.md`, `AGENTS.md` and `GEMINI.md`
+  (symlinks in the user's dir followed, but never into agy's login, `brain/`,
+  `conversations/` or `cache/`, nor `~/.config/antigravity` or `~/.config/gcloud`; at most
+  1 MiB a file, 256 rules). Never copied: `config/mcp_config.json` (an MCP server's `env` or
+  `headers` often hold a token: a task's MCP servers go in its repo's `.agents/`, e.g.
+  `.agents/mcp_config.json` or a plugin's `mcp_config.json`, or are added inside the task,
+  where they stay), `hooks.json`, skills, plugins (which may bundle MCP servers and hooks),
+  the login, conversations, caches. With a stored login (see Authentication), its project
+  files go to `antigravity-cli/cache/default_project_id.txt` and
+  `config/projects/default-cli-project.json`.
 - Sandbox off: agy uses the user's own `~/.gemini`, which atl does not touch. agy asks there
   whether to trust the task dir, so hooks a task wrote into its `.agents/hooks.json` while
   sandboxed never run on the host unasked.
 
-A past session is resumable when `<config dir>/antigravity-cli/brain/<id>` is a directory
-(walked without following symlinks).
+A past session is resumable when `<config dir>/antigravity-cli/conversations/<id>.db` is a
+regular file (walked without following symlinks). Its `brain/<id>` alone is not enough: a
+closed task keeps transcripts there (see below) but not its conversations.
+
+### Kept after close
+
+When the task closes (`removeSandbox`, after its containers are gone) `pruneAgyDir` empties
+`Paths.AgyDir(slug)` (`<workspace>/run/agy/<hash>`) but for exactly these plain files, which
+`atl learn` reads for closed tasks (as `pruneClaudeDir` keeps Claude Code's `projects/` and
+`history.jsonl`):
+
+- `antigravity-cli/brain/<conversationId>/.system_generated/logs/transcript_full.jsonl`, only
+  for the conversation ids atl recorded for the task's Antigravity sessions (each session's
+  current id and its earlier ones in `session_transcripts`) that look like agy's (letters,
+  digits, `-`, `_`)
+- `antigravity-cli/history.jsonl`
+
+Everything else goes: settings, caches, the copies of the login's project files, the token's
+mount point, `conversations/` (so a closed task's sessions are not offered for resume),
+other files in `brain/` and the brain dirs of conversations atl does not know, any kept file
+over 64 MiB, and anything in a kept place that is not a plain file (a symlink, a FIFO, a
+directory); directories left empty go too, and the dir itself when
+nothing is kept. The walk goes through `internal/nofollow`. atl has no command that deletes
+a closed task; like the task Claude dirs, these stay until the workspace's run dir is removed.
 
 ### Authentication
 
-From atl's environment, passed to sessions by name (never on a command line):
-`GEMINI_API_KEY` (recommended: a key restricted to the Gemini API), or `AGY_ADC_AUTH`
-(Application Default Credentials) with `GOOGLE_CLOUD_QUOTA_PROJECT`, `GOOGLE_CLOUD_LOCATION`
-and `GOOGLE_APPLICATION_CREDENTIALS`, which must name a file in a `[sandbox] mounts` path. The
-ADC companions are passed whenever set but count only with `AGY_ADC_AUTH`. With neither, agy
-shows its Google login in the window, once per task.
+Three ways, which can be combined (the variables win in agy over the stored login):
+
+- **`atl token --agent antigravity`** (the default `atl token` when the workspace's agent is
+  Antigravity, or the task image has only agy). With the sandbox on it runs, in the tmux
+  window `agy-login` of `atl_token`, agy in a throwaway container of the task image (`docker
+  run --rm -it --pull=never`, as the user, `HOME` a scratch dir
+  `<workspace>/run/agy-login-*` mounted at its own path and nothing else,
+  `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true`, `AGY_CLI_DISABLE_AUTO_UPDATE=true`, only `TERM` and
+  `LANG` besides). The window says what to do first: sign in with Google, open the URL, paste
+  the code back, `/quit`. atl then copies, through `internal/nofollow` (no symlink followed,
+  regular files only, at most 64 KiB each), `.gemini/antigravity-cli/antigravity-oauth-token`
+  (must be a JSON object with `token.refresh_token`; checked without logging any value),
+  `.gemini/antigravity-cli/cache/default_project_id.txt` and
+  `.gemini/config/projects/default-cli-project.json` (without these two agy answers "Model
+  unavailable") into `<workspace>/run/agy/auth/` (`Paths.AgyAuthDir`, mode 0700, files 0600,
+  the token written last); nothing is stored unless all three pass. The scratch home is
+  removed afterwards, whatever happened (and those an earlier run left, first). Closing the
+  terminal (SIGHUP) cancels the login as ctrl-c does; should atl die anyway, the next
+  recovery (any atl command that recovers sessions, the TUI) removes the `atl_token` session,
+  the container (named in the lock `<run root>/token-login.lock`, which a login holds while
+  it runs; a second `atl token` meanwhile is refused) and the scratch homes. With the
+  sandbox off, agy uses your own `~/.gemini`: log in there; `atl token --agent antigravity`
+  says so and exits 0.
+  Each task container whose image has agy then gets the token file bind-mounted **read-only**
+  at `~/.gemini/antigravity-cli/antigravity-oauth-token` (over the task's own config dir; the
+  mount is in the spec only while the file exists, so the container is replaced, once idle,
+  when it appears or goes). Before that, whatever the task left at that path (a symlink, a
+  directory, a FIFO, `antigravity-cli` itself as a symlink) is removed without following it
+  and an empty file made for the mount; a regular file is left (hidden under the mount, never
+  read). agy refreshes an expired access token in memory and only logs that it cannot save
+  it (read-only file system). atl never reads the task's copy back. The project files are
+  copied into the task's dir at each launch.
+- `GEMINI_API_KEY` from atl's environment, passed to sessions by name (never on a command line):
+  a key you can restrict to the Gemini API.
+- `AGY_ADC_AUTH` (Application Default Credentials) with `GOOGLE_CLOUD_QUOTA_PROJECT`,
+  `GOOGLE_CLOUD_LOCATION` and `GOOGLE_APPLICATION_CREDENTIALS`, which must name a file in a
+  `[sandbox] mounts` path. The ADC companions are passed whenever set but count only with
+  `AGY_ADC_AUTH`.
+
+With none of them, agy shows its Google login in the window, once per task, and keeps the token
+in that task's config dir.
 
 Whatever agy logs in with is readable by the task's agent (same container), as Claude Code's
-token is: the OAuth token lands in the task's config dir, and an ADC file in a mount is
-readable by every task. Use a dedicated least-privilege service account's key, never your own
-gcloud ADC (a refresh token for all your Google Cloud access). `atl doctor` shows Antigravity
-rows only when relevant (`ATL_HARNESS` is antigravity, agy credentials are set, agy is on
-PATH, or the task image is known to have it), warns whenever `AGY_ADC_AUTH` is set, and
-downgrades a missing Claude token to a warning only when `ATL_HARNESS` is antigravity.
+token is: the stored OAuth token is mounted into every task container whose image has agy and
+can act as your Google account within its scope (it includes `cloud-platform`); an ADC file in
+a mount is readable by every task. For ADC use a dedicated least-privilege service account's
+key, never your own gcloud ADC (a refresh token for all your Google Cloud access). The setup
+checklist's Antigravity item is OK with a stored login or either variable, else "not logged
+in — press T" (required when the workspace's agent is Antigravity, or it has none and Claude
+Code is not installed). `atl doctor` shows Antigravity rows only when relevant (`ATL_HARNESS`
+is antigravity, agy credentials are set or stored, agy is on PATH, or the task image is known
+to have it), says where the stored login is (warns without any login), warns whenever
+`AGY_ADC_AUTH` is set, and downgrades a missing Claude token to a warning only when
+`ATL_HARNESS` is antigravity.
 
 ### Image
 
@@ -264,6 +354,8 @@ binary; its agy answer is remembered as `imageHasAgy`'s is).
 
 ## Out of scope
 
-The assistant (`atl assistant`), `atl learn`, `atl token`, the status line and conversation
-titles stay Claude Code features. Antigravity sessions show their window name in the session
-picker and are skipped by `atl learn`.
+The assistant (`atl assistant`) and the status line stay Claude Code features. `atl token`
+logs in either (see Authentication); `atl learn` reads agy's conversation logs too (see
+[learning.md](learning.md#antigravity-sessions); its learner still runs Claude Code). An
+Antigravity session's title is agy's own for the conversation, else its first prompt, else its
+window name.

@@ -597,8 +597,8 @@ func TestWorkspaceNewNextSteps(t *testing.T) {
 	for _, want := range []string{"atl: harness = antigravity (from --harness)\n", "\nNext steps:\n",
 		"  1. atl -w both image build --agents claude,antigravity", "# the task image, shared by workspaces without [sandbox] image",
 		"  2. atl -w both token ",
-		"  3. Antigravity: export GEMINI_API_KEY where atl runs, or agy asks for a Google login in each task's window\n",
-		"  4. atl -w both ", "S shows what is left to set up"} {
+		"  2. atl -w both token --agent claude ", "  3. atl -w both token --agent antigravity ", "# Antigravity's Google login for task sessions (once)",
+		"  4. atl -w both ", "g shows what is left to set up"} {
 		if !strings.Contains(errs, want) {
 			t.Errorf("both: no %q in\n%s", want, errs)
 		}
@@ -610,10 +610,10 @@ func TestWorkspaceNewNextSteps(t *testing.T) {
 		t.Errorf("both: recorded %v", got)
 	}
 
-	// --agents only: no harness written; no token step without Claude Code.
+	// --agents only: no harness written; no Claude Code token step without it, Antigravity's login instead.
 	code, _, errs = atl(t, "workspace", "new", "agy-only", "--agents", "antigravity")
-	if code != 0 || !strings.Contains(errs, "image build --agents antigravity ") || strings.Contains(errs, "token") ||
-		strings.Contains(errs, "harness =") || !strings.Contains(errs, "GEMINI_API_KEY") {
+	if code != 0 || !strings.Contains(errs, "image build --agents antigravity ") || strings.Contains(errs, "Claude Code's login") || !strings.Contains(errs, "agy-only token --agent antigravity ") ||
+		strings.Contains(errs, "harness =") || strings.Contains(errs, "GEMINI_API_KEY") {
 		t.Errorf("agy-only: %d\n%s", code, errs)
 	}
 	// --harness only: its agent.
@@ -703,7 +703,7 @@ func TestWorkspaceNewPrompts(t *testing.T) {
 			"Choose 1, 2 or 3 [1]: ", "Default agent of new sessions", "  3. ask each time\n", "Choice [1-3, default 3]: ", "--agents claude,antigravity"}, nil},
 		{"both-ask", "3\n\n", "", []harness.Name{harness.Claude, harness.Antigravity}, []string{"--agents claude,antigravity"}, []string{"harness ="}},
 		{"dflt", "\n", "", []harness.Name{harness.Claude}, []string{"--agents claude ", "token"}, []string{"Default agent", "for Antigravity too"}},
-		{"retry", "9\nx\n2\n", "", []harness.Name{harness.Antigravity}, []string{`"9" is not 1, 2 or 3.`, `"x" is not 1, 2 or 3.`, "--agents antigravity "}, []string{"token"}},
+		{"retry", "9\nx\n2\n", "", []harness.Name{harness.Antigravity}, []string{`"9" is not 1, 2 or 3.`, `"x" is not 1, 2 or 3.`, "--agents antigravity ", "token --agent antigravity"}, []string{"Claude Code's login"}},
 	} {
 		code, errs := run(c.name, c.input)
 		if code != 0 {
@@ -816,7 +816,7 @@ func TestNextSteps(t *testing.T) {
 	want := "\nNext steps:\n" +
 		"  1. atl -w w image build --agents claude  # the task image: what task sessions run in\n" +
 		"  2. atl -w w token                        # Claude Code's login for task sessions (once)\n" +
-		"  3. atl -w w                              # the TUI; S shows what is left to set up\n"
+		"  3. atl -w w                              # the TUI; g shows what is left to set up\n"
 	if got != want {
 		t.Errorf("got\n%s\nwant\n%s", got, want)
 	}

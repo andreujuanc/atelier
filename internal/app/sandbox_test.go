@@ -855,7 +855,7 @@ func TestSandboxSpecHidesAtelierDirs(t *testing.T) {
 			}
 			if paths.Workspace != "" && inside(paths.Workspace, m.Src) &&
 				m.Src != paths.TaskDir("boxed") && m.Src != paths.RunDir("boxed") && m.Src != paths.ClaudeDir("boxed") &&
-				m.Src != paths.AgyDir("boxed") {
+				m.Src != paths.AgyDir("boxed") && m.Src != paths.AgyAuthToken() {
 				t.Errorf("mount %s is in the workspace", m.Src)
 			}
 		}

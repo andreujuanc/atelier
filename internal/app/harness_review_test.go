@@ -355,42 +355,40 @@ func TestImageProbeErrorsClean(t *testing.T) {
 }
 
 // TestAgyResumableNoFollow: a symlink in the task's agy config dir (the
-// task can write it) is never followed: a brain dir, or a conversation dir,
+// task can write it) is never followed: a conversations dir, or a conversation,
 // that is a symlink makes nothing resumable, and the id is quoted.
 func TestAgyResumableNoFollow(t *testing.T) {
 	host := t.TempDir()
-	if err := os.Mkdir(filepath.Join(host, ".ssh"), 0o700); err != nil {
+	if err := os.WriteFile(filepath.Join(host, "secret.db"), []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	cfg := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(cfg, "antigravity-cli"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	brain := filepath.Join(cfg, "antigravity-cli", "brain")
-	if err := os.Symlink(host, brain); err != nil {
+	convs := filepath.Join(cfg, "antigravity-cli", "conversations")
+	if err := os.Symlink(host, convs); err != nil {
 		t.Fatal(err)
 	}
-	if err := agyResumable(cfg, model.Session{ClaudeSessionID: ".ssh"}); err == nil {
-		t.Error("resumable through a symlinked brain dir")
+	if err := agyResumable(cfg, model.Session{ClaudeSessionID: "secret"}); err == nil {
+		t.Error("resumable through a symlinked conversations dir")
 	}
-	if err := os.Remove(brain); err != nil {
+	if err := os.Remove(convs); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Mkdir(brain, 0o700); err != nil {
+	if err := os.Mkdir(convs, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(filepath.Join(host, ".ssh"), filepath.Join(brain, "c-1")); err != nil {
+	if err := os.Symlink(filepath.Join(host, "secret.db"), filepath.Join(convs, "c-1.db")); err != nil {
 		t.Fatal(err)
 	}
 	err := agyResumable(cfg, model.Session{ClaudeSessionID: "c-1"})
 	if err == nil {
-		t.Error("resumable through a symlinked conversation dir")
+		t.Error("resumable through a symlinked conversation")
 	} else if !strings.Contains(err.Error(), `"c-1"`) {
 		t.Errorf("id not quoted: %v", err)
 	}
-	if err := os.Mkdir(filepath.Join(brain, "c-2"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	putAgyConversation(t, cfg, "c-2")
 	if err := agyResumable(cfg, model.Session{ClaudeSessionID: "c-2"}); err != nil {
 		t.Error(err)
 	}

@@ -56,6 +56,63 @@ typed text.
 `atl learn --dry-run` prints each task's extract and its size and calls no model. Use it to
 tune the extract and measure the input before spending tokens.
 
+#### Antigravity sessions
+
+Sessions of harness `antigravity` (agy) feed the same extract: their prompts are `Prompt`s
+like Claude's, under the same caps, task budget, de-duplication, quote check and
+`input_hash`, so pre-clean and Analyse do not know the difference (the learner itself still
+runs `claude -p`). As built (`internal/learn/agy.go`, `collectAgy` in `internal/app/learn.go`),
+verified against agy 1.5.22:
+
+- **Where.** A row's conversation id is in `claude_session_id`; agy has no transcript path
+  recorded. Its transcript is `antigravity-cli/brain/<id>/.system_generated/logs/transcript_full.jsonl`
+  in the task's agy dir (`Paths.AgyDir`), else in your `~/.gemini` (sessions run with the
+  sandbox off), with its input history `antigravity-cli/history.jsonl` in the same dir, of
+  which only the task's entries count: those of its conversation ids, and those with no id
+  (a conversation's first prompt) whose `workspace` is the task dir; never another
+  project's from your `~/.gemini`. Closing a task keeps only those two, and the transcripts
+  only of the task's recorded conversation ids (`pruneAgyDir`). `/clear` (or a conversation resumed
+  inside agy) moves the row to a new id; the hook (`agyTakeID`) records the id it leaves in
+  `session_transcripts`, which for an agy row holds conversation ids, not paths. Each
+  conversation of a task is read once.
+- **Opening.** An id is read only if it looks like one (letters, digits, `_`, `-`; at most 128;
+  no `/`, `.` or leading `-`): the file is named from it. The dir itself is resolved, then
+  everything below it is opened through `internal/nofollow`: a symlinked transcript or
+  conversation dir is refused (a warning), and only a regular file is read. Lines over
+  32 MiB are skipped, as for Claude.
+- **Format.** One JSON step per line: `step_index`, `source` (`USER_EXPLICIT`, `MODEL`,
+  `SYSTEM`), `type` (`USER_INPUT`, `PLANNER_RESPONSE`, `GENERIC` for a tool's run,
+  `SYSTEM_MESSAGE`, `ERROR_MESSAGE`, ...), `status` (`DONE`, `ERROR`, `CANCELED`),
+  `created_at`, `content`, `error`, `tool_calls`. Slash commands are not in it.
+- **Your input.** Only `USER_EXPLICIT` `USER_INPUT` steps. agy wraps what you typed as
+  `<USER_REQUEST>\n…\n</USER_REQUEST>` followed by its own blocks (`<ADDITIONAL_METADATA>`, the
+  local time; `<USER_SETTINGS_CHANGE>`, a model switch): only the request is kept, up to its
+  last closing tag. System messages (subagent replies, hook context), errors and the model's
+  steps are not your input; a subagent's own conversation starts with a system message and is
+  never a session's anyway. The entry id for de-duplication is `agy:<conversation>:<step_index>`.
+- **Rejections.** Denying a tool with feedback ("No, and tell Antigravity CLI what to do
+  differently") writes the denied step (`GENERIC`, `CANCELED`, or `ERROR` with "user denied
+  permission") and then the feedback as an ordinary `USER_INPUT` step; the input history does
+  not have it. So a typed step right after a denied step is a `rejection` unless the history
+  has its text (then it is a prompt typed after an interrupt or a plain denial). Without a
+  history, every such step is a rejection.
+- **Pastes.** agy writes pasted text expanded and unmarked, in the transcript and in
+  `history.jsonl` alike (the input shows `[Pasted text #1 +30 lines]`, but nothing records it).
+  So, as for a Claude task without its history, only fenced blocks become `[pasted]`; other
+  pasted text reads as typed (cut at the prompt cap).
+- **Reply snippet.** The text of `MODEL` `PLANNER_RESPONSE` steps since the previous prompt
+  (not their tool calls).
+
+Titles (`atl show` and the session picker): an agy session's conversation title is the `title`
+of agy's `antigravity-cli/annotations/<id>.pbtxt` (written some time into a conversation, gone
+once the task closes), else its first prompt.
+
+Limitations: pastes are not told apart from typed text; `@file` mentions stay as typed;
+images are not seen; a long conversation whose `transcript_full.jsonl` agy splits into
+`logs/chunks/` is read only as far as that file holds (not verified past small
+conversations); an agent in the task writes the agy dir as it writes the Claude one, so the
+residual under [Safety](#safety) applies the same.
+
 ### 1b. Pre-clean (AI, per task)
 
 One headless `claude -p` per task, with a JSON schema for the output, run in the learner
@@ -435,6 +492,7 @@ learn_injection(id = 1, text, updated_at)                                 -- pha
 learn_digests(task_id, input_hash, cache_key, occurrences_json, created_at, cost_usd)  -- phase 2 (v9)
 notes_line_authors(task_id, line_hash, copy, author, at)   -- phase 0
 session_transcripts(session_id, path, first_seen)          -- phase 1
+    path: a Claude session's transcript file; an Antigravity session's earlier conversation id
 ```
 
 ## Surfaces

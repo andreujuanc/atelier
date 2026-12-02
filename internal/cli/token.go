@@ -6,31 +6,45 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 
 	"github.com/charmbracelet/x/term"
 	"github.com/spf13/cobra"
 
+	"github.com/andreujuanc/atelier/internal/harness"
 	"github.com/andreujuanc/atelier/internal/sandbox"
 )
 
-// tokenCmd gets the Claude Code token of sandboxed sessions: it runs
+// tokenCmd logs in an agent for sandboxed sessions. Claude Code: it runs
 // `claude setup-token` in tmux for the user and stores the token it prints
-// where only atl reads it (see app.SetupToken). With --paste it stores a
-// token the user already has.
+// where only atl reads it (see app.SetupToken); with --paste it stores a
+// token the user already has. Antigravity: it runs agy in a throwaway
+// container for the user to log in and keeps that login (see
+// app.AgyLogin). Which agent: --agent, else the workspace's default, else
+// the one installed (app.TokenAgent).
 func (c *cli) tokenCmd() *cobra.Command {
 	var paste bool
+	var agent string
 	cmd := &cobra.Command{
-		Use:   "token [--paste]",
-		Short: "Get a Claude Code token for sandboxed sessions (runs claude setup-token) and store it for atl",
-		Long: "Run `claude setup-token` in tmux: approve access in the browser (paste the code back if it\n" +
-			"asks), then press Enter to come back. atl reads the token from that screen and stores it in\n" +
-			"a file only atl reads (mode 0600, in no task container); if it cannot find it there it\n" +
-			"asks you to paste it. Sandboxed sessions use the stored token while neither\n" +
+		Use:   "token [--agent claude|antigravity] [--paste]",
+		Short: "Log in an agent for sandboxed sessions: a Claude Code token (claude setup-token), or Antigravity's Google login",
+		Long: "Which agent: --agent, else the workspace's default agent (harness in atelier.toml,\n" +
+			"$ATL_HARNESS), else the one the task image (with the sandbox off: PATH) has.\n\n" +
+			"Claude Code: run `claude setup-token` in tmux: approve access in the browser (paste the code\n" +
+			"back if it asks), then press Enter to come back. atl reads the token from that screen and\n" +
+			"stores it in a file only atl reads (mode 0600, in no task container); if it cannot find it\n" +
+			"there it asks you to paste it. Sandboxed sessions use the stored token while neither\n" +
 			"CLAUDE_CODE_OAUTH_TOKEN nor ANTHROPIC_API_KEY is set where atl runs. The token lasts a\n" +
-			"year: run atl token again then (atl doctor warns a month before).\n\n" +
-			"--paste stores a token you already have, read from the terminal without echo (or from\n" +
-			"standard input).",
+			"year: run atl token --agent claude again then (atl doctor warns a month before).\n\n" +
+			"--paste stores a Claude Code token you already have, read from the terminal without echo\n" +
+			"(or from standard input).\n\n" +
+			"Antigravity: run agy in a throwaway container of the task image, in tmux: sign in with\n" +
+			"Google, open the URL, paste the code back, then /quit agy. atl keeps agy's OAuth token and\n" +
+			"default project in the workspace's run dir (mode 0600, in no task container) and mounts the\n" +
+			"token read-only into each task container: every task's agent can read it. With the sandbox\n" +
+			"off agy uses your own login (~/.gemini): there is nothing to store.",
 		Args: args(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ap, err := c.pathsApp() // the database is not needed
@@ -39,20 +53,62 @@ func (c *cli) tokenCmd() *cobra.Command {
 			}
 			in := cmd.InOrStdin()
 			ask := func(prompt string) (string, error) { return readSecret(in, c.stderr, prompt) }
+			name := harness.Claude
 			if paste {
+				if agent != "" {
+					h, err := harness.Get(agent)
+					if err != nil {
+						return fmt.Errorf("--agent: %w", err)
+					}
+					if h.Name() != harness.Claude {
+						return errors.New("--paste stores a Claude Code token; Antigravity logs in with atl token --agent antigravity")
+					}
+				}
 				err = ap.PasteToken(ask, "Paste the token from `claude setup-token` (it is not shown) and press Enter: ")
 			} else {
-				if !isTerminal(os.Stdin) || !isTerminal(c.stdout) {
-					return errors.New("atl token runs claude setup-token in tmux and needs a terminal; " +
-						"to store a token you already have, use atl token --paste")
-				}
-				// With the sandbox on, claude setup-token runs in a
-				// throwaway container: Claude Code need not be on the host.
+				// The terminal closing (SIGHUP) cancels the login like ctrl-c:
+				// the tmux session and its container are removed, and so is
+				// agy's scratch home (it may hold a login), instead of atl
+				// dying and leaving them.
+				ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGHUP)
+				defer stop()
+				// With the sandbox on, the login runs in a throwaway
+				// container: the agent need not be on the host.
 				if ap.Sandbox, err = sandbox.FromEnv(); err != nil {
 					return err
 				}
+				noTerm := !isTerminal(os.Stdin) || !isTerminal(c.stdout)
+				if noTerm && agent == "" {
+					return errors.New("atl token runs the login (claude setup-token, or agy) in tmux and needs a terminal; " +
+						"to store a Claude Code token you already have, use atl token --paste")
+				}
+				if name, err = ap.TokenAgent(ctx, agent); err != nil {
+					return err
+				}
+				if name == harness.Antigravity && ap.Sandbox == nil {
+					fmt.Fprintln(c.stdout, "The sandbox is off: Antigravity sessions run your own agy, which uses your own login in ~/.gemini. "+
+						"Log in there (run agy); atl has nothing to store.")
+					return nil
+				}
+				if noTerm {
+					if name == harness.Antigravity {
+						return errors.New("atl token runs agy's login in tmux and needs a terminal")
+					}
+					return errors.New("atl token runs claude setup-token in tmux and needs a terminal; " +
+						"to store a token you already have, use atl token --paste")
+				}
+				if name == harness.Antigravity {
+					fmt.Fprintln(c.stdout, "Running agy in a throwaway container: sign in with Google, then /quit agy.")
+					if err := ap.AgyLogin(ctx, c.runOnTerminal); err != nil {
+						return err
+					}
+					fmt.Fprintf(c.stdout, "Antigravity login stored in %s. Task containers get its token read-only (new ones; a running "+
+						"container is replaced once its sessions end): every task's agent can read it and act as your Google account "+
+						"within its scope.\n", ap.Paths.AgyAuthDir())
+					return nil
+				}
 				var auto bool
-				auto, err = ap.SetupToken(cmd.Context(), c.runOnTerminal, ask)
+				auto, err = ap.SetupToken(ctx, c.runOnTerminal, ask)
 				if err == nil && auto {
 					fmt.Fprintln(c.stdout, "Read the token from claude setup-token's screen.")
 				}
@@ -65,7 +121,8 @@ func (c *cli) tokenCmd() *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().BoolVar(&paste, "paste", false, "store a token you already have instead of running claude setup-token")
+	cmd.Flags().BoolVar(&paste, "paste", false, "store a Claude Code token you already have instead of running claude setup-token")
+	cmd.Flags().StringVar(&agent, "agent", "", "the agent to log in: claude or antigravity (default: the workspace's default agent, else the one installed)")
 	return cmd
 }
 

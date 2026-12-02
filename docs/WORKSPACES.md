@@ -116,8 +116,8 @@ cleanup.)
   with the repos known (see Decisions, adoption). Refuses a name whose gate socket path
   (`<ws>/run/<12 chars>/docker.sock`) would exceed 107 bytes.
   Then it prints the next steps on stderr (`atl -w <name> image build --agents <agents>`,
-  `atl -w <name> token` with Claude Code, the Antigravity login note with Antigravity, `atl -w
-  <name>`); `--agents` shapes them and is recorded (`state/agents`). On a terminal with neither `--agents` nor `--harness`
+  `atl -w <name> token` with Claude Code (`--agent claude` when both agents are picked), `atl -w
+  <name> token --agent antigravity` with Antigravity, `atl -w <name>`: g shows what is left); `--agents` shapes them and is recorded (`state/agents`). On a terminal with neither `--agents` nor `--harness`
   it asks which agents and, for both, the default (see Decisions, onboarding).
 - `atl workspace open <name>` — the TUI in that workspace (same as `atl -w <name>`). Without
   a name: the workspace selector, ignoring `$ATL_WORKSPACE` and the current directory.
@@ -210,7 +210,8 @@ All workspaces share one Docker daemon, the host's ports and possibly canonical 
 - `atl token` needs a workspace like every other command; only doctor uses an App
   without paths. Doctor warns when `git_config` names a missing file. Sandbox mounts may
   not be, contain or lie in `$GIT_CONFIG_GLOBAL`, `~/.gitconfig`, `~/.config/git` (or
-  `$XDG_CONFIG_HOME/git`).
+  `$XDG_CONFIG_HOME/git`), nor the Google login dirs `~/.gemini`, `~/.config/antigravity`,
+  `~/.config/gcloud` (`sandbox.GoogleLoginDirs`).
 - A `--workspace`/`$ATL_WORKSPACE` value with a `/` (or a leading `~`, or `.`/`..`) is a
   path, anything else a name; a path's workspace name is its base name. A relative path
   in the flag is relative to the current directory.
@@ -296,15 +297,22 @@ All workspaces share one Docker daemon, the host's ports and possibly canonical 
   under 10 s), what sessions need: Docker, the task image and its harnesses (sandbox on) or
   the binaries on `PATH` (off), the workspace harness and whether it is installed, Claude
   Code's token (only when claude is in the image or preferred; required unless antigravity is
-  preferred) and Antigravity's login (only when agy is; a warning, never required). Each item
+  preferred) and Antigravity's login (only when agy is in the image or preferred: the login
+  `atl token --agent antigravity` stored, `GEMINI_API_KEY` or `AGY_ADC_AUTH`; required when
+  antigravity is preferred, or none is and Claude Code is not installed, else a warning). Each item
   is ok/missing/warn with one line and its fix (a command with `atl -w <ws>`, a TUI key);
   `Done` is no required item missing. A custom image (not `sandbox.DefaultImage`, not
   `AtlBuilt`) gets no `I`. The TUI asks it at start, every 30 s (its own tick chain, not the
   1 s list tick) and after `I`/`T`/`H`; a result asked before such a change is dropped, and
   the items it changes show "checking…" until a fresh one; while not done the details pane
-  starts with the checklist (no tasks) or the top bar says `setup incomplete (S)`. `I` (a
+  starts with the checklist (no tasks) or the top bar says `setup incomplete (g)`, and `g`
+  shows the setup view. When the run's first result has `ImageMissing` (Docker answered, the
+  image is not on it) and no `CustomImage`, `I`'s dialog opens by itself only if, as that result arrives, the mode is
+  normal with no quit pending (`canTakeOver`); never later (not on a keystroke after a dialog
+  or the filter closed); once per Model (a workspace switch makes a new one), and not after `I` was pressed. `I` (a
   choice of agents, preselecting `BuildHarnesses`: the image's ∪ recorded ∪ preferred, else
-  claude) and `T` (always) run `atl image build --agents … --yes` and `atl token` on the
+  claude) and `T` (always; for the agent whose login is missing, asking which when both are
+  or when it cannot tell: `runToken`) run `atl image build --agents … --yes` and `atl token` on the
   terminal through `learnExec` (its "press enter" pause, its stderr's tail for the status
   line); `H` writes or removes `harness` (`workspace.SetHarness`/`UnsetHarness`, the same
   in-place editing) and the process's `$ATL_HARNESS` (`Applied.SetSetting`), and shows it at

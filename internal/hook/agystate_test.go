@@ -510,3 +510,34 @@ func TestAgyGuardPaths(t *testing.T) {
 		t.Errorf("truncated with a URI: %d %+v", code, d)
 	}
 }
+
+// TestAgyKeepsEarlierConversations: a row that moves to another
+// conversation (/clear, one resumed from another row) keeps the id it
+// leaves in its session_transcripts, for atl learn.
+func TestAgyKeepsEarlierConversations(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	old := f.agySession(t, model.StateStopped, "z")
+	win := f.agySession(t, model.StateIdle, "p")
+	for i, s := range []struct{ event, cid string }{
+		{"SessionStart", "q"},  // /clear
+		{"PreInvocation", "q"}, // same conversation: nothing to keep
+		{"SessionStart", "r"},  // /clear again
+		{"PreInvocation", "z"}, // the old row's conversation, resumed inside agy
+	} {
+		env := fakeProc(t, false)
+		env["ATL_TASK"] = "fix"
+		env["ATL_SESSION"] = itoa(win.ID)
+		env["ATL_LAUNCH"] = strconv.FormatInt(f.get(t, win.ID).LaunchSeq, 10)
+		if code, _, errs := agyRun(t, s.event, agyEvent(s.event, s.cid, "typed", true), envOf(env)); code != 0 {
+			t.Fatalf("step %d: exit %d %s", i, code, errs)
+		}
+	}
+	got, err := f.st.ListSessionTranscripts(ctx, []int64{old.ID, win.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g := f.get(t, win.ID); g.ClaudeSessionID != "z" || strings.Join(got[win.ID], ",") != "p,q,r" || len(got[old.ID]) != 0 {
+		t.Errorf("window row %q, transcripts %v", g.ClaudeSessionID, got)
+	}
+}

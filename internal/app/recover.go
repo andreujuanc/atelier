@@ -39,6 +39,8 @@ func (a *App) Recover(ctx context.Context) (int, error) {
 		// No tmux server in a task container: every window would look gone.
 		return 0, nil
 	}
+	// What an `atl token` that died left (cheap when nothing).
+	a.recoverTokenLogin(ctx)
 	// Rows an earlier atl's agy hooks made, which nothing would end.
 	if _, err := a.Store.EndHookAgySessions(ctx, a.now()); err != nil {
 		return 0, fmt.Errorf("recover: %w", err)

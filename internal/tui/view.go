@@ -1174,8 +1174,8 @@ var helpSections = []helpSection{
 		{"esc", "clear the filter"}, {"w", "switch workspace"}, {"U", "update atl (when the top bar offers it)"},
 		{"q", "quit"}}},
 	// Last: a short screen cuts the end, and these are for the first run.
-	{"Setup", []helpItem{{"S", "the setup checklist"},
-		{"I", "build the task image (asks agents)"}, {"T", "store a Claude Code token"},
+	{"Setup", []helpItem{{"g", "get started: the setup checklist"},
+		{"I", "build the task image (asks agents)"}, {"T", "log in an agent (atl token; asks which when both need it)"},
 		{"H", "the default agent"}}},
 }
 
@@ -1396,7 +1396,7 @@ func welcomeLines(w int, agents string) []string {
 		item("n", "create a task: its own worktrees, on branch atl/<slug>"),
 		item("enter", "open it: its agent in tmux, one window per session"),
 		item("A", "ask the atelier assistant"),
-		item("S", "setup: Docker, task image, agents, token"),
+		item("g", "get started: Docker, task image, agents, token"),
 		item("?", "every key"),
 	)
 }

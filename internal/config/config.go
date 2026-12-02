@@ -156,8 +156,18 @@ func (p Paths) AgyDir(slug string) string {
 	return filepath.Join(p.runRoot(), "agy", p.taskHash(slug))
 }
 
+// AgyAuthDir returns the directory in which `atl token --agent
+// antigravity` keeps Antigravity's login: agy/auth next to the task
+// Antigravity dirs (named by 12 hex digits, so no task's can be it). No
+// task container mounts it; each gets only its token file, read-only
+// (AgyAuthToken), and copies of the project files.
+func (p Paths) AgyAuthDir() string { return filepath.Join(p.runRoot(), "agy", "auth") }
+
+// AgyAuthToken returns agy's OAuth token file in AgyAuthDir.
+func (p Paths) AgyAuthToken() string { return filepath.Join(p.AgyAuthDir(), "antigravity-oauth-token") }
+
 // RunRoot returns the directory of the run dirs, the task Claude and
-// Antigravity dirs, the origin pins and the stored Claude token:
+// Antigravity dirs, Antigravity's login, the origin pins and the stored Claude token:
 // $ATL_WORKSPACE/run, else <StateDir>-run. No task container sees it, only its own entries in it.
 func (p Paths) RunRoot() string { return p.runRoot() }
 

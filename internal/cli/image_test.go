@@ -93,10 +93,13 @@ func TestImageBuildCmd(t *testing.T) {
 	if stdin, _ := os.ReadFile(filepath.Join(dir, "stdin")); string(stdin) != image.TaskDockerfile {
 		t.Error("docker build did not get the task layer")
 	}
-	for _, want := range []string{"==> base image atelier-base", "Successfully built", "==> built my-task", "Next: atl token"} {
+	for _, want := range []string{"==> base image atelier-base", "Successfully built", "==> built my-task", " token --agent claude (a Claude Code token"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output lacks %q:\n%s", want, out)
 		}
+	}
+	if !strings.Contains(out, "Next: atl") || strings.Contains(out, "--agent antigravity") {
+		t.Errorf("next steps not just Claude Code's login:\n%s", out)
 	}
 
 	// Not a terminal and no --agents: what the image has plus the

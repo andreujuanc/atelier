@@ -222,9 +222,7 @@ func TestResumeUsesRecordedHarness(t *testing.T) {
 	}
 	// agy keeps the conversation in its config dir (the user's ~/.gemini:
 	// the sandbox is off), where OpenSession looks for it.
-	if err := os.MkdirAll(filepath.Join(os.Getenv("HOME"), ".gemini", "antigravity-cli", "brain", "conv-1"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	putAgyConversation(t, filepath.Join(os.Getenv("HOME"), ".gemini"), "conv-1")
 	t.Setenv(harness.EnvVar, "claude") // the preference is for new sessions only
 
 	e.crash(t)

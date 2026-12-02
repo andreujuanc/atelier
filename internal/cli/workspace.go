@@ -504,13 +504,17 @@ func nextSteps(s stepsFor) string {
 			steps = append(steps, step{"atl -w " + s.name + " image build --agents " + app.HarnessList(build), why})
 		}
 		if slices.Contains(agents, harness.Claude) {
-			steps = append(steps, step{"atl -w " + s.name + " token", "Claude Code's login for task sessions (once)"})
+			tok := " token"
+			if len(agents) > 1 {
+				tok += " --agent claude"
+			}
+			steps = append(steps, step{"atl -w " + s.name + tok, "Claude Code's login for task sessions (once)"})
 		}
 		if slices.Contains(agents, harness.Antigravity) {
-			steps = append(steps, step{"Antigravity: export GEMINI_API_KEY where atl runs, or agy asks for a Google login in each task's window", ""})
+			steps = append(steps, step{"atl -w " + s.name + " token --agent antigravity", "Antigravity's Google login for task sessions (once)"})
 		}
 	}
-	steps = append(steps, step{"atl -w " + s.name, "the TUI; S shows what is left to set up"})
+	steps = append(steps, step{"atl -w " + s.name, "the TUI; g shows what is left to set up"})
 	w := 0
 	for _, s := range steps {
 		if s.why != "" {

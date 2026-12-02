@@ -25,7 +25,8 @@ type TaskDetail struct {
 	Sessions []model.Session // created_at asc
 	Notes    string          // the task's notes text ("" if none)
 	// SessionTitles maps a session id to its conversation title, read from
-	// its transcript: Claude Code's title, else the first user prompt.
+	// its transcript (an Antigravity session's: its conversation's, see
+	// sessionTranscriptInfo): the harness's title, else the first user prompt.
 	// Sessions without one (no or unreadable transcript) are absent.
 	SessionTitles map[int64]string
 }
@@ -87,10 +88,7 @@ func (a *App) Show(ctx context.Context, ref string) (*TaskDetail, error) {
 	}
 	d.SessionTitles = map[int64]string{}
 	for _, s := range sessions {
-		if s.TranscriptPath == "" {
-			continue
-		}
-		if info, err := a.transcriptInfo(t, s.TranscriptPath); err == nil {
+		if info, err := a.sessionTranscriptInfo(t, s); err == nil {
 			if title := info.Title; title != "" {
 				d.SessionTitles[s.ID] = title
 			} else if info.FirstPrompt != "" {

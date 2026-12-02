@@ -44,7 +44,10 @@ At the same paths as on the host:
 - each ro repo, read-only;
 - the task's own Claude config dir (`<workspace>/run/claude/<hash>`, as `CLAUDE_CONFIG_DIR`);
 - the task's own Antigravity config dir (`<workspace>/run/agy/<hash>`) at the container user's
-  `~/.gemini`, only when the task image has agy ([harness.md](harness.md));
+  `~/.gemini`, only when the task image has agy ([harness.md](harness.md)), and on top of it,
+  read-only, the token file of the Antigravity login `atl token --agent antigravity` stored
+  (`<workspace>/run/agy/auth/antigravity-oauth-token` at
+  `~/.gemini/antigravity-cli/antigravity-oauth-token`), only while there is one;
 - the paths in `[sandbox] mounts`, read-only.
 
 It does not see: the Docker socket, your SSH agent, other repos, other tasks, your Claude
@@ -210,8 +213,8 @@ container). List only what you would hand to any task.
 atl refuses to start when a path is not absolute, does not exist, is not a file or
 directory, contains a comma or quote, is `/`, or overlaps what the sandbox keeps from tasks:
 the workspace, its run dir, the repos dir, the tasks dir, your Claude config dir, your git
-config (`GIT_CONFIG_GLOBAL`, `~/.gitconfig`, `~/.config/git`), the Docker socket, the SSH
-agent socket, `/proc`, `/sys`, `/dev`. `atl doctor` lists each path and why it is refused.
+config (`GIT_CONFIG_GLOBAL`, `~/.gitconfig`, `~/.config/git`), your Google logins (`~/.gemini`,
+`~/.config/antigravity`, `~/.config/gcloud`), the Docker socket, the SSH agent socket, `/proc`, `/sys`, `/dev`. `atl doctor` lists each path and why it is refused.
 
 ## Registries tasks may pull from
 
@@ -251,11 +254,12 @@ Your Claude login, if any, stays on the host. Task sessions and the assistant lo
 token:
 
 ```bash
-atl token            # claude setup-token in a tmux window; open the URL, approve, press Enter
+atl token            # the default agent's login; Claude Code: claude setup-token in a tmux window
+atl token --agent antigravity   # agy's Google login in a throwaway container; /quit when signed in
 atl token --paste    # store a token you already have (no echo, or from stdin)
 ```
 
-`atl token` runs `claude setup-token` in a throwaway container of the task image
+`atl token --agent claude` runs `claude setup-token` in a throwaway container of the task image
 (`docker run --rm -it --pull=never`, as your user, no mounts, only `TERM`, `LANG` and
 `HOME=/tmp`); with `ATL_SANDBOX=off`, on the host. The token is minted by that image's own
 `claude`, so the image is never pulled for it: a missing image (also a custom
@@ -264,17 +268,26 @@ atl token --paste    # store a token you already have (no echo, or from stdin)
 It is stored in `<workspace>/run/claude-token.json` (mode 0600), which no container sees.
 `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY` in atl's environment win over the stored token.
 
-- It lasts a year: `atl doctor` warns 30 days before, fails after. Run `atl token` again.
+- It lasts a year: `atl doctor` warns 30 days before, fails after. Run `atl token --agent claude` again.
 - Passed to each session by name (`docker exec -e`): never on a command line or in the
   container's config. A new token reaches the next session without a new container.
 - Token sessions can only make model requests: no claude.ai connectors, no Remote Control.
 
-Antigravity sessions need no Claude token. They log in with `GEMINI_API_KEY`, or
-`AGY_ADC_AUTH` with `GOOGLE_CLOUD_QUOTA_PROJECT`, `GOOGLE_CLOUD_LOCATION` and
-`GOOGLE_APPLICATION_CREDENTIALS` (a file in a `[sandbox] mounts` path), from atl's environment
-and passed by name the same way; with neither, agy's own Google login in its window, stored in
-the task's Antigravity config dir. Whatever agy logs in with is readable by the task's agent
-([harness.md](harness.md#authentication)).
+Antigravity sessions need no Claude token. They log in with your Google login, kept by
+`atl token --agent antigravity` (agy in a throwaway container of the task image with a scratch
+home: sign in, paste the code back, `/quit`; atl keeps agy's OAuth token and default project in
+`<workspace>/run/agy/auth/`, which no container sees, and mounts the token file read-only into
+each task container); or with `GEMINI_API_KEY`, or `AGY_ADC_AUTH` with
+`GOOGLE_CLOUD_QUOTA_PROJECT`, `GOOGLE_CLOUD_LOCATION` and `GOOGLE_APPLICATION_CREDENTIALS` (a
+file in a `[sandbox] mounts` path), from atl's environment and passed by name the same way.
+With none, agy's own Google login in its window, stored in the task's Antigravity config dir.
+Whatever agy logs in with is readable by the task's agent: the stored token can act as your
+Google account within its scope in every task ([harness.md](harness.md#authentication)).
+Your agy look-and-behaviour settings (an allow-list: no permissions, modes, proxies or scripts),
+rules and `AGENTS.md`/`GEMINI.md` are copied from your `~/.gemini` at each launch, never your MCP
+servers (put a task's in its repo's `.agents/`, or add them inside the task;
+[harness.md](harness.md#config-dir)); when the task closes only agy's
+conversation logs are kept.
 
 ## The task's Claude config dir
 

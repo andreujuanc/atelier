@@ -173,7 +173,7 @@ func TestSandboxStoredToken(t *testing.T) {
 	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "")
 
 	_, err := e.app.NewSession(ctx, "boxed", "")
-	if err == nil || !strings.Contains(err.Error(), "run `atl token`") || strings.Contains(err.Error(), "\n") {
+	if err == nil || !strings.Contains(err.Error(), "run `atl token --agent claude`") || strings.Contains(err.Error(), "\n") {
 		t.Fatalf("NewSession without any token: %v", err)
 	}
 	if len(fd.changes()) != 0 {

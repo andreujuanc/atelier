@@ -214,3 +214,27 @@ func TestROMountsGitConfig(t *testing.T) {
 		t.Errorf("a good mount: %q, %v", got, err)
 	}
 }
+
+// TestROMountsGoogleLogins: no Google login goes to every task: not agy's
+// ~/.gemini (its OAuth token), ~/.config/antigravity or ~/.config/gcloud,
+// nor what is in them.
+func TestROMountsGoogleLogins(t *testing.T) {
+	p, home := mountsEnv(t, true)
+	t.Setenv("XDG_CONFIG_HOME", "")
+	for _, d := range []string{".gemini/antigravity-cli", ".config/antigravity", ".config/gcloud"} {
+		if err := os.MkdirAll(filepath.Join(home, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for path, want := range map[string]string{
+		filepath.Join(home, ".gemini"):                    "is your Antigravity config dir (~/.gemini",
+		filepath.Join(home, ".gemini", "antigravity-cli"): "lies inside your Antigravity config dir",
+		filepath.Join(home, ".config", "antigravity"):     "is your Antigravity app config",
+		filepath.Join(home, ".config", "gcloud"):          "is your gcloud config",
+	} {
+		t.Setenv(MountsVar, path)
+		if got, err := ROMounts(p); err == nil || got != nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %q, %v; want an error with %q", path, got, err, want)
+		}
+	}
+}

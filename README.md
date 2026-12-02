@@ -118,14 +118,16 @@ image". Switch back with `docker buildx use default`.
 **4. Log in and check.**
 
 ```bash
-atl token    # Claude Code: once per workspace, the token sessions and the assistant log in with
+atl token    # once per workspace: the login of the default agent (or the one in the image)
+atl token --agent claude        # Claude Code's token, when the image has both
+atl token --agent antigravity   # Antigravity's Google login, when the image has both
 atl doctor   # tools, settings, atl binary, Docker, image, token
 atl          # the TUI
 ```
 
-Antigravity needs no `atl token`: set `GEMINI_API_KEY` in atl's environment (recommended),
-or let agy show its Google login in the first session of each task, or use ADC
-([Antigravity's login](#harnesses)).
+For Antigravity, `atl token` runs agy in a throwaway container: sign in with Google, paste the
+code back, `/quit`; every task container then gets that login read-only. `GEMINI_API_KEY` or
+ADC in atl's environment work too ([Antigravity's login](#harnesses)).
 
 #### Custom and development images
 
@@ -199,12 +201,15 @@ failed build stays in the selector with its error. Building the shared `atelier-
 agents it already has. With `ATL_SANDBOX=off`, `n` asks which agents you will use (install them
 on this machine) and offers no build. The chosen agents are recorded in
 `<workspace>/state/agents`. In a workspace, while sessions cannot start yet, the details pane
-starts with a **Set up** checklist (with tasks, the top bar says `setup incomplete (S)`
+starts with a **Set up** checklist (with tasks, the top bar says `setup incomplete (g)`
 instead): Docker, the task image and the agents in it, the default agent, Claude Code's token,
 Antigravity's login, each with its fix. `I` builds the image (preselecting the agents the image
-has, the recorded ones and the default agent), `T` runs `atl token`, `H` sets the default
-agent, `S` shows every item. A custom image (one atl did not build, other than `atelier-task`)
-gets no `I` or build offer. The checklist is checked in the background, every 30 s and after
+has, the recorded ones and the default agent), `T` runs `atl token` (for the agent whose
+login is missing, asking which when both are), `H` sets the default agent, `g` ("get
+started") shows every item. When the task image is not built yet (Docker answering, the
+sandbox on), entering the workspace opens `I`'s dialog by itself, once per
+start or switch, if no other dialog or the filter is open when the check ends (`esc` dismisses it; the checklist and `I` stay). A custom image (one atl did
+not build, other than `atelier-task`) gets no `I` or build offer. The checklist is checked in the background, every 30 s and after
 each of those keys. `atl workspace new` prints the same steps as commands
 ([docs/workspaces.md](docs/workspaces.md#commands)).
 
@@ -227,9 +232,9 @@ each of those keys. `atl workspace new` prints the same steps as commands
 | `/` | filter by slug or title |
 | `w` | switch workspace |
 | `U` | update atl (shown in the top bar when a newer release exists) |
-| `S` | the setup checklist: what is missing before sessions can start, and how to fix it |
+| `g` | get started: the setup checklist, what is missing before sessions can start and how to fix it |
 | `I` | build (or rebuild) the task image: asks which agents (Claude Code, Antigravity, both; preselected: the image's, the recorded ones and the default agent), then runs `atl image build --agents … --yes` on the terminal (not offered for a custom image) |
-| `T` | run `atl token` on the terminal |
+| `T` | run `atl token` on the terminal: for the agent whose login is missing (`--agent`), asking which when both are, or when neither is and the workspace has no default agent but both installed |
 | `H` | the workspace's default agent: Claude Code, Antigravity, or ask each time (`harness` in `atelier.toml`) |
 | `?` | every key, with what it does (any key closes it) |
 | `q` | quit (waits for running operations; `ctrl+c` again forces) |
@@ -283,7 +288,7 @@ atl learnings rm <id>                # forget it and its occurrences
 atl assistant [task]                 # the atelier assistant (own container per workspace)
 atl repos                            # git repos in the repos dir
 atl repos pin <repo>                 # accept a changed origin URL
-atl token [--paste]                  # claude setup-token in a throwaway container; store the token
+atl token [--agent NAME] [--paste]   # log in an agent for task sessions (claude: setup-token; antigravity: Google login)
 atl image build [--agents LIST] [--base REF] [--update] [--force] [--yes]   # build the task image (agent CLIs: claude, antigravity, all)
 atl image status [--json]            # the task image: present, ID, agent CLIs in it, base image
 atl doctor                           # check everything; says what to fix
@@ -344,26 +349,49 @@ server. Task containers of an image with agy get the task's Antigravity config d
 PATH) whether it has agy, so containers of a Claude-only image keep exactly the spec they had
 (and are not recreated on upgrade).
 
-**Antigravity's login.** Each task has its own Antigravity config dir (`run/agy/<hash>` in the
-workspace, at `~/.gemini` in the task container when its image has agy, removed when the task
-closes), seeded so that agy starts without its first-run screens and trusts the task dir.
-Whatever agy logs in with is readable by the task's agent (it runs in the same container), as
-Claude Code's token is. The recommended login is `GEMINI_API_KEY` in atl's environment (passed
-to sessions by name, never on a command line; atl then sets agy's `modelProvider` to `gemini`
-unless the settings name one, and takes it out again once the key is gone): a key you can
-restrict to the Gemini API. With none set agy
-shows its own Google login in the window, once per task; its OAuth token is then stored in that
-task's config dir, which the task can read and write. `AGY_ADC_AUTH` (Application Default
-Credentials, with `GOOGLE_CLOUD_QUOTA_PROJECT` and `GOOGLE_CLOUD_LOCATION`) needs a credentials
-file in the container: put it in a `[sandbox] mounts` path and set
-`GOOGLE_APPLICATION_CREDENTIALS` to it (also passed by name). Every task's agent can read that
-file, so make it the key of a dedicated service account with the least privilege agy needs. Do
-not mount your own gcloud ADC (`~/.config/gcloud/application_default_credentials.json`): it
-holds a refresh token for all your Google Cloud access. `atl doctor` warns whenever
-`AGY_ADC_AUTH` is set. Claude Code's token (`atl token`) is needed only for Claude Code
-sessions. With `ATL_SANDBOX=off` agy uses your own `~/.gemini`, which atl leaves alone: agy asks
-whether to trust the task dir, as Claude Code does on the host (see
-[docs/sandbox.md](docs/sandbox.md) for what to read first).
+**Antigravity's login.** Log in once per workspace with `atl token --agent antigravity` (plain
+`atl token` when Antigravity is the default agent or the only one in the image): atl runs agy
+in a throwaway container of the task image with a scratch home (file token storage, no
+self-update); choose to sign in with Google, open the URL, paste the code back, and `/quit` agy
+once its prompt shows. atl then keeps agy's OAuth token and its default project (the two
+project files agy needs, else it answers "Model unavailable") in `<workspace>/run/agy/auth/`
+(mode 0700, files 0600, read without following symlinks, the token's shape checked without
+printing it) and deletes the scratch home. Every task container whose image has agy gets the
+token file **read-only** at `~/.gemini/antigravity-cli/antigravity-oauth-token`: the task cannot
+change or replace it, agy refreshes the access token in memory (it only logs that it cannot
+save it), and atl never reads the task's copy. A container made before the login is replaced
+once its sessions end. **Scope warning:** that token is your Google login with its scope
+(`cloud-platform` included): any task's agent can read it and act as you within that scope.
+Use a dedicated Google account if that is too much.
+
+Each task has its own Antigravity config dir (`run/agy/<hash>` in the workspace, at
+`~/.gemini` in the task container when its image has agy), seeded at each launch so that agy
+starts without its first-run screens and trusts the task dir, with copies of your own
+`~/.gemini` setup: from `antigravity-cli/settings.json` only how agy looks and behaves (an
+allow-list of plain keys such as `colorScheme`, `model`, `editorMode`, `notifications`: never
+permissions, `agentMode`, `toolPermission`, proxies, scripts or custom models; see
+[docs/harness.md](docs/harness.md#config-dir)), `config/rules/*.md`, `AGENTS.md` and `GEMINI.md`;
+never your MCP servers (a task's go in its repo's `.agents/`, e.g. `.agents/mcp_config.json` or a
+plugin's `mcp_config.json`, or are added inside the task), login, hooks, skills, plugins, conversations or caches. Everything copied is readable
+by the task. When the task closes, the dir is emptied but for agy's conversation logs
+(`antigravity-cli/brain/<id>/.system_generated/logs/transcript_full.jsonl` and
+`antigravity-cli/history.jsonl`).
+
+Alternatives: `GEMINI_API_KEY` in atl's environment (passed to sessions by name, never on a
+command line; atl then sets agy's `modelProvider` to `gemini` unless the settings name one, and
+takes it out again once the key is gone): a key you can restrict to the Gemini API.
+`AGY_ADC_AUTH` (Application Default Credentials, with `GOOGLE_CLOUD_QUOTA_PROJECT` and
+`GOOGLE_CLOUD_LOCATION`) needs a credentials file in the container: put it in a `[sandbox]
+mounts` path and set `GOOGLE_APPLICATION_CREDENTIALS` to it (also passed by name). Every task's
+agent can read that file, so make it the key of a dedicated service account with the least
+privilege agy needs. Do not mount your own gcloud ADC
+(`~/.config/gcloud/application_default_credentials.json`): it holds a refresh token for all your
+Google Cloud access. `atl doctor` says which login sessions use and warns whenever
+`AGY_ADC_AUTH` is set. With none of these, agy shows its own Google login in the window, once
+per task. Claude Code's token (`atl token --agent claude`) is needed only for Claude Code
+sessions. With `ATL_SANDBOX=off` agy uses your own `~/.gemini` and login, which atl leaves
+alone (`atl token --agent antigravity` says so): agy asks whether to trust the task dir, as
+Claude Code does on the host (see [docs/sandbox.md](docs/sandbox.md) for what to read first).
 
 agy is given the task's ro repos as links in the task dir (`.atl-ro/<name>`, made before each
 Antigravity launch, removed when the task closes): it runs its commands in the first of its
@@ -372,10 +400,11 @@ workspace dirs in sorted order, and the task dir must be that one.
 What Antigravity sessions get: state tracking (running, idle, stopped, ended: quitting agy
 ends the session, a crash leaves it stopped and resumable), the start context, the read-only
 repo guard (every tool call that writes to a path in a canonical clone is denied; reads are
-not), resume (`agy --resume <conversation id>`). agy asks its own approvals (file creation,
-commands) in its window, as Claude Code does. Not (yet): the `waiting` state (agy has no hook
-for a permission prompt), the status line, conversation titles in the picker (it shows the
-window name). The assistant, `atl learn` and `atl token` are Claude Code only.
+not), resume (`agy --resume <conversation id>`), conversation titles (`atl show`, the session
+picker), `atl learn` (it reads agy's conversation logs; see
+[docs/learning.md](docs/learning.md)). agy asks its own approvals (file creation, commands) in
+its window, as Claude Code does. Not (yet): the `waiting` state (agy has no hook for a
+permission prompt), the status line. The assistant is Claude Code only.
 
 ## Configuration
 

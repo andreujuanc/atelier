@@ -107,13 +107,16 @@ func (c *cli) imageBuildCmd() *cobra.Command {
 			if err := ap.BuildImage(cmd.Context(), image.Options{Base: base, Harnesses: hs, Update: update, Force: force}); err != nil {
 				return err
 			}
+			// hs are the agent CLIs the image was just built with: a
+			// login for each of them.
 			var next []string
+			atl := ap.AtlCommand()
 			for _, h := range hs {
 				switch h {
 				case harness.Claude:
-					next = append(next, "atl token (a Claude Code token for task sessions)")
+					next = append(next, atl+" token --agent claude (a Claude Code token for task sessions)")
 				case harness.Antigravity:
-					next = append(next, "Antigravity sign-in: docs/harness.md")
+					next = append(next, atl+" token --agent antigravity (your Google login for Antigravity sessions)")
 				}
 			}
 			fmt.Fprintf(c.stdout, "Next: %s.\n", strings.Join(next, "; "))

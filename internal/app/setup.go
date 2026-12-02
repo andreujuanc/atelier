@@ -71,6 +71,9 @@ type SetupStatus struct {
 	Image       string
 	SharedImage bool
 	CustomImage bool
+	// ImageMissing: Docker answered and the task image is not on it (atl
+	// image build makes it); false when that could not be told.
+	ImageMissing bool
 	// Recorded are the agents chosen for the workspace when it was made
 	// (workspace.Agents: the selector's n, atl workspace new); nil none.
 	Recorded []harness.Name
@@ -163,10 +166,10 @@ func harnessLabels(names []harness.Name) string {
 	return strings.Join(s, ", ")
 }
 
-// atlCommand is how a fix starts an atl command for a's workspace: "atl
+// AtlCommand is how a fix starts an atl command for a's workspace: "atl
 // -w <name>" (its directory when it is not under the workspaces root),
 // "atl" without one.
-func (a *App) atlCommand() string {
+func (a *App) AtlCommand() string {
 	if a.Workspace == nil || a.Workspace.Workspace == nil {
 		return "atl"
 	}
@@ -264,7 +267,7 @@ func (a *App) SetupStatus(ctx context.Context) SetupStatus {
 		s.PreferredFrom = "$" + harness.EnvVar
 	}
 	s.Sandbox = a.Sandbox != nil
-	s.Atl = a.atlCommand()
+	s.Atl = a.AtlCommand()
 	if a.Paths.StateDir != "" {
 		s.Recorded = workspace.Agents(a.Paths.StateDir)
 	}
@@ -280,7 +283,7 @@ func (a *App) SetupStatus(ctx context.Context) SetupStatus {
 		s.Items = append(s.Items, a.setupTokenItem(s.Preferred, s.Atl))
 	}
 	if s.Sandbox && s.Antigravity {
-		s.Items = append(s.Items, setupAgyAuthItem())
+		s.Items = append(s.Items, a.setupAgyAuthItem(s))
 	}
 	s.Done = true
 	for _, it := range s.Items {
@@ -328,6 +331,7 @@ func (a *App) setupSandboxed(ctx context.Context, s *SetupStatus) {
 	case !st.Present && st.Err != "":
 		item.State, item.Text = SetupMissing, tag+": "+shortLine(st.Err, 100)
 	case !st.Present:
+		s.ImageMissing = true
 		item.State, item.Text = SetupMissing, shown+" is not built: task sessions run in containers made from it"
 	case st.Err != "" && len(st.Harnesses) == 0:
 		// Built, but its agents could not be told (the probe failed):
@@ -470,7 +474,7 @@ func setupHarnessItem(s SetupStatus, pref string, prefErr error) SetupItem {
 // assistant and atl learn need it).
 func (a *App) setupTokenItem(preferred harness.Name, atl string) SetupItem {
 	item := SetupItem{ID: SetupToken, Name: "Claude token", Required: preferred == "" || preferred == harness.Claude,
-		Fix: atl + " token", Key: "T"}
+		Fix: atl + " token --agent claude", Key: "T"}
 	need := "Claude Code sessions need it"
 	if !item.Required {
 		need = "only Claude Code sessions, the assistant and atl learn need it"
@@ -512,19 +516,29 @@ func (a *App) setupTokenItem(preferred harness.Name, atl string) SetupItem {
 }
 
 // setupAgyAuthItem says how Antigravity sessions log in: a key in the
-// environment, else agy's own Google login in each task's window (a
-// warning, never required).
-func setupAgyAuthItem() SetupItem {
-	item := SetupItem{ID: SetupAgyAuth, Name: "Antigravity login"}
+// environment, or the login `atl token --agent antigravity` stored. Without
+// either it is missing (agy would ask for a Google login in each task's
+// window): required when the workspace prefers Antigravity, or prefers
+// none and Claude Code is not installed (s.Claude), else a warning.
+func (a *App) setupAgyAuthItem(s SetupStatus) SetupItem {
+	item := SetupItem{ID: SetupAgyAuth, Name: "Antigravity login",
+		Required: s.Preferred == harness.Antigravity || (s.Preferred == "" && !s.Claude)}
 	switch {
 	case os.Getenv("GEMINI_API_KEY") != "":
 		item.State, item.Text = SetupOK, "$GEMINI_API_KEY set (passed to Antigravity sessions by name)"
 	case os.Getenv("AGY_ADC_AUTH") != "":
 		item.State, item.Text = SetupOK, "$AGY_ADC_AUTH set (Application Default Credentials; atl doctor checks them)"
+	case a.agyAuthToken() != "":
+		item.State, item.Text = SetupOK, "stored by atl token (mounted read-only into task containers)"
+		if fi, err := os.Stat(a.Paths.AgyAuthToken()); err == nil {
+			item.Text = "stored by atl token on " + fi.ModTime().Local().Format(time.DateOnly) + " (mounted read-only into task containers)"
+		}
 	default:
-		item.State = SetupWarn
-		item.Text = "no $GEMINI_API_KEY: agy will ask for a Google login in each task's window"
-		item.Fix = "export GEMINI_API_KEY where atl runs"
+		item.State, item.Text = SetupMissing, "not logged in — press T"
+		if !item.Required {
+			item.State = SetupWarn
+		}
+		item.Fix, item.Key = s.Atl+" token --agent antigravity", "T"
 	}
 	return item
 }

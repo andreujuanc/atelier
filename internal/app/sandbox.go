@@ -58,7 +58,9 @@ func outsideSandbox(what string) error {
 // and the task's own Claude config dir (Paths.ClaudeDir, see
 // seedClaudeDir), as $CLAUDE_CONFIG_DIR; its own Antigravity config dir
 // (Paths.AgyDir, see seedAgyDir) at ~/.gemini if the image has agy
-// (imageHasAgy); and the host paths of
+// (imageHasAgy), with the token file of the login `atl token --agent
+// antigravity` stored (Paths.AgyAuthToken), if any, read-only on top; and
+// the host paths of
 // $ATL_SANDBOX_MOUNTS (sandbox.ROMounts), read-only. The run dir, with the
 // gate's sockets and the atl binary, is at sandbox.RunMount. It does not see the
 // host's Docker socket, the SSH agent, other repos, other tasks, the user's
@@ -165,6 +167,17 @@ func (a *App) sandboxSpecFor(ctx context.Context, t *model.Task, image string) (
 			return sandbox.Spec{}, err
 		}
 		spec.Mounts = append(spec.Mounts, sandbox.Mount{Src: agy, Dst: filepath.Join(home, ".gemini")})
+		// The login `atl token --agent antigravity` stored, read-only on
+		// top, at agy's place for it: the task can neither change nor
+		// replace it, and atl never reads the task's copy. Only while
+		// there is one, so the spec (and the container) changes once
+		// when it appears or goes.
+		if tok := a.agyAuthToken(); tok != "" {
+			if err := prepareAgyTokenMount(agy); err != nil {
+				return sandbox.Spec{}, fmt.Errorf("task %s: Antigravity config dir: %w", t.Slug, err)
+			}
+			spec.Mounts = append(spec.Mounts, sandbox.Mount{Src: tok, Dst: filepath.Join(home, ".gemini", filepath.FromSlash(agyTokenRel)), RO: true})
+		}
 	}
 	spec.Mounts = append(spec.Mounts, sandbox.Mount{Src: a.Paths.RunDir(t.Slug), Dst: sandbox.RunMount, RO: true})
 	// What the workspace gives every task, read-only ($ATL_SANDBOX_MOUNTS,
@@ -387,8 +400,8 @@ func (a *App) gateLog(t *model.Task) string {
 
 // removeSandbox removes the task's container, everything the task created
 // through its gate, the gate and the run dir, empties the task's Claude
-// dir but for its transcripts (pruneClaudeDir) and removes its Antigravity
-// config dir (removeAgyDir). It runs for any task that
+// dir but for its transcripts (pruneClaudeDir) and its Antigravity config
+// dir but for its conversation logs (pruneAgyDir). It runs for any task that
 // has a run dir, so a task started while the sandbox was on is cleaned up
 // after it was switched off. Failures are warnings: they never keep a task
 // open.
@@ -397,8 +410,13 @@ func (a *App) removeSandbox(ctx context.Context, t *model.Task) {
 	if a.Sandbox == nil && !fileExists(runDir) && !fileExists(a.Paths.ClaudeDir(t.Slug)) && !fileExists(a.Paths.AgyDir(t.Slug)) {
 		return
 	}
+	// The conversations of its agy sessions: their transcripts are kept.
+	agyIDs, err := a.agyConversationIDs(ctx, t)
+	if err != nil {
+		a.warnf("task %s: its Antigravity conversations: %v; their transcripts are not kept", t.Slug, err)
+	}
 	// The containers go first: then nothing writes to the config dirs.
-	defer a.removeAgyDir(t)
+	defer a.pruneAgyDir(t, agyIDs)
 	defer a.pruneClaudeDir(t)
 	// The gate before them: a container of the task with the gate's socket
 	// could otherwise create another after Cleanup has listed them, which

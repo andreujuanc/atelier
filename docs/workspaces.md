@@ -120,9 +120,9 @@ work	/home/you/atelier/workspaces/work
 
 Next steps:
   1. atl -w work image build --agents claude,antigravity  # the task image, shared by workspaces without [sandbox] image
-  2. atl -w work token                                    # Claude Code's login for task sessions (once)
-  3. Antigravity: export GEMINI_API_KEY where atl runs, or agy asks for a Google login in each task's window
-  4. atl -w work                                          # the TUI; S shows what is left to set up
+  2. atl -w work token --agent claude                     # Claude Code's login for task sessions (once)
+  3. atl -w work token --agent antigravity                # Antigravity's Google login for task sessions (once)
+  4. atl -w work                                          # the TUI; g shows what is left to set up
 ```
 
 `atelier-task` is the task image of every workspace without `[sandbox] image`: its build
@@ -158,7 +158,7 @@ to the repos dir.
 ## Setting up
 
 In the TUI, until sessions can start, the details pane starts with a **Set up** checklist
-(with tasks, the top bar says `setup incomplete (S)`). Each item is ✓ done, ✗ missing or !
+(with tasks, the top bar says `setup incomplete (g)`). Each item is ✓ done, ✗ missing or !
 a warning, with its fix:
 
 | item | checked | fix |
@@ -167,17 +167,25 @@ a warning, with its fix:
 | Task image | built, and which agent CLIs it has (`atl image status`); a custom image (not built by atl) is only reported | `I` |
 | Agent CLIs | with `ATL_SANDBOX=off`: `claude`/`agy` on `PATH`, in place of the image | install them |
 | Default agent | `harness` (or `$ATL_HARNESS`), and that the image has it | `H`, or `I` to add it |
-| Claude token | when Claude Code is in the image or the default: `atl token`'s, or `CLAUDE_CODE_OAUTH_TOKEN`/`ANTHROPIC_API_KEY` | `T` |
-| Antigravity login | when Antigravity is: `GEMINI_API_KEY` or `AGY_ADC_AUTH`, else agy asks for a Google login in each task's window (a warning only) | optional |
+| Claude token | when Claude Code is in the image or the default: the token `atl token --agent claude` stored, or `CLAUDE_CODE_OAUTH_TOKEN`/`ANTHROPIC_API_KEY` | `T` (`atl token --agent claude`) |
+| Antigravity login | when Antigravity is in the image or the default: the login `atl token --agent antigravity` stored, `GEMINI_API_KEY` or `AGY_ADC_AUTH`; required when Antigravity is the default agent, or there is none and Claude Code is not installed, else a warning (agy would ask for a Google login in each task's window) | `T` (`atl token --agent antigravity`) |
 
-`S` shows every item with its command (`atl -w <workspace> …`), what is missing first; `I` asks
+`g` ("get started") shows every item with its command (`atl -w <workspace> …`), what is missing first; `I` asks
 which agents (preselecting those the image has, those recorded for the workspace and the default
-agent) and runs `atl image build --agents`, `T` runs `atl token` (always; it notes when Claude
-Code would not use the token), `H` sets or removes `harness` in `atelier.toml` (its other lines
+agent) and runs `atl image build --agents`, `T` runs `atl token` (always) for the agent whose login is
+missing, asking which when both are (with neither missing: the default agent's, asking when
+there is none and both are installed; it notes when that agent's sessions would not use the login), `H` sets or removes `harness` in `atelier.toml` (its other lines
 and comments kept; when `$ATL_HARNESS` comes from your environment it wins, so change or unset
 it). After each, the items it changes show "checking…" until the next check. The checklist is
 computed in the background (docker calls under 10 s; an image's agents are probed once per
 image ID), every 30 s and after each of those keys. `atl doctor` checks the rest.
+
+When the TUI starts in a workspace (or `w` switches to one) and its first check finds the task
+image not built (the sandbox on, Docker answering, an image atl builds), `I`'s dialog opens by
+itself, with the same preselection; if another dialog, the filter or an editor has the keyboard
+it waits for it to close (until the next check). `esc` dismisses it until the next start or
+switch; the checklist and `I` stay. With Docker down or `ATL_SANDBOX=off` only the checklist
+shows.
 
 ## Moving from a devcontainer box
 

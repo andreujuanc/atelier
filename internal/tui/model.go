@@ -56,7 +56,7 @@ const (
 	// modeHarness: a new session needs its agent harness chosen
 	// (Model.harnPick).
 	modeHarness
-	// modeSetup: the setup view (S) is open.
+	// modeSetup: the setup view (g) is open.
 	modeSetup
 	// modeChoice: a list to pick one row of (Model.choice: I, H).
 	modeChoice
@@ -349,12 +349,20 @@ type Model struct {
 	// may have fixed (I, T, H): shown as being checked until a new
 	// SetupStatus arrives.
 	setupStale map[string]bool
+	// imageOffered: the first setup result was looked at (or I pressed)
+	// for offering to build the task image, which happens at most once
+	// per run (a workspace switch starts a new one), as that result
+	// arrives (offerImage).
+	imageOffered bool
 	// choice is the open choice (modeChoice).
 	choice *choiceState
 	// imageCmd returns the command that builds the task image with the
-	// agents list (I); tokenCmd the one that runs atl token (T).
-	imageCmd func(list string) *exec.Cmd
-	tokenCmd func() *exec.Cmd
+	// agents list (I); tokenCmd the one that runs atl token (T), with
+	// --agent agent unless it is "".
+	// tokenAgent is the agent of the last atl token T ran ("": its default).
+	imageCmd   func(list string) *exec.Cmd
+	tokenCmd   func(agent string) *exec.Cmd
+	tokenAgent string
 }
 
 // Forced reports whether the user forced the quit (second ctrl+c) while
@@ -388,7 +396,7 @@ func New(ctx context.Context, be Backend) *Model {
 		imageCmd: func(list string) *exec.Cmd {
 			return exec.Command("atl", "image", "build", "--agents", list, "--yes")
 		},
-		tokenCmd:     func() *exec.Cmd { return exec.Command("atl", "token") },
+		tokenCmd:     func(agent string) *exec.Cmd { return exec.Command("atl", tokenArgs(agent)...) },
 		filterInput:  fi,
 		renameInput:  ri,
 		busy:         map[int64]string{},
@@ -1617,7 +1625,7 @@ func (m *Model) normalKey(key string) tea.Cmd {
 		return m.openLearnings()
 	case "l":
 		return m.askLearn(modeNormal)
-	case "I", "T", "H", "S":
+	case "I", "T", "H", "g":
 		return m.setupKey(key, modeNormal)
 	case "U":
 		if m.quitRequested {

@@ -80,13 +80,11 @@ func (a *App) sessionChoices(ctx context.Context, t *model.Task) ([]SessionChoic
 			a.resumable(t, dir, s) != nil {
 			continue
 		}
-		var info transcriptInfo
-		if s.TranscriptPath != "" {
-			var err error
-			info, err = a.transcriptInfo(t, s.TranscriptPath)
-			if err != nil && !c.Live && errors.Is(err, fs.ErrNotExist) {
-				continue // claude --resume would find no conversation
-			}
+		// Claude Code's transcript, or agy's log of the conversation
+		// (whose resumability agyResumable decided).
+		info, err := a.sessionTranscriptInfo(t, s)
+		if err != nil && !c.Live && s.Harness != string(harness.Antigravity) && errors.Is(err, fs.ErrNotExist) {
+			continue // claude --resume would find no conversation
 		}
 		c.Title, c.LastPrompt = info.Title, info.LastPrompt
 		if c.Title == "" {

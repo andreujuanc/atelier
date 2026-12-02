@@ -16,9 +16,11 @@ import (
 // Antigravity (agy) keeps its settings, login and conversations in
 // ~/.gemini (only $HOME moves it). A sandboxed task's agy gets its own:
 // Paths.AgyDir, mounted at the container user's ~/.gemini when the task
-// image has agy (imageHasAgy), seeded before each launch (seedAgyDir) and
-// removed when the task closes. With the sandbox off agy uses the user's
-// own, which atl does not touch. See docs/harness.md.
+// image has agy (imageHasAgy), seeded before each launch (seedAgyDir), with
+// the login `atl token` stored mounted read-only on top (agyauth.go), and
+// emptied but for its conversation logs when the task closes (pruneAgyDir).
+// With the sandbox off agy uses the user's own, which atl does not touch.
+// See docs/harness.md.
 
 // agyAuthVars are the variables that authenticate agy in a task container,
 // passed by name like claudeAuthVars: a Gemini API key, or Google
@@ -26,8 +28,9 @@ import (
 // location and, for credentials from a file, its path (the file itself
 // must be in a [sandbox] mount). Those that go with ADC are passed
 // whatever is set, but authenticate nothing without $AGY_ADC_AUTH. With
-// neither $GEMINI_API_KEY nor $AGY_ADC_AUTH, agy asks for a Google login in
-// its window, once per task (each task has its own config dir).
+// neither $GEMINI_API_KEY nor $AGY_ADC_AUTH, agy uses the login `atl token
+// --agent antigravity` stored (mounted read-only), else asks for a Google
+// login in its window, once per task (each task has its own config dir).
 var agyAuthVars = []string{"GEMINI_API_KEY", "AGY_ADC_AUTH", "GOOGLE_CLOUD_QUOTA_PROJECT", "GOOGLE_CLOUD_LOCATION",
 	"GOOGLE_APPLICATION_CREDENTIALS"}
 
@@ -47,7 +50,9 @@ const (
 	agySettingsRel = "antigravity-cli/settings.json"
 	agyOnboardRel  = "antigravity-cli/cache/onboarding.json"
 	agyBrainRel    = "antigravity-cli/brain"
-	maxAgySettings = 4 << 20
+	// agyConversationsRel holds agy's conversations, <id>.db each.
+	agyConversationsRel = "antigravity-cli/conversations"
+	maxAgySettings      = 4 << 20
 	// agyProviderMark, in a task's own config dir, records that atl set
 	// "modelProvider" in its settings (for $GEMINI_API_KEY): atl then
 	// takes it out again once the key is gone. agy's settings are read
@@ -132,12 +137,17 @@ func (a *App) prepareAgy(t *model.Task) error {
 }
 
 // seedAgyDir prepares agy's config dir for a window of t. With the sandbox
-// on, the task's own (Paths.AgyDir): the task dir among the trusted
-// workspaces, the Gemini provider while $GEMINI_API_KEY is passed (only
-// if the settings name no provider of their own; taken out again once the
-// key is gone, if atl set it: agyProviderMark), and the first-run screens
-// marked done (unless agy recorded them already). The dir is the task's to
-// write (its container mounts it), so it is reached through package
+// on, the task's own (Paths.AgyDir): the user's settings copied from their
+// ~/.gemini (userAgySettings: only the allow-listed keys of how agy looks
+// and behaves; one they removed goes from the task's too),
+// over what agy wrote there; the task dir among the trusted workspaces;
+// the Gemini provider while $GEMINI_API_KEY is passed (only if the
+// settings name no provider of their own; taken out again once the key is
+// gone, if atl set it: agyProviderMark); the first-run screens marked
+// done (unless agy recorded them already); copies of the user's rules
+// and instructions (seedAgyUser) and of the project files
+// of the login `atl token` stored (seedAgyProject). The dir is the task's
+// to write (its container mounts it), so it is reached through package
 // nofollow: a symlink in it is never read or written through. With the
 // sandbox off agy uses the user's own ~/.gemini, which atl leaves alone:
 // agy asks there whether to trust the task dir (as Claude Code does on the
@@ -148,6 +158,7 @@ func (a *App) seedAgyDir(t *model.Task) error {
 	if a.Sandbox == nil {
 		return nil
 	}
+	who := "task " + t.Slug
 	dir := a.Paths.AgyDir(t.Slug)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
@@ -158,13 +169,21 @@ func (a *App) seedAgyDir(t *model.Task) error {
 	}
 	defer d.Close()
 	if err := d.MkdirAll(filepath.Dir(agyOnboardRel), 0o700); err != nil {
-		return fmt.Errorf("task %s: Antigravity config dir: %w", t.Slug, err)
+		return fmt.Errorf("%s: Antigravity config dir: %w", who, err)
 	}
 	settings := map[string]any{}
 	if data, err := d.ReadFile(agySettingsRel, maxAgySettings); err == nil {
 		if s, err := gen.ParseJSONObject(data); err == nil {
 			settings = s
 		}
+	}
+	user := userAgyDir()
+	userSettings, err := a.userAgySettings(user)
+	if err != nil {
+		// The task keeps the copy it has.
+		a.warnf("%s: copy the settings of your Antigravity config: %v", who, err)
+	} else if err := mergeUserAgySettings(d, settings, userSettings); err != nil {
+		return fmt.Errorf("%s: Antigravity config dir: %w", who, err)
 	}
 	// The container sees the task dir at the same path (sandboxSpecFor).
 	addTrusted(settings, taskDir)
@@ -189,7 +208,7 @@ func (a *App) seedAgyDir(t *model.Task) error {
 		return err
 	}
 	if err := d.WriteFile(agySettingsRel, data, 0o600); err != nil {
-		return fmt.Errorf("task %s: Antigravity settings: %w", t.Slug, err)
+		return fmt.Errorf("%s: Antigravity settings: %w", who, err)
 	}
 	switch {
 	case mark && !marked:
@@ -200,12 +219,16 @@ func (a *App) seedAgyDir(t *model.Task) error {
 		}
 	}
 	if err != nil {
-		return fmt.Errorf("task %s: Antigravity config dir: %w", t.Slug, err)
+		return fmt.Errorf("%s: Antigravity config dir: %w", who, err)
 	}
 	if _, err := d.Lstat(agyOnboardRel); errors.Is(err, os.ErrNotExist) {
 		if err := d.WriteFile(agyOnboardRel, []byte(agyOnboarding), 0o600); err != nil {
-			return fmt.Errorf("task %s: Antigravity onboarding: %w", t.Slug, err)
+			return fmt.Errorf("%s: Antigravity onboarding: %w", who, err)
 		}
+	}
+	a.seedAgyUser(d, user, who)
+	if err := a.seedAgyProject(d); err != nil {
+		a.warnf("%s: copy the project files of Antigravity's login: %v", who, err)
 	}
 	return nil
 }
@@ -220,21 +243,14 @@ func addTrusted(settings map[string]any, dir string) {
 	settings["trustedWorkspaces"] = list
 }
 
-// removeAgyDir removes the task's Antigravity config dir (login and
-// conversations included) when the task closes: nothing of it is read
-// once the task cannot be resumed. A failure is a warning.
-func (a *App) removeAgyDir(t *model.Task) {
-	if err := os.RemoveAll(a.Paths.AgyDir(t.Slug)); err != nil {
-		a.warnf("task %s: %v", t.Slug, err)
-	}
-}
-
 // agyResumable returns nil if `agy --resume <id>` with the config dir cfg
 // can find the past session s's conversation: agy keeps each one in
-// brain/<conversation id>, a directory. A task's own config dir is the
-// task's to write (its container mounts it): the path is walked without
-// following a symlink in it (package nofollow), only cfg itself is
-// resolved (atl chose it, or it is the user's ~/.gemini).
+// conversations/<conversation id>.db, a regular file (brain/<id> alone is
+// not enough: pruneAgyDir keeps a closed task's transcripts there, not
+// its conversations). A task's own config dir is the task's to write (its
+// container mounts it): the path is walked without following a symlink in
+// it (package nofollow), only cfg itself is resolved (atl chose it, or it
+// is the user's ~/.gemini).
 func agyResumable(cfg string, s model.Session) error {
 	id := s.ClaudeSessionID
 	if id == "" || id == "." || id == ".." || strings.ContainsAny(id, `/\`) {
@@ -243,7 +259,7 @@ func agyResumable(cfg string, s model.Session) error {
 	if cfg == "" {
 		return errors.New("there is no Antigravity config dir (no home directory)")
 	}
-	missing := fmt.Errorf("Antigravity has no conversation %q in %s, so agy --resume cannot find it", id, filepath.Join(cfg, agyBrainRel))
+	missing := fmt.Errorf("Antigravity has no conversation %q in %s, so agy --resume cannot find it", id, filepath.Join(cfg, agyConversationsRel))
 	root := cfg
 	if r, err := filepath.EvalSymlinks(cfg); err == nil {
 		root = r
@@ -253,7 +269,7 @@ func agyResumable(cfg string, s model.Session) error {
 		return missing
 	}
 	defer d.Close()
-	if fi, err := d.Lstat(agyBrainRel + "/" + id); err != nil || !fi.IsDir() {
+	if fi, err := d.Lstat(agyConversationsRel + "/" + id + ".db"); err != nil || !fi.Mode().IsRegular() {
 		return missing
 	}
 	return nil

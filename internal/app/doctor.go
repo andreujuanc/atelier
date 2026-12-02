@@ -164,7 +164,7 @@ func (a *App) checkSandbox(ctx context.Context) []Check {
 		tok = warn(tok.Name, tok.Detail+" (only Claude Code sessions, the assistant and atl learn need it)")
 	}
 	mounts, _ := sandbox.CheckROMounts(a.Paths)
-	checks = append(checks, tok, checkAgyAuth(mounts))
+	checks = append(checks, tok, checkAgyAuth(mounts, a.agyAuthToken()))
 	detail := "each task has its own, in " + filepath.Dir(a.Paths.ClaudeDir("x"))
 	if user := config.ClaudeConfigDir(); user != "" {
 		detail += "; your setup is copied from " + user
@@ -210,10 +210,10 @@ func agyPreferred() bool {
 
 // agyRelevant reports whether doctor has anything to say about
 // Antigravity: sessions are set to run it ($ATL_HARNESS), credentials for
-// agy are set, agy is found where atl runs (found), or the task image is
+// agy are set or stored (atl token), agy is found where atl runs (found), or the task image is
 // known to have it (imageHasAgy's remembered answer: no docker call).
 func (a *App) agyRelevant(found bool) bool {
-	if found || agyPreferred() || os.Getenv("GEMINI_API_KEY") != "" || os.Getenv("AGY_ADC_AUTH") != "" {
+	if found || agyPreferred() || os.Getenv("GEMINI_API_KEY") != "" || os.Getenv("AGY_ADC_AUTH") != "" || a.agyAuthToken() != "" {
 		return true
 	}
 	sb, err := sandbox.FromEnv()
@@ -233,8 +233,10 @@ func (a *App) agyRelevant(found bool) bool {
 const agyAuthCheck = "antigravity auth"
 
 // checkAgyAuth says how Antigravity sessions authenticate in task
-// containers: the agyAuthVars set where atl runs (passed by name), else a
-// Google login in agy's window, once per task. It never shows a value.
+// containers: the agyAuthVars set where atl runs (passed by name), else the
+// login `atl token --agent antigravity` stored (stored, its token file: ""
+// none), else none (a warning: agy asks for a Google login in each task's
+// window). It never shows a value.
 // Only $GEMINI_API_KEY and $AGY_ADC_AUTH authenticate agy: the variables
 // that go with ADC (its project, location and credentials file,
 // $GOOGLE_APPLICATION_CREDENTIALS) are passed too, but count only with
@@ -243,7 +245,7 @@ const agyAuthCheck = "antigravity auth"
 // mounts every task container has), where the task's agent can read it,
 // so it should be a dedicated least-privilege service account's key, never
 // the user's own ADC (a refresh token for all their Google Cloud access).
-func checkAgyAuth(mounts []string) Check {
+func checkAgyAuth(mounts []string, stored string) Check {
 	const name = agyAuthCheck
 	vars := agyAuth()
 	var names []string
@@ -253,10 +255,22 @@ func checkAgyAuth(mounts []string) Check {
 		}
 	}
 	if vars["GEMINI_API_KEY"] == "" && vars["AGY_ADC_AUTH"] == "" {
-		detail := "none of $GEMINI_API_KEY, $AGY_ADC_AUTH set: agy asks for a Google login in a task's first Antigravity session " +
-			"(each task has its own config dir, which holds the login's token: the task's agent can read it)"
+		var detail string
+		if stored != "" {
+			detail = "from " + stored + ": stored by `atl token --agent antigravity`"
+			if fi, err := os.Stat(stored); err == nil {
+				detail += " on " + fi.ModTime().Local().Format(time.DateOnly)
+			}
+			detail += ", mounted read-only into task containers (their agent can read it and act as your Google account within its scope)"
+		} else {
+			detail = "not logged in: run `atl token --agent antigravity` (or set $GEMINI_API_KEY); without it agy asks for a Google login " +
+				"in each task's window"
+		}
 		if len(names) > 0 {
 			detail += "; " + strings.Join(names, ", ") + " set, which without $AGY_ADC_AUTH do not authenticate agy (passed by name all the same)"
+		}
+		if stored == "" {
+			return warn(name, detail)
 		}
 		return pass(name, detail)
 	}
@@ -309,9 +323,9 @@ func (a *App) checkClaudeToken() Check {
 	on := auth.storedAt.Local().Format(time.DateOnly)
 	switch {
 	case age >= tokenLifetime:
-		return fail(name, fmt.Sprintf("the token stored by `atl token` on %s is %d days old and has expired (they last a year): run `atl token` again", on, days))
+		return fail(name, fmt.Sprintf("the token stored by `atl token` on %s is %d days old and has expired (they last a year): run `atl token --agent claude` again", on, days))
 	case age >= tokenLifetime-tokenWarnBefore:
-		return warn(name, fmt.Sprintf("the token stored by `atl token` on %s is %d days old and expires by %s (they last a year): run `atl token` again",
+		return warn(name, fmt.Sprintf("the token stored by `atl token` on %s is %d days old and expires by %s (they last a year): run `atl token --agent claude` again",
 			on, days, auth.storedAt.Add(tokenLifetime).Local().Format(time.DateOnly)))
 	}
 	return pass(name, fmt.Sprintf("from %s: stored by `atl token` on %s, %d days old (passed to task sessions by name)",

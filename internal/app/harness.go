@@ -220,7 +220,7 @@ func (a *App) selectHarness(ctx context.Context, t *model.Task, explicit string)
 			// A project's image is the project's to build; the workspace's
 			// is atl's: rebuild it with what it has plus what was asked.
 			if !strings.HasPrefix(imageFrom, "project ") {
-				install = "add it to that image: `" + a.atlCommand() + " image build --agents " + HarnessList(rebuildAgents(avail, askedH)) +
+				install = "add it to that image: `" + a.AtlCommand() + " image build --agents " + HarnessList(rebuildAgents(avail, askedH)) +
 					"` (a task container made before keeps its image: docs/sandbox.md, Lifecycle)"
 			}
 		}

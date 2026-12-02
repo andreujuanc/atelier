@@ -105,9 +105,11 @@ func agySubagent(sess *model.Session, in Input) bool {
 //     ended: it is not resumed again as well), and refused while that row
 //     is live (it runs the conversation too).
 //
-// A refusal leaves the row its id and is returned as an error (for the
-// hook log), logged for a PreInvocation and a SessionStart only (once a
-// turn).
+// The id the row leaves is kept in its session_transcripts (agyKeepID),
+// so atl learn still reads that conversation (an id taken from another
+// row is read through the row that has it now). A refusal leaves the row its id and is returned as an
+// error (for the hook log), logged for a PreInvocation and a SessionStart
+// only (once a turn).
 func (d db) agyTakeID(ctx context.Context, event string, sess *model.Session, cid string, now time.Time) error {
 	quiet := event != EventSessionStart && event != EventUserPromptSubmit
 	refuse := func(err error) error {
@@ -126,17 +128,34 @@ func (d db) agyTakeID(ctx context.Context, event string, sess *model.Session, ci
 	}
 	other, err := d.st.GetSessionByClaudeIDInTask(ctx, cid, sess.TaskID)
 	if errors.Is(err, store.ErrNotFound) {
-		return d.st.SetClaudeSessionID(ctx, sess.ID, cid, now)
+		if err := d.st.SetClaudeSessionID(ctx, sess.ID, cid, now); err != nil {
+			return err
+		}
+		return d.agyKeepID(ctx, sess.ID, sess.ClaudeSessionID)
 	}
 	if err != nil {
 		return err
 	}
 	if !other.State.Live() {
 		moved, err := d.st.MoveClaudeSessionID(ctx, other.ID, sess.ID, cid, now)
-		if err != nil || moved {
+		if err != nil {
 			return err
+		}
+		if moved {
+			return d.agyKeepID(ctx, sess.ID, sess.ClaudeSessionID)
 		}
 	}
 	return refuse(fmt.Errorf("conversation id is live session %d's: session %d keeps its own (%q)",
 		other.ID, sess.ID, sess.ClaudeSessionID))
+}
+
+// agyKeepID records cid, a conversation id session id had (none if ""),
+// among its transcripts (session_transcripts): for an Antigravity row
+// the table holds conversation ids, not paths (atl learn finds each
+// one's transcript in the agy config dir).
+func (d db) agyKeepID(ctx context.Context, id int64, cid string) error {
+	if cid == "" {
+		return nil
+	}
+	return d.st.AddSessionTranscript(ctx, id, cid)
 }

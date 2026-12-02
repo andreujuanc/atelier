@@ -2,10 +2,12 @@ package tui
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"os/exec"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -44,7 +46,7 @@ func TestSetupChecklist(t *testing.T) {
 	m, _ := newTest(t, fb)
 	v := checkView(t, m, 120, 40)
 	for _, want := range []string{"Set up", "✓ Docker", "✗ Task image", "atelier-task is not built", "I build it (choose its agents)",
-		"S every detail", "Welcome to atelier", "n      create a task"} {
+		"g every detail", "Welcome to atelier", "n      create a task"} {
 		if !strings.Contains(v, want) {
 			t.Errorf("checklist: no %q in\n%s", want, v)
 		}
@@ -65,7 +67,7 @@ func TestSetupChecklist(t *testing.T) {
 	fb2 := &fakeBackend{tasks: sampleTasks(), setup: claudeNoToken()}
 	m2, _ := newTest(t, fb2)
 	v = checkView(t, m2, 120, 40)
-	if top := strings.Split(v, "\n")[0]; !strings.Contains(top, "setup incomplete (S)") {
+	if top := strings.Split(v, "\n")[0]; !strings.Contains(top, "setup incomplete (g)") {
 		t.Errorf("top bar %q", top)
 	}
 	if strings.Contains(v, "Set up ─") {
@@ -207,16 +209,18 @@ func TestSetupTokenKey(t *testing.T) {
 	fb := &fakeBackend{setup: claudeNoToken()}
 	m, _ := newTest(t, fb)
 	runs := 0
-	m.tokenCmd = func() *exec.Cmd {
+	var agents []string
+	m.tokenCmd = func(agent string) *exec.Cmd {
 		runs++
+		agents = append(agents, agent)
 		return exec.Command("true")
 	}
-	if cmd := press(m, "T"); cmd == nil || runs != 1 {
-		t.Fatalf("T with the token missing: %d runs", runs)
+	if cmd := press(m, "T"); cmd == nil || runs != 1 || agents[0] != "claude" {
+		t.Fatalf("T with the token missing: %d runs %q", runs, agents)
 	}
 	n := fb.setupCalls
 	drain(m, func() tea.Msg { return execDoneMsg{op: "token"} })
-	if m.status != "atl token finished" || fb.setupCalls != n+1 {
+	if m.status != "atl token --agent claude finished" || fb.setupCalls != n+1 {
 		t.Errorf("after atl token: %q %d", m.status, fb.setupCalls)
 	}
 	agyOnly := &app.SetupStatus{Sandbox: true, Known: true, Installed: []harness.Name{harness.Antigravity}, Antigravity: true, Done: true}
@@ -231,13 +235,16 @@ func TestSetupTokenKey(t *testing.T) {
 			return s
 		}(), ""},
 		{"fresh, no image yet", freshSetup(), ""},
-		{"agy-only image", agyOnly, "Claude Code is neither in the task image nor the default agent"},
+		// atl token logs in the one installed, Antigravity.
+		{"agy-only image", agyOnly, ""},
+		{"claude preferred, agy-only image", func() *app.SetupStatus { s := *agyOnly; s.Preferred = harness.Claude; return &s }(),
+			"Claude Code is neither in the task image nor the default agent"},
 		{"sandbox off", &app.SetupStatus{Done: true}, "the sandbox is off"},
 	} {
 		fb.setup = c.setup
 		drain(m, m.refreshSetup())
 		cmd := press(m, "T")
-		if cmd == nil || runs != i+2 {
+		if cmd == nil || runs != i+2 || agents[i+1] != "" {
 			t.Errorf("%s: T did not run atl token (%d runs)", c.name, runs)
 		}
 		// The setup as it was when the token was stored.
@@ -247,6 +254,80 @@ func TestSetupTokenKey(t *testing.T) {
 			!strings.Contains(m.status, c.note) {
 			t.Errorf("%s: %q", c.name, m.status)
 		}
+	}
+}
+
+// TestSetupTokenAgent: T logs in the agent whose login is missing (with
+// --agent), asks which when both are, or when none is and atl token could
+// not pick one itself (both installed, no default agent).
+func TestSetupTokenAgent(t *testing.T) {
+	agyItem := app.SetupItem{ID: app.SetupAgyAuth, Name: "Antigravity login", State: app.SetupMissing, Required: true, Key: "T",
+		Text: "not logged in — press T", Fix: "atl token --agent antigravity"}
+	both := func(claudeOK, agyOK bool) *app.SetupStatus {
+		s := claudeNoToken()
+		s.Installed, s.Antigravity = []harness.Name{harness.Claude, harness.Antigravity}, true
+		s.Items = append(s.Items, agyItem)
+		if claudeOK {
+			s.Items[3].State = app.SetupOK
+		}
+		if agyOK {
+			s.Items[4].State = app.SetupOK
+		}
+		return s
+	}
+	fb := &fakeBackend{setup: both(false, false)}
+	m, _ := newTest(t, fb)
+	var agents []string
+	m.tokenCmd = func(agent string) *exec.Cmd {
+		agents = append(agents, agent)
+		return exec.Command("true")
+	}
+	// Both missing: a choice; 2 picks Antigravity.
+	key(m, "T")
+	if m.mode != modeChoice || len(agents) != 0 || !strings.Contains(plainView(m), "both need a login") {
+		t.Fatalf("T with both missing: %v %q", m.mode, agents)
+	}
+	if cmd := press(m, "2"); cmd == nil || len(agents) != 1 || agents[0] != "antigravity" {
+		t.Fatalf("2: %q", agents)
+	}
+	drain(m, func() tea.Msg { return execDoneMsg{op: "token"} })
+	if m.status != "atl token --agent antigravity finished" {
+		t.Errorf("after: %q", m.status)
+	}
+	// esc cancels.
+	key(m, "T")
+	key(m, "esc")
+	if m.mode != modeNormal || len(agents) != 1 || m.status != "no login started" {
+		t.Errorf("esc: %v %q %q", m.mode, agents, m.status)
+	}
+	// One missing: that one, no question.
+	for _, c := range []struct {
+		claudeOK, agyOK bool
+		want            string
+	}{{true, false, "antigravity"}, {false, true, "claude"}} {
+		fb.setup = both(c.claudeOK, c.agyOK)
+		drain(m, m.refreshSetup())
+		if cmd := press(m, "T"); cmd == nil || agents[len(agents)-1] != c.want {
+			t.Errorf("only %s missing: %q", c.want, agents)
+		}
+	}
+	// Nothing missing, both installed: a default agent lets atl token
+	// pick; without one, T asks.
+	fb.setup = both(true, true)
+	fb.setup.Preferred = harness.Antigravity
+	drain(m, m.refreshSetup())
+	n := len(agents)
+	if cmd := press(m, "T"); cmd == nil || len(agents) != n+1 || agents[n] != "" {
+		t.Errorf("default agent: %q", agents)
+	}
+	fb.setup = both(true, true)
+	drain(m, m.refreshSetup())
+	key(m, "T")
+	if m.mode != modeChoice || len(agents) != n+1 {
+		t.Errorf("no default agent: %v %q", m.mode, agents)
+	}
+	if cmd := press(m, "1"); cmd == nil || agents[len(agents)-1] != "claude" {
+		t.Errorf("1: %q", agents)
 	}
 }
 
@@ -292,22 +373,22 @@ func TestSetupHarnessKey(t *testing.T) {
 	}
 }
 
-// TestSetupView: S shows every item with its fix; the setup keys work in
+// TestSetupView: g shows every item with its fix; the setup keys work in
 // it and come back to it; esc closes it. Every size stays in the screen.
 func TestSetupView(t *testing.T) {
 	fb := &fakeBackend{setup: claudeNoToken()}
 	fb.setup.Items = append(fb.setup.Items, app.SetupItem{ID: app.SetupAgyAuth, Name: "Antigravity login", State: app.SetupWarn,
-		Text: "no $GEMINI_API_KEY: agy will ask for a Google login in each task's window", Fix: "optional: export GEMINI_API_KEY where atl runs"})
+		Text: "not logged in — press T", Fix: "atl token --agent antigravity", Key: "T"})
 	m, _ := newTest(t, fb)
 	m.saveHarness = func(string) error { return nil }
 	n := fb.setupCalls
-	key(m, "S")
+	key(m, "g")
 	if m.mode != modeSetup || fb.setupCalls != n+1 {
-		t.Fatalf("S: %v, %d calls", m.mode, fb.setupCalls)
+		t.Fatalf("g: %v, %d calls", m.mode, fb.setupCalls)
 	}
 	v := checkView(t, m, 120, 40)
-	for _, want := range []string{"Setup", "1 thing(s) to set up before sessions can start.", "✗ Claude token", "T store a Claude Code token (atl token)",
-		"or run: atl token", "! Antigravity login  (optional)", "Google login in each task's window", "esc close"} {
+	for _, want := range []string{"Setup", "1 thing(s) to set up before sessions can start.", "✗ Claude token", "T store a Claude Code token (atl token --agent claude)",
+		"or run: atl token", "! Antigravity login  (optional)", "not logged in — press T", "T log in to Antigravity (atl token --agent antigravity)", "esc close"} {
 		if !strings.Contains(v, want) {
 			t.Errorf("no %q in\n%s", want, v)
 		}
@@ -354,7 +435,7 @@ func TestSetupKeysInHelp(t *testing.T) {
 	m, _ := newTest(t, &fakeBackend{})
 	key(m, "?")
 	v := plainView(m)
-	for _, want := range []string{"Setup", "the setup checklist", "build the task image (asks agents)", "store a Claude Code token", "the default agent"} {
+	for _, want := range []string{"Setup", "the setup checklist", "build the task image (asks agents)", "log in an agent (atl token", "the default agent"} {
 		if !strings.Contains(v, want) {
 			t.Errorf("no %q in\n%s", want, v)
 		}
@@ -484,7 +565,7 @@ func TestSetupViewShort(t *testing.T) {
 		Text: "no $GEMINI_API_KEY", Fix: "export GEMINI_API_KEY where atl runs"})
 	fb := &fakeBackend{tasks: sampleTasks(), setup: s}
 	m, _ := newTest(t, fb)
-	key(m, "S")
+	key(m, "g")
 	v := plainView(m)
 	if strings.Index(v, "✗ Claude token") > strings.Index(v, "✓ Docker") || strings.Index(v, "! Antigravity login") > strings.Index(v, "✓ Docker") {
 		t.Errorf("missing items not first:\n%s", v)
@@ -509,5 +590,145 @@ func TestLearnExecNilStderr(t *testing.T) {
 	x.SetStderr(&term)
 	if err := x.Run(); err == nil || !strings.Contains(term.String(), "boom") || !strings.Contains(term.String(), "atl image build failed") {
 		t.Errorf("run: %v %q", err, term.String())
+	}
+}
+
+// missingImage is freshSetup as SetupStatus says it: the image is not on
+// the daemon, atl builds it.
+func missingImage() *app.SetupStatus {
+	s := freshSetup()
+	s.Image, s.SharedImage, s.ImageMissing = "atelier-task", true, true
+	return s
+}
+
+// TestSetupImageOffer: when the first setup result says the task image
+// is not built, I's dialog opens by itself, preselected as I's; esc
+// dismisses it for the run (later results, the checklist and I stay).
+func TestSetupImageOffer(t *testing.T) {
+	fb := &fakeBackend{setup: missingImage()}
+	fb.setup.Preferred = harness.Antigravity
+	m, _ := newTest(t, fb)
+	if m.mode != modeChoice || m.choice == nil || m.choice.picked() != "antigravity" || m.choice.back != modeNormal {
+		t.Fatalf("not offered: mode %v, choice %+v", m.mode, m.choice)
+	}
+	if v := plainView(m); !strings.Contains(v, "Build the task image") || !strings.Contains(strings.Join(m.choice.intro, " "), "atelier-task (shared by") {
+		t.Errorf("dialog:\n%s", v)
+	}
+	key(m, "esc")
+	if m.mode != modeNormal || m.status != "task image not built" {
+		t.Fatalf("esc: %v %q", m.mode, m.status)
+	}
+	for i := 0; i < 3; i++ {
+		_, cmd := m.Update(setupTickMsg{})
+		drain(m, cmd)
+		drain(m, m.refreshSetup())
+	}
+	if m.mode != modeNormal || m.choice != nil {
+		t.Fatalf("offered again: %v", m.mode)
+	}
+	if v := plainView(m); !strings.Contains(v, "✗ Task image") || !strings.Contains(v, "I build it (choose its agents)") {
+		t.Errorf("checklist gone:\n%s", v)
+	}
+	key(m, "I")
+	if m.mode != modeChoice || m.choice.picked() != "antigravity" {
+		t.Errorf("I: %v %+v", m.mode, m.choice)
+	}
+	key(m, "esc")
+
+	// I pressed before the first result: no offer on top of it.
+	fb2 := &fakeBackend{setup: missingImage()}
+	m2 := New(context.Background(), fb2)
+	m2.after = func(time.Duration, tea.Msg) tea.Cmd { return nil }
+	m2.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	key(m2, "I")
+	key(m2, "esc")
+	drain(m2, m2.Init())
+	if m2.mode != modeNormal {
+		t.Errorf("offered after I: %v", m2.mode)
+	}
+}
+
+// TestSetupImageNoOffer: no offer when Docker is down, the sandbox is
+// off, the image is custom or it is there.
+func TestSetupImageNoOffer(t *testing.T) {
+	down := &app.SetupStatus{Sandbox: true, Items: []app.SetupItem{
+		{ID: app.SetupDocker, Name: "Docker", State: app.SetupMissing, Required: true, Text: "cannot reach the Docker daemon"},
+		{ID: app.SetupImage, Name: "Task image", State: app.SetupMissing, Required: true, Text: "not checked: Docker does not answer"},
+	}}
+	custom := missingImage()
+	custom.Image, custom.SharedImage, custom.CustomImage = "corp/dev", false, true
+	custom.Items[1].Key = ""
+	present := claudeNoToken()
+	present.Image = "atelier-task"
+	for _, c := range []struct {
+		name  string
+		setup *app.SetupStatus
+	}{
+		{"docker down", down},
+		{"sandbox off", &app.SetupStatus{Items: []app.SetupItem{{ID: app.SetupAgents, Name: "Agent CLIs", State: app.SetupMissing, Required: true}}}},
+		{"custom image", custom},
+		{"image present", present},
+	} {
+		fb := &fakeBackend{setup: c.setup}
+		m, _ := newTest(t, fb)
+		if m.mode != modeNormal || m.choice != nil {
+			t.Errorf("%s: offered (%v)", c.name, m.mode)
+		}
+		if c.name == "docker down" && !strings.Contains(plainView(m), "✗ Docker") {
+			t.Errorf("docker down: no checklist:\n%s", plainView(m))
+		}
+	}
+}
+
+// TestSetupImageOfferNotLater: the offer opens only as the first setup
+// result arrives with the screen free; one that arrives while a dialog or
+// the filter has the keyboard is not offered later (not on the keystroke
+// that closes it, nor the next ones, nor after the next result).
+func TestSetupImageOfferNotLater(t *testing.T) {
+	fb := &fakeBackend{setup: missingImage()}
+	m := New(context.Background(), fb)
+	m.after = func(time.Duration, tea.Msg) tea.Cmd { return nil }
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	key(m, "/") // the filter is open when the first result arrives
+	drain(m, m.Init())
+	if m.mode != modeFilter || m.choice != nil {
+		t.Fatalf("offered over the filter: %v", m.mode)
+	}
+	key(m, "esc")
+	key(m, "j")
+	if m.mode != modeNormal || m.choice != nil {
+		t.Fatalf("offered once the filter closed: %v", m.mode)
+	}
+	_, cmd := m.Update(setupTickMsg{})
+	drain(m, cmd)
+	key(m, "k")
+	if m.mode != modeNormal || m.choice != nil {
+		t.Errorf("offered after the next result: %v", m.mode)
+	}
+	if v := plainView(m); !strings.Contains(v, "✗ Task image") {
+		t.Errorf("checklist gone:\n%s", v)
+	}
+}
+
+// TestSetupViewKey: g ("get started") opens and closes the setup view;
+// S does nothing any more.
+func TestSetupViewKey(t *testing.T) {
+	fb := &fakeBackend{tasks: sampleTasks(), setup: claudeNoToken()}
+	m, _ := newTest(t, fb)
+	key(m, "S")
+	if m.mode != modeNormal {
+		t.Errorf("S: %v", m.mode)
+	}
+	key(m, "g")
+	if m.mode != modeSetup || !strings.Contains(plainView(m), "1 thing(s) to set up") {
+		t.Fatalf("g: %v", m.mode)
+	}
+	key(m, "S")
+	if m.mode != modeSetup {
+		t.Errorf("S in the view: %v", m.mode)
+	}
+	key(m, "g")
+	if m.mode != modeNormal {
+		t.Errorf("g in the view: %v", m.mode)
 	}
 }

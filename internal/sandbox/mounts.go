@@ -41,7 +41,7 @@ func guards(p config.Paths) []guard {
 		add(p.StateDir, "atelier's state dir (hook and gate logs)")
 		add(p.ConfigDir, "atelier's config dir (projects)")
 	}
-	add(p.RunRoot(), "atelier's run dir (gate sockets, task Claude dirs, origin pins, the stored Claude token)")
+	add(p.RunRoot(), "atelier's run dir (gate sockets, task Claude and Antigravity dirs, origin pins, the stored Claude token and Antigravity login)")
 	add(p.Repos, "the repos dir ($ATL_REPOS)")
 	add(p.Tasks, "the tasks dir")
 	add(config.ClaudeConfigDir(), "your Claude Code config dir")
@@ -54,6 +54,10 @@ func guards(p config.Paths) []guard {
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
 		add(filepath.Join(home, ".gitconfig"), "your git config (~/.gitconfig)")
 		add(filepath.Join(home, ".config", "git"), "your git config dir (~/.config/git)")
+		// Google logins: agy's (its OAuth token), the Antigravity app's, gcloud's.
+		for _, d := range GoogleLoginDirs(home) {
+			add(d.Path, d.What)
+		}
 	}
 	if x := os.Getenv("XDG_CONFIG_HOME"); filepath.IsAbs(x) {
 		add(filepath.Join(x, "git"), "your git config dir ($XDG_CONFIG_HOME/git)")
@@ -184,4 +188,20 @@ func CheckROMount(p config.Paths, path string) error {
 		return fmt.Errorf("%s resolves to %s", path, real)
 	}
 	return nil
+}
+
+// GoogleLoginDir is a dir of the user's that holds a Google login.
+type GoogleLoginDir struct{ Path, What string }
+
+// GoogleLoginDirs are the dirs under home that hold the user's Google
+// logins: agy's config dir (its OAuth token, conversations), the
+// Antigravity app's and gcloud's (credentials, ADC). No [sandbox] mount
+// may hand them to tasks (guards), and nothing is copied from them into a
+// task's agy config dir (app.forbiddenAgySource).
+func GoogleLoginDirs(home string) []GoogleLoginDir {
+	return []GoogleLoginDir{
+		{filepath.Join(home, ".gemini"), "your Antigravity config dir (~/.gemini: agy's login)"},
+		{filepath.Join(home, ".config", "antigravity"), "your Antigravity app config (~/.config/antigravity)"},
+		{filepath.Join(home, ".config", "gcloud"), "your gcloud config (~/.config/gcloud: Google Cloud credentials)"},
+	}
 }

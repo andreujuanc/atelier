@@ -28,6 +28,7 @@ type setupCase struct {
 	env      map[string]string // besides a clean slate
 	token    bool              // a token stored by atl token
 	tokenAge time.Duration     // its age
+	agyLogin bool              // a login stored by atl token --agent antigravity
 	tag      string            // the workspace's [sandbox] image ("": the default)
 	recorded []harness.Name    // the agents chosen for the workspace
 	wsName   string            // a workspace under $ATL_WORKSPACES ("": none)
@@ -96,6 +97,14 @@ func setupApp(t *testing.T, c setupCase) *App {
 		}
 		a.Now = func() time.Time { return now }
 	}
+	if c.agyLogin {
+		if err := os.MkdirAll(a.Paths.AgyAuthDir(), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(a.Paths.AgyAuthToken(), []byte(`{"token":{"refresh_token":"refresh"}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	old := imageStatus
 	t.Cleanup(func() { imageStatus = old })
 	imageStatus = func(*App, context.Context) (ImageStatus, error) {
@@ -128,7 +137,7 @@ func TestSetupStatus(t *testing.T) {
 					strings.Contains(d.Text, "\n") || !strings.Contains(d.Fix, "ATL_SANDBOX=off") {
 					t.Errorf("docker item %+v (done %v)", d, s.Done)
 				}
-				if itemState(s, SetupImage) != SetupMissing || s.Known || s.Claude || s.Antigravity {
+				if itemState(s, SetupImage) != SetupMissing || s.ImageMissing || s.Known || s.Claude || s.Antigravity {
 					t.Errorf("image without docker: %+v", s)
 				}
 				if s.Item(SetupToken) != nil || s.Item(SetupAgyAuth) != nil {
@@ -138,7 +147,7 @@ func TestSetupStatus(t *testing.T) {
 		{name: "no image", sandbox: true, image: noImage,
 			check: func(t *testing.T, s SetupStatus) {
 				im := s.Item(SetupImage)
-				if s.Done || im == nil || im.State != SetupMissing || im.Key != "I" || !strings.Contains(im.Text, "not built") ||
+				if s.Done || !s.ImageMissing || im == nil || im.State != SetupMissing || im.Key != "I" || !strings.Contains(im.Text, "not built") ||
 					im.Fix != "atl image build --agents claude" {
 					t.Errorf("image item %+v", im)
 				}
@@ -155,26 +164,26 @@ func TestSetupStatus(t *testing.T) {
 					t.Errorf("relevance %+v", s)
 				}
 				// Not known to be missing: the image is not there.
-				if itemState(s, SetupHarness) != SetupOK || itemState(s, SetupAgyAuth) != SetupWarn || s.Item(SetupToken) != nil {
+				if itemState(s, SetupHarness) != SetupOK || itemState(s, SetupAgyAuth) != SetupMissing || s.Item(SetupToken) != nil {
 					t.Errorf("items %+v", s.Items)
 				}
 			}},
 		{name: "image status fails", sandbox: true, imageErr: errors.New("docker image inspect: timeout"),
 			check: func(t *testing.T, s SetupStatus) {
-				if im := s.Item(SetupImage); s.Done || im.State != SetupMissing || !strings.Contains(im.Text, "timeout") {
+				if im := s.Item(SetupImage); s.Done || s.ImageMissing || im.State != SetupMissing || !strings.Contains(im.Text, "timeout") {
 					t.Errorf("image %+v", im)
 				}
 			}},
 		{name: "image error field", sandbox: true, image: &ImageStatus{Tag: "atelier-task", Err: "permission denied"},
 			check: func(t *testing.T, s SetupStatus) {
-				if im := s.Item(SetupImage); s.Done || im.State != SetupMissing || !strings.Contains(im.Text, "permission denied") {
+				if im := s.Item(SetupImage); s.Done || s.ImageMissing || im.State != SetupMissing || !strings.Contains(im.Text, "permission denied") {
 					t.Errorf("image %+v", im)
 				}
 			}},
 		{name: "claude image, token missing", sandbox: true, image: claudeOnly,
 			check: func(t *testing.T, s SetupStatus) {
 				tok := s.Item(SetupToken)
-				if s.Done || tok == nil || tok.State != SetupMissing || !tok.Required || tok.Key != "T" || tok.Fix != "atl token" {
+				if s.Done || tok == nil || tok.State != SetupMissing || !tok.Required || tok.Key != "T" || tok.Fix != "atl token --agent claude" {
 					t.Errorf("token %+v", tok)
 				}
 				if !s.Claude || s.Antigravity || s.Item(SetupAgyAuth) != nil {
@@ -229,16 +238,31 @@ func TestSetupStatus(t *testing.T) {
 			}},
 		{name: "agy image without key", sandbox: true, image: agyOnly,
 			check: func(t *testing.T, s SetupStatus) {
-				if !s.Done || s.Claude || s.Item(SetupToken) != nil {
+				if s.Done || s.Claude || s.Item(SetupToken) != nil {
 					t.Errorf("done %v, items %+v", s.Done, s.Items)
 				}
+				// Antigravity is the only agent: its login is required.
 				a := s.Item(SetupAgyAuth)
-				if a == nil || a.State != SetupWarn || a.Required || !strings.Contains(a.Text, "Google login in each task's window") ||
-					!strings.Contains(a.Fix, "GEMINI_API_KEY") || strings.HasPrefix(a.Fix, "optional") {
+				if a == nil || a.State != SetupMissing || !a.Required || a.Text != "not logged in — press T" || a.Key != "T" ||
+					a.Fix != "atl token --agent antigravity" || strings.Contains(a.Fix, "GEMINI_API_KEY") {
 					t.Errorf("agy login %+v", a)
 				}
 				if p := s.Pending(); len(p) != 1 || p[0].ID != SetupAgyAuth {
 					t.Errorf("pending %+v", p)
+				}
+			}},
+		{name: "agy image, login stored", sandbox: true, image: agyOnly, agyLogin: true,
+			check: func(t *testing.T, s SetupStatus) {
+				a := s.Item(SetupAgyAuth)
+				if !s.Done || a.State != SetupOK || !strings.HasPrefix(a.Text, "stored by atl token on ") || strings.Contains(a.Text, "refresh") {
+					t.Errorf("agy login %+v (done %v)", a, s.Done)
+				}
+			}},
+		{name: "both, claude preferred, agy not logged in", sandbox: true, image: both, env: map[string]string{"ATL_HARNESS": "claude", "CLAUDE_CODE_OAUTH_TOKEN": testToken},
+			check: func(t *testing.T, s SetupStatus) {
+				a := s.Item(SetupAgyAuth)
+				if !s.Done || a.State != SetupWarn || a.Required || a.Key != "T" {
+					t.Errorf("agy login %+v (done %v)", a, s.Done)
 				}
 			}},
 		{name: "agy image with key", sandbox: true, image: agyOnly, env: map[string]string{"GEMINI_API_KEY": "AIza-secret"},
@@ -248,7 +272,7 @@ func TestSetupStatus(t *testing.T) {
 					t.Errorf("agy login %+v", a)
 				}
 			}},
-		{name: "both, antigravity preferred, no token", sandbox: true, image: both, env: map[string]string{"ATL_HARNESS": "antigravity"},
+		{name: "both, antigravity preferred, no token", sandbox: true, image: both, env: map[string]string{"ATL_HARNESS": "antigravity"}, agyLogin: true,
 			check: func(t *testing.T, s SetupStatus) {
 				tok := s.Item(SetupToken)
 				if !s.Done || tok == nil || tok.Required || tok.State != SetupWarn || !strings.Contains(tok.Text, "only Claude Code sessions") {
@@ -280,7 +304,7 @@ func TestSetupStatus(t *testing.T) {
 					!strings.Contains(im.Text, "atelier-task (shared) is not built") {
 					t.Errorf("image %+v", im)
 				}
-				if !slices.Equal(s.Recorded, []harness.Name{harness.Claude, harness.Antigravity}) || !s.SharedImage || s.Atl != "atl -w alpha" ||
+				if !slices.Equal(s.Recorded, []harness.Name{harness.Claude, harness.Antigravity}) || !s.SharedImage || !s.ImageMissing || s.Atl != "atl -w alpha" ||
 					!strings.Contains(s.ImageName(), "shared by workspaces without [sandbox] image") {
 					t.Errorf("status %+v", s)
 				}
@@ -293,7 +317,7 @@ func TestSetupStatus(t *testing.T) {
 			}},
 		{name: "token fix names the workspace", sandbox: true, image: claudeOnly, wsName: "beta",
 			check: func(t *testing.T, s SetupStatus) {
-				if tok := s.Item(SetupToken); tok.Fix != "atl -w beta token" {
+				if tok := s.Item(SetupToken); tok.Fix != "atl -w beta token --agent claude" {
 					t.Errorf("token %+v", tok)
 				}
 			}},
@@ -301,7 +325,7 @@ func TestSetupStatus(t *testing.T) {
 			image: &ImageStatus{Tag: "corp/dev:1", Present: true, ID: "sha256:custom-" + t.Name(), Harnesses: []harness.Name{harness.Claude}},
 			check: func(t *testing.T, s SetupStatus) {
 				im := s.Item(SetupImage)
-				if !s.CustomImage || s.SharedImage || im.Key != "" || im.Text != "custom image corp/dev:1: atl doesn't build it; it has Claude Code" ||
+				if !s.CustomImage || s.ImageMissing || s.SharedImage || im.Key != "" || im.Text != "custom image corp/dev:1: atl doesn't build it; it has Claude Code" ||
 					strings.Contains(im.Fix, "image build") {
 					t.Errorf("image %+v (%+v)", im, s)
 				}

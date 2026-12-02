@@ -492,7 +492,9 @@ func (s *Store) SetTranscriptPathIfEmpty(ctx context.Context, id int64, path str
 // (session_transcripts) without changing transcript_path: a path a hook
 // reports that is not the latest. Nothing past maxSessionTranscripts, and
 // an unknown id is not an error. Its first_seen is the row's last_event_at,
-// as the v8 triggers'.
+// as the v8 triggers'. An Antigravity row records there the conversation
+// ids it had before its current one (no paths: its transcripts are found
+// by id in the agy config dir).
 func (s *Store) AddSessionTranscript(ctx context.Context, id int64, path string) error {
 	if path == "" {
 		return nil

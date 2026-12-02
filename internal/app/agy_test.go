@@ -133,16 +133,31 @@ func TestSandboxAntigravityOnly(t *testing.T) {
 }
 
 // TestAgyResumable: an Antigravity session is resumable when agy has its
-// conversation (brain/<id>) in the config dir its sessions use.
+// conversation (conversations/<id>.db, a regular file) in the config dir
+// its sessions use; its brain/<id> alone (what a closed task keeps) is not
+// enough.
 func TestAgyResumable(t *testing.T) {
 	cfg := t.TempDir()
 	s := model.Session{ID: 1, Harness: "antigravity", ClaudeSessionID: "c-1", Name: "agy-1"}
 	if err := agyResumable(cfg, s); err == nil {
 		t.Error("resumable without its conversation")
 	}
-	if err := os.MkdirAll(filepath.Join(cfg, "antigravity-cli", "brain", "c-1"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(cfg, "antigravity-cli", "brain", "c-1", ".system_generated", "logs"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	if err := agyResumable(cfg, s); err == nil {
+		t.Error("resumable with only its brain dir (a closed task's)")
+	}
+	if err := os.MkdirAll(filepath.Join(cfg, "antigravity-cli", "conversations", "c-1.db"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := agyResumable(cfg, s); err == nil {
+		t.Error("resumable with a directory for its conversation")
+	}
+	if err := os.Remove(filepath.Join(cfg, "antigravity-cli", "conversations", "c-1.db")); err != nil {
+		t.Fatal(err)
+	}
+	putAgyConversation(t, cfg, "c-1")
 	if err := agyResumable(cfg, s); err != nil {
 		t.Error(err)
 	}
@@ -151,6 +166,18 @@ func TestAgyResumable(t *testing.T) {
 		if err := agyResumable(cfg, s); err == nil {
 			t.Errorf("id %q resumable", id)
 		}
+	}
+}
+
+// putAgyConversation makes agy's conversation id in the config dir cfg.
+func putAgyConversation(t *testing.T, cfg, id string) {
+	t.Helper()
+	dir := filepath.Join(cfg, filepath.FromSlash(agyConversationsRel))
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, id+".db"), []byte("db"), 0o644); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -429,9 +456,7 @@ func TestAgyQuitEndsSession(t *testing.T) {
 		if err := e.app.Store.SetClaudeSessionID(ctx, s.ID, fmt.Sprintf("conv-%d", s.ID), e.app.now()); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.MkdirAll(filepath.Join(os.Getenv("HOME"), ".gemini", agyBrainRel, fmt.Sprintf("conv-%d", s.ID)), 0o755); err != nil {
-			t.Fatal(err)
-		}
+		putAgyConversation(t, filepath.Join(os.Getenv("HOME"), ".gemini"), fmt.Sprintf("conv-%d", s.ID))
 	}
 	os.WriteFile(filepath.Join(e.out, fmt.Sprintf("exit-%d", quit.ID)), []byte("0"), 0o644)
 	os.WriteFile(filepath.Join(e.out, fmt.Sprintf("exit-%d", crash.ID)), []byte("3"), 0o644)
@@ -720,13 +745,22 @@ func TestDoctorAgyAuth(t *testing.T) {
 	if agyPreferred() {
 		t.Error("Antigravity preferred with nothing set")
 	}
-	if c := checkAgyAuth(nil); !c.OK || c.Warn || !strings.Contains(c.Detail, "Google login") {
+	if c := checkAgyAuth(nil, ""); !c.Warn || !strings.Contains(c.Detail, "not logged in: run `atl token --agent antigravity`") {
 		t.Errorf("no credentials: %+v", c)
+	}
+	// The login atl token stored: where, never what.
+	stored := filepath.Join(t.TempDir(), "antigravity-oauth-token")
+	if err := os.WriteFile(stored, []byte(`{"token":{"refresh_token":"secret-refresh"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if c := checkAgyAuth(nil, stored); !c.OK || c.Warn || !strings.Contains(c.Detail, "from "+stored+": stored by `atl token --agent antigravity` on ") ||
+		!strings.Contains(c.Detail, "read-only") || strings.Contains(c.Detail, "secret-refresh") {
+		t.Errorf("stored login: %+v", c)
 	}
 	// An ADC credentials file without $AGY_ADC_AUTH is passed, but is no
 	// credential of agy's.
 	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", "/creds/adc.json")
-	if c := checkAgyAuth(nil); !c.OK || c.Warn || !strings.Contains(c.Detail, "none of $GEMINI_API_KEY, $AGY_ADC_AUTH set") ||
+	if c := checkAgyAuth(nil, ""); !c.Warn || !strings.Contains(c.Detail, "not logged in") ||
 		!strings.Contains(c.Detail, "$GOOGLE_APPLICATION_CREDENTIALS set, which without $AGY_ADC_AUTH do not authenticate agy") ||
 		strings.Contains(c.Detail, "from the environment") || strings.Contains(c.Detail, "/creds/adc.json") {
 		t.Errorf("credentials file alone: %+v", c)
@@ -736,20 +770,20 @@ func TestDoctorAgyAuth(t *testing.T) {
 	}
 	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", "")
 	t.Setenv("GEMINI_API_KEY", "secret-key")
-	if c := checkAgyAuth(nil); agyPreferred() || !c.OK || c.Warn || !strings.Contains(c.Detail, "$GEMINI_API_KEY") || strings.Contains(c.Detail, "secret-key") {
+	if c := checkAgyAuth(nil, ""); agyPreferred() || !c.OK || c.Warn || !strings.Contains(c.Detail, "$GEMINI_API_KEY") || strings.Contains(c.Detail, "secret-key") {
 		t.Errorf("Gemini key: %+v (preferred %v)", c, agyPreferred())
 	}
 	t.Setenv("GEMINI_API_KEY", "")
 	t.Setenv("AGY_ADC_AUTH", "secret-adc")
-	if c := checkAgyAuth(nil); agyPreferred() || !c.Warn || !strings.Contains(c.Detail, "ADC needs a credentials file") || !strings.Contains(c.Detail, "least-privilege service account") || strings.Contains(c.Detail, "secret-adc") {
+	if c := checkAgyAuth(nil, ""); agyPreferred() || !c.Warn || !strings.Contains(c.Detail, "ADC needs a credentials file") || !strings.Contains(c.Detail, "least-privilege service account") || strings.Contains(c.Detail, "secret-adc") {
 		t.Errorf("ADC: %+v", c)
 	}
 	creds := filepath.Join(t.TempDir(), "gcloud", "adc.json")
 	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", creds)
-	if c := checkAgyAuth([]string{filepath.Dir(creds)}); !c.Warn || !strings.Contains(c.Detail, "[sandbox] mount") || !strings.Contains(c.Detail, "agent can read") {
+	if c := checkAgyAuth([]string{filepath.Dir(creds)}, ""); !c.Warn || !strings.Contains(c.Detail, "[sandbox] mount") || !strings.Contains(c.Detail, "agent can read") {
 		t.Errorf("ADC file in a mount: %+v", c)
 	}
-	if c := checkAgyAuth([]string{"/elsewhere"}); !c.Warn {
+	if c := checkAgyAuth([]string{"/elsewhere"}, ""); !c.Warn {
 		t.Errorf("ADC file in no mount: %+v", c)
 	}
 	t.Setenv(harness.EnvVar, "claude")
