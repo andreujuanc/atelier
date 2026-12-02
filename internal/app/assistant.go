@@ -297,7 +297,7 @@ func unpulledImageMissing(image, who string) error {
 		return missingImage(image, "default")
 	}
 	return errors.New("task image " + image + " (from $ATL_SANDBOX_IMAGE) is not on the Docker daemon, and atl does not pull it for " + who + " " +
-		"(it runs the image's claude): build or pull it yourself")
+		"(it runs the image's claude): build it with " + sandbox.BuildImage + ", or pull it yourself")
 }
 
 // endAssistantProcs ends everything that runs in the assistant's container

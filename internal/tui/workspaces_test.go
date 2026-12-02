@@ -5,12 +5,15 @@ import (
 	"errors"
 	"fmt"
 	"image/color"
+	"os/exec"
 	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/andreujuanc/atelier/internal/app"
+	"github.com/andreujuanc/atelier/internal/harness"
 	"github.com/andreujuanc/atelier/internal/workspace"
 )
 
@@ -18,28 +21,43 @@ const wsTestRoot = "/home/u/atelier/workspaces"
 
 // fakeWorkspaces backs a selector: Load returns rows; Prepare plans a
 // workspace (refused for the names in refuse), with settings, skipped and
-// notes; Create adds one (or adopts a directory) unless createErr.
+// notes, its repos dir resolved ("~/" is /home/u) and its image (image);
+// Create adds one (or adopts a directory) unless createErr, recording the
+// agents of the plan.
 type fakeWorkspaces struct {
 	rows      []workspace.Entry
 	loads     int
 	prepared  []string
+	cfgs      []workspace.Config // the settings of each Prepare
+	builds    []string           // BuildCmd calls: "name list"
+	build     bool               // BuildCmd is set
+	buildCmd  []string           // the command BuildCmd returns (nil: true)
 	created   []string
+	agents    [][]harness.Name // the Agents of each plan created
 	refuse    map[string]error
 	createErr error
 	settings  []workspace.PlannedSetting
 	skipped   []string
 	notes     []string
+	image     string                                                       // the plan's [sandbox] image ("": none)
+	info      *app.ImageInfo                                               // ImageAgents's answer (nil: not set)
+	asked     []string                                                     // ImageAgents calls: the tags
+	dirs      map[string]bool                                              // the directories that exist (nil: all)
+	hostOnly  bool                                                         // the sandbox is off
+	defRepos  string                                                       // $ATL_REPOS
+	probe     func(ctx context.Context, tag string) (app.ImageInfo, error) // overrides info
 }
 
 func (f *fakeWorkspaces) selector(preselect string) WorkspaceSelector {
-	return WorkspaceSelector{
-		Root: wsTestRoot, Home: "/home/u", Preselect: preselect,
+	s := WorkspaceSelector{
+		Root: wsTestRoot, Home: "/home/u", Preselect: preselect, HostOnly: f.hostOnly, DefaultRepos: f.defRepos,
 		Load: func(context.Context) ([]workspace.Entry, error) {
 			f.loads++
 			return append([]workspace.Entry(nil), f.rows...), nil
 		},
-		Prepare: func(name string) (*workspace.Plan, error) {
+		Prepare: func(name string, cfg workspace.Config) (*workspace.Plan, error) {
 			f.prepared = append(f.prepared, name)
+			f.cfgs = append(f.cfgs, cfg)
 			if err := f.refuse[name]; err != nil {
 				return nil, err
 			}
@@ -47,10 +65,29 @@ func (f *fakeWorkspaces) selector(preselect string) WorkspaceSelector {
 			for _, r := range f.rows {
 				adopt = adopt || r.Name == name
 			}
-			return &workspace.Plan{Name: name, Dir: wsTestRoot + "/" + name, Adopt: adopt, Settings: f.settings, Skipped: f.skipped, Notes: f.notes}, nil
+			settings := f.settings
+			if cfg.Harness != "" {
+				settings = append(append([]workspace.PlannedSetting(nil), settings...), workspace.PlannedSetting{Key: "harness", Value: cfg.Harness, From: "--harness"})
+			}
+			dir := wsTestRoot + "/" + name
+			repos := dir + "/repos"
+			switch r := cfg.Repos; {
+			case strings.HasPrefix(r, "~/"):
+				repos = "/home/u/" + r[2:]
+			case strings.HasPrefix(r, "/"):
+				repos = r
+			case r != "":
+				repos = "/home/u/cwd/" + r
+			}
+			c := cfg
+			if f.image != "" {
+				c.Sandbox = &workspace.SandboxConfig{Image: f.image}
+			}
+			return &workspace.Plan{Name: name, Dir: dir, Adopt: adopt, Config: c, Settings: settings, Skipped: f.skipped, Notes: f.notes, ReposDir: repos}, nil
 		},
 		Create: func(p *workspace.Plan) error {
 			f.created = append(f.created, p.Name)
+			f.agents = append(f.agents, p.Agents)
 			if f.createErr != nil {
 				return f.createErr
 			}
@@ -64,6 +101,30 @@ func (f *fakeWorkspaces) selector(preselect string) WorkspaceSelector {
 			return nil
 		},
 	}
+	if f.dirs != nil {
+		s.DirExists = func(d string) bool { return f.dirs[d] }
+	} else {
+		s.DirExists = func(string) bool { return true }
+	}
+	if f.info != nil || f.probe != nil {
+		s.ImageAgents = func(ctx context.Context, tag string) (app.ImageInfo, error) {
+			f.asked = append(f.asked, tag)
+			if f.probe != nil {
+				return f.probe(ctx, tag)
+			}
+			return *f.info, nil
+		}
+	}
+	if f.build {
+		s.BuildCmd = func(name, list string) *exec.Cmd {
+			f.builds = append(f.builds, name+" "+list)
+			if f.buildCmd != nil {
+				return exec.Command(f.buildCmd[0], f.buildCmd[1:]...)
+			}
+			return exec.Command("true")
+		}
+	}
+	return s
 }
 
 func wsRow(name string, ws bool) workspace.Entry {
@@ -288,8 +349,8 @@ func TestWorkspacePickerAdopt(t *testing.T) {
 // workspace whose repos are not known), enter and n show why and how,
 // and nothing is asked or written.
 func TestWorkspacePickerRefused(t *testing.T) {
-	const hint = "/home/u/atelier/workspaces/box has a database (a devcontainer box's workspace?) and no repos were found: adopt it with `atl workspace new box --repos DIR [--mount PATH]...`"
-	f := &fakeWorkspaces{rows: append(sampleWorkspaces(), wsRow("box", false)), refuse: map[string]error{"box": errors.New(hint)}}
+	const hint = "/home/u/atelier/workspaces/box has a database (a devcontainer box's workspace?) and no repos were found"
+	f := &fakeWorkspaces{rows: append(sampleWorkspaces(), wsRow("box", false)), refuse: map[string]error{"box": &workspace.AdoptDBError{Name: "box", Dir: wsTestRoot + "/box"}}}
 	m := newWSTest(t, f, "box")
 	m.Update(tea.WindowSizeMsg{Width: 250, Height: 20})
 	if wsKey(m, "enter") || m.mode != wsNormal || len(f.created) != 0 || !strings.Contains(wsView(m), hint) {
@@ -301,8 +362,18 @@ func TestWorkspacePickerRefused(t *testing.T) {
 	}
 	wsKey(m, "n")
 	typeWS(m, "box")
-	if wsKey(m, "enter") || len(f.created) != 0 || m.mode != wsNew || !strings.Contains(wsView(m), hint) {
+	wsKey(m, "enter") // repos
+	wsKey(m, "enter") // agents
+	if wsKey(m, "enter") || len(f.created) != 0 || m.mode != wsRepos || !strings.Contains(wsView(m), hint) {
 		t.Fatalf("n box: created %v, mode %v\n%s", f.created, m.mode, wsView(m))
+	}
+	// Any other refusal is said at the name, before the next steps.
+	f.refuse["long"] = errors.New("workspace path /home/u/atelier/workspaces/long is too long for the gate socket")
+	wsKey(m, "esc")
+	wsKey(m, "n")
+	typeWS(m, "long")
+	if wsKey(m, "enter") || m.mode != wsNew || !strings.Contains(wsView(m), "✗ workspace path /home/u/atelier/workspaces/long is too long for the gate socket") {
+		t.Errorf("n long: mode %v\n%s", m.mode, wsView(m))
 	}
 }
 
@@ -336,10 +407,12 @@ func TestWorkspacePickerNew(t *testing.T) {
 	}
 	m.nameInput.SetValue("")
 	typeWS(m, "old")
-	if v := wsView(m); !strings.Contains(v, "~/atelier/workspaces/old exists without atelier.toml:  enter shows what adopting it writes") {
+	if v := wsView(m); !strings.Contains(v, "~/atelier/workspaces/old exists without atelier.toml: it is adopted (asked at the end)  enter next") {
 		t.Errorf("typing old:\n%s", v)
 	}
-	// enter: the adopt confirmation, as from the list.
+	// The steps, then the adopt confirmation, as from the list.
+	wsKey(m, "enter")
+	wsKey(m, "enter")
 	wsKey(m, "enter")
 	if m.mode != wsAdopt || len(f.created) != 0 || !strings.Contains(wsView(m), "Adopt ~/atelier/workspaces/old as workspace old?") {
 		t.Fatalf("n old: mode %v, created %v\n%s", m.mode, f.created, wsView(m))
@@ -358,6 +431,8 @@ func TestWorkspacePickerNew(t *testing.T) {
 	// typed.
 	wsKey(m, "n")
 	typeWS(m, "aq-1")
+	wsKey(m, "enter")
+	wsKey(m, "enter")
 	if wsKey(m, "enter") {
 		t.Fatal("create quit")
 	}
@@ -374,6 +449,8 @@ func TestWorkspacePickerNew(t *testing.T) {
 	f.createErr = errors.New("permission denied")
 	wsKey(m, "n")
 	typeWS(m, "zz")
+	wsKey(m, "enter")
+	wsKey(m, "enter")
 	wsKey(m, "enter")
 	if m.mode != wsNew || !strings.Contains(wsView(m), "permission denied") {
 		t.Errorf("create error: mode %v\n%s", m.mode, wsView(m))
@@ -436,6 +513,8 @@ func TestWorkspacePickerEmpty(t *testing.T) {
 	}
 	wsKey(m, "n")
 	typeWS(m, "first")
+	wsKey(m, "enter")
+	wsKey(m, "enter")
 	wsKey(m, "enter")
 	if r := m.selected(); r == nil || r.Name != "first" {
 		t.Fatalf("selected %v", r)
@@ -545,5 +624,322 @@ func TestWorkspacePickerTheme(t *testing.T) {
 	m.Update(tea.BackgroundColorMsg{Color: color.Black})
 	if !isDark || m.nameInput.Styles().Focused.Prompt.GetForeground() != dark {
 		t.Fatal("a dark background did not bring the dark colours back")
+	}
+}
+
+// TestWorkspacePickerNewSteps: after its name, a new workspace asks its
+// repos dir, the agents of its task image and, when both, its default
+// agent; it is created with repos and harness set as answered, then the
+// selector offers to build its image (atl -w <name> image build) and
+// opens it, built or not.
+func TestWorkspacePickerNewSteps(t *testing.T) {
+	f := &fakeWorkspaces{rows: sampleWorkspaces(), build: true}
+	m := newWSTest(t, f, "")
+	wsKey(m, "n")
+	typeWS(m, "work")
+	wsKey(m, "enter")
+	if m.mode != wsRepos || !strings.Contains(wsView(m), "repos dir> ") || !strings.Contains(wsView(m), "step 2 of 4") {
+		t.Fatalf("after the name: %v\n%s", m.mode, wsView(m))
+	}
+	typeWS(m, "~/src/work")
+	wsKey(m, "enter")
+	v := wsView(m)
+	if m.mode != wsAgents || !strings.Contains(v, "New workspace work: agents") || !strings.Contains(v, "1  Claude Code") ||
+		!strings.Contains(v, "3  Both") || !strings.Contains(v, "step 3 of 4") || m.choice.picked() != "claude" {
+		t.Fatalf("agents step: %v\n%s", m.mode, v)
+	}
+	wsKey(m, "3")
+	v = wsView(m)
+	if m.mode != wsDefault || !strings.Contains(v, "default agent") || !strings.Contains(v, "Ask each time") || len(f.created) != 0 {
+		t.Fatalf("default step: %v\n%s", m.mode, v)
+	}
+	if m.choice.picked() != "" {
+		t.Errorf("default preselected %q, want ask each time", m.choice.picked())
+	}
+	if wsKey(m, "2") { // Antigravity
+		t.Fatal("quit before the build question")
+	}
+	// The repos dir made absolute; the agents recorded.
+	if len(f.created) != 1 || f.cfgs[len(f.cfgs)-1] != (workspace.Config{Repos: "/home/u/src/work", Harness: "antigravity"}) ||
+		fmt.Sprint(f.agents) != "[[claude antigravity]]" {
+		t.Fatalf("created %v with %+v, agents %v", f.created, f.cfgs, f.agents)
+	}
+	v = wsView(m)
+	q := buildText(m)
+	if m.mode != wsBuild || !strings.Contains(v, "Workspace work created") || !strings.Contains(v, "harness = antigravity (from --harness)") ||
+		!strings.Contains(q, "Build the task image atelier-task (shared by workspaces without [sandbox] image) with Claude Code and Antigravity now?") ||
+		!strings.Contains(q, "`atl -w work image build --agents claude,antigravity --yes`") {
+		t.Fatalf("build question: %v\n%s\n%s", m.mode, v, q)
+	}
+	_, cmd := m.Update(keyMsg("y"))
+	if cmd == nil || len(f.builds) != 1 || f.builds[0] != "work claude,antigravity" {
+		t.Fatalf("y: builds %v", f.builds)
+	}
+	if !drainWS(m, func() tea.Msg { return wsBuiltMsg{} }) || m.Chosen() != "work" {
+		t.Errorf("after the build: chosen %q", m.Chosen())
+	}
+
+	// One agent: no default step, no harness written; n opens it unbuilt.
+	f = &fakeWorkspaces{rows: sampleWorkspaces(), build: true}
+	m = newWSTest(t, f, "")
+	wsKey(m, "n")
+	typeWS(m, "solo")
+	wsKey(m, "enter")
+	wsKey(m, "enter")
+	wsKey(m, "2") // Antigravity
+	if m.mode != wsBuild || f.cfgs[len(f.cfgs)-1] != (workspace.Config{}) || fmt.Sprint(f.agents) != "[[antigravity]]" {
+		t.Fatalf("one agent: %v %+v %v", m.mode, f.cfgs, f.agents)
+	}
+	if q := buildText(m); !strings.Contains(q, "with Antigravity now?") {
+		t.Errorf("build question:\n%s", q)
+	}
+	if !wsKey(m, "n") || m.Chosen() != "solo" || len(f.builds) != 0 {
+		t.Errorf("n: chosen %q, builds %v", m.Chosen(), f.builds)
+	}
+
+	// esc at the question stays in the selector; esc at a step cancels.
+	f = &fakeWorkspaces{rows: sampleWorkspaces(), build: true}
+	m = newWSTest(t, f, "")
+	wsKey(m, "n")
+	typeWS(m, "later")
+	wsKey(m, "enter")
+	wsKey(m, "enter")
+	wsKey(m, "enter")
+	if wsKey(m, "esc") || m.mode != wsNormal || m.Chosen() != "" || !strings.Contains(wsView(m), "workspace later created — enter opens it") {
+		t.Errorf("esc at the question: %v\n%s", m.mode, wsView(m))
+	}
+	for _, steps := range [][]string{{}, {"enter"}, {"enter", "3"}} {
+		wsKey(m, "n")
+		typeWS(m, "gone")
+		wsKey(m, "enter")
+		for _, k := range steps {
+			wsKey(m, k)
+		}
+		wsKey(m, "esc")
+		if m.mode != wsNormal || len(f.created) != 1 || !strings.Contains(wsView(m), "new workspace cancelled") {
+			t.Errorf("esc after %v: %v, created %v", steps, m.mode, f.created)
+		}
+	}
+
+	// Every step fits a small screen.
+	for _, size := range [][2]int{{100, 20}, {60, 12}, {30, 8}, {12, 5}} {
+		m.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
+		wsKey(m, "n")
+		typeWS(m, "fit")
+		for _, k := range []string{"enter", "enter", "3"} {
+			wsKey(m, k)
+			lines := strings.Split(m.View().Content, "\n")
+			if len(lines) > size[1] {
+				t.Errorf("%v after %s: %d lines", size, k, len(lines))
+			}
+			for _, l := range lines {
+				if ansi.StringWidth(l) > size[0] {
+					t.Errorf("%v after %s: too wide %q", size, k, ansi.Strip(l))
+				}
+			}
+		}
+		wsKey(m, "esc")
+	}
+}
+
+// buildText is the build question, unwrapped.
+func buildText(m *WorkspacePicker) string {
+	return ansi.Strip(strings.Join(m.buildLines(1000, 100), " "))
+}
+
+// TestWorkspacePickerSharedImage: the agents step asks the shared task
+// image what it has, preselects it, and the build keeps it although the
+// workspace chose fewer (other workspaces may run them); only the choice
+// is recorded. A workspace with its own image names it; a custom one is
+// not offered a build.
+func TestWorkspacePickerSharedImage(t *testing.T) {
+	f := &fakeWorkspaces{rows: sampleWorkspaces(), build: true,
+		info: &app.ImageInfo{Present: true, Agents: []harness.Name{harness.Claude, harness.Antigravity}}}
+	m := newWSTest(t, f, "")
+	wsKey(m, "n")
+	typeWS(m, "second")
+	wsKey(m, "enter")
+	wsKey(m, "enter")
+	in := strings.Join(m.choice.intro, " ")
+	if m.mode != wsAgents || fmt.Sprint(f.asked) != "[atelier-task]" || m.choice.picked() != "claude,antigravity" ||
+		!strings.Contains(in, "It has Claude Code and Antigravity now. Building it keeps them") ||
+		!strings.Contains(in, "Repos dir: ~/atelier/workspaces/second/repos.") {
+		t.Fatalf("agents step: %v %v %q\n%s", m.mode, f.asked, m.choice.picked(), in)
+	}
+	wsKey(m, "1") // Claude Code only
+	if fmt.Sprint(f.agents) != "[[claude]]" || m.mode != wsBuild {
+		t.Fatalf("recorded %v, mode %v", f.agents, m.mode)
+	}
+	if q := buildText(m); !strings.Contains(q, "with Claude Code and Antigravity now? (Claude Code and Antigravity: in it now, kept.)") ||
+		!strings.Contains(q, "--agents claude,antigravity --yes") {
+		t.Errorf("build question: %s", q)
+	}
+	m.Update(keyMsg("y"))
+	if fmt.Sprint(f.builds) != "[second claude,antigravity]" {
+		t.Errorf("builds %v", f.builds)
+	}
+
+	// Its own image: named, nothing kept.
+	f = &fakeWorkspaces{rows: sampleWorkspaces(), build: true, image: "corp/dev",
+		info: &app.ImageInfo{Present: true, Agents: []harness.Name{harness.Antigravity}}}
+	m = newWSTest(t, f, "")
+	wsKey(m, "n")
+	typeWS(m, "own")
+	wsKey(m, "enter")
+	wsKey(m, "enter")
+	if fmt.Sprint(f.asked) != "[corp/dev]" || !strings.Contains(strings.Join(m.choice.intro, " "), "its task image corp/dev ([sandbox] image)") ||
+		m.choice.picked() != "antigravity" {
+		t.Fatalf("own image: %v %q %v", f.asked, m.choice.picked(), m.choice.intro)
+	}
+	wsKey(m, "1")
+	if q := buildText(m); !strings.Contains(q, "--agents claude --yes") || strings.Contains(q, "kept") {
+		t.Errorf("own image build: %s", q)
+	}
+
+	// A custom image: no build question.
+	f = &fakeWorkspaces{rows: sampleWorkspaces(), build: true, image: "corp/dev",
+		info: &app.ImageInfo{Present: true, Agents: []harness.Name{harness.Claude}, Custom: true}}
+	m = newWSTest(t, f, "")
+	wsKey(m, "n")
+	typeWS(m, "cust")
+	wsKey(m, "enter")
+	wsKey(m, "enter")
+	wsKey(m, "1")
+	if m.mode != wsNormal || len(f.created) != 1 || !strings.Contains(m.status, "custom image corp/dev: atl doesn't build it") {
+		t.Errorf("custom: %v %q", m.mode, m.status)
+	}
+
+	// The probe in flight: esc cancels, a late answer is ignored.
+	block := make(chan struct{})
+	f = &fakeWorkspaces{rows: sampleWorkspaces(), build: true, probe: func(ctx context.Context, tag string) (app.ImageInfo, error) {
+		<-block
+		return app.ImageInfo{}, errors.New("docker: not reachable")
+	}}
+	m = newWSTest(t, f, "")
+	wsKey(m, "n")
+	typeWS(m, "slow")
+	wsKey(m, "enter")
+	_, cmd := m.Update(keyMsg("enter"))
+	if m.mode != wsProbe || !strings.Contains(wsView(m), "Asking the task image atelier-task") {
+		t.Fatalf("probe: %v\n%s", m.mode, wsView(m))
+	}
+	wsKey(m, "esc")
+	close(block)
+	m.Update(cmd())
+	if m.mode != wsNormal {
+		t.Errorf("late answer: %v", m.mode)
+	}
+	// A failing probe: Claude Code preselected.
+	f.probe = func(context.Context, string) (app.ImageInfo, error) {
+		return app.ImageInfo{}, errors.New("docker: not reachable")
+	}
+	wsKey(m, "n")
+	typeWS(m, "slow")
+	wsKey(m, "enter")
+	wsKey(m, "enter")
+	if m.mode != wsAgents || m.choice.picked() != "claude" {
+		t.Errorf("failed probe: %v %q", m.mode, m.choice.picked())
+	}
+}
+
+// TestWorkspacePickerReposDir: the placeholder shows whole and says what
+// empty means ($ATL_REPOS first); a repos dir that does not exist outside
+// the workspace is refused; the path is resolved and shown.
+func TestWorkspacePickerReposDir(t *testing.T) {
+	f := &fakeWorkspaces{rows: sampleWorkspaces(), dirs: map[string]bool{"/home/u/src": true}}
+	m := newWSTest(t, f, "")
+	wsKey(m, "n")
+	typeWS(m, "work")
+	wsKey(m, "enter")
+	if v := wsView(m); !strings.Contains(v, "repos dir> where your canonical clones are (empty: the workspace's repos/)") {
+		t.Errorf("placeholder:\n%s", v)
+	}
+	typeWS(m, "~/src/missing")
+	wsKey(m, "enter")
+	if m.mode != wsRepos || !m.statusErr || !strings.Contains(m.status, "repos dir ~/src/missing does not exist") {
+		t.Fatalf("missing dir: %v %q", m.mode, m.status)
+	}
+	m.reposInput.SetValue("~/src")
+	wsKey(m, "enter")
+	if m.mode != wsAgents || !strings.Contains(strings.Join(m.choice.intro, " "), "Repos dir: ~/src.") {
+		t.Fatalf("existing dir: %v %q", m.mode, m.status)
+	}
+	wsKey(m, "1")
+	if got := f.cfgs[len(f.cfgs)-1].Repos; got != "/home/u/src" {
+		t.Errorf("repos written %q", got)
+	}
+	// Empty: the workspace's repos/ (made with it), never refused.
+	wsKey(m, "n")
+	typeWS(m, "inside")
+	wsKey(m, "enter")
+	wsKey(m, "enter")
+	if m.mode != wsAgents {
+		t.Errorf("default repos refused: %q", m.status)
+	}
+	wsKey(m, "esc")
+
+	// $ATL_REPOS: the placeholder names it.
+	f = &fakeWorkspaces{rows: sampleWorkspaces(), defRepos: "/home/u/code"}
+	m = newWSTest(t, f, "")
+	wsKey(m, "n")
+	typeWS(m, "w2")
+	wsKey(m, "enter")
+	if v := wsView(m); !strings.Contains(v, "(empty: $ATL_REPOS, ~/code)") {
+		t.Errorf("placeholder with $ATL_REPOS:\n%s", v)
+	}
+}
+
+// TestWorkspacePickerHostOnly: with the sandbox off the agents step asks
+// which agents the user will run, and nothing offers a build.
+func TestWorkspacePickerHostOnly(t *testing.T) {
+	f := &fakeWorkspaces{rows: sampleWorkspaces(), hostOnly: true}
+	m := newWSTest(t, f, "")
+	wsKey(m, "n")
+	typeWS(m, "here")
+	wsKey(m, "enter")
+	wsKey(m, "enter")
+	in := strings.Join(m.choice.intro, " ")
+	if !strings.Contains(in, "Which agents will you use? Install them on this machine") || strings.Contains(in, "task image") {
+		t.Errorf("intro: %s", in)
+	}
+	wsKey(m, "2")
+	if m.mode != wsNormal || fmt.Sprint(f.agents) != "[[antigravity]]" || !strings.Contains(m.status, "workspace here created") {
+		t.Errorf("after: %v %v %q", m.mode, f.agents, m.status)
+	}
+}
+
+// TestWorkspacePickerBuildFails: the build's command writing to stderr
+// and failing (it crashed the selector) leaves the selector with its last
+// line, the workspace selected.
+func TestWorkspacePickerBuildFails(t *testing.T) {
+	f := &fakeWorkspaces{rows: sampleWorkspaces(), build: true,
+		buildCmd: []string{"sh", "-c", "echo 'pulling base' >&2; echo 'atl: cannot reach the Docker daemon' >&2; exit 1"}}
+	m := newWSTest(t, f, "")
+	wsKey(m, "n")
+	typeWS(m, "boom")
+	wsKey(m, "enter")
+	wsKey(m, "enter")
+	wsKey(m, "1")
+	if m.mode != wsBuild {
+		t.Fatalf("mode %v", m.mode)
+	}
+	// What y runs, as Bubble Tea runs it: the terminal's streams set.
+	x, done := m.buildExec(m.created)
+	var term strings.Builder
+	x.SetStdin(strings.NewReader("\n"))
+	x.SetStdout(&term)
+	x.SetStderr(&term)
+	err := x.Run()
+	if err == nil || !strings.Contains(term.String(), "cannot reach the Docker daemon") {
+		t.Fatalf("run: %v %q", err, term.String())
+	}
+	if drainWS(m, func() tea.Msg { return done(err) }) || m.Chosen() != "" {
+		t.Fatalf("a failed build opened the workspace")
+	}
+	if m.mode != wsNormal || !m.statusErr || m.status != "atl image build: cannot reach the Docker daemon — enter opens boom" || m.selName != "boom" {
+		t.Errorf("after: %v %q %q", m.mode, m.status, m.selName)
+	}
+	if !wsKey(m, "enter") || m.Chosen() != "boom" {
+		t.Errorf("enter: %q", m.Chosen())
 	}
 }

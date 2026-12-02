@@ -14,6 +14,12 @@ import (
 // build-images).
 const BoxImage = "atelier"
 
+// BaseImage is the name of the base image build-images builds from a
+// checkout (by default: atl does not read build-images's $ATL_BASE_IMAGE),
+// which a development build of atl builds the task image on
+// (internal/image) unless given --base.
+const BaseImage = "atelier-base"
+
 // imageRef is an image reference read as dockerd reads it: the domain
 // (docker.io for Docker Hub, which also gets library/ for a one-part path),
 // the path, and a tag and/or a digest.
@@ -90,10 +96,10 @@ func parseImageRef(s string) (imageRef, error) {
 }
 
 // reservedImages are the tags atl's own containers run from, which no
-// task may create or move: DefaultImage, BoxImage and those of
+// task may create or move: DefaultImage, BoxImage, BaseImage and those of
 // Gate.Reserved (the workspace's task image, every project's).
 func (g *Gate) reservedImages() ([]imageRef, error) {
-	names := []string{DefaultImage, BoxImage}
+	names := []string{DefaultImage, BoxImage, BaseImage}
 	if g.Reserved != nil {
 		more, err := g.Reserved()
 		if err != nil {

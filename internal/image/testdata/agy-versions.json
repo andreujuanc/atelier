@@ -1,0 +1,12 @@
+[
+  {"manifest": "{\n  \"version\": \"1.5.21\",\n  \"url\": \"https://x/cli.tar.gz\"\n}\n", "want": "1.5.21"},
+  {"manifest": "{\"version\":\"2.0.0-rc.1+b7\",\"url\":\"https://x/a.tar.gz\",\"deps\":{\"version\":\"9\"}}", "want": "2.0.0-rc.1+b7"},
+  {"manifest": "{\"url\":\"https://x/a.tar.gz\",\"version\" : \"3.1\"}", "want": "3.1"},
+  {"manifest": "{\"deps\":{\"minVersion\":\"1\"},\"version\":\"4\"}", "want": "4"},
+  {"manifest": "{\"version\":\"1.0 beta\"}", "want": ""},
+  {"manifest": "{\"version\":\"$(id)\"}", "want": ""},
+  {"manifest": "{\"url\":\"https://x/a.tar.gz\"}", "want": ""},
+  {"manifest": "{\"version\":\"1.0 beta\",\"x\":{\"version\":\"5\"}}", "want": "5"},
+  {"manifest": "{\"version\":\t\"6\"\r\n}", "want": "6"},
+  {"manifest": "{\"version\":\"\"}", "want": ""}
+]

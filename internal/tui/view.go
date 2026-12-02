@@ -3,6 +3,7 @@ package tui
 import (
 	"fmt"
 	"image/color"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -350,6 +351,9 @@ func (m *Model) headerLine(w int) string {
 		left += "  " + markStyle.Render(fmt.Sprintf("%d %s to review", m.proposed, noun)) + " " +
 			dimStyle.Render("(") + keyStyle.Render("L") + dimStyle.Render(")")
 	}
+	if hint := m.setupHint(w >= minSplitWidth); hint != "" {
+		left += "  " + hint
+	}
 	counts := map[model.SessionState]int{}
 	open := 0
 	for _, t := range m.tasks {
@@ -515,7 +519,12 @@ func (m *Model) detailLines(w, h int) []string {
 	if t == nil {
 		if len(m.rows) == 0 {
 			if m.loaded && m.filter == "" && len(m.tasks) == 0 {
-				return welcomeLines(w)
+				if m.setupPending() {
+					// What is missing first: sessions cannot start yet.
+					out := append(m.setupLines(w), "")
+					return append(out, welcomeLines(w, "")...)
+				}
+				return welcomeLines(w, m.agentsLine())
 			}
 			return nil
 		}
@@ -1008,6 +1017,13 @@ func (m *Model) helpLine(w int) string {
 			break
 		}
 		items = []helpItem{{"", "editing the learning:"}, {"enter/ctrl+s", "save"}, {"esc", "cancel"}, {"", "one line, at most " + strconv.Itoa(learn.MaxLearningText) + " characters"}}
+	case modeChoice:
+		items = []helpItem{{"↑/↓", "move"}, {"enter", "choose"}, {"1-3", "choose by number"}, {"esc", "cancel"}}
+	case modeSetup:
+		if m.setup == nil || m.setup.Sandbox {
+			items = append(items, helpItem{"I", "build the task image"})
+		}
+		items = append(items, helpItem{"T", "Claude Code token"}, helpItem{"H", "default agent"}, helpItem{"r", "refresh"}, helpItem{"esc/S", "close"})
 	case modeAsk:
 		yes := ""
 		if m.ask != nil {
@@ -1054,6 +1070,10 @@ func (m *Model) overlay(w, h int) *dialog {
 		return helpDialog(helpSections, true, w, h)
 	case m.mode == modeAsk && m.ask != nil:
 		return m.ask.dialog(w, h)
+	case m.mode == modeChoice && m.choice != nil:
+		return m.choice.dialog(w, h)
+	case m.mode == modeSetup:
+		return m.setupDialog(w, h)
 	}
 	return nil
 }
@@ -1153,6 +1173,10 @@ var helpSections = []helpSection{
 	{"Moving", []helpItem{{"↑/↓ j/k", "move"}, {"pgup/pgdn", "page"}, {"/", "filter by slug or title"},
 		{"esc", "clear the filter"}, {"w", "switch workspace"}, {"U", "update atl (when the top bar offers it)"},
 		{"q", "quit"}}},
+	// Last: a short screen cuts the end, and these are for the first run.
+	{"Setup", []helpItem{{"S", "the setup checklist"},
+		{"I", "build the task image (asks agents)"}, {"T", "store a Claude Code token"},
+		{"H", "the default agent"}}},
 }
 
 // helpColumn renders sections at width w, a blank line between them.
@@ -1185,8 +1209,8 @@ func helpDialog(secs []helpSection, legend bool, w, h int) *dialog {
 	if len(out)+4 > h-2 && w >= 80 {
 		iw = dialogWidth(96, w)
 		cw := (iw - 3) / 2
-		half := (len(secs) + 1) / 2
-		left, right := helpColumn(secs[:half], cw), helpColumn(secs[half:], cw)
+		ls, rs := balancedSplit(secs, cw)
+		left, right := helpColumn(ls, cw), helpColumn(rs, cw)
 		out = nil
 		for i := 0; i < max(len(left), len(right)); i++ {
 			out = append(out, fit(at(left, i), cw)+"   "+at(right, i))
@@ -1355,20 +1379,26 @@ func (m *Model) scrollHint(h int) string {
 	return dimStyle.Render(strings.Join(parts, "  ") + " more")
 }
 
-// welcomeLines fill the details pane while there are no tasks at all.
-func welcomeLines(w int) []string {
+// welcomeLines fill the details pane while there are no tasks at all;
+// agents, if not "", says which agents sessions can run.
+func welcomeLines(w int, agents string) []string {
 	item := func(k, d string) string {
 		return trunc(" "+keyStyle.Render(fmt.Sprintf("%-6s", k))+" "+d, w)
 	}
-	return []string{
+	out := []string{
 		trunc(titleStyle.Render("Welcome to atelier"), w),
-		trunc(dimStyle.Render("A task studio for parallel coding-agent work."), w),
-		"",
+		trunc(dimStyle.Render("A task studio for parallel coding-agent work (Claude Code, Antigravity)."), w),
+	}
+	if agents != "" {
+		out = append(out, trunc(okStyle.Render("✓ ")+agents, w))
+	}
+	return append(out, "",
 		item("n", "create a task: its own worktrees, on branch atl/<slug>"),
 		item("enter", "open it: its agent in tmux, one window per session"),
 		item("A", "ask the atelier assistant"),
+		item("S", "setup: Docker, task image, agents, token"),
 		item("?", "every key"),
-	}
+	)
 }
 
 // scrollOffset is the first of n rows to show in h lines, moved from
@@ -1381,4 +1411,28 @@ func scrollOffset(cursor, offset, n, h int) int {
 		offset = cursor - h + 1
 	}
 	return max(min(offset, n-h), 0)
+}
+
+// balancedSplit is how to share secs between the key reference's two
+// columns (width w each): cut in order, or with the last section (Setup,
+// last so that one column cut short loses it first) at the end of the
+// left one; the arrangement whose taller column is the shortest.
+func balancedSplit(secs []helpSection, w int) (left, right []helpSection) {
+	half := (len(secs) + 1) / 2
+	left, right = secs[:half], secs[half:]
+	bestH := -1
+	try := func(l, r []helpSection) {
+		if h := max(len(helpColumn(l, w)), len(helpColumn(r, w))); bestH < 0 || h < bestH {
+			left, right, bestH = l, r, h
+		}
+	}
+	for k := 1; k < len(secs); k++ {
+		try(secs[:k], secs[k:])
+	}
+	if n := len(secs); n > 2 {
+		for k := 1; k < n-1; k++ {
+			try(append(slices.Clone(secs[:k]), secs[n-1]), secs[k:n-1])
+		}
+	}
+	return left, right
 }

@@ -114,6 +114,9 @@ func (m *WorkspacePicker) paste(msg tea.PasteMsg) tea.Cmd {
 	case wsNew:
 		m.setStatus("", false)
 		m.nameInput, cmd = m.nameInput.Update(msg)
+	case wsRepos:
+		m.setStatus("", false)
+		m.reposInput, cmd = m.reposInput.Update(msg)
 	}
 	return cmd
 }

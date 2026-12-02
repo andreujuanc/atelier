@@ -73,6 +73,10 @@ type fakeBackend struct {
 	proposedN  int
 	countCalls int
 	learnCfg   learn.Config
+	// setup is SetupStatus' result (nil: done, nothing to set up);
+	// setupCalls counts the calls (not recorded: ticks ask).
+	setup      *app.SetupStatus
+	setupCalls int
 }
 
 func (f *fakeBackend) rec(name string, args ...any) { f.calls = append(f.calls, call{name, args}) }
@@ -3732,4 +3736,14 @@ func TestHarnessPickerShort(t *testing.T) {
 	if got := text(3); !strings.Contains(got, "Antigravity (agy)") || strings.Contains(got, "Claude Code") {
 		t.Errorf("h 3, cursor on the second row:\n%s", got)
 	}
+}
+
+func (f *fakeBackend) SetupStatus(ctx context.Context) (app.SetupStatus, error) {
+	f.setupCalls++
+	if f.setup == nil {
+		return app.SetupStatus{Done: true}, nil
+	}
+	s := *f.setup
+	s.Items = slices.Clone(s.Items)
+	return s, nil
 }

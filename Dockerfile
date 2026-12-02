@@ -1,27 +1,37 @@
-# atelier's two images, built from one file. Build them with your host user so
-# that paths inside the containers match the host (git worktrees store
-# absolute paths). ./build-images builds both, as follows.
+# atelier's images. ./build-images builds them from a checkout (README
+# "Custom and development images"); `atl image build` builds the task image
+# without one, on the published base image.
 #
-# The default task image: what a task's sessions run in (the sandbox, on
-# unless ATL_SANDBOX=off). atl on the host needs only this one.
-# claude, git, docker CLI/compose, Node.js LTS with npm and corepack, and
-# everyday tools. No other language: a project brings its own in its image,
-# or a task installs it. No atl (it is mounted into task containers) and no
-# tmux.
+# base: the published base image, ghcr.io/andreujuanc/atelier-base
+#   (linux/amd64 and linux/arm64, built and pushed by each release,
+#   .github/workflows/release.yml): git, ssh client, the Docker CLI and
+#   compose, Node.js with npm and corepack, everyday tools. No user and no
+#   agent CLI: those are the task layer's (internal/image/task.Dockerfile),
+#   which `atl image build` builds on it for the user running atl. No other
+#   language: a project brings its own in its image, or a task installs it.
+#   No atl (it is mounted into task containers) and no tmux.
 #
-#   docker build --target task -t atelier-task \
-#     --build-arg USERNAME=$(whoami) --build-arg UID=$(id -u) --build-arg GID=$(id -g) .
+#   docker build --target base -t atelier-base .
 #
-# The box (the last stage, so the default target), optional: atl + claude +
-# tmux + git + gh + docker CLI/compose, to run atl itself in a container
-# (the older way; README "Install on the host" is the primary one).
+# The task image (what a task's sessions run in) is the task layer on the
+# base, built with no context (build-images does this):
 #
-#   docker build -t atelier \
-#     --build-arg USERNAME=$(whoami) --build-arg UID=$(id -u) --build-arg GID=$(id -g) .
+#   docker build -t atelier-task --build-arg BASE=atelier-base \
+#     --build-arg USERNAME=$(whoami) --build-arg UID=$(id -u) --build-arg GID=$(id -g) \
+#     - < internal/image/task.Dockerfile
+#
+# The box (the last stage, so the default target), optional: the task image
+# (TASK_IMAGE, default atelier-task: build it first) + atl + tmux + gh, to
+# run atl itself in a container (the older way; README "Install" is the
+# primary one).
+#
+#   docker build -t atelier --build-arg TASK_IMAGE=atelier-task \
+#     --build-arg USERNAME=$(whoami) .
 #
 # Docker's legacy builder (DOCKER_BUILDKIT=0) builds every stage up to the
-# target, so building the box builds the task stage too (cached afterwards);
-# BuildKit skips it.
+# target, so building the box builds the base stage too (cached
+# afterwards); BuildKit skips it.
+ARG TASK_IMAGE=atelier-task
 
 # The atl binary, static (README "Install on the host" copies it out of this
 # stage: docker build --target build -t atl-build .).
@@ -33,82 +43,23 @@ COPY cmd ./cmd
 COPY internal ./internal
 RUN CGO_ENABLED=0 go build -buildmode=exe -trimpath -ldflags="-s -w" -o /out/atl ./cmd/atl
 
-# What both images have: git, ssh client, the Docker CLI, the user and
-# Claude Code; with INSTALL_ANTIGRAVITY=1, the Antigravity CLI too.
+# The published base image: everything of the task image but the user and
+# the agent CLIs. It must work for any user (the task layer adds one).
 FROM debian:trixie-slim AS base
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        ca-certificates curl git less openssh-client gnupg \
+        ca-certificates curl git less openssh-client \
+        jq ripgrep unzip zip xz-utils procps \
+        libatomic1 \
     && rm -rf /var/lib/apt/lists/*
 
 # Docker CLI + compose plugin (talks to the host daemon, or a task's gate,
-# through a socket; no daemon here).
+# through a socket; no daemon here). apt reads the ASCII-armored key itself
+# (signed-by a .asc file): no gnupg.
 RUN install -m 0755 -d /etc/apt/keyrings \
     && curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc \
     && echo "deb [signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian $(. /etc/os-release && echo "$VERSION_CODENAME") stable" \
         > /etc/apt/sources.list.d/docker.list \
     && apt-get update && apt-get install -y --no-install-recommends docker-ce-cli docker-compose-plugin \
-    && rm -rf /var/lib/apt/lists/*
-
-# Antigravity CLI (agy), opt-in (build-images --with-antigravity): the
-# latest release for the platform per Google's release manifest (it offers
-# no other: no version pinning), checked against the manifest's SHA-512,
-# into /usr/local/bin. About 265 MB. It does not update itself in a task
-# container (atl sets AGY_CLI_DISABLE_AUTO_UPDATE there): rebuild for a new
-# release. The SHA-512 comes from the same server as the release's URL, so
-# it only checks the download's integrity in transit, not who made it.
-#
-# ANTIGRAVITY_VERSION is the cache key of this layer: Docker caches it by
-# its command and build args, never by what the manifest says, so without a
-# new value a rebuild keeps the release it installed first. build-images
-# --with-antigravity passes the manifest's current version; when set, the
-# manifest must still name it (the build fails otherwise: it cannot install
-# an older one). Empty, the layer is cached until a build with --no-cache.
-# The version is read as build-images reads it, by the very same pipeline
-# (the first "version" of the manifest; one with other characters is none);
-# a manifest without one fails the build.
-ARG INSTALL_ANTIGRAVITY=0
-ARG ANTIGRAVITY_VERSION=
-RUN case "$INSTALL_ANTIGRAVITY" in 0) exit 0 ;; 1) ;; *) echo "INSTALL_ANTIGRAVITY must be 0 or 1" >&2; exit 1 ;; esac \
-    && arch="$(dpkg --print-architecture)" \
-    && case "$arch" in amd64 | arm64) ;; *) echo "no Antigravity CLI build for $arch" >&2; exit 1 ;; esac \
-    && curl -fsSL "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_$arch.json" -o /tmp/agy.json \
-    && url="$(sed -n 's/.*"url"[[:space:]]*:[[:space:]]*"\(https:[^"]*\.tar\.gz\)".*/\1/p' /tmp/agy.json)" \
-    && sha="$(sed -n 's/.*"sha512"[[:space:]]*:[[:space:]]*"\([0-9a-f]\{128\}\)".*/\1/p' /tmp/agy.json)" \
-    && version="$(cat /tmp/agy.json | tr ',{}' '\n\n\n' | sed -n 's/^[[:space:]]*"version"[[:space:]]*:[[:space:]]*"\([0-9A-Za-z._+-]*\)"[[:space:]]*$/\1/p' | head -n 1)" \
-    && { [ -n "$url" ] && [ -n "$sha" ] && [ -n "$version" ] || { echo "unexpected Antigravity CLI manifest:" >&2; cat /tmp/agy.json >&2; exit 1; }; } \
-    && { [ -z "$ANTIGRAVITY_VERSION" ] || [ "$version" = "$ANTIGRAVITY_VERSION" ] \
-        || { echo "the Antigravity CLI manifest has version '$version', not ANTIGRAVITY_VERSION=$ANTIGRAVITY_VERSION (it offers only its latest)" >&2; exit 1; }; } \
-    && curl -fsSL "$url" -o /tmp/agy.tar.gz \
-    && echo "$sha  /tmp/agy.tar.gz" | sha512sum -c - \
-    && tar -xzf /tmp/agy.tar.gz -C /usr/local/bin --no-same-owner antigravity \
-    && chmod 0755 /usr/local/bin/antigravity \
-    && ln -sf antigravity /usr/local/bin/agy \
-    && rm /tmp/agy.json /tmp/agy.tar.gz
-
-# UTF-8 everywhere, otherwise tmux replaces Claude's logo and box characters.
-ENV LANG=C.UTF-8
-
-ARG USERNAME=atelier
-ARG UID=1000
-ARG GID=1000
-RUN (getent group "$GID" || groupadd -g "$GID" "$USERNAME") \
-    && useradd -m -u "$UID" -g "$GID" -s /bin/bash "$USERNAME"
-
-USER $USERNAME
-RUN curl -fsSL https://claude.ai/install.sh -o /tmp/claude-install.sh \
-    && bash /tmp/claude-install.sh \
-    && rm /tmp/claude-install.sh
-ENV PATH=/home/$USERNAME/.local/bin:$PATH
-WORKDIR /home/$USERNAME
-
-# The default task image: lean on purpose. Languages other than Node.js come
-# from a project's own image (e.g. FROM atelier-task) or are installed in the
-# task.
-FROM base AS task
-USER root
-RUN apt-get update && apt-get install -y --no-install-recommends \
-        jq ripgrep unzip zip xz-utils procps \
-        libatomic1 \
     && rm -rf /var/lib/apt/lists/*
 
 # Node.js (the newest release of the current LTS line) from nodejs.org, with
@@ -134,17 +85,11 @@ RUN arch="$(dpkg --print-architecture)" \
     && corepack enable \
     && npm cache clean --force
 
-# The ordinary user's npm install -g goes into ~/.local (its bin is on PATH
-# already, for Claude Code). corepack fetches pnpm or yarn without asking
-# first (no one may be there to answer).
-ARG USERNAME=atelier
-ENV NPM_CONFIG_PREFIX=/home/$USERNAME/.local \
-    COREPACK_ENABLE_DOWNLOAD_PROMPT=0
-USER $USERNAME
-CMD ["bash", "-l"]
+# UTF-8 everywhere, otherwise tmux replaces Claude's logo and box characters.
+ENV LANG=C.UTF-8
 
-# The box: atl, tmux, gh.
-FROM base AS box
+# The box: the task image (its user and agent CLIs) + atl, tmux, gh.
+FROM ${TASK_IMAGE} AS box
 USER root
 RUN apt-get update && apt-get install -y --no-install-recommends \
         tmux gh ncurses-term \
@@ -165,9 +110,10 @@ RUN printf '%s\n' \
 
 COPY --from=build /out/atl /usr/local/bin/atl
 
+# The task image's user (its USERNAME build arg: the same).
 ARG USERNAME=atelier
 USER $USERNAME
-RUN mkdir -p "$HOME/.local/share/atelier" "$HOME/.local/state/atelier"
+RUN mkdir -p "$HOME/.claude" "$HOME/.local/share/atelier" "$HOME/.local/state/atelier"
 ENV CLAUDE_CONFIG_DIR=/home/$USERNAME/.claude
 # A plain shell, not tmux: atl must run outside tmux so opening a task
 # attaches (not switch-client) and Ctrl-q's detach returns to the TUI

@@ -178,12 +178,12 @@ func (a *App) selectHarness(ctx context.Context, t *model.Task, explicit string)
 		}
 		askedH = h
 	}
-	image := ""
+	image, imageFrom := "", ""
 	if a.Sandbox != nil {
 		if err := a.checkContainerNeeds(ctx); err != nil {
 			return nil, fmt.Errorf("sandbox: %w", err)
 		}
-		image, _ = a.taskImage(t)
+		image, imageFrom = a.taskImage(t)
 		claudeOnly := askedH != nil && askedH.Name() == harness.Claude
 		if askedH == nil {
 			// An image whose answer docker cannot give is left to
@@ -217,8 +217,11 @@ func (a *App) selectHarness(ctx context.Context, t *model.Task, explicit string)
 		where, install := "on PATH", "install it there"
 		if a.Sandbox != nil {
 			where, install = "in the task's container (image "+image+")", "install it in that image"
-			if askedH == nil || askedH.Name() == harness.Antigravity {
-				install += " (`atl build-images --with-antigravity` adds agy to atl's images)"
+			// A project's image is the project's to build; the workspace's
+			// is atl's: rebuild it with what it has plus what was asked.
+			if !strings.HasPrefix(imageFrom, "project ") {
+				install = "add it to that image: `" + a.atlCommand() + " image build --agents " + HarnessList(rebuildAgents(avail, askedH)) +
+					"` (a task container made before keeps its image: docs/sandbox.md, Lifecycle)"
 			}
 		}
 		if errors.Is(err, harness.ErrNotAvailable) {
@@ -234,6 +237,29 @@ func (a *App) selectHarness(ctx context.Context, t *model.Task, explicit string)
 		}
 	}
 	return sel, nil
+}
+
+// rebuildAgents is what a task image that has avail needs to also run
+// asked (nil: none asked; Claude Code when that leaves nothing), in
+// harness.All's order.
+func rebuildAgents(avail []harness.Name, asked harness.Harness) []harness.Name {
+	want := map[harness.Name]bool{}
+	for _, n := range avail {
+		want[n] = true
+	}
+	if asked != nil {
+		want[asked.Name()] = true
+	}
+	var out []harness.Name
+	for _, h := range harness.All() {
+		if want[h.Name()] {
+			out = append(out, h.Name())
+		}
+	}
+	if len(out) == 0 {
+		out = []harness.Name{harness.Claude}
+	}
+	return out
 }
 
 // sessionHarness is the harness s was started in (harness.Of).

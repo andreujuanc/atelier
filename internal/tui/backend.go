@@ -81,6 +81,11 @@ type Backend interface {
 	// LearnConfig is the workspace's [learn] settings (the models atl
 	// learn calls); it only reads what is loaded.
 	LearnConfig() learn.Config
+
+	// SetupStatus is what a new user still has to set up before sessions
+	// can start (app.SetupStatus); it only reads, with timeouts. Its error
+	// is only that the TUI stopped.
+	SetupStatus(ctx context.Context) (app.SetupStatus, error)
 }
 
 // appBackend adapts *app.App to Backend.
@@ -96,6 +101,10 @@ func (b appBackend) List(ctx context.Context) ([]app.TaskView, error) { return b
 func (b appBackend) ProjectNames() ([]string, error) { return project.List(b.Paths) }
 
 func (b appBackend) TaskDir(slug string) string { return b.Paths.TaskDir(slug) }
+
+func (b appBackend) SetupStatus(ctx context.Context) (app.SetupStatus, error) {
+	return b.App.SetupStatus(ctx), nil
+}
 
 func (b appBackend) GetNotes(ctx context.Context, ref string) (string, error) {
 	_, text, err := b.App.Notes(ctx, ref)

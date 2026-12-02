@@ -234,7 +234,7 @@ func (a *App) checkTokenImage(ctx context.Context) error {
 			return missingImage(image, "default")
 		}
 		return errors.New("task image " + image + " (from $ATL_SANDBOX_IMAGE) is not on the Docker daemon, and atl token does not pull it " +
-			"(its claude makes the token): build or pull it yourself")
+			"(its claude makes the token): build it with " + sandbox.BuildImage + ", or pull it yourself")
 	}
 	return nil
 }

@@ -56,6 +56,10 @@ const (
 	// modeHarness: a new session needs its agent harness chosen
 	// (Model.harnPick).
 	modeHarness
+	// modeSetup: the setup view (S) is open.
+	modeSetup
+	// modeChoice: a list to pick one row of (Model.choice: I, H).
+	modeChoice
 )
 
 // confirmState is the done/cancel dialog: confirming (space ticks the box,
@@ -334,6 +338,23 @@ type Model struct {
 	// hint); counting: a count is in flight.
 	proposed int
 	counting bool
+
+	// setup is the last SetupStatus (nil until the first arrives);
+	// setupChecking: one is in flight; setupAgain: ask again once it
+	// ends (asked for after a change). See setup.go.
+	setup         *app.SetupStatus
+	setupChecking bool
+	setupAgain    bool
+	// setupStale are the items (IDs) a change made since setup was asked
+	// may have fixed (I, T, H): shown as being checked until a new
+	// SetupStatus arrives.
+	setupStale map[string]bool
+	// choice is the open choice (modeChoice).
+	choice *choiceState
+	// imageCmd returns the command that builds the task image with the
+	// agents list (I); tokenCmd the one that runs atl token (T).
+	imageCmd func(list string) *exec.Cmd
+	tokenCmd func() *exec.Cmd
 }
 
 // Forced reports whether the user forced the quit (second ctrl+c) while
@@ -362,8 +383,12 @@ func New(ctx context.Context, be Backend) *Model {
 		after: func(d time.Duration, msg tea.Msg) tea.Cmd {
 			return tea.Tick(d, func(time.Time) tea.Msg { return msg })
 		},
-		diffCmd:      func(slug string) *exec.Cmd { return exec.Command("atl", "diff", slug) },
-		learnCmd:     func() *exec.Cmd { return exec.Command("atl", "learn") },
+		diffCmd:  func(slug string) *exec.Cmd { return exec.Command("atl", "diff", slug) },
+		learnCmd: func() *exec.Cmd { return exec.Command("atl", "learn") },
+		imageCmd: func(list string) *exec.Cmd {
+			return exec.Command("atl", "image", "build", "--agents", list, "--yes")
+		},
+		tokenCmd:     func() *exec.Cmd { return exec.Command("atl", "token") },
 		filterInput:  fi,
 		renameInput:  ri,
 		busy:         map[int64]string{},
@@ -379,7 +404,8 @@ func (m *Model) Init() tea.Cmd {
 	m.listing, m.recovering, m.dirtying = true, true, true
 	return tea.Batch(m.listCmd(), m.recoverCmd(), m.projectsCmd(), m.dirtyCmd(),
 		m.after(listEvery, listTickMsg{}), m.after(recoverEvery, recoverTickMsg{}),
-		m.updateCheckCmd(), m.countCmd(), tea.RequestBackgroundColor)
+		m.updateCheckCmd(), m.countCmd(), m.setupCmd(), m.after(setupEvery, setupTickMsg{}),
+		tea.RequestBackgroundColor)
 }
 
 // --- commands ---
@@ -822,6 +848,17 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 		}
 		return nil
 
+	case setupTickMsg:
+		cmds := []tea.Cmd{m.after(setupEvery, setupTickMsg{})}
+		if !m.setupChecking {
+			cmds = append(cmds, m.setupCmd())
+		}
+		return tea.Batch(cmds...)
+	case setupMsg:
+		return m.setupChecked(msg)
+	case harnessSetMsg:
+		return m.harnessSet(msg)
+
 	case updateTickMsg:
 		// Not rescheduled here: the check's updateCheckMsg arms the next.
 		return m.updateCheckCmd()
@@ -1135,6 +1172,9 @@ func (m *Model) execDone(msg execDoneMsg) tea.Cmd {
 	if msg.op == "learn" {
 		return m.learnDone(msg)
 	}
+	if msg.op == "image" || msg.op == "token" {
+		return m.setupExecDone(msg)
+	}
 	if msg.err != nil {
 		prefix := strings.TrimSpace(msg.op + " " + msg.slug)
 		text := prefix + ": " + msg.err.Error()
@@ -1243,7 +1283,8 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 	// ("jjj"): in normal mode and the session picker (j/k move there too)
 	// replay them one key at a time (the mode may change on the way, e.g.
 	// "/abc"). Pastes arrive as tea.PasteMsg and are ignored there.
-	replay := m.mode == modeNormal || m.mode == modeSessions || m.mode == modeLearnings || m.mode == modeHarness
+	replay := m.mode == modeNormal || m.mode == modeSessions || m.mode == modeLearnings || m.mode == modeHarness ||
+		m.mode == modeSetup || m.mode == modeChoice
 	if rs := []rune(msg.Text); replay && len(rs) > 1 && msg.Mod&(tea.ModAlt|tea.ModCtrl) == 0 {
 		var cmds []tea.Cmd
 		for _, r := range rs {
@@ -1278,6 +1319,10 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 		return m.learnEditKey(msg)
 	case modeAsk:
 		return m.askKey(key)
+	case modeChoice:
+		return m.choiceKey(key)
+	case modeSetup:
+		return m.setupViewKey(key)
 	case modeHelp:
 		// Any key closes the key reference; it never acts on a task.
 		// Back where it was opened (the task list or the learnings view).
@@ -1572,6 +1617,8 @@ func (m *Model) normalKey(key string) tea.Cmd {
 		return m.openLearnings()
 	case "l":
 		return m.askLearn(modeNormal)
+	case "I", "T", "H", "S":
+		return m.setupKey(key, modeNormal)
 	case "U":
 		if m.quitRequested {
 			m.setStatus(m.quitText(m.opsRunning()))

@@ -1,11 +1,16 @@
-# Every merge to main is a release: tests, then static binaries for
-# linux/amd64 and linux/arm64, SHA256SUMS, its signature SHA256SUMS.sig
-# and a build provenance attestation, published as GitHub release
-# v<VERSION>.<n> (see .github/next-version.sh). `atl update` installs a
-# release only when SHA256SUMS.sig checks out with the public key built
-# into atl (internal/update/release-key.pub). The private key is the
-# secret RELEASE_SIGNING_KEY of the "release" environment, which only
-# main may deploy to (README: Releases).
+# Every merge to main is a release: tests, then the base image of the
+# task image (ghcr.io/andreujuanc/atelier-base, linux/amd64 and
+# linux/arm64, with its own provenance attestation; rebuilt only when the
+# Dockerfile's base stage changes, .github/base-key.sh), static binaries
+# for linux/amd64 and linux/arm64 that name it by digest, SHA256SUMS, its
+# signature SHA256SUMS.sig and a build provenance attestation, published
+# as GitHub release v<VERSION>.<n> (see .github/next-version.sh); then the
+# base image is tagged :<tag> and :latest. `atl update` installs a release
+# only when SHA256SUMS.sig checks out with the public key built into atl
+# (internal/update/release-key.pub). The private key is the secret
+# RELEASE_SIGNING_KEY of the "release" environment, which only main may
+# deploy to (README: Releases), and which only the release job, which runs
+# no third-party action and no privileged container, can read.
 name: release
 
 on:
@@ -24,22 +29,114 @@ concurrency:
   group: release
   cancel-in-progress: false
 
+env:
+  BASE_IMAGE: ghcr.io/andreujuanc/atelier-base
+
+defaults:
+  run:
+    shell: bash
+
 jobs:
   test:
     uses: ./.github/workflows/ci.yml
     permissions:
       contents: read
 
-  release:
+  # The base image (the Dockerfile's "base" stage) for both platforms,
+  # pushed to GHCR as :key-<content key>, or the one already pushed for the
+  # same key. The binaries embed its digest (internal/image.BaseRef): `atl
+  # image build` builds the task image on exactly this image, and the
+  # signed SHA256SUMS covers that choice. The package must be public for
+  # users to pull it (README: Releases), which the last step checks.
+  base-image:
     needs: test
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write # push the base image to GHCR
+      id-token: write # sign its attestation
+      attestations: write
+    outputs:
+      digest: ${{ steps.result.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Content key
+        id: key
+        run: echo "key=$(.github/base-key.sh Dockerfile)" >> "$GITHUB_OUTPUT"
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Reuse the base of the same key
+        id: reuse
+        env:
+          KEY: ${{ steps.key.outputs.key }}
+        run: |
+          if manifest=$(docker buildx imagetools inspect "$BASE_IMAGE:key-$KEY" --format '{{json .Manifest}}'); then
+            digest=$(jq -r .digest <<< "$manifest")
+            echo "reusing $BASE_IMAGE@$digest (key-$KEY)"
+            echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          else
+            echo "no base image of key $KEY yet: building it"
+          fi
+      - if: steps.reuse.outputs.digest == ''
+        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
+        with:
+          image: docker.io/tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0 # qemu-v10.2.3
+          platforms: arm64
+      - if: steps.reuse.outputs.digest == ''
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+        with:
+          driver-opts: image=moby/buildkit@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c # v0.35.1
+      - name: Build the base image
+        if: steps.reuse.outputs.digest == ''
+        id: build
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          target: base
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ env.BASE_IMAGE }}:key-${{ steps.key.outputs.key }}
+          labels: dev.atelier.base-key=${{ steps.key.outputs.key }}
+      - if: steps.reuse.outputs.digest == ''
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-name: ${{ env.BASE_IMAGE }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+      # Users pull it with no credentials: fail before anything is
+      # published if that is refused.
+      - name: Pullable anonymously
+        id: result
+        env:
+          DIGEST: ${{ steps.reuse.outputs.digest || steps.build.outputs.digest }}
+        run: |
+          case $DIGEST in
+          sha256:????????????????????????????????????????????????????????????????) ;;
+          *) echo "unexpected base image digest '$DIGEST'"; exit 1 ;;
+          esac
+          if ! DOCKER_CONFIG=$(mktemp -d) docker buildx imagetools inspect "$BASE_IMAGE@$DIGEST"; then
+            echo "::error::$BASE_IMAGE@$DIGEST cannot be pulled without credentials: make the GHCR package public (README: Releases)"
+            exit 1
+          fi
+          echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
+
+  release:
+    needs: [test, base-image]
     runs-on: ubuntu-24.04
     # Holds the secret RELEASE_SIGNING_KEY. Its deployment branch rule
     # admits main only: no other branch's workflow gets the key.
     environment: release
     permissions:
       contents: write # create the tag and the release
-      id-token: write # sign the attestation
+      id-token: write # sign the binaries' attestation
       attestations: write
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -57,12 +154,19 @@ jobs:
       - name: Build
         env:
           TAG: ${{ steps.version.outputs.tag }}
+          DIGEST: ${{ needs.base-image.outputs.digest }}
         run: |
+          case $DIGEST in
+          sha256:????????????????????????????????????????????????????????????????) ;;
+          *) echo "unexpected base image digest '$DIGEST'"; exit 1 ;;
+          esac
+          base="$BASE_IMAGE@$DIGEST"
           mkdir dist
           for arch in amd64 arm64; do
             CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -buildmode=exe -trimpath \
-              -ldflags="-s -w -X github.com/andreujuanc/atelier/internal/version.Version=$TAG" \
+              -ldflags="-s -w -X github.com/andreujuanc/atelier/internal/version.Version=$TAG -X github.com/andreujuanc/atelier/internal/image.BaseRef=$base" \
               -o "dist/atl-linux-$arch" ./cmd/atl
+            grep -q "$base" "dist/atl-linux-$arch"
           done
           test "$(dist/atl-linux-amd64 version)" = "$TAG"
           (cd dist && sha256sum atl-linux-* > SHA256SUMS && cat SHA256SUMS)
@@ -88,12 +192,20 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.version.outputs.tag }}
           PREV: ${{ steps.version.outputs.prev }}
+          DIGEST: ${{ needs.base-image.outputs.digest }}
         run: |
+          # The task image changes when its layer does, or its base: the
+          # previous release's (tagged :<prev> by its tag-base job; unknown
+          # counts as changed).
+          prev_base=
+          if [ -n "$PREV" ]; then
+            prev_base=$(DOCKER_CONFIG=$(mktemp -d) docker buildx imagetools inspect "$BASE_IMAGE:$PREV" --format '{{json .Manifest}}' | jq -r .digest) || prev_base=
+          fi
           notes="Install or update: \`atl update\` (or \`U\` in the TUI)."
-          if [ -z "$PREV" ] || ! git diff --quiet "$PREV" HEAD -- Dockerfile build-images; then
+          if [ -z "$PREV" ] || [ "$prev_base" != "$DIGEST" ] || ! git diff --quiet "$PREV" HEAD -- internal/image/task.Dockerfile; then
             notes="$notes
 
-          **The task image changed:** rebuild it after updating (\`ATL_BUILD_BOX=0 ./build-images\` in your build clone)."
+          **The task image changed:** rebuild it after updating: \`atl image build\` (or \`ATL_BUILD_BOX=0 ./build-images\` in your build clone)."
           fi
           set -- --target "$GITHUB_SHA" --title "$TAG" --generate-notes --notes "$notes"
           if [ -n "$PREV" ]; then set -- "$@" --notes-start-tag "$PREV"; fi
@@ -116,3 +228,23 @@ jobs:
             done
           done
           gh release edit "$TAG" --draft=false --latest
+
+  # Once the release is out: the base image it names gets the release's
+  # tag and :latest (never before, so :latest is always a published
+  # release's base).
+  tag-base:
+    needs: [base-image, release]
+    runs-on: ubuntu-24.04
+    permissions:
+      packages: write # tag the base image on GHCR
+    steps:
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Tag the base image
+        env:
+          TAG: ${{ needs.release.outputs.tag }}
+          DIGEST: ${{ needs.base-image.outputs.digest }}
+        run: docker buildx imagetools create --tag "$BASE_IMAGE:$TAG" --tag "$BASE_IMAGE:latest" "$BASE_IMAGE@$DIGEST"

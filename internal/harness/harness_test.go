@@ -141,6 +141,14 @@ func TestLabel(t *testing.T) {
 	}
 }
 
+func TestProduct(t *testing.T) {
+	for n, want := range map[Name]string{Claude: "Claude Code", Antigravity: "Antigravity", "claude-code": "Claude Code", "AGY": "Antigravity", "x": "x"} {
+		if got := Product(n); got != want {
+			t.Errorf("Product(%q) = %q, want %q", n, got, want)
+		}
+	}
+}
+
 func TestOfAndWindowName(t *testing.T) {
 	for name, want := range map[string]Name{"": Claude, "claude": Claude, "antigravity": Antigravity} {
 		if h, err := Of(name); err != nil || h.Name() != want {

@@ -1,26 +1,43 @@
 #!/bin/sh
-# Builds atelier's two images for the user running it, from the checkout this
-# script is in (from any directory): the box, then the task image (the
-# Dockerfile's "task" target). Arguments are passed on to both docker build
-# calls (e.g. --no-cache), but for:
+# Builds atelier's images for the user running it, from the checkout this
+# script is in (from any directory): the development and custom-image path
+# (`atl image build` builds the task image without a checkout, on the
+# published base image). In order:
+#
+#   1. the base image (the Dockerfile's "base" stage; what releases publish
+#      as ghcr.io/andreujuanc/atelier-base, and what a development build
+#      of atl builds on);
+#   2. the task image: the task layer, internal/image/task.Dockerfile (the
+#      very file atl has built in), on that base, with no build context;
+#   3. the box (the Dockerfile's last stage, on the task image).
+#
+# Arguments are passed on to every docker build call (e.g. --no-cache), but
+# --pull only to the base image's (the others start from local images,
+# which a pull would look for in a registry), and for:
 #
 #   --with-antigravity  also install Google's Antigravity CLI (agy), for
-#                       sessions that run it (build arg INSTALL_ANTIGRAVITY=1;
-#                       the latest release, about 265 MB). Its current
-#                       version is looked up first (curl, Google's release
-#                       manifest) and passed as ANTIGRAVITY_VERSION: a new
-#                       release rebuilds the layer, the same one keeps the
-#                       cache. A --build-arg ANTIGRAVITY_VERSION=<v> of yours
-#                       skips the lookup (the build fails unless <v> is still
-#                       the manifest's); --no-cache rebuilds everything.
+#                       sessions that run it (build arg INSTALL_ANTIGRAVITY=1
+#                       of the task layer; the latest release, about
+#                       265 MB). Its current version is looked up first
+#                       (curl, Google's release manifest) and passed as
+#                       ANTIGRAVITY_VERSION: a new release rebuilds the
+#                       layer, the same one keeps the cache. A --build-arg
+#                       ANTIGRAVITY_VERSION=<v> of yours skips the lookup
+#                       (the build fails unless <v> is still the
+#                       manifest's); --no-cache rebuilds everything.
 #
+#   ATL_BASE_IMAGE     name of the base image (default atelier-base). atl
+#                      does not read it: a development build of atl builds
+#                      on atelier-base, so after building another name use
+#                      atl image build --base <name>
 #   ATL_BOX_IMAGE      name of the box image  (default atelier)
 #   ATL_SANDBOX_IMAGE  name of the task image (default atelier-task; atl reads
 #                      the same variable for the image of task containers)
-#   ATL_BUILD_BOX      0: build only the task image (atl on the host needs
-#                      nothing else); default 1
+#   ATL_BUILD_BOX      0: build only the base and task images (atl on the
+#                      host needs nothing else); default 1
 set -eu
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+base=${ATL_BASE_IMAGE:-atelier-base}
 box=${ATL_BOX_IMAGE:-atelier}
 task=${ATL_SANDBOX_IMAGE:-atelier-task}
 build_box=${ATL_BUILD_BOX:-1}
@@ -29,16 +46,18 @@ uid=$(id -u)
 gid=$(id -g)
 
 # The manifest of the Antigravity CLI's latest release per platform (the
-# Dockerfile reads the same).
+# task layer reads the same).
 agy_manifests=https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests
 
 agy=0
 agy_version_given=0
+pull=0
 prev=
 for a do
 	shift
 	case $a in
 	--with-antigravity) agy=1 ;;
+	--pull | --pull=true) pull=1 ;;
 	*)
 		case $prev,$a in
 		--build-arg,ANTIGRAVITY_VERSION=* | *,--build-arg=ANTIGRAVITY_VERSION=*) agy_version_given=1 ;;
@@ -58,6 +77,7 @@ case $build_box in
 esac
 
 with=
+agy_args=
 if [ "$agy" = 1 ]; then
 	if [ "$agy_version_given" = 0 ]; then
 		# The images are built for the Docker daemon's platform.
@@ -73,7 +93,7 @@ if [ "$agy" = 1 ]; then
 			echo "build-images: cannot fetch the Antigravity CLI's release manifest ($agy_manifests/linux_$arch.json)" >&2
 			exit 1
 		}
-		# The version as the Dockerfile reads it, by the very same pipeline (the
+		# The version as the task layer reads it, by the very same pipeline (the
 		# first "version" of the manifest; one with other characters is none).
 		version=$(printf '%s\n' "$manifest" | tr ',{}' '\n\n\n' | sed -n 's/^[[:space:]]*"version"[[:space:]]*:[[:space:]]*"\([0-9A-Za-z._+-]*\)"[[:space:]]*$/\1/p' | head -n 1)
 		if [ -z "$version" ]; then
@@ -81,21 +101,31 @@ if [ "$agy" = 1 ]; then
 			printf '%s\n' "$manifest" >&2
 			exit 1
 		fi
-		set -- --build-arg ANTIGRAVITY_VERSION="$version" "$@"
+		agy_args="ANTIGRAVITY_VERSION=$version"
 		with=" with the Antigravity CLI $version"
 	else
 		with=" with the Antigravity CLI"
 	fi
-	set -- --build-arg INSTALL_ANTIGRAVITY=1 "$@"
 fi
 
-if [ "$build_box" = 1 ]; then
-	docker build -t "$box" --build-arg USERNAME="$user" --build-arg UID="$uid" --build-arg GID="$gid" "$@" "$here"
+agy_install=
+if [ "$agy" = 1 ]; then
+	agy_install=INSTALL_ANTIGRAVITY=1
 fi
-docker build --target task -t "$task" --build-arg USERNAME="$user" --build-arg UID="$uid" --build-arg GID="$gid" "$@" "$here"
+pull_arg=
+if [ "$pull" = 1 ]; then
+	pull_arg=--pull
+fi
 
+# shellcheck disable=SC2086 # $pull_arg: empty or one word
+docker build --target base -t "$base" $pull_arg "$@" "$here"
+docker build -t "$task" --build-arg BASE="$base" \
+	--build-arg USERNAME="$user" --build-arg UID="$uid" --build-arg GID="$gid" \
+	${agy_install:+--build-arg "$agy_install"} ${agy_args:+--build-arg "$agy_args"} \
+	"$@" - < "$here/internal/image/task.Dockerfile"
 if [ "$build_box" = 1 ]; then
-	echo "built $box (box) and $task (task image)$with"
+	docker build -t "$box" --build-arg TASK_IMAGE="$task" --build-arg USERNAME="$user" "$@" "$here"
+	echo "built $base (base), $task (task image)$with and $box (box)"
 else
-	echo "built $task (task image)$with"
+	echo "built $base (base) and $task (task image)$with"
 fi

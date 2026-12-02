@@ -75,6 +75,22 @@ func Get(name string) (Harness, error) {
 	return nil, fmt.Errorf("unknown agent harness %q (known: %s)", name, joinNames(names()))
 }
 
+// Product is harness n's product name: "Claude Code", "Antigravity"
+// (aliases accepted); an unknown n as it is.
+func Product(n Name) string {
+	h, err := Get(string(n))
+	if err != nil {
+		return string(n)
+	}
+	switch h.Name() {
+	case Claude:
+		return "Claude Code"
+	case Antigravity:
+		return "Antigravity"
+	}
+	return string(n)
+}
+
 // Label is how a person sees harness n: its product name and binary, e.g.
 // "Claude Code (claude)", "Antigravity (agy)"; an unknown n as it is.
 func Label(n Name) string {
@@ -82,8 +98,7 @@ func Label(n Name) string {
 	if err != nil {
 		return string(n)
 	}
-	product := map[Name]string{Claude: "Claude Code", Antigravity: "Antigravity"}[h.Name()]
-	return product + " (" + h.Binary() + ")"
+	return Product(n) + " (" + h.Binary() + ")"
 }
 
 func joinNames(ns []Name) string {

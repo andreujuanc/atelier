@@ -407,7 +407,7 @@ func TestSandboxHarnessDetection(t *testing.T) {
 		t.Errorf("window command %q", cmd)
 	}
 	fd.harnesses = "claude"
-	if _, err := e.app.NewSession(ctx, "boxed", "agy"); err == nil || !strings.Contains(err.Error(), "agy not found (available: claude); looked in the task's container (image ") || !strings.Contains(err.Error(), "atl build-images --with-antigravity") {
+	if _, err := e.app.NewSession(ctx, "boxed", "agy"); err == nil || !strings.Contains(err.Error(), "agy not found (available: claude); looked in the task's container (image ") || !strings.Contains(err.Error(), " image build --agents claude,antigravity` (a task container made before keeps its image") {
 		t.Fatalf("agy not in the image: %v", err)
 	}
 	fd.harnesses = " "
@@ -467,5 +467,27 @@ func TestAgyResumeOptionLikeID(t *testing.T) {
 	}
 	if st := e.session(t, s.ID).State; st != model.StateStopped {
 		t.Errorf("state %s, want stopped", st)
+	}
+}
+
+// TestRebuildAgents: the "not available" hint rebuilds the image with
+// what it has plus what was asked, Claude Code when that is nothing.
+func TestRebuildAgents(t *testing.T) {
+	agy, _ := harness.Get("agy")
+	claude, _ := harness.Get("claude")
+	for _, c := range []struct {
+		avail []harness.Name
+		asked harness.Harness
+		want  string
+	}{
+		{[]harness.Name{harness.Claude}, agy, "claude,antigravity"},
+		{[]harness.Name{harness.Antigravity}, claude, "claude,antigravity"},
+		{nil, agy, "antigravity"},
+		{nil, nil, "claude"},
+		{[]harness.Name{harness.Antigravity}, nil, "antigravity"},
+	} {
+		if got := HarnessList(rebuildAgents(c.avail, c.asked)); got != c.want {
+			t.Errorf("rebuildAgents(%v, %v) = %s, want %s", c.avail, c.asked, got, c.want)
+		}
 	}
 }

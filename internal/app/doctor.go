@@ -152,7 +152,7 @@ func (a *App) checkSandbox(ctx context.Context) []Check {
 		case missing && sb.Image == sandbox.DefaultImage:
 			checks = append(checks, fail("task image", missingImageDetail(sb.Image, "default")))
 		case missing:
-			checks = append(checks, warn("task image", sb.Image+" (from $ATL_SANDBOX_IMAGE) is not on the Docker daemon (docker will try to pull it); build or pull it"))
+			checks = append(checks, warn("task image", sb.Image+" (from $ATL_SANDBOX_IMAGE) is not on the Docker daemon (docker will try to pull it); build it with "+sandbox.BuildImage+", or pull it"))
 		default:
 			checks = append(checks, pass("task image", sb.Image))
 		}

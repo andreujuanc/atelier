@@ -244,20 +244,17 @@ func TestFromEnv(t *testing.T) {
 	}
 }
 
-// TestDefaultImage: the default task image is the Dockerfile's task target,
-// not the box image, and its build commands build that target for the user.
+// TestDefaultImage: the default task image is the task layer's image (atl
+// image build), not the box image, and its build commands build it.
 func TestDefaultImage(t *testing.T) {
 	if DefaultImage != "atelier-task" {
 		t.Errorf("DefaultImage = %q", DefaultImage)
 	}
-	for _, want := range []string{"docker build --target task -t atelier-task ", "--build-arg USERNAME=$(whoami)",
-		"--build-arg UID=$(id -u)", "--build-arg GID=$(id -g)"} {
-		if !strings.Contains(BuildDefaultImage, want) {
-			t.Errorf("BuildDefaultImage lacks %q: %s", want, BuildDefaultImage)
-		}
+	if BuildImage != "atl image build" {
+		t.Errorf("BuildImage = %q", BuildImage)
 	}
 	// Both work from any directory: they name the checkout, not ".".
-	if !strings.HasSuffix(BuildDefaultImage, " <atelier checkout>") || strings.Contains(BuildDefaultImage, "\n") {
+	if BuildDefaultImage != "ATL_BUILD_BOX=0 <atelier checkout>/build-images" {
 		t.Errorf("BuildDefaultImage: %q", BuildDefaultImage)
 	}
 	if BuildImages != "<atelier checkout>/build-images" {
@@ -1082,9 +1079,11 @@ func TestInstallBinConcurrent(t *testing.T) {
 	}
 }
 
-// TestBuildImagesScript: build-images builds the box, then the task image,
-// with its arguments passed on; ATL_BUILD_BOX=0 builds only the task image,
-// and another value is refused. A fake docker records the calls.
+// TestBuildImagesScript: build-images builds the base, the task image (the
+// task layer on it, from stdin, with no context) and the box (on the task
+// image), with its arguments passed on (--pull to the base's only);
+// ATL_BUILD_BOX=0 builds no box, and another value is refused. A fake
+// docker records the calls and the task build's stdin.
 func TestBuildImagesScript(t *testing.T) {
 	script, err := filepath.Abs(filepath.Join("..", "..", "build-images"))
 	if err != nil {
@@ -1092,14 +1091,24 @@ func TestBuildImagesScript(t *testing.T) {
 	}
 	bin := t.TempDir()
 	log := filepath.Join(bin, "log")
-	fake := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> " + log + "\n"
+	stdin := filepath.Join(bin, "stdin")
+	fake := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> " + log + "\nfor a; do last=$a; done\nif [ \"$last\" = - ]; then cat > " + stdin + "; fi\n"
 	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(fake), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	root, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	layer, err := os.ReadFile(filepath.Join(root, "internal", "image", "task.Dockerfile"))
+	if err != nil {
 		t.Fatal(err)
 	}
 	run := func(box string, args ...string) ([]string, string, error) {
 		os.Remove(log)
+		os.Remove(stdin)
 		cmd := exec.Command("sh", append([]string{script, "--no-cache"}, args...)...)
-		cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "ATL_BOX_IMAGE=", "ATL_SANDBOX_IMAGE=", "ATL_BUILD_BOX="+box)
+		cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "ATL_BASE_IMAGE=", "ATL_BOX_IMAGE=", "ATL_SANDBOX_IMAGE=", "ATL_BUILD_BOX="+box)
 		out, err := cmd.CombinedOutput()
 		b, _ := os.ReadFile(log)
 		var calls []string
@@ -1110,30 +1119,42 @@ func TestBuildImagesScript(t *testing.T) {
 		}
 		return calls, string(out), err
 	}
+	baseCall := "build --target base -t atelier-base --no-cache " + root
+	taskCall := func(c string) bool {
+		return strings.HasPrefix(c, "build -t atelier-task --build-arg BASE=atelier-base --build-arg USERNAME=") && strings.HasSuffix(c, " --no-cache -")
+	}
 	calls, out, err := run("")
-	if err != nil || len(calls) != 2 || !strings.HasPrefix(calls[0], "build -t atelier ") || !strings.HasPrefix(calls[1], "build --target task -t atelier-task ") ||
-		!strings.Contains(calls[0], " --no-cache ") || !strings.Contains(calls[1], " --no-cache ") || !strings.Contains(out, "built atelier (box) and atelier-task (task image)") {
+	if err != nil || len(calls) != 3 || calls[0] != baseCall || !taskCall(calls[1]) ||
+		!strings.HasPrefix(calls[2], "build -t atelier --build-arg TASK_IMAGE=atelier-task --build-arg USERNAME=") || !strings.HasSuffix(calls[2], " --no-cache "+root) ||
+		!strings.Contains(out, "built atelier-base (base), atelier-task (task image) and atelier (box)") {
 		t.Errorf("default: %q %q %v", calls, out, err)
 	}
+	if got, _ := os.ReadFile(stdin); string(got) != string(layer) {
+		t.Error("the task build did not get internal/image/task.Dockerfile on stdin")
+	}
 	calls, out, err = run("0")
-	if err != nil || len(calls) != 1 || !strings.HasPrefix(calls[0], "build --target task -t atelier-task ") ||
-		strings.TrimSpace(out) != "built atelier-task (task image)" {
+	if err != nil || len(calls) != 2 || calls[0] != baseCall || !taskCall(calls[1]) ||
+		strings.TrimSpace(out) != "built atelier-base (base) and atelier-task (task image)" {
 		t.Errorf("ATL_BUILD_BOX=0: %q %q %v", calls, out, err)
 	}
 	calls, out, err = run("no")
 	if err == nil || len(calls) != 0 || !strings.Contains(out, "ATL_BUILD_BOX must be 0 or 1") {
 		t.Errorf("ATL_BUILD_BOX=no: %q %q %v", calls, out, err)
 	}
-	// --with-antigravity is not docker's: it becomes the build arg, for both.
-	// (A version of the user's skips the lookup of the current one, with
-	// curl: see test/build_test.go.)
+	// --with-antigravity is not docker's: it becomes the task layer's build
+	// arg. (A version of the user's skips the lookup of the current one,
+	// with curl: see test/build_test.go.) --pull goes to the base build
+	// only: the others start from local images.
 	calls, out, err = run("", "--with-antigravity", "--build-arg", "ANTIGRAVITY_VERSION=1.5.21", "--pull")
-	if err != nil || len(calls) != 2 || !strings.Contains(out, "(task image) with the Antigravity CLI") {
+	if err != nil || len(calls) != 3 || !strings.Contains(out, "(task image) with the Antigravity CLI") {
 		t.Fatalf("--with-antigravity: %q %q %v", calls, out, err)
 	}
-	for _, c := range calls {
-		if !strings.Contains(c, " --build-arg INSTALL_ANTIGRAVITY=1 --no-cache --build-arg ANTIGRAVITY_VERSION=1.5.21 --pull ") || strings.Contains(c, "--with-antigravity") {
-			t.Errorf("--with-antigravity: %q", c)
+	if !strings.Contains(calls[1], " --build-arg INSTALL_ANTIGRAVITY=1 --no-cache --build-arg ANTIGRAVITY_VERSION=1.5.21 -") {
+		t.Errorf("--with-antigravity: %q", calls[1])
+	}
+	for i, c := range calls {
+		if strings.Contains(c, "--with-antigravity") || strings.Contains(c, "--pull") != (i == 0) {
+			t.Errorf("--with-antigravity --pull: %q", c)
 		}
 	}
 	if calls, _, _ = run(""); strings.Contains(strings.Join(calls, "\n"), "INSTALL_ANTIGRAVITY") {

@@ -22,16 +22,17 @@ Not needed: Go (atl builds in Docker), and Claude Code: task sessions, the assis
 
 Pushing and fetching use your own SSH agent, `~/.ssh` and git credentials.
 
-Build from a clone of your own outside your repos dir, which no task ever writes: a task with
-atelier rw can write its canonical clone's `.git` (hooks, `core.fsmonitor`), which your git
-there would run.
+Clone atelier once, outside your repos dir, which no task ever writes (a task with atelier rw
+can write its canonical clone's `.git`: hooks, `core.fsmonitor`, which your git there would
+run). Step 1 checks the release against the release key in it, and it is where you build atl
+or custom images from source:
 
 ```bash
 git clone https://github.com/andreujuanc/atelier ~/src/atelier-build && cd ~/src/atelier-build
 ```
 
-Run the steps below there. Later, `atl update` keeps atl current ([Updating](#updating));
-the clone stays for the task image (step 2).
+Later, `atl update` keeps atl current ([Updating](#updating)), and `atl image build` the task
+image: no clone needed for either.
 
 **1. Get `atl`** (a static Linux binary; it also runs inside containers).
 
@@ -74,24 +75,67 @@ CGO_ENABLED=0 go build -buildmode=exe -o ~/.local/bin/atl ./cmd/atl
 `CGO_ENABLED=0` and `-buildmode=exe` are required: a dynamically linked or PIE binary
 fails in containers; `atl doctor` and session starts reject it.
 
-**2. Build the task image** `atelier-task` (what task and assistant containers run):
-
-```bash
-ATL_BUILD_BOX=0 ./build-images
-```
-
-**3. Create a workspace and check it.**
+**2. Create a workspace.**
 
 ```bash
 atl workspace new work --repos ~/src/work   # ~/atelier/workspaces/work/atelier.toml
 cd ~/atelier/workspaces/work                # or: atl -w work …, or ATL_WORKSPACE=work
-atl doctor                                  # tools, settings, atl binary, Docker, image, token
-atl token                                   # once per workspace: the token sessions and the assistant log in with
-atl                                         # the TUI
 ```
 
 `--repos` is the directory that holds your canonical clones (`~/src/work/api`,
 `~/src/work/web`, …). atl never edits them; tasks get worktrees.
+
+**3. Build the task image** (what task and assistant containers run), and pick the agent CLIs
+it gets:
+
+```bash
+atl image build            # asks: 1 Claude Code, 2 Antigravity, 3 both
+atl image build --agents claude,antigravity --yes   # or say it (also: all)
+atl image status           # the image, its ID, the agent CLIs in it (--json)
+```
+
+The image is the workspace's `[sandbox] image` if set, else `atelier-task`: the task image of
+every workspace without `[sandbox] image`, so building it in one rebuilds it for all of them.
+atl refuses to replace an image of that name it did not build (a custom image) unless
+`--force`. No clone needed: atl has the task layer's Dockerfile built in
+([`internal/image/task.Dockerfile`](internal/image/task.Dockerfile)) and builds it, for your
+user (your name, UID and GID, so that paths match the host; not root), on atelier's published
+base image `ghcr.io/andreujuanc/atelier-base` (git, Docker CLI and compose, Node.js, everyday
+tools; no user, no agent CLI), which it pulls first. A release of atl uses the base image of
+that release, pinned by digest; a local build of atl uses `atelier-base`, which
+`./build-images` builds (or pass `--base <image>`). Without `--agents` (and as the question's
+default) it keeps the agent CLIs the image has and adds the workspace's `harness`; Claude Code
+when there is neither. Run it again with `--agents` to add or drop one. `--update` fetches the
+current Claude Code even if Docker has one cached (the Antigravity CLI's current version is
+looked up on every build). Task containers that already run keep the image they were made from
+([docs/sandbox.md](docs/sandbox.md#lifecycle)).
+
+atl builds with Docker's current builder and expects the image on the daemon afterwards. A
+buildx `docker-container` builder (`docker buildx create --use`) neither sees local images
+(`atelier-base`) nor keeps its result there unless told to: atl then fails with "left no
+image". Switch back with `docker buildx use default`.
+
+**4. Log in and check.**
+
+```bash
+atl token    # Claude Code: once per workspace, the token sessions and the assistant log in with
+atl doctor   # tools, settings, atl binary, Docker, image, token
+atl          # the TUI
+```
+
+Antigravity needs no `atl token`: set `GEMINI_API_KEY` in atl's environment (recommended),
+or let agy show its Google login in the first session of each task, or use ADC
+([Antigravity's login](#harnesses)).
+
+#### Custom and development images
+
+From a clone, `./build-images` builds the same images from the source: the base
+(`atelier-base`, the [`Dockerfile`](Dockerfile)'s `base` stage), the task image (the same task
+layer on it) and the legacy box. `ATL_BUILD_BOX=0 ./build-images` skips the box,
+`--with-antigravity` adds agy. Use it to change the images, or to build without the published
+base. `ATL_BASE_IMAGE=<name>` names the base something else, which atl does not read: build
+on it with `atl image build --base <name>`. A project can also run in an image of its own
+(`image = "…"` in its project file, typically `FROM atelier-task`).
 
 ### Updating
 
@@ -113,7 +157,8 @@ branches, and a workflow on such a branch could publish a release, but it could 
 so atl refuses it. Live sessions
 and gates keep the old binary until they restart. A local build (`atl version` says `dev`)
 is replaced only with `atl update --force`. When a release changes the task image, its notes
-say so: `git pull` in your build clone and run `ATL_BUILD_BOX=0 ./build-images` again.
+say so: run `atl image build` again (it keeps the agent CLIs the image has; or, for a custom
+image, `git pull` in your clone and `ATL_BUILD_BOX=0 ./build-images`).
 
 The TUI asks GitHub at most every 6 hours (cached in
 `~/.local/state/atelier/update-check.json`); `ATL_UPDATE_CHECK=off` stops it.
@@ -147,6 +192,23 @@ task's tmux session; **Ctrl-q** returns to the TUI (Claude keeps running).
 The top bar shows the workspace and what the sessions are doing (waiting for you,
 running, idle, stopped). Colours follow the terminal's light or dark background.
 
+**First run.** `atl` with no workspace shows the workspace selector: `n` creates one step by
+step: its name; its repos dir, which must exist (empty means `$ATL_REPOS`, else the workspace's
+`repos/`); the agents of its task image (Claude Code, Antigravity or both) and, for both, the
+default agent. It then offers to build that image on the spot and opens the workspace; a
+failed build stays in the selector with its error. Building the shared `atelier-task` keeps the
+agents it already has. With `ATL_SANDBOX=off`, `n` asks which agents you will use (install them
+on this machine) and offers no build. The chosen agents are recorded in
+`<workspace>/state/agents`. In a workspace, while sessions cannot start yet, the details pane
+starts with a **Set up** checklist (with tasks, the top bar says `setup incomplete (S)`
+instead): Docker, the task image and the agents in it, the default agent, Claude Code's token,
+Antigravity's login, each with its fix. `I` builds the image (preselecting the agents the image
+has, the recorded ones and the default agent), `T` runs `atl token`, `H` sets the default
+agent, `S` shows every item. A custom image (one atl did not build, other than `atelier-task`)
+gets no `I` or build offer. The checklist is checked in the background, every 30 s and after
+each of those keys. `atl workspace new` prints the same steps as commands
+([docs/workspaces.md](docs/workspaces.md#commands)).
+
 | key | action |
 |---|---|
 | `n` | new task (title, project, repos, base branch) |
@@ -166,6 +228,10 @@ running, idle, stopped). Colours follow the terminal's light or dark background.
 | `/` | filter by slug or title |
 | `w` | switch workspace |
 | `U` | update atl (shown in the top bar when a newer release exists) |
+| `S` | the setup checklist: what is missing before sessions can start, and how to fix it |
+| `I` | build (or rebuild) the task image: asks which agents (Claude Code, Antigravity, both; preselected: the image's, the recorded ones and the default agent), then runs `atl image build --agents … --yes` on the terminal (not offered for a custom image) |
+| `T` | run `atl token` on the terminal |
+| `H` | the workspace's default agent: Claude Code, Antigravity, or ask each time (`harness` in `atelier.toml`) |
 | `?` | every key, with what it does (any key closes it) |
 | `q` | quit (waits for running operations; `ctrl+c` again forces) |
 
@@ -219,11 +285,13 @@ atl assistant [task]                 # the atelier assistant (own container per 
 atl repos                            # git repos in the repos dir
 atl repos pin <repo>                 # accept a changed origin URL
 atl token [--paste]                  # claude setup-token in a throwaway container; store the token
+atl image build [--agents LIST] [--base REF] [--update] [--force] [--yes]   # build the task image (agent CLIs: claude, antigravity, all)
+atl image status [--json]            # the task image: present, ID, agent CLIs in it, base image
 atl doctor                           # check everything; says what to fix
 atl version                          # the release (v0.1.7), or dev for a local build
 atl update [--check] [--force]       # install the latest release (see "Updating")
 atl workspace list [--json]
-atl workspace new <name> [--repos DIR] [--mount PATH]... [--image IMAGE] [--harness NAME]
+atl workspace new <name> [--repos DIR] [--mount PATH]... [--image IMAGE] [--agents LIST] [--harness NAME]
 atl workspace open [<name>]          # TUI in that workspace, or the selector
 ```
 
@@ -260,16 +328,19 @@ key). A failure to write is a warning: the session still starts. `atl ls --json`
 `atl show --json` give each session's `harness`; `atl show` and the TUI's details name it
 when it is not `claude`.
 
-**Antigravity in the task image** is opt-in (about 265 MB; the latest release, checked
-against Google's manifest):
+**The agent CLIs in the task image** are the ones you pick when you build it (Claude Code when
+nothing says otherwise; Antigravity is about 265 MB, the latest release, checked against
+Google's manifest):
 
 ```bash
-ATL_BUILD_BOX=0 ./build-images --with-antigravity
+atl image build --agents claude,antigravity    # or antigravity alone, or all
+ATL_BUILD_BOX=0 ./build-images --with-antigravity   # the same, from a clone
 ```
 
-`build-images` looks up the manifest's current version first and passes it as the build arg
-`ANTIGRAVITY_VERSION`, the cache key of the install layer: a new release rebuilds it, the same
-one keeps the cache (`--no-cache` rebuilds everything anyway). The SHA-512 it checks comes from
+`atl image status` lists the ones an image has. Both look up the manifest's current version
+first and pass it as the build arg `ANTIGRAVITY_VERSION`, the cache key of the install layer:
+a new release rebuilds it, the same one keeps the cache (`--no-cache` of `build-images`
+rebuilds everything anyway). The SHA-512 it checks comes from
 the same server as the download: it guards against corruption in transit, not against that
 server. Task containers of an image with agy get the task's Antigravity config dir at
 `~/.gemini` (which hides the image's own); atl asks each image once (per image ID and session
@@ -372,7 +443,7 @@ A variable set in the environment wins over `atelier.toml`.
 | `ATL_HARNESS` | `harness` | agent CLI of new sessions |
 | `ATL_CONTEXT` | `context` | see `context` |
 | `ATL_SANDBOX` | on | `off` runs sessions next to atl, unsandboxed (temporary escape hatch; going away). Anything but unset, empty, `docker` or `off` is an error |
-| `ATL_SANDBOX_IMAGE` | `[sandbox] image` | task image (also read by `build-images`) |
+| `ATL_SANDBOX_IMAGE` | `[sandbox] image` | task image (also built by `atl image build` and `build-images`) |
 | `ATL_SANDBOX_MOUNTS` | `[sandbox] mounts` | `:`-separated absolute paths |
 | `ATL_SANDBOX_CONTEXT` | `[sandbox] context` | see `[sandbox] context` |
 | `ATL_SANDBOX_REGISTRIES` | `[sandbox] registries` | separated by commas or blanks |
@@ -402,12 +473,34 @@ Design notes: [docs/WORKSPACES.md](docs/WORKSPACES.md), [docs/PLAN.md](docs/PLAN
 
 ## Releases
 
-Every merge to `main` that changes more than docs is released automatically:
-`.github/workflows/release.yml` runs the tests, builds static `atl-linux-amd64` and
-`atl-linux-arm64` with the version built in, writes `SHA256SUMS`, signs it
-(`SHA256SUMS.sig`, `.github/sign-release.sh`), attests the build's provenance and publishes
-GitHub release `v<VERSION>.<n>`. `VERSION` holds MAJOR.MINOR (`0.1`), and each release
-takes the next patch number. To start `v0.2.0`, raise `VERSION` in a PR.
+Every merge to `main` that changes more than docs is released automatically by
+`.github/workflows/release.yml`:
+
+1. `test`: `ci.yml`.
+2. `base-image`: the base image of the task image (the `Dockerfile`'s `base` stage, for
+   linux/amd64 and linux/arm64), pushed to `ghcr.io/andreujuanc/atelier-base` as
+   `:key-<key>` with a provenance attestation. The key is the SHA-256 of the base stage
+   (`.github/base-key.sh`, comments aside): while the stage does not change, releases reuse
+   the image already pushed for its key, so users neither pull a new base nor rebuild their
+   task image. What the stage downloads (Debian packages, Node.js) is refreshed only by a
+   change to the stage. The job fails unless the image can be pulled without credentials.
+3. `release` (the only job with the signing key; it runs no third-party action): builds static
+   `atl-linux-amd64` and `atl-linux-arm64` with the version and that image's digest built in
+   (`atl image build` builds on exactly that image, and the signed `SHA256SUMS` covers the
+   choice), writes `SHA256SUMS`, signs it (`SHA256SUMS.sig`, `.github/sign-release.sh`),
+   attests the build's provenance and publishes GitHub release `v<VERSION>.<n>`. Its notes
+   say when the task image changed (a new base digest or a changed task layer).
+4. `tag-base`: tags the base image `:<tag>` and `:latest`, once the release is out.
+
+`VERSION` holds MAJOR.MINOR (`0.1`), and each release takes the next patch number. To start
+`v0.2.0`, raise `VERSION` in a PR. Docker's actions run pinned by commit, and the QEMU and
+BuildKit images they start by digest: update them deliberately.
+
+**Once, at the first release:** GHCR makes a new package private, so the first run fails at
+"Pullable anonymously". Make it public, then re-run the workflow (it reuses the pushed image):
+on GitHub, your profile → **Packages** → `atelier-base` → **Package settings** → **Change
+visibility** → **Public**. (Check that it is linked to this repository there, so the workflow
+keeps write access.)
 
 ### The release key
 
@@ -435,7 +528,10 @@ old key, so they refuse releases signed with the new one: reinstall those by han
 the install).
 
 Pull requests run `ci.yml` (gofmt, vet, `go test ./...` including e2e, the static build) and,
-when they change the `Dockerfile` or `build-images`, `image.yml` (builds the task image).
+when they change the images or the atl code that builds or runs them (`Dockerfile`,
+`build-images`, `internal/image`, `internal/sandbox`, `internal/harness`, …), `image.yml`
+(builds the base and task images with `build-images`, then the task image with
+`atl image build`; the base for linux/arm64 too, under QEMU, when the `Dockerfile` changed).
 
 ## Tests
 

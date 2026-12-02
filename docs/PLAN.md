@@ -482,6 +482,21 @@ Recover only considers rows with a non-empty tmux_target (rows created by hooks 
 
 Recover runs at the start of every `atl` invocation except `hook` and `statusline`, and every 5s inside the TUI.
 
+### `internal/image` (the task image, without a checkout)
+
+```go
+var TaskDockerfile string // embedded task.Dockerfile: the user first, then agy (root), then Claude Code (as the user); LABEL dev.atelier.task-layer=1
+var BaseRef = ""         // set by release builds (-ldflags): ghcr.io/andreujuanc/atelier-base@sha256:…; "" → LocalBase (atelier-base)
+func ParseAgents(s string) ([]harness.Name, error)  // names/aliases/all, commas or blanks, harness.All order
+func AskAgents(ctx, in, out, preselect []harness.Name) ([]harness.Name, error) // 1/2/3, Enter = preselect, ctx-cancellable
+func ResolveBase(ctx, run, override string) (Base, error) // --base > BaseRef > local atelier-base > NoBaseError
+func (b *Builder) Build(ctx, o Options) error // user check → label check (no --force) → pull → agy version → docker build - → image present
+```
+
+`App.ImageStatus` (present, ID, `AtlBuilt`, agent CLIs by probe, base) and `App.BuildImage`
+(workspace image, user from `App.ImageUser`); `App.DefaultImageAgents` is the `--agents` default
+(what the image has ∪ the workspace's harness, else Claude Code).
+
 ## 4. CLI surface (`internal/cli`, cobra)
 
 Task reference `<task>` = slug, numeric id, or unique slug prefix. Exit codes: 0 ok, 1 error, 2 usage.
@@ -507,6 +522,9 @@ Task reference `<task>` = slug, numeric id, or unique slug prefix. Exit codes: 0
 | `atl hook <event>` | internal; handled before cobra in main.go |
 | `atl statusline` | internal (hidden): Claude Code status line for task sessions, see §3 `internal/hook`; handled before cobra |
 | `atl doctor` | checks: git, tmux, claude, gh on PATH (+version), Tasks dir, DB opens + migrated, hook log dir writable, `ATL_CONTEXT` (when set) ≤1000 bytes after sanitising. `$ATL_REPOS` (default ~/repos) missing → **warning** (not a failure). Exit 1 if any check fails (warnings don't) |
+| `atl image build [--agents LIST] [--base REF] [--update] [--force] [--yes]` | `App.BuildImage`: the workspace's task image (`[sandbox] image`, else the shared `atelier-task`) on the published base; asks on a terminal (preselecting `App.DefaultImageAgents`), else builds that default; refuses an image without the task-layer label unless `--force` (but `atelier-task`) |
+| `atl image status [--json]` | `App.ImageStatus`; exit 1 when missing or on error |
+| `atl workspace new <name> [--repos DIR] [--mount PATH]... [--image IMAGE] [--agents LIST] [--harness NAME]` | creates the workspace, prints the next steps (build the image, token); the TUI's selector does the same step by step, then a setup checklist (docs/workspaces.md) |
 
 `atl ls --json` → array of:
 ```json

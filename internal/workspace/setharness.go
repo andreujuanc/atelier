@@ -29,6 +29,52 @@ func SetHarness(dir, name string) error {
 	if err != nil {
 		return err
 	}
+	value := strconv.Quote(string(h.Name()))
+	return editTOML(dir, string(h.Name()), func(path string, lines []string, has bool, eol string) ([]string, error) {
+		if has {
+			i := topLevelKeyLine(lines, "harness")
+			if i < 0 {
+				return nil, fmt.Errorf("%s: cannot find the harness line to replace; edit it by hand", path)
+			}
+			lines[i] = replaceValue(lines[i], value)
+			return lines, nil
+		}
+		i := insertLine(lines)
+		if i > 0 && !strings.HasSuffix(lines[i-1], "\n") {
+			lines[i-1] += eol
+		}
+		return slices.Insert(lines, i, "harness = "+value+eol), nil
+	})
+}
+
+// UnsetHarness removes the top-level harness line from dir's atelier.toml
+// (new sessions then run the harness installed, asking when several are),
+// keeping the rest of the file as SetHarness does: the comment lines above
+// it stay, a comment at the end of its own line goes with it. Without a
+// harness key the file is not touched.
+func UnsetHarness(dir string) error {
+	return editTOML(dir, "", func(path string, lines []string, has bool, _ string) ([]string, error) {
+		if !has {
+			return nil, nil
+		}
+		i := topLevelKeyLine(lines, "harness")
+		if i < 0 {
+			return nil, fmt.Errorf("%s: cannot find the harness line to remove; edit it by hand", path)
+		}
+		if multiLineOpen(lines[i], "") != "" {
+			return nil, fmt.Errorf("%s: the harness value spans lines; edit it by hand", path)
+		}
+		return slices.Delete(lines, i, i+1), nil
+	})
+}
+
+// editTOML replaces dir's atelier.toml (through a symlink, the file it
+// names) with what edit makes of its lines (newlines kept; nil: leave the
+// file as it is), given whether it has a top-level harness key and its
+// line ending. The result must parse and read back harness as want ("":
+// none). A byte order mark and the file's mode are kept; the file is
+// written under a temporary name next to it, then renamed.
+func editTOML(dir, want string, edit func(path string, lines []string, has bool, eol string) ([]string, error)) error {
 	path := filepath.Join(dir, File)
 	if p, err := filepath.EvalSymlinks(path); err == nil {
 		path = p // replace the file, not a link to it
@@ -42,29 +88,24 @@ func SetHarness(dir, name string) error {
 	if _, err := toml.Decode(text, &cur); err != nil {
 		return fmt.Errorf("parse %s: %w", path, err)
 	}
-	value := strconv.Quote(string(h.Name()))
 	lines := strings.SplitAfter(text, "\n")
 	eol := "\n"
 	if strings.HasSuffix(lines[0], "\r\n") {
 		eol = "\r\n"
 	}
-	if _, ok := cur["harness"]; ok {
-		i := topLevelKeyLine(lines, "harness")
-		if i < 0 {
-			return fmt.Errorf("%s: cannot find the harness line to replace; edit it by hand", path)
-		}
-		lines[i] = replaceValue(lines[i], value)
-	} else {
-		i := insertLine(lines)
-		if i > 0 && !strings.HasSuffix(lines[i-1], "\n") {
-			lines[i-1] += eol
-		}
-		lines = slices.Insert(lines, i, "harness = "+value+eol)
+	_, has := cur["harness"]
+	lines, err = edit(path, lines, has, eol)
+	if err != nil || lines == nil {
+		return err
 	}
 	out := strings.Join(lines, "")
 	var c Config
-	if _, err := toml.Decode(out, &c); err != nil || c.Harness != string(h.Name()) {
-		return fmt.Errorf("%s: cannot set harness there (the result would not read back: %v); edit it by hand", path, err)
+	if _, err := toml.Decode(out, &c); err != nil || c.Harness != want {
+		what := "set harness there"
+		if want == "" {
+			what = "remove harness there"
+		}
+		return fmt.Errorf("%s: cannot %s (the result would not read back: %v); edit it by hand", path, what, err)
 	}
 	if hadBOM {
 		out = bom + out

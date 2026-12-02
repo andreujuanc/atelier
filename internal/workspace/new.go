@@ -151,8 +151,14 @@ type Plan struct {
 	Warnings []string
 	Notes    []string // on what Prepare decided
 
+	// ReposDir is the repos directory, absolute (Write makes it when it is
+	// inside the workspace: ReposInside).
+	ReposDir string
+	// Agents, when not nil, are the agent CLIs chosen for the workspace:
+	// Write records them in its state directory (SaveAgents).
+	Agents []harness.Name
+
 	keepTmux bool
-	repos    string // the repos directory (made when inside the workspace)
 }
 
 // PlannedSetting is one setting a Plan writes.
@@ -262,13 +268,13 @@ func Prepare(root, name string, flags Config) (*Plan, error) {
 		}
 	}
 	home, _ := os.UserHomeDir()
-	p.repos = filepath.Join(dir, "repos")
+	p.ReposDir = filepath.Join(dir, "repos")
 	if c.Repos != "" {
 		r, err := filepath.Abs(config.ExpandHome(c.Repos, home))
 		if err != nil {
 			return nil, fmt.Errorf("repos %q: %w", c.Repos, err)
 		}
-		p.repos = r
+		p.ReposDir = r
 		switch rel, err := filepath.Rel(dir, r); {
 		case err == nil && rel == "repos":
 			c.Repos = ""
@@ -361,9 +367,17 @@ func abbrevHome(p, home string) string {
 	return p
 }
 
+// ReposInside reports whether p's repos directory is inside the workspace
+// (Write makes it).
+func (p *Plan) ReposInside() bool {
+	rel, err := filepath.Rel(p.Dir, p.ReposDir)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
 // Write makes the workspace p plans: atelier.toml (refused if one exists
-// by now), tasks/, data/, config/, state/ and the repos directory when it
-// is inside the workspace.
+// by now), tasks/, data/, config/, state/, the repos directory when it
+// is inside the workspace and, with Agents, the record of them
+// (SaveAgents).
 func (p *Plan) Write() error {
 	var buf bytes.Buffer
 	buf.WriteString("# atelier workspace " + p.Name + " (see `atl workspace` in atelier's README)\n")
@@ -380,8 +394,8 @@ func (p *Plan) Write() error {
 			return err
 		}
 	}
-	if rel, err := filepath.Rel(p.Dir, p.repos); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		if err := os.MkdirAll(p.repos, 0o755); err != nil {
+	if p.ReposInside() {
+		if err := os.MkdirAll(p.ReposDir, 0o755); err != nil {
 			return err
 		}
 	}
@@ -429,6 +443,9 @@ func (p *Plan) Write() error {
 		for _, f := range old {
 			os.Remove(f)
 		}
+	}
+	if p.Agents != nil {
+		return SaveAgents(filepath.Join(p.Dir, "state"), p.Agents)
 	}
 	return nil
 }

@@ -102,7 +102,7 @@ cleanup.)
   without `atelier.toml` is marked "not adopted" so it can be adopted. Marks the current
   one (if any) with `*`. `--json`: `name`, `path`, `adopted`, `current`. No counts (see
   Decisions, the plain selector).
-- `atl workspace new <name> [--repos DIR] [--mount PATH]... [--image IMAGE] [--harness NAME]` — creates
+- `atl workspace new <name> [--repos DIR] [--mount PATH]... [--image IMAGE] [--agents LIST] [--harness NAME]` — creates
   `$ATL_WORKSPACES/<name>/` with `atelier.toml`, `tasks/ data/ config/ state/`, and the
   repos dir if it is inside the workspace. If the directory exists without `atelier.toml`
   it is adopted (existing contents are kept), and its box's
@@ -115,6 +115,10 @@ cleanup.)
   directory with `data/atelier.db` (a box's workspace) is adopted outside its box only
   with the repos known (see Decisions, adoption). Refuses a name whose gate socket path
   (`<ws>/run/<12 chars>/docker.sock`) would exceed 107 bytes.
+  Then it prints the next steps on stderr (`atl -w <name> image build --agents <agents>`,
+  `atl -w <name> token` with Claude Code, the Antigravity login note with Antigravity, `atl -w
+  <name>`); `--agents` shapes them and is recorded (`state/agents`). On a terminal with neither `--agents` nor `--harness`
+  it asks which agents and, for both, the default (see Decisions, onboarding).
 - `atl workspace open <name>` — the TUI in that workspace (same as `atl -w <name>`). Without
   a name: the workspace selector, ignoring `$ATL_WORKSPACE` and the current directory.
 
@@ -285,6 +289,35 @@ All workspaces share one Docker daemon, the host's ports and possibly canonical 
   `selectorAdoptable` and `WorkspaceInfo.HasDB` are gone: a box's workspace whose
   devcontainer.json names the repos is adopted from the selector like anywhere else (in
   its own box, with `tmux_socket = "default"` as on the CLI).
+- Onboarding (first-run feedback: nothing said which agent was installed, that the image
+  or the token was missing). `app.SetupStatus` aggregates, cheaply (a docker version and
+  `App.ImageStatus`, whose agents and `AtlBuilt` are kept per image ID in `setupImages`, all
+  under 10 s), what sessions need: Docker, the task image and its harnesses (sandbox on) or
+  the binaries on `PATH` (off), the workspace harness and whether it is installed, Claude
+  Code's token (only when claude is in the image or preferred; required unless antigravity is
+  preferred) and Antigravity's login (only when agy is; a warning, never required). Each item
+  is ok/missing/warn with one line and its fix (a command with `atl -w <ws>`, a TUI key);
+  `Done` is no required item missing. A custom image (not `sandbox.DefaultImage`, not
+  `AtlBuilt`) gets no `I`. The TUI asks it at start, every 30 s (its own tick chain, not the
+  1 s list tick) and after `I`/`T`/`H`; a result asked before such a change is dropped, and
+  the items it changes show "checking…" until a fresh one; while not done the details pane
+  starts with the checklist (no tasks) or the top bar says `setup incomplete (S)`. `I` (a
+  choice of agents, preselecting `BuildHarnesses`: the image's ∪ recorded ∪ preferred, else
+  claude) and `T` (always) run `atl image build --agents … --yes` and `atl token` on the
+  terminal through `learnExec` (its "press enter" pause, its stderr's tail for the status
+  line); `H` writes or removes `harness` (`workspace.SetHarness`/`UnsetHarness`, the same
+  in-place editing) and the process's `$ATL_HARNESS` (`Applied.SetSetting`), and shows it at
+  once. The agents chosen for a workspace (selector `n`, `atl workspace new --agents` or its
+  question) are recorded in `state/agents` (`Plan.Agents`, `workspace.Agents`).
+  `atelier-task` is shared by every workspace without `[sandbox] image`: `n` and `atl
+  workspace new` ask it which agents it has (`app.ImageAgents`), preselect them and build it
+  with the choice ∪ them, so a second workspace never drops another's agent. The selector's
+  `n` adds steps after the name: repos dir (resolved, refused when missing outside the
+  workspace), agents, default agent (both only); with the sandbox off it asks which agents
+  you will run and offers no build. Once written it offers `atl -w <name> image build` (its
+  ctrl+c guarded by `signalGuard`, as in the task TUI), then opens the workspace; a failed
+  build stays in the selector with its last stderr line. `atl workspace new` runs `Prepare`
+  before asking anything.
 - Devcontainer import (change request after review): `workspace.Prepare` computes a
   `Plan` (the `Config` to write, `Settings` with their sources, `Skipped`, `Warnings`,
   `Notes`) and `Plan.Write` writes it; `Create` is both. When adopting (the directory

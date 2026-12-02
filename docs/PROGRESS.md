@@ -137,3 +137,16 @@ Decisions:
 - `~/.gemini` is mounted only for images that contain agy (probed per image ID and session PATH), so Claude-only containers keep their exact spec.
 
 Next: a full sandboxed `atl session --harness antigravity` run against real agy; an Antigravity assistant.
+
+## Task image and onboarding
+
+| Piece | State |
+|---|---|
+| Published base `ghcr.io/andreujuanc/atelier-base` (Dockerfile `base` stage, amd64 + arm64): `release.yml` job `base-image` (no signing key), rebuilt only when the stage's content key changes (`.github/base-key.sh`, tag `key-<sha>`), must pull anonymously; `tag-base` adds `:<tag>`/`:latest` after the release is published | done |
+| `atl image build` / `atl image status`: the embedded task layer (`internal/image/task.Dockerfile`) on the release's base by digest, `--agents`, label `dev.atelier.task-layer`, `--force`, default agents = image's ∪ workspace harness | done |
+| Onboarding: `atl workspace new` next steps, TUI workspace creation with agents, setup checklist (`S`/`I`/`T`/`H`) | done (docs/workspaces.md) |
+
+Decisions:
+- The release job holds the signing key and runs no third-party action; docker's actions are pinned by commit, QEMU and BuildKit images by digest.
+- The base is reused while its stage is unchanged: a release does not make every user pull ~600 MB and rebuild. Upstream updates (Debian, Node.js) need a change to the stage.
+- Task containers keep the image they were made from (the spec names the image, not its ID); a rebuild reaches a task once its container is replaced (docs/sandbox.md, Lifecycle).

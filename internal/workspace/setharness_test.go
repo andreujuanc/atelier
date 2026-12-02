@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestSetHarness(t *testing.T) {
@@ -104,5 +105,103 @@ func TestSetHarnessAdopted(t *testing.T) {
 	header, rest, _ := strings.Cut(string(before), "\n")
 	if want := header + "\nharness = \"antigravity\"\n" + rest; string(got) != want {
 		t.Errorf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
+func TestUnsetHarness(t *testing.T) {
+	cases := []struct {
+		name, in, want string
+	}{
+		{"only key", "harness = \"claude\"\n", ""},
+		{"after the header", "# atelier workspace w\nharness = \"antigravity\"\nrepos = \"r\"\n", "# atelier workspace w\nrepos = \"r\"\n"},
+		{"comment above stays, own comment goes",
+			"# about it\nharness = \"claude\" # mine\n\n[sandbox]\nimage = \"i\"\n",
+			"# about it\n\n[sandbox]\nimage = \"i\"\n"},
+		{"not the one in a multi-line string",
+			"context = \"\"\"\nharness = \"claude\"\n\"\"\"\n'harness' = 'agy'\n",
+			"context = \"\"\"\nharness = \"claude\"\n\"\"\"\n"},
+		{"last line, no newline", "repos = \"r\"\nharness = \"claude\"", "repos = \"r\"\n"},
+		{"CRLF", "# c\r\nharness = \"claude\"\r\nrepos = \"r\"\r\n", "# c\r\nrepos = \"r\"\r\n"},
+		{"BOM", "\ufeffharness = \"claude\"\nrepos = \"r\"\n", "\ufeffrepos = \"r\"\n"},
+	}
+	for _, c := range cases {
+		dir := t.TempDir()
+		path := filepath.Join(dir, File)
+		if err := os.WriteFile(path, []byte(c.in), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := UnsetHarness(dir); err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		got, _ := os.ReadFile(path)
+		if string(got) != c.want {
+			t.Errorf("%s:\n%q\nwant\n%q", c.name, got, c.want)
+		}
+		if fi, err := os.Stat(path); err != nil || fi.Mode().Perm() != 0o600 {
+			t.Errorf("%s: mode %v %v", c.name, fi.Mode(), err)
+		}
+		if cfg, err := ReadConfig(dir); err != nil || cfg.Harness != "" {
+			t.Errorf("%s: read back %q, %v", c.name, cfg.Harness, err)
+		}
+		if left, _ := filepath.Glob(filepath.Join(dir, tmpPrefix+"*")); len(left) > 0 {
+			t.Errorf("%s: left %v", c.name, left)
+		}
+	}
+
+	// No harness key: the file is not rewritten (not even its mtime).
+	dir := t.TempDir()
+	path := filepath.Join(dir, File)
+	if err := os.WriteFile(path, []byte("# x\r\nrepos = \"r\"\r\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-time.Hour).Truncate(time.Second)
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := UnsetHarness(dir); err != nil {
+		t.Fatal(err)
+	}
+	if fi, _ := os.Stat(path); !fi.ModTime().Equal(old) {
+		t.Errorf("rewritten without a harness key: %v", fi.ModTime())
+	}
+
+	// Set, then unset, through a symlink: the file it names changes.
+	real := filepath.Join(t.TempDir(), "real.toml")
+	if err := os.WriteFile(real, []byte("repos = \"r\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := t.TempDir()
+	if err := os.Symlink(real, filepath.Join(link, File)); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetHarness(link, "claude"); err != nil {
+		t.Fatal(err)
+	}
+	if err := UnsetHarness(link); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(real); string(got) != "repos = \"r\"\n" {
+		t.Errorf("through a link: %q", got)
+	}
+	if fi, err := os.Lstat(filepath.Join(link, File)); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("the link was replaced: %v", err)
+	}
+
+	// A value over several lines, a broken file, no file: errors.
+	dir = t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, File), []byte("harness = \"\"\"\nclaude\"\"\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := UnsetHarness(dir); err == nil || !strings.Contains(err.Error(), "by hand") {
+		t.Errorf("multi-line value: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, File), []byte("repos = \n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := UnsetHarness(dir); err == nil || !strings.Contains(err.Error(), "parse") {
+		t.Errorf("a broken file: %v", err)
+	}
+	if err := UnsetHarness(t.TempDir()); err == nil {
+		t.Error("no atelier.toml: no error")
 	}
 }

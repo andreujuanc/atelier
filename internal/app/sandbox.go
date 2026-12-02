@@ -217,7 +217,8 @@ func (a *App) taskImage(t *model.Task) (image, from string) {
 }
 
 // missingImage is the one line that says image is not on the Docker
-// daemon: with the command that builds it if it is sandbox.DefaultImage.
+// daemon: with the command that builds it, `atl image build`, unless it
+// is a project's (from "project ...").
 func missingImage(image, from string) error {
 	return errors.New("task image " + missingImageDetail(image, from))
 }
@@ -225,9 +226,12 @@ func missingImage(image, from string) error {
 func missingImageDetail(image, from string) string {
 	if image == sandbox.DefaultImage {
 		return image + " is not on the Docker daemon (each task's sessions run in a container made from it); " +
-			"build it with " + sandbox.BuildImages + " (it builds the box image too), or only it with: " + sandbox.BuildDefaultImage
+			"build it with: " + sandbox.BuildImage + " (from a checkout of atelier, for a custom or development image: " + sandbox.BuildDefaultImage + ")"
 	}
-	return image + " (from " + from + ") is not on the Docker daemon and could not be pulled; build or pull it"
+	if strings.HasPrefix(from, "project ") {
+		return image + " (from " + from + ") is not on the Docker daemon and could not be pulled; build or pull it"
+	}
+	return image + " (from " + from + ") is not on the Docker daemon and could not be pulled; build it with " + sandbox.BuildImage + ", or pull it"
 }
 
 // checkDocker returns the Docker daemon's version, or, when it does not

@@ -54,8 +54,13 @@ func RunContext(parent context.Context, a *app.App) error {
 	if a.Workspace != nil && a.Workspace.Workspace != nil {
 		m.workspace = a.Workspace.Name
 		ws := a.Workspace
+		// name "" removes the setting (H: ask each time).
 		m.saveHarness = func(name string) error {
-			if err := workspace.SetHarness(ws.Dir, name); err != nil {
+			save := func() error { return workspace.SetHarness(ws.Dir, name) }
+			if name == "" {
+				save = func() error { return workspace.UnsetHarness(ws.Dir) }
+			}
+			if err := save(); err != nil {
 				return err
 			}
 			// The preference as the workspace's settings give it: this
@@ -78,6 +83,8 @@ func RunContext(parent context.Context, a *app.App) error {
 		return c
 	}
 	m.learnCmd = func() *exec.Cmd { return exec.Command(bin, "learn") }
+	m.imageCmd = func(list string) *exec.Cmd { return exec.Command(bin, "image", "build", "--agents", list, "--yes") }
+	m.tokenCmd = func() *exec.Cmd { return exec.Command(bin, "token") }
 	p := tea.NewProgram(m, tea.WithContext(ctx))
 
 	// Progress and warnings from the app would corrupt the screen: route
@@ -676,4 +683,13 @@ func (c cmdExec) SetStderr(w io.Writer) {
 	if c.Stderr == nil {
 		c.Stderr = w
 	}
+}
+
+// SetupStatus only reads (docker, files) and may take its timeouts: like
+// DirtyTasks it is refused once the TUI stopped but not waited for.
+func (b *trackedBackend) SetupStatus(ctx context.Context) (app.SetupStatus, error) {
+	if b.tr.stopped() {
+		return app.SetupStatus{}, errStopped
+	}
+	return b.Backend.SetupStatus(ctx)
 }

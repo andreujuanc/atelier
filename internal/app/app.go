@@ -16,6 +16,7 @@ import (
 	"github.com/andreujuanc/atelier/internal/gen"
 	"github.com/andreujuanc/atelier/internal/harness"
 	"github.com/andreujuanc/atelier/internal/hook"
+	"github.com/andreujuanc/atelier/internal/image"
 	"github.com/andreujuanc/atelier/internal/model"
 	"github.com/andreujuanc/atelier/internal/nofollow"
 	"github.com/andreujuanc/atelier/internal/sandbox"
@@ -38,6 +39,12 @@ type App struct {
 	// task container; see package sandbox).
 	Sandbox *sandbox.Config
 	Docker  sandbox.Runner // nil → the docker CLI
+	// DockerStream runs docker with its output streamed to out (atl image
+	// build); nil → image.StreamDocker.
+	DockerStream func(ctx context.Context, stdin io.Reader, out io.Writer, args ...string) error
+	// ImageUser is who BuildImage builds the task image for; nil →
+	// image.CurrentUser.
+	ImageUser func() (image.User, error)
 	// StartGate starts a task's gate if none runs; nil → sandbox.Start.
 	StartGate func(atlBin, slug string, taskID int64, runDir, logPath string, roMounts []string) error
 	// StartAssistantGate starts the assistant's gate if none runs; nil →

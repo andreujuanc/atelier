@@ -56,8 +56,9 @@ how to choose (`--harness`, and `harness` in `atelier.toml` with a workspace act
 `ATL_HARNESS`). A choice or preference that is not available is an error (no fallback); an
 unknown name is refused before any container starts, naming `$ATL_HARNESS` when the value is
 the user's variable rather than `atelier.toml`'s. Both "not found" errors say where atl looked
-(the task's container and its image, or PATH) and what to do (install it,
-`build-images --with-antigravity`, another `--harness`).
+(the task's container and its image, or PATH) and what to do (install it; for the workspace's
+task image, `atl -w <workspace> image build --agents <what it has plus the one asked>`, not
+offered for a project's image; another `--harness`).
 
 With the sandbox on, atl checks the Docker daemon and its own binary for the container first.
 Claude Code's token is required only for a Claude session: before the container starts when
@@ -234,13 +235,23 @@ downgrades a missing Claude token to a warning only when `ATL_HARNESS` is antigr
 
 ### Image
 
-Opt-in: `build-images --with-antigravity` (build arg `INSTALL_ANTIGRAVITY=1`, about 265 MB).
-It looks up the manifest's current version first (curl, for the daemon's architecture) and
-passes it as `ANTIGRAVITY_VERSION`, the install layer's cache key: a new release rebuilds the
+The agent CLIs of the task image are the task layer's (`internal/image/task.Dockerfile`, built
+into atl; see [sandbox.md](sandbox.md#image-and-tools)), picked when it is built: `atl image
+build --agents claude|antigravity|claude,antigravity|all` (build args `INSTALL_CLAUDE`,
+default 1, and `INSTALL_ANTIGRAVITY`, default 0; without `--agents` atl asks on a terminal,
+preselecting what the image has plus the workspace's `harness`, which is also what it builds
+without a terminal or with `--yes`: a rebuild never drops agy by itself), or from a clone
+`build-images --with-antigravity`. agy is about
+265 MB. Both look up the manifest's current version first (for the daemon's architecture) and
+pass it as `ANTIGRAVITY_VERSION`, the install layer's cache key: a new release rebuilds the
 layer, the same one keeps the cache. The manifest offers only its latest release; the build
-fails if it no longer names that version. build-images and the Dockerfile read the version by
-the same pipeline (`test/build_test.go` checks it). The SHA-512 comes from the same server as
-the download: integrity in transit only.
+fails if it no longer names that version. build-images and the task layer read the version by
+the same pipeline, and atl by a Go port of it (`image.AgyVersion`; `test/build_test.go` checks
+all three agree). The SHA-512 comes from the same server as the download: integrity in transit
+only. Claude Code's layer is about 400 MB: its one binary (the installer deletes its download,
+no second copy is left); `atl image build --update` fetches it again. `atl image status
+[--json]` lists the agent CLIs an image has (a throwaway container of it looks for each
+binary; its agy answer is remembered as `imageHasAgy`'s is).
 
 ## Known limitations
 

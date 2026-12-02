@@ -54,8 +54,15 @@ or Antigravity config dir, atelier's database, state dir (logs) or config dir (p
 
 - Created on the task's first session, or for the project's setup; reused by later ones
   (installed tools persist); restarted after a reboot; removed by `atl done`/`atl cancel`.
-- Replaced when the task's repos, image, mounts or environment change, at the next session
-  start (or project script) while no other session runs in it. A running container cannot get a new mount, so adding a repo
+- Replaced when the task's repos, image name, mounts or environment change, at the next session
+  start (or project script) while no other session runs in it. The container's spec names the
+  image, not its ID: rebuilding the image under the same name (`atl image build`, with or
+  without `--update`) leaves existing containers on the old image. Only a rebuild that adds or
+  drops agy replaces them by itself (the Antigravity config dir is mounted only when the image
+  has agy). To move a task onto the new image, end its sessions, remove its container
+  (`docker ps --filter label=atelier.agent` lists them, `docker rm -f <name>`) and start a
+  session: a new container is made from the image. What was installed in the old container
+  is lost. A running container cannot get a new mount, so adding a repo
   (`atl add`, TUI `a`) to a task with live sessions restarts them: their windows close, the
   container is removed and the same conversations are resumed (`claude --resume`) in a new
   one that has the repo. While things run in the task (Claude mid-turn, background work an
@@ -95,17 +102,53 @@ they run on the host, with atl's environment.
 ## Image and tools
 
 Image: the project's `image`, else `ATL_SANDBOX_IMAGE` / `[sandbox] image`, else
-`atelier-task`. A missing `atelier-task` fails with the build command; another missing image
-is pulled for a task, never for the assistant or `atl token` (`--pull=never`: they run the
-image's `claude` with your token).
+`atelier-task`. A missing `atelier-task` fails with the build command (`atl image build`);
+another missing image is pulled for a task, never for the assistant or `atl token`
+(`--pull=never`: they run the image's `claude` with your token).
 
-`atelier-task` has Claude Code, git, the Docker CLI with compose, Node.js LTS with npm and
-corepack, and curl, jq, ripgrep, zip/unzip, xz, procps, ssh client. No other language, no
-compiler, no `atl` (mounted in), no tmux, no `gh`. `--build-arg NODE_MAJOR=<n>` picks another
-Node.js line.
+The task image is two layers:
 
-A custom image needs `claude` and `sh`, and should have your user (same name, UID, home) so
-files the task writes stay yours. An image built `FROM atelier-task` has both.
+- the **base**, `ghcr.io/andreujuanc/atelier-base` (linux/amd64 and linux/arm64, the
+  `Dockerfile`'s `base` stage, rebuilt by a release only when that stage changes): git, the Docker CLI with compose,
+  Node.js LTS with npm and corepack, curl, jq, ripgrep, zip/unzip, xz, procps, ssh client,
+  `LANG=C.UTF-8`. No user, no agent CLI. No other language, no compiler, no `atl` (mounted
+  in), no tmux, no `gh`.
+- the **task layer**, `internal/image/task.Dockerfile`, built into atl: your user (name, UID,
+  GID from the host, so that paths and file owners match) and the agent CLIs you pick (Claude
+  Code with Anthropic's installer, as your user, in `~/.local`; the Antigravity CLI from
+  Google's release manifest, checked by SHA-512, in `/usr/local/bin`). `~/.local/bin` is on
+  `PATH`, `npm install -g` goes there, corepack fetches pnpm and yarn without asking.
+
+`atl image build [--agents claude,antigravity|all] [--base REF] [--update] [--force] [--yes]`
+builds the workspace's task image: its `[sandbox] image` (`$ATL_SANDBOX_IMAGE`), else
+`atelier-task`, which is shared: every workspace without `[sandbox] image` runs it, and a build
+in any of them rebuilds it for all. It refuses an image of that name that it did not build (no
+`dev.atelier.task-layer` label: a custom image) unless `--force`; an `atelier-task` from before
+the label is replaced. It refuses to build for root (UID 0) or for a user name the image's
+`useradd` would not take; a name or UID the base already has for someone else (a host user
+named `daemon`) fails in the first layer, before the downloads. It pulls the base (a release of
+atl names the one built with it by digest; a local build uses `atelier-base` from
+`./build-images`, or `--base`; never a floating tag no one asked for), then runs `docker build`
+of the task layer from stdin with no context (Docker's legacy builder works too), its output
+shown as it comes, and checks that the image is on the daemon afterwards (a buildx
+`docker-container` builder keeps it to itself: `docker buildx use default`). Without
+`--agents` it asks on a terminal (1 Claude Code, 2 Antigravity, 3 both), its default (and the
+choice without a terminal or with `--yes`) the agent CLIs the image has plus the workspace's
+`harness`, Claude Code when neither says anything. Docker caches each layer: `--update` passes
+`CLAUDE_REFRESH` so that Claude Code is fetched again (the Antigravity CLI's layer is keyed by
+its current version, looked up on every build). Existing task containers keep the image they
+were made from ([Lifecycle](#lifecycle)). `atl image status [--json]` shows the image's name,
+whether it is there, its ID, whether atl built it (`atl_built`), the agent CLIs on a session's
+PATH in it (a throwaway container of it, no network) and the base atl would use.
+
+From a clone, `./build-images` builds the same from source (base `atelier-base`, the task layer
+on it, and the legacy box; `ATL_BUILD_BOX=0` skips the box, `--with-antigravity` adds agy):
+the path for changing the images. `--build-arg NODE_MAJOR=<n>` (on the base) picks another
+Node.js line. `ATL_BASE_IMAGE=<name>` names the base otherwise; atl does not read it (build
+on it with `atl image build --base <name>`).
+
+A custom image needs `claude` (or `agy`) and `sh`, and should have your user (same name, UID,
+home) so files the task writes stay yours. An image built `FROM atelier-task` has both.
 
 Where tools come from, in order:
 
@@ -132,7 +175,7 @@ The session's start context tells Claude all of this.
 | a mount of `/var/run/docker.sock` becomes the gate's socket | testcontainers/localstack stay under the same rules |
 | refused: privileged, host network/PID/IPC, added capabilities, devices, security options, other runtimes, volume driver options, log drivers other than `json-file`/`local`/`none`, unknown container settings | each is a way out of the container |
 | images: pull and build allowed, remove refused; build from a remote URL refused; a pull (also `/distribution`) only from an [allowed registry](#registries-tasks-may-pull-from) | images are shared; the daemon fetches from the host's network, with host credentials |
-| a pull or build may not name a tag atl's own containers run from (`atelier-task`, `atelier`, the workspace's and every project's image, in any spelling); a build may only tag in the task's namespace (`atl_4a2f21`, `atl_4a2f21-api`, `atl_4a2f21_x`, `atl_4a2f21/x`, with any `:tag`; no registry, no digest: compose's `<project>-<service>` names are in it), nor pull (`--pull`, `--platform`: pull the base image first); builds get the task's label; pulling all tags, tag, import, load, commit refused | a task could swap what later tasks, the assistant and `atl token` run, or what a host-side `docker run` or compose project runs (`shop-api`, an unpulled `postgres:16`), or another task's images |
+| a pull or build may not name a tag atl's own containers run from (`atelier-task`, `atelier`, `atelier-base`, the workspace's and every project's image, in any spelling); a build may only tag in the task's namespace (`atl_4a2f21`, `atl_4a2f21-api`, `atl_4a2f21_x`, `atl_4a2f21/x`, with any `:tag`; no registry, no digest: compose's `<project>-<service>` names are in it), nor pull (`--pull`, `--platform`: pull the base image first); builds get the task's label; pulling all tags, tag, import, load, commit refused | a task could swap what later tasks, the assistant and `atl token` run, or what a host-side `docker run` or compose project runs (`shop-api`, an unpulled `postgres:16`), or another task's images |
 | BuildKit refused (`DOCKER_BUILDKIT=0` is set) | the gate cannot inspect BuildKit sessions |
 | a build's Dockerfile may not have `ONBUILD`, nor `ADD` from a URL or with a variable in a source (use `COPY`, or download in a `RUN` step); it must be a regular file in the context, sent uncompressed or gzipped | the daemon fetches an `ADD` URL from the host's network (its loopback services, a cloud's metadata address) |
 | a build's base images (each `FROM` image, each `COPY --from` that is no earlier stage) must be here already (`docker pull` them first), from an allowed registry, without `ONBUILD` triggers; the daemon gets the Dockerfile naming each by its ID | the builder would pull a missing one from any registry; triggers run in the build, unchecked (an `ADD` URL in one is fetched from the host's network); a tag moved during the build changes nothing |

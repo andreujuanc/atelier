@@ -80,8 +80,8 @@ warns about duplicate offsets (`personal/fix-login and work/api-docs (+300)`); c
 
 ## Commands
 
-`atl workspace new <name> [--repos DIR] [--mount PATH]... [--image IMAGE]` creates
-`<name>/` with `atelier.toml` and the subdirectories. On an existing directory without
+`atl workspace new <name> [--repos DIR] [--mount PATH]... [--image IMAGE] [--agents LIST] [--harness NAME]`
+creates `<name>/` with `atelier.toml` and the subdirectories. On an existing directory without
 `atelier.toml` it adopts it, keeping its contents. It refuses when:
 
 - `atelier.toml` already exists;
@@ -93,6 +93,46 @@ warns about duplicate offsets (`personal/fix-login and work/api-docs (+300)`); c
 Each setting comes from the flag, else `.devcontainer/devcontainer.json`, else an `ATL_*`
 variable you set. It prints each setting written with its source, and each value skipped.
 
+`--harness` (`claude` or `antigravity`) writes `harness`, the default agent of new sessions.
+`--agents` (`claude`, `antigravity`, `claude,antigravity` or `all`) says which agents the
+workspace uses: it is recorded in `state/agents` (the setup's `I` preselects it) and shapes the
+next steps (default: the `--harness` one, else asked on a terminal, else the agents the task
+image has, else `claude`; `--harness` must be one of them). What would refuse the workspace is
+checked before any question. On a terminal, with neither flag, it asks both by number (enter
+takes the default: the agents the task image has, else Claude Code, then "ask each time";
+ctrl-c or the end of input creates nothing):
+
+```console
+$ atl workspace new work --repos ~/src/work
+Workspace work: task sessions run in containers made from the task image atelier-task (shared by workspaces without [sandbox] image).
+Which agent CLIs should the task image have?
+  1) Claude Code (claude)
+  2) Antigravity (agy)
+  3) both
+Choose 1, 2 or 3 [1]: 3
+Default agent of new sessions (harness in atelier.toml):
+  1. Claude Code (claude)
+  2. Antigravity (agy)
+  3. ask each time
+Choice [1-3, default 3]:
+atl: repos = ~/src/work (from --repos)
+work	/home/you/atelier/workspaces/work
+
+Next steps:
+  1. atl -w work image build --agents claude,antigravity  # the task image, shared by workspaces without [sandbox] image
+  2. atl -w work token                                    # Claude Code's login for task sessions (once)
+  3. Antigravity: export GEMINI_API_KEY where atl runs, or agy asks for a Google login in each task's window
+  4. atl -w work                                          # the TUI; S shows what is left to set up
+```
+
+`atelier-task` is the task image of every workspace without `[sandbox] image`: its build
+command keeps the agents it already has (other workspaces may run them). A workspace's own
+image is built with its agents only; a custom one (not built by atl) is not offered.
+
+The next steps go to stderr (stdout stays `<name>\t<dir>`). Without a terminal it never asks.
+With `ATL_SANDBOX=off` it asks which agents you will use (install them on this machine) and the
+steps are to install the agent CLIs on `PATH` instead.
+
 `atl workspace list [--json]`: every valid-named directory, `*` on the selected one,
 "not adopted" for those without `atelier.toml`.
 
@@ -101,6 +141,43 @@ variable you set. It prints each setting written with its source, and each value
 **Selector keys:** `↑`/`↓` (`k`/`j`) move, `enter` open, `n` new, `/` filter, `r` reload,
 `q` quit. `enter` on a "not adopted" directory previews what adopting writes; `y` adopts.
 It starts on the last opened workspace (`$ATL_WORKSPACES/.last`). TUI `w` returns to it.
+
+`n` asks, one step at a time: the name; the repos dir (empty: `$ATL_REPOS`, else the
+workspace's `repos/`; `~` and a relative path are made absolute, and a directory outside the
+workspace must exist); the agents (Claude Code, Antigravity, both: those of its task image,
+preselecting what the image has; with `ATL_SANDBOX=off`, those you will run on this machine);
+with both, the default agent (Claude Code, Antigravity, ask each time). `esc` at any step
+cancels; nothing is written before the last. Then it writes `atelier.toml` (with `repos` and
+`harness` when given; a "not adopted" directory of that name shows the adopt preview first) and
+`state/agents`, and asks whether to build the task image now: `y`/`enter` runs `atl -w <name>
+image build --agents <agents> --yes` on the terminal (`enter` at its end comes back) and opens
+the workspace (a failed build stays in the selector with its last error line), `n` opens it
+without, `esc` stays in the selector. A refusal (a box's workspace without its repos) returns
+to the repos dir.
+
+## Setting up
+
+In the TUI, until sessions can start, the details pane starts with a **Set up** checklist
+(with tasks, the top bar says `setup incomplete (S)`). Each item is ✓ done, ✗ missing or !
+a warning, with its fix:
+
+| item | checked | fix |
+|---|---|---|
+| Docker | the daemon answers (sandbox on) | start it, or `ATL_SANDBOX=off` |
+| Task image | built, and which agent CLIs it has (`atl image status`); a custom image (not built by atl) is only reported | `I` |
+| Agent CLIs | with `ATL_SANDBOX=off`: `claude`/`agy` on `PATH`, in place of the image | install them |
+| Default agent | `harness` (or `$ATL_HARNESS`), and that the image has it | `H`, or `I` to add it |
+| Claude token | when Claude Code is in the image or the default: `atl token`'s, or `CLAUDE_CODE_OAUTH_TOKEN`/`ANTHROPIC_API_KEY` | `T` |
+| Antigravity login | when Antigravity is: `GEMINI_API_KEY` or `AGY_ADC_AUTH`, else agy asks for a Google login in each task's window (a warning only) | optional |
+
+`S` shows every item with its command (`atl -w <workspace> …`), what is missing first; `I` asks
+which agents (preselecting those the image has, those recorded for the workspace and the default
+agent) and runs `atl image build --agents`, `T` runs `atl token` (always; it notes when Claude
+Code would not use the token), `H` sets or removes `harness` in `atelier.toml` (its other lines
+and comments kept; when `$ATL_HARNESS` comes from your environment it wins, so change or unset
+it). After each, the items it changes show "checking…" until the next check. The checklist is
+computed in the background (docker calls under 10 s; an image's agents are probed once per
+image ID), every 30 s and after each of those keys. `atl doctor` checks the rest.
 
 ## Moving from a devcontainer box
 
@@ -155,8 +232,10 @@ the same time.
 
 ## Legacy: the box
 
-`./build-images` (without `ATL_BUILD_BOX=0`) also builds `atelier`, an image with atl,
-claude, tmux, git and gh, to run atl itself in a container. Run it with `docker run -it
+The task image comes from `atl image build` (no checkout needed; see the README).
+`./build-images`, the development and custom-image path, builds the base image, the task image
+on it and, without `ATL_BUILD_BOX=0`, `atelier`, an image with atl, claude, tmux, git and gh on
+the task image, to run atl itself in a container. Run it with `docker run -it
 atelier` plus a devcontainer's mounts, start `atl` in the plain shell (not inside tmux), and
 use Ctrl-q to return to the TUI. `ATL_BOX_IMAGE` renames it. New setups should run atl on the
 host.
