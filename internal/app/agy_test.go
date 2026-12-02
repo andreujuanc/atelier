@@ -591,7 +591,7 @@ func TestAgyImageProbeUnknown(t *testing.T) {
 	reset()
 	e.app.Sandbox.Image = sandbox.DefaultImage
 	fd.missing = map[string]bool{sandbox.DefaultImage: true}
-	if _, err := e.app.ensureSandbox(ctx, task); err == nil || !strings.Contains(err.Error(), sandbox.BuildImages) {
+	if _, err := e.app.ensureSandbox(ctx, task); err == nil || !strings.Contains(err.Error(), sandbox.BuildImage) {
 		t.Errorf("default image missing: %v", err)
 	}
 	if n := len(fd.find("pull")); n != 0 {

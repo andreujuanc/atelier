@@ -2,7 +2,6 @@ package e2e
 
 import (
 	"encoding/json"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -23,7 +22,7 @@ func TestBuildImagesUnderCDPATH(t *testing.T) {
 		t.Fatal(err)
 	}
 	bin := t.TempDir()
-	stub := "#!/bin/sh\nfor a; do last=$a; done\nprintf '[%s]' \"$last\" >> \"$DOCKER_LOG\"\n[ \"$last\" = - ] && cat > /dev/null\nexit 0\n"
+	stub := "#!/bin/sh\nfor a; do last=$a; done\nprintf '[%s]' \"$last\" >> \"$DOCKER_LOG\"\n"
 	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(stub), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -38,9 +37,9 @@ func TestBuildImagesUnderCDPATH(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The last argument of each docker build call: the context (the
-	// checkout for the base and the box, none for the task layer).
-	if got, want := string(data), "["+root+"][-]["+root+"]"; got != want {
+	// The last argument of the docker build call: the context, the
+	// checkout.
+	if got, want := string(data), "["+root+"]"; got != want {
 		t.Errorf("build contexts %q, want %q", got, want)
 	}
 }
@@ -74,7 +73,7 @@ func TestDockerfileNoPipeToShell(t *testing.T) {
 	}
 }
 
-// dockerfiles are atelier's Dockerfiles: the repo's (build, base, box) and
+// dockerfiles are atelier's Dockerfiles: the repo's (base, build) and
 // the task layer atl has built in.
 var dockerfiles = []string{"Dockerfile", taskLayer}
 
@@ -82,25 +81,28 @@ var dockerfiles = []string{"Dockerfile", taskLayer}
 const taskLayer = "internal/image/task.Dockerfile"
 
 // TestDockerfileStages: the repo's Dockerfile has the base stage (what
-// releases publish) with no user and no agent CLI, and the box on the task
-// image; the task layer (internal/image, tested there) installs the agent
-// CLIs, agy opt-in (INSTALL_ANTIGRAVITY=0) with its ANTIGRAVITY_VERSION
-// cache key.
+// releases publish) first, with no user and no agent CLI, then the static
+// atl build, and no other stage (the box is gone); the task layer
+// (internal/image, tested there) installs the agent CLIs, agy opt-in
+// (INSTALL_ANTIGRAVITY=0) with its ANTIGRAVITY_VERSION cache key.
 func TestDockerfileStages(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join("..", "Dockerfile"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	s := string(data)
-	base := strings.Index(s, "\nFROM debian:trixie-slim AS base\n")
-	box := strings.Index(s, "\nFROM ${TASK_IMAGE} AS box\n")
-	if base < 0 || box < base || !strings.HasPrefix(s[strings.Index(s, "\nARG TASK_IMAGE="):], "\nARG TASK_IMAGE=atelier-task\n") ||
-		strings.Index(s, "\nARG TASK_IMAGE=") > strings.Index(s, "\nFROM ") {
-		t.Fatalf("the Dockerfile lacks the base stage, the box on ${TASK_IMAGE} or the global ARG TASK_IMAGE (base %d, box %d)", base, box)
+	froms := regexp.MustCompile(`(?m)^FROM .*$`).FindAllString(s, -1)
+	if len(froms) != 2 || froms[0] != "FROM debian:trixie-slim AS base" || !strings.HasSuffix(froms[1], " AS build") {
+		t.Fatalf("the Dockerfile's stages: %q, want base, then build", froms)
 	}
+	if strings.Contains(s, "TASK_IMAGE") {
+		t.Error("the Dockerfile still has TASK_IMAGE (the box's)")
+	}
+	base := strings.Index(s, "\n"+froms[0]+"\n")
+	end := strings.Index(s, "\n"+froms[1]+"\n")
 	// What the base stage runs, without its comments.
 	var stage strings.Builder
-	for _, l := range strings.Split(s[base:box], "\n") {
+	for _, l := range strings.Split(s[base:end], "\n") {
 		if !strings.HasPrefix(strings.TrimSpace(l), "#") {
 			stage.WriteString(l + "\n")
 		}
@@ -111,7 +113,7 @@ func TestDockerfileStages(t *testing.T) {
 		}
 	}
 	for _, want := range []string{"docker-ce-cli docker-compose-plugin", "jq ripgrep unzip zip xz-utils procps", "ARG NODE_MAJOR=26", "corepack enable", "ENV LANG=C.UTF-8"} {
-		if !strings.Contains(s[base:box], want) {
+		if !strings.Contains(stage.String(), want) {
 			t.Errorf("the base stage lacks %q", want)
 		}
 	}
@@ -121,94 +123,6 @@ func TestDockerfileStages(t *testing.T) {
 	}
 	if !strings.Contains(string(layer), "\nARG INSTALL_ANTIGRAVITY=0\nARG ANTIGRAVITY_VERSION=\nRUN ") {
 		t.Error("the task layer does not install agy opt-in, by version")
-	}
-}
-
-// TestBuildImagesAntigravityVersion: build-images --with-antigravity looks
-// up the manifest's current version (curl) for the Docker daemon's
-// architecture and passes it, with INSTALL_ANTIGRAVITY=1, to the task
-// layer's build;
-// a version given as a build arg skips the lookup; a failed lookup fails
-// before anything is built.
-func TestBuildImagesAntigravityVersion(t *testing.T) {
-	root, err := filepath.Abs("..")
-	if err != nil {
-		t.Fatal(err)
-	}
-	bin := t.TempDir()
-	docker := "#!/bin/sh\nif [ \"$1\" = version ]; then echo arm64; exit 0; fi\nprintf '%s\\n' \"$*\" >> \"$DOCKER_LOG\"\n"
-	curl := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$CURL_LOG\"\n[ -n \"$CURL_FAIL\" ] && exit 22\n[ -n \"$CURL_BODY\" ] && { printf '%s\\n' \"$CURL_BODY\"; exit 0; }\n" +
-		"printf '{\\n  \"version\": \"1.5.21\",\\n  \"url\": \"https://x/cli.tar.gz\",\\n  \"sha512\": \"ab\"\\n}\\n'\n"
-	for name, body := range map[string]string{"docker": docker, "curl": curl} {
-		if err := os.WriteFile(filepath.Join(bin, name), []byte(body), 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	run := func(env []string, args ...string) (docker, curl string, err error) {
-		t.Helper()
-		dir := t.TempDir()
-		dlog, clog := filepath.Join(dir, "docker.log"), filepath.Join(dir, "curl.log")
-		cmd := exec.Command("sh", append([]string{filepath.Join(root, "build-images")}, args...)...)
-		cmd.Env = append(append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "DOCKER_LOG="+dlog, "CURL_LOG="+clog), env...)
-		out, err := cmd.CombinedOutput()
-		d, _ := os.ReadFile(dlog)
-		c, _ := os.ReadFile(clog)
-		if err != nil {
-			err = fmt.Errorf("%v: %s", err, out)
-		}
-		return string(d), string(c), err
-	}
-
-	d, c, err := run(nil, "--with-antigravity", "--pull")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(c, "/manifests/linux_arm64.json") {
-		t.Errorf("curl %q", c)
-	}
-	builds := strings.Split(strings.TrimSpace(d), "\n")
-	if len(builds) != 3 || !strings.HasSuffix(builds[1], " -") {
-		t.Fatalf("docker builds %q", d)
-	}
-	// The task layer's build gets the build args; --pull goes to the
-	// base's only (the others start from local images).
-	for _, want := range []string{"--build-arg INSTALL_ANTIGRAVITY=1 ", "--build-arg ANTIGRAVITY_VERSION=1.5.21 "} {
-		if !strings.Contains(builds[1], want) {
-			t.Errorf("docker %s lacks %q", builds[1], want)
-		}
-	}
-	for i, b := range builds {
-		if strings.Contains(b, " --pull ") != (i == 0) {
-			t.Errorf("docker %s: --pull", b)
-		}
-		if strings.Contains(b, "--with-antigravity") {
-			t.Errorf("docker %s got --with-antigravity", b)
-		}
-	}
-
-	d, c, err = run(nil, "--with-antigravity", "--build-arg", "ANTIGRAVITY_VERSION=1.5.0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if c != "" || strings.Contains(d, "ANTIGRAVITY_VERSION=1.5.21") || !strings.Contains(d, "--build-arg ANTIGRAVITY_VERSION=1.5.0") {
-		t.Errorf("given version: curl %q, docker %q", c, d)
-	}
-
-	if d, _, err = run([]string{"CURL_FAIL=1"}, "--with-antigravity"); err == nil || d != "" {
-		t.Errorf("failed lookup: %v, docker %q", err, d)
-	}
-	// A manifest whose version the Dockerfile would not read either.
-	if d, _, err = run([]string{`CURL_BODY={"version":"1.0 beta","url":"https://x/a.tar.gz"}`}, "--with-antigravity"); err == nil || d != "" {
-		t.Errorf("manifest without a version: %v, docker %q", err, d)
-	}
-	if d, _, err = run([]string{`CURL_BODY={"version":"7.1","deps":{"version":"2"}}`}, "--with-antigravity"); err != nil || !strings.Contains(d, "ANTIGRAVITY_VERSION=7.1 ") {
-		t.Errorf("one-line manifest: %v, docker %q", err, d)
-	}
-
-	// Without it: no lookup, no build arg.
-	d, c, err = run(nil)
-	if err != nil || c != "" || strings.Contains(d, "ANTIGRAVITY") {
-		t.Errorf("without --with-antigravity: %v, curl %q, docker %q", err, c, d)
 	}
 }
 
@@ -372,35 +286,33 @@ func TestSignRelease(t *testing.T) {
 // Antigravity CLI's release manifest, from its tr to its head.
 var agyVersionPipeline = regexp.MustCompile(`tr ',\{\}' .*? \| head -n 1`)
 
-// TestAgyVersionExtraction: build-images and the task layer (the one
-// source of the agy install, internal/image/task.Dockerfile) read the
-// manifest's version by the very same pipeline, and atl's Go port
-// (image.AgyVersion, for atl image build) reads what it reads: the first
-// "version" (also in a one-line manifest, and before a nested one), only
-// of the characters [0-9A-Za-z._+-], else none, which fails the build.
+// TestAgyVersionExtraction: the task layer (the one source of the agy
+// install, internal/image/task.Dockerfile; neither the Dockerfile nor
+// build-images reads the version) reads the manifest's version by one
+// pipeline, and atl's Go port (image.AgyVersion, for atl image build)
+// reads what it reads: the first "version" (also in a one-line manifest,
+// and before a nested one), only of the characters [0-9A-Za-z._+-], else
+// none, which fails the build.
 func TestAgyVersionExtraction(t *testing.T) {
-	var pipelines []string
-	for _, f := range []string{"build-images", taskLayer, "Dockerfile"} {
+	var pipeline string
+	for _, f := range []string{taskLayer, "Dockerfile", "build-images"} {
 		data, err := os.ReadFile(filepath.Join("..", f))
 		if err != nil {
 			t.Fatal(err)
 		}
 		m := agyVersionPipeline.FindAllString(string(data), -1)
-		if f == "Dockerfile" {
+		if f != taskLayer {
 			if len(m) != 0 {
-				t.Errorf("the Dockerfile reads the agy version too (the task layer's job): %q", m)
+				t.Errorf("%s reads the agy version too (the task layer's job): %q", f, m)
 			}
 			continue
 		}
 		if len(m) != 1 {
 			t.Fatalf("%s: %d version pipelines: %q", f, len(m), m)
 		}
-		pipelines = append(pipelines, m[0])
+		pipeline = m[0]
 	}
-	if pipelines[0] != pipelines[1] {
-		t.Fatalf("build-images and the task layer read the version differently:\n%s\n%s", pipelines[0], pipelines[1])
-	}
-	if image.TaskDockerfile == "" || !strings.Contains(image.TaskDockerfile, pipelines[1]) {
+	if image.TaskDockerfile == "" || !strings.Contains(image.TaskDockerfile, pipeline) {
 		t.Error("atl's built-in task layer is not internal/image/task.Dockerfile")
 	}
 	if !strings.Contains(image.TaskDockerfile, `[ -n "$version" ]`) {
@@ -416,7 +328,7 @@ func TestAgyVersionExtraction(t *testing.T) {
 		t.Fatalf("agy-versions.json: %v", err)
 	}
 	for _, c := range cases {
-		cmd := exec.Command("sh", "-c", pipelines[0])
+		cmd := exec.Command("sh", "-c", pipeline)
 		cmd.Stdin = strings.NewReader(c.Manifest)
 		out, err := cmd.Output()
 		if err != nil || strings.TrimSuffix(string(out), "\n") != c.Want {
@@ -430,9 +342,8 @@ func TestAgyVersionExtraction(t *testing.T) {
 
 // TestSingleSources: what atl's Go code, the scripts and the workflows
 // must say alike: the Antigravity CLI's manifests (image.AgyManifests) in
-// the task layer and build-images, the base image's repository
-// (image.Repository) in release.yml; and the workflows run docker's
-// actions pinned by commit.
+// the task layer, the base image's repository (image.Repository) in
+// release.yml; and the workflows run docker's actions pinned by commit.
 func TestSingleSources(t *testing.T) {
 	read := func(f string) string {
 		t.Helper()
@@ -444,9 +355,6 @@ func TestSingleSources(t *testing.T) {
 	}
 	if !strings.Contains(read(taskLayer), `"`+image.AgyManifests+`/linux_$arch.json"`) {
 		t.Errorf("the task layer does not fetch the manifest from image.AgyManifests (%s)", image.AgyManifests)
-	}
-	if !strings.Contains(read("build-images"), "\nagy_manifests="+image.AgyManifests+"\n") {
-		t.Errorf("build-images does not fetch the manifest from image.AgyManifests (%s)", image.AgyManifests)
 	}
 	m := regexp.MustCompile(`(?m)^\s*BASE_IMAGE:\s*(\S+)\s*$`).FindAllStringSubmatch(read(".github/workflows/release.yml"), -1)
 	if len(m) != 1 || m[0][1] != image.Repository {

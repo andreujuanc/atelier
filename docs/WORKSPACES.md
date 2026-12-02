@@ -154,7 +154,8 @@ All workspaces share one Docker daemon, the host's ports and possibly canonical 
 - Host requirements: tmux ≥ 3.2, git, gh, the Docker CLI with access to the
   daemon (the `docker` group, as the box had via `--group-add`). Since W5 not claude: with
   the sandbox on, task sessions, the assistant and `atl token` run it in containers.
-- The box image stays buildable and works (its env wins), but is no longer the way in.
+- The box image is no longer built; atl still adopts a box's workspace (its
+  `devcontainer.json`).
 
 ## Milestones
 
@@ -376,13 +377,13 @@ All workspaces share one Docker daemon, the host's ports and possibly canonical 
   `source-file -q '<ws>/tmux.conf'` (single-quoted, glob characters escaped with `\`, a
   `'` as `'"'"'`), so the user's own file is read last and wins; `-q` with a missing file
   is silent (checked with tmux 3.2a, 3.3a and 3.5a, also through a glob-escaped path). No
-  workspace (XDG paths): no hook. The Dockerfile comparison skips that line. The App's
+  workspace (XDG paths): no hook. The App's
   client comes from `app.NewTmux(paths, out)` (in `app.New` and the CLI's paths-only App);
   a write error is a warning and the client goes without `-f`. Not for tmux's own choice of
   server (no socket name) nor `tmux_socket = "default"` (`Client.OwnServer`): if atl started
   the user's default server, `-f` would replace their config (the box's `/etc/tmux.conf`
   keeps applying there). The gate's copy-relay client gets no `-f` (it never starts a
-  server). A test checks `ServerConfig` against the Dockerfile's printf lines.
+  server).
 - The copy relay needs nothing in the config: `load-buffer -w` sent OSC 52 to an attached
   `xterm-256color` client with `set-clipboard` external (the default) and also with it
   off (tmux 3.5a).
@@ -425,9 +426,6 @@ All workspaces share one Docker daemon, the host's ports and possibly canonical 
   when it fits. Only the list (`modeNormal`) wraps; other modes keep one truncated line.
   `listHeight` and `View` take the help's lines from `helpLines`, and `listLines` keeps
   the selection visible when the help grew since the offset was set.
-- Fix round, `build-images`: `ATL_BUILD_BOX=0` builds only the task image (the script is
-  configured by variables, its arguments go to `docker build`); a value other than 0 or 1
-  is refused.
 - Fix round, tests: `workspace.ResetOriginalEnv` (tests only) forgets the snapshot, so
   `TestReexec` compares the exec environment with the one before its own Apply exactly.
 - Change request after review, fixtures: tests name their workspaces `alpha` and `beta`,

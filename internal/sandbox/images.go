@@ -10,14 +10,15 @@ import (
 	"sync"
 )
 
-// BoxImage is the default name of atelier's box image ($ATL_BOX_IMAGE of
-// build-images).
+// BoxImage is the default name of the box, the image that ran atl itself
+// in a container (no longer built). It stays reserved: a host may still
+// have one.
 const BoxImage = "atelier"
 
-// BaseImage is the name of the base image build-images builds from a
-// checkout (by default: atl does not read build-images's $ATL_BASE_IMAGE),
-// which a development build of atl builds the task image on
-// (internal/image) unless given --base.
+// BaseImage is the name of the base image ./build-images builds from a
+// checkout (by default: atl does not read its $ATL_BASE_IMAGE), which a
+// development build of atl builds the task image on (internal/image)
+// unless given --base.
 const BaseImage = "atelier-base"
 
 // imageRef is an image reference read as dockerd reads it: the domain

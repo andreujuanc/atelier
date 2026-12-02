@@ -636,7 +636,7 @@ Part A — data the assistant reads:
   from stdin (empty → error unless `--clear`); `atl notes <task> --clear` clears. TUI: notes area under the details, `m` edits in place (§5).
 
 Part B — the assistant:
-- Dir `$XDG_DATA_HOME/atelier/assistant/` (persists in the box data mount) with generated `CLAUDE.md` (role, atl command
+- Dir `$XDG_DATA_HOME/atelier/assistant/` with generated `CLAUDE.md` (role, atl command
   reference, how to answer status questions: `atl show --json`, `atl transcript`, notes, read-only git in worktrees; always
   confirm before mutating; suggest saving a note after status discussions) and `.claude/settings.json`:
   `permissions.defaultMode = "default"`, allow read-only `atl ls/show/transcript/repos`, ask for

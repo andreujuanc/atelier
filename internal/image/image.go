@@ -43,7 +43,7 @@ var BaseRef = ""
 // Repository is where releases push the base image.
 const Repository = "ghcr.io/andreujuanc/atelier-base"
 
-// LocalBase is the base image build-images builds from a checkout (the
+// LocalBase is the base image ./build-images builds from a checkout (the
 // Dockerfile's "base" stage), which a dev build of atl uses.
 const LocalBase = sandbox.BaseImage
 
@@ -56,7 +56,7 @@ const AgyManifests = "https://antigravity-cli-auto-updater-974169037036.us-centr
 var agyVersionLine = regexp.MustCompile(`^[ \t\n\v\f\r]*"version"[ \t\n\v\f\r]*:[ \t\n\v\f\r]*"([0-9A-Za-z._+-]*)"[ \t\n\v\f\r]*$`)
 
 // AgyVersion reads the version of an Antigravity CLI release manifest as
-// task.Dockerfile and build-images do (tr ',{}' to lines, sed, head -n 1):
+// task.Dockerfile does (tr ','{}' to lines, sed, head -n 1):
 // the first "version" whose value is only of [0-9A-Za-z._+-]; "" if none.
 func AgyVersion(manifest []byte) string {
 	s := strings.Map(func(r rune) rune {
@@ -245,7 +245,7 @@ type Options struct {
 	Update bool
 	// Force replaces an image named Tag that atl did not build (no
 	// TaskLayerLabel), which Build otherwise refuses (but for
-	// sandbox.DefaultImage, which build-images built before the label).
+	// sandbox.DefaultImage, which an older build-images built before the label).
 	Force bool
 	User  User
 }
@@ -417,7 +417,7 @@ func BuildArgs(o Options, base, agyVersion, refresh string) []string {
 }
 
 // TaskLayerLabel is the label task.Dockerfile gives the task image ("1"):
-// the image is atl's (`atl image build`, build-images), which Build may
+// the image is atl's (`atl image build`), which Build may
 // replace.
 const TaskLayerLabel = "dev.atelier.task-layer"
 
@@ -445,7 +445,7 @@ func SharedNote(tag string) string {
 
 // Build builds the task image o.Tag: the base pulled first if it should
 // be (ResolveBase), the Antigravity CLI's current version looked up when
-// it is wanted (its layer's cache key, as build-images does), then docker
+// it is wanted (its layer's cache key), then docker
 // build of the task layer, docker's output streamed to Out. It checks
 // first what it can (the user, an image of that name that is not atl's),
 // and afterwards that the image is there. It says what it does as it goes.

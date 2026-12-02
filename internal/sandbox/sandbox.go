@@ -40,20 +40,6 @@ const DefaultImage = "atelier-task"
 // pick: no checkout needed.
 const BuildImage = "atl image build"
 
-// checkout stands for the path of a checkout of atelier in BuildImages and
-// BuildDefaultImage.
-const checkout = "<atelier checkout>"
-
-// BuildImages is the command that builds, from a checkout of atelier, the
-// base image, DefaultImage and the box image for the user running it, from
-// any directory: atelier's build-images script (the development and
-// custom-image path).
-const BuildImages = checkout + "/build-images"
-
-// BuildDefaultImage is the command that builds, from a checkout, the base
-// image and DefaultImage only.
-const BuildDefaultImage = "ATL_BUILD_BOX=0 " + checkout + "/build-images"
-
 // ImageMissing reports whether image is not on the Docker daemon.
 func ImageMissing(ctx context.Context, run Runner, image string) (bool, error) {
 	_, err := run(ctx, "image", "inspect", "--format", "{{.Id}}", image)

@@ -240,14 +240,13 @@ into atl; see [sandbox.md](sandbox.md#image-and-tools)), picked when it is built
 build --agents claude|antigravity|claude,antigravity|all` (build args `INSTALL_CLAUDE`,
 default 1, and `INSTALL_ANTIGRAVITY`, default 0; without `--agents` atl asks on a terminal,
 preselecting what the image has plus the workspace's `harness`, which is also what it builds
-without a terminal or with `--yes`: a rebuild never drops agy by itself), or from a clone
-`build-images --with-antigravity`. agy is about
-265 MB. Both look up the manifest's current version first (for the daemon's architecture) and
-pass it as `ANTIGRAVITY_VERSION`, the install layer's cache key: a new release rebuilds the
+without a terminal or with `--yes`: a rebuild never drops agy by itself). agy is about
+265 MB. atl looks up the manifest's current version first (for the daemon's architecture) and
+passes it as `ANTIGRAVITY_VERSION`, the install layer's cache key: a new release rebuilds the
 layer, the same one keeps the cache. The manifest offers only its latest release; the build
-fails if it no longer names that version. build-images and the task layer read the version by
-the same pipeline, and atl by a Go port of it (`image.AgyVersion`; `test/build_test.go` checks
-all three agree). The SHA-512 comes from the same server as the download: integrity in transit
+fails if it no longer names that version. atl reads the version as the task layer does, by
+a Go port of its pipeline (`image.AgyVersion`; `test/build_test.go` checks
+the two agree). The SHA-512 comes from the same server as the download: integrity in transit
 only. Claude Code's layer is about 400 MB: its one binary (the installer deletes its download,
 no second copy is left); `atl image build --update` fetches it again. `atl image status
 [--json]` lists the agent CLIs an image has (a throwaway container of it looks for each

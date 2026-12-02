@@ -129,13 +129,13 @@ or let agy show its Google login in the first session of each task, or use ADC
 
 #### Custom and development images
 
-From a clone, `./build-images` builds the same images from the source: the base
-(`atelier-base`, the [`Dockerfile`](Dockerfile)'s `base` stage), the task image (the same task
-layer on it) and the legacy box. `ATL_BUILD_BOX=0 ./build-images` skips the box,
-`--with-antigravity` adds agy. Use it to change the images, or to build without the published
-base. `ATL_BASE_IMAGE=<name>` names the base something else, which atl does not read: build
-on it with `atl image build --base <name>`. A project can also run in an image of its own
-(`image = "…"` in its project file, typically `FROM atelier-task`).
+From a clone, `./build-images` builds the base image `atelier-base` from the source (the
+[`Dockerfile`](Dockerfile)'s `base` stage), the local stand-in for
+`ghcr.io/andreujuanc/atelier-base`; docker build arguments such as `--no-cache` or `--pull`
+are passed on. Then build the task image with `atl image build --agents <list>`: a local build
+of atl builds on `atelier-base`. `ATL_BASE_IMAGE=<name>` names the base something else, which
+atl does not read: build on it with `atl image build --base <name>`. A project can also run in
+an image of its own (`image = "…"` in its project file, typically `FROM atelier-task`).
 
 ### Updating
 
@@ -157,15 +157,14 @@ branches, and a workflow on such a branch could publish a release, but it could 
 so atl refuses it. Live sessions
 and gates keep the old binary until they restart. A local build (`atl version` says `dev`)
 is replaced only with `atl update --force`. When a release changes the task image, its notes
-say so: run `atl image build` again (it keeps the agent CLIs the image has; or, for a custom
-image, `git pull` in your clone and `ATL_BUILD_BOX=0 ./build-images`).
+say so: run `atl image build` again (it keeps the agent CLIs the image has; on a local build
+of atl, `git pull` and `./build-images` first for the new base).
 
 The TUI asks GitHub at most every 6 hours (cached in
 `~/.local/state/atelier/update-check.json`); `ATL_UPDATE_CHECK=off` stops it.
 
-Legacy: running atl itself in a container (the "box", `./build-images` without
-`ATL_BUILD_BOX=0`) still works; see [docs/workspaces.md](docs/workspaces.md#legacy-the-box).
-Moving from a devcontainer box to the host:
+Legacy: the box image (atl itself in a container) is no longer built or shipped. If you run
+atl in a box, move it to the host:
 [docs/workspaces.md](docs/workspaces.md#moving-from-a-devcontainer-box).
 
 ## Concepts
@@ -334,14 +333,12 @@ Google's manifest):
 
 ```bash
 atl image build --agents claude,antigravity    # or antigravity alone, or all
-ATL_BUILD_BOX=0 ./build-images --with-antigravity   # the same, from a clone
 ```
 
-`atl image status` lists the ones an image has. Both look up the manifest's current version
-first and pass it as the build arg `ANTIGRAVITY_VERSION`, the cache key of the install layer:
-a new release rebuilds it, the same one keeps the cache (`--no-cache` of `build-images`
-rebuilds everything anyway). The SHA-512 it checks comes from
-the same server as the download: it guards against corruption in transit, not against that
+`atl image status` lists the ones an image has. `atl image build` looks up the manifest's
+current version first and passes it as the build arg `ANTIGRAVITY_VERSION`, the cache key of
+the install layer: a new release rebuilds it, the same one keeps the cache. The SHA-512 it
+checks comes from the same server as the download: it guards against corruption in transit, not against that
 server. Task containers of an image with agy get the task's Antigravity config dir at
 `~/.gemini` (which hides the image's own); atl asks each image once (per image ID and session
 PATH) whether it has agy, so containers of a Claude-only image keep exactly the spec they had
@@ -443,7 +440,7 @@ A variable set in the environment wins over `atelier.toml`.
 | `ATL_HARNESS` | `harness` | agent CLI of new sessions |
 | `ATL_CONTEXT` | `context` | see `context` |
 | `ATL_SANDBOX` | on | `off` runs sessions next to atl, unsandboxed (temporary escape hatch; going away). Anything but unset, empty, `docker` or `off` is an error |
-| `ATL_SANDBOX_IMAGE` | `[sandbox] image` | task image (also built by `atl image build` and `build-images`) |
+| `ATL_SANDBOX_IMAGE` | `[sandbox] image` | task image (built by `atl image build`) |
 | `ATL_SANDBOX_MOUNTS` | `[sandbox] mounts` | `:`-separated absolute paths |
 | `ATL_SANDBOX_CONTEXT` | `[sandbox] context` | see `[sandbox] context` |
 | `ATL_SANDBOX_REGISTRIES` | `[sandbox] registries` | separated by commas or blanks |
@@ -530,7 +527,7 @@ the install).
 Pull requests run `ci.yml` (gofmt, vet, `go test ./...` including e2e, the static build) and,
 when they change the images or the atl code that builds or runs them (`Dockerfile`,
 `build-images`, `internal/image`, `internal/sandbox`, `internal/harness`, …), `image.yml`
-(builds the base and task images with `build-images`, then the task image with
+(builds the base with `build-images`, then the task image on it with
 `atl image build`; the base for linux/arm64 too, under QEMU, when the `Dockerfile` changed).
 
 ## Tests

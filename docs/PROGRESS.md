@@ -127,7 +127,7 @@ Decisions:
 | Phase | State |
 |---|---|
 | H1 `internal/harness`, selection (flag > `harness` in atelier.toml / `$ATL_HARNESS` > detection: none → error, one → use, several → ask), `sessions.harness` (migration v12), resume reuses it | done |
-| H2 Antigravity (`agy`): `.agents/hooks.json`, hook adapter, ro guard, per-task `~/.gemini`, `.atl-ro` links, auth by name, `build-images --with-antigravity` | done (verified against real agy 1.5.21 with the sandbox off; the sandboxed path in a built image, but not yet in a full sandboxed atl run) |
+| H2 Antigravity (`agy`): `.agents/hooks.json`, hook adapter, ro guard, per-task `~/.gemini`, `.atl-ro` links, auth by name, `atl image build --agents antigravity` | done (verified against real agy 1.5.21 with the sandbox off; the sandboxed path in a built image, but not yet in a full sandboxed atl run) |
 | H3 TUI picker (`w` saves the workspace default), CLI TTY prompt, harness in `ls`/`show --json` | done |
 | Reviews | 3 rounds, all findings fixed or documented (harness.md "Known limitations") |
 

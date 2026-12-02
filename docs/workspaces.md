@@ -232,10 +232,7 @@ the same time.
 
 ## Legacy: the box
 
-The task image comes from `atl image build` (no checkout needed; see the README).
-`./build-images`, the development and custom-image path, builds the base image, the task image
-on it and, without `ATL_BUILD_BOX=0`, `atelier`, an image with atl, claude, tmux, git and gh on
-the task image, to run atl itself in a container. Run it with `docker run -it
-atelier` plus a devcontainer's mounts, start `atl` in the plain shell (not inside tmux), and
-use Ctrl-q to return to the TUI. `ATL_BOX_IMAGE` renames it. New setups should run atl on the
-host.
+The box image (atl, tmux and gh on the task image, to run atl itself in a container) is no
+longer built or shipped. A box you already have still runs (start `atl` in its plain shell,
+not inside tmux; Ctrl-q returns to the TUI), but nothing rebuilds it: move to the host
+([Moving from a devcontainer box](#moving-from-a-devcontainer-box)).

@@ -4,15 +4,14 @@
 # user running atl and the agent CLIs ("harnesses") sessions run. It is
 # built for that user, so that paths inside the containers match the host
 # (git worktrees store absolute paths), and with no build context: atl has
-# this file built in (`atl image build`, internal/image), and build-images
-# builds it from a checkout.
+# this file built in (`atl image build`, internal/image).
 #
 #   docker build -t atelier-task --build-arg BASE=<base image> \
 #     --build-arg USERNAME=$(whoami) --build-arg UID=$(id -u) --build-arg GID=$(id -g) \
 #     [--build-arg INSTALL_ANTIGRAVITY=1] - < internal/image/task.Dockerfile
 #
 # BASE has no default: atl passes the base it was released with (pinned by
-# digest), a dev build the one build-images built (atelier-base).
+# digest), a dev build atelier-base (./build-images builds it).
 ARG BASE
 FROM ${BASE}
 
@@ -41,24 +40,23 @@ RUN have="$(getent passwd "$USERNAME" | cut -d: -f3)" \
     && { [ -n "$have" ] || useradd -m -u "$UID" -g "$GID" -s /bin/bash "$USERNAME"; }
 
 # Antigravity CLI (agy), opt-in (INSTALL_ANTIGRAVITY=1: `atl image build
-# --agents antigravity`, build-images --with-antigravity): the latest
-# release for the platform per Google's release manifest (it offers no
-# other: no version pinning), checked against the manifest's SHA-512, into
-# /usr/local/bin. About 265 MB. It does not update itself in a task
-# container (atl sets AGY_CLI_DISABLE_AUTO_UPDATE there): rebuild for a new
-# release. The SHA-512 comes from the same server as the release's URL, so
-# it only checks the download's integrity in transit, not who made it.
+# --agents antigravity`): the latest release for the platform per Google's
+# release manifest (it offers no other: no version pinning), checked
+# against the manifest's SHA-512, into /usr/local/bin. About 265 MB. It
+# does not update itself in a task container (atl sets
+# AGY_CLI_DISABLE_AUTO_UPDATE there): rebuild for a new release. The
+# SHA-512 comes from the same server as the release's URL, so it only
+# checks the download's integrity in transit, not who made it.
 #
 # ANTIGRAVITY_VERSION is the cache key of this layer: Docker caches it by
 # its command and build args, never by what the manifest says, so without a
 # new value a rebuild keeps the release it installed first. atl image build
-# and build-images --with-antigravity pass the manifest's current version;
-# when set, the manifest must still name it (the build fails otherwise: it
-# cannot install an older one). Empty, the layer is cached until a build
-# with --no-cache. The version is read as build-images reads it, by the
-# very same pipeline (the first "version" of the manifest; one with other
-# characters is none; atl's Go port, image.AgyVersion, is tested against
-# it); a manifest without one fails the build.
+# passes the manifest's current version; when set, the manifest must still
+# name it (the build fails otherwise: it cannot install an older one).
+# Empty, the layer is cached until a build with --no-cache. The version is
+# the first "version" of the manifest (one with other characters is none;
+# atl's Go port, image.AgyVersion, is tested against this pipeline); a
+# manifest without one fails the build.
 ARG INSTALL_ANTIGRAVITY=0
 ARG ANTIGRAVITY_VERSION=
 RUN case "$INSTALL_ANTIGRAVITY" in 0) exit 0 ;; 1) ;; *) echo "INSTALL_ANTIGRAVITY must be 0 or 1" >&2; exit 1 ;; esac \

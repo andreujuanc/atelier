@@ -25,9 +25,9 @@ type ImageStatus struct {
 	Present bool `json:"present"`
 	// ID is its image ID, if present.
 	ID string `json:"id,omitempty"`
-	// AtlBuilt: the image is atl's (`atl image build`, build-images: it
+	// AtlBuilt: the image is atl's (`atl image build`: it
 	// has image.TaskLayerLabel), so `atl image build` may rebuild it. False
-	// for a custom image, and for one build-images built before the label:
+	// for a custom image, and for one an older build-images built before the label:
 	// `atl image build` refuses to replace such an image without --force,
 	// unless it is sandbox.DefaultImage.
 	AtlBuilt bool `json:"atl_built"`

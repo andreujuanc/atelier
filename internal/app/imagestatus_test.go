@@ -209,9 +209,10 @@ func TestDefaultImageAgents(t *testing.T) {
 }
 
 // TestMissingImageNamesImageBuild: the missing-image lines name atl image
-// build (and build-images for a checkout), but not for a project's image.
+// build (not build-images, which builds only the base), but not for a
+// project's image.
 func TestMissingImageNamesImageBuild(t *testing.T) {
-	if d := missingImageDetail(sandbox.DefaultImage, "default"); !strings.Contains(d, "build it with: atl image build") || !strings.Contains(d, sandbox.BuildDefaultImage) {
+	if d := missingImageDetail(sandbox.DefaultImage, "default"); !strings.Contains(d, "build it with: atl image build") || strings.Contains(d, "build-images") {
 		t.Errorf("default: %s", d)
 	}
 	if d := missingImageDetail("mine:1", "$ATL_SANDBOX_IMAGE"); !strings.Contains(d, "atl image build") {

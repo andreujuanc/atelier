@@ -983,7 +983,7 @@ func TestSandboxTaskImage(t *testing.T) {
 	fd.missing = map[string]bool{sandbox.DefaultImage: true}
 	_, err := e.app.NewSession(ctx, "boxed", "")
 	if err == nil || strings.Contains(err.Error(), "\n") || !strings.Contains(err.Error(), "task image atelier-task is not on the Docker daemon") ||
-		!strings.Contains(err.Error(), sandbox.BuildDefaultImage) {
+		!strings.Contains(err.Error(), sandbox.BuildImage) {
 		t.Fatalf("NewSession without the default image: %v", err)
 	}
 	if n := len(fd.find("run")); n != 0 {
@@ -1041,7 +1041,7 @@ func TestDoctorTaskImage(t *testing.T) {
 	}
 	t.Setenv("ATL_SANDBOX_IMAGE", "")
 	fd.missing = map[string]bool{sandbox.DefaultImage: true}
-	if c := check(); c.Level() != "FAIL" || !strings.Contains(c.Detail, sandbox.BuildDefaultImage) || strings.Contains(c.Detail, "\n") {
+	if c := check(); c.Level() != "FAIL" || !strings.Contains(c.Detail, sandbox.BuildImage) || strings.Contains(c.Detail, "\n") {
 		t.Errorf("missing default: %s %q", c.Level(), c.Detail)
 	}
 	fd.missing = nil
@@ -1147,7 +1147,7 @@ func TestSandboxDockerUnreachable(t *testing.T) {
 	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", testToken)
 	e.app.Sandbox = &sandbox.Config{Image: sandbox.DefaultImage}
 	fd.missing = map[string]bool{sandbox.DefaultImage: true}
-	if _, err := e.app.ensureSandbox(ctx, task); err == nil || !strings.Contains(err.Error(), sandbox.BuildDefaultImage) ||
+	if _, err := e.app.ensureSandbox(ctx, task); err == nil || !strings.Contains(err.Error(), sandbox.BuildImage) ||
 		strings.Contains(err.Error(), "ATL_SANDBOX") {
 		t.Errorf("without the image: %v", err)
 	}

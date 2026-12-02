@@ -141,9 +141,9 @@ were made from ([Lifecycle](#lifecycle)). `atl image status [--json]` shows the 
 whether it is there, its ID, whether atl built it (`atl_built`), the agent CLIs on a session's
 PATH in it (a throwaway container of it, no network) and the base atl would use.
 
-From a clone, `./build-images` builds the same from source (base `atelier-base`, the task layer
-on it, and the legacy box; `ATL_BUILD_BOX=0` skips the box, `--with-antigravity` adds agy):
-the path for changing the images. `--build-arg NODE_MAJOR=<n>` (on the base) picks another
+From a clone, `./build-images` builds the base `atelier-base` from source (the Dockerfile's
+`base` stage; docker build arguments are passed on), the path for changing the base; then
+`atl image build` builds the task layer on it. `--build-arg NODE_MAJOR=<n>` picks another
 Node.js line. `ATL_BASE_IMAGE=<name>` names the base otherwise; atl does not read it (build
 on it with `atl image build --base <name>`).
 

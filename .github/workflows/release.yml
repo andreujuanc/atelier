@@ -205,7 +205,7 @@ jobs:
           if [ -z "$PREV" ] || [ "$prev_base" != "$DIGEST" ] || ! git diff --quiet "$PREV" HEAD -- internal/image/task.Dockerfile; then
             notes="$notes
 
-          **The task image changed:** rebuild it after updating: \`atl image build\` (or \`ATL_BUILD_BOX=0 ./build-images\` in your build clone)."
+          **The task image changed:** rebuild it after updating: \`atl image build\`."
           fi
           set -- --target "$GITHUB_SHA" --title "$TAG" --generate-notes --notes "$notes"
           if [ -n "$PREV" ]; then set -- "$@" --notes-start-tag "$PREV"; fi

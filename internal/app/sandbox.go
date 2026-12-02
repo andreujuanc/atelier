@@ -226,7 +226,7 @@ func missingImage(image, from string) error {
 func missingImageDetail(image, from string) string {
 	if image == sandbox.DefaultImage {
 		return image + " is not on the Docker daemon (each task's sessions run in a container made from it); " +
-			"build it with: " + sandbox.BuildImage + " (from a checkout of atelier, for a custom or development image: " + sandbox.BuildDefaultImage + ")"
+			"build it with: " + sandbox.BuildImage
 	}
 	if strings.HasPrefix(from, "project ") {
 		return image + " (from " + from + ") is not on the Docker daemon and could not be pulled; build or pull it"

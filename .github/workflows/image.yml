@@ -3,11 +3,10 @@
 # Antigravity CLI, so only then), pushed nowhere (release.yml builds and
 # pushes the base for both platforms):
 #
-# - the dev path (linux/amd64): build-images builds the base (the
-#   Dockerfile's "base" stage, what releases publish) and the task image
-#   on it;
-# - the user's path (linux/amd64): the atl of this commit builds the task
-#   image with both agent CLIs on that base (`atl image build`: the task
+# - the base (linux/amd64): build-images builds the Dockerfile's "base"
+#   stage, what releases publish, as atelier-base;
+# - the task image (linux/amd64): the atl of this commit builds it
+#   with both agent CLIs on that base (`atl image build`: the task
 #   layer on stdin, no context, with Docker's legacy builder as task
 #   containers have it) and says what it has (`atl image status`);
 # - the base for linux/arm64, under QEMU, only when the Dockerfile changed
@@ -47,7 +46,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - run: ATL_BUILD_BOX=0 ./build-images
+      - run: ./build-images
       - name: atl image build
         env:
           DOCKER_BUILDKIT: "0"
