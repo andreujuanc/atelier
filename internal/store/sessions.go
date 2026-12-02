@@ -11,14 +11,14 @@ import (
 	"github.com/andreujuanc/atelier/internal/model"
 )
 
-const sessionCols = `id, task_id, claude_session_id, tmux_target, name, state, created_at, last_event_at, transcript_path, background, launch_seq`
+const sessionCols = `id, task_id, claude_session_id, tmux_target, name, state, created_at, last_event_at, transcript_path, background, launch_seq, harness`
 
 func scanSession(sc scanner) (*model.Session, error) {
 	var ss model.Session
 	var state string
 	var created, last int64
 	if err := sc.Scan(&ss.ID, &ss.TaskID, &ss.ClaudeSessionID, &ss.TmuxTarget, &ss.Name,
-		&state, &created, &last, &ss.TranscriptPath, &ss.Background, &ss.LaunchSeq); err != nil {
+		&state, &created, &last, &ss.TranscriptPath, &ss.Background, &ss.LaunchSeq, &ss.Harness); err != nil {
 		return nil, err
 	}
 	ss.State = model.SessionState(state)
@@ -90,11 +90,15 @@ func insertSession(ctx context.Context, db interface {
 		return fmt.Errorf("store: invalid session state %q", sess.State)
 	}
 	created, last := normTime(sess.CreatedAt), normTime(sess.LastEventAt)
+	harness := sess.Harness
+	if harness == "" {
+		harness = model.DefaultHarness
+	}
 	res, err := db.ExecContext(ctx, `INSERT INTO sessions
-		(task_id, claude_session_id, tmux_target, name, state, created_at, last_event_at, transcript_path)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		(task_id, claude_session_id, tmux_target, name, state, created_at, last_event_at, transcript_path, harness)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		sess.TaskID, sess.ClaudeSessionID, sess.TmuxTarget, sess.Name, string(sess.State),
-		toMS(created), toMS(last), sess.TranscriptPath)
+		toMS(created), toMS(last), sess.TranscriptPath, harness)
 	if err != nil {
 		return fmt.Errorf("store: insert session for task %d: %w", sess.TaskID, err)
 	}
@@ -102,7 +106,7 @@ func insertSession(ctx context.Context, db interface {
 	if err != nil {
 		return err
 	}
-	sess.ID, sess.CreatedAt, sess.LastEventAt = id, created, last
+	sess.ID, sess.CreatedAt, sess.LastEventAt, sess.Harness = id, created, last, harness
 	return nil
 }
 
@@ -327,7 +331,8 @@ func (s *Store) ClaimStopped(ctx context.Context, id int64, at time.Time) (bool,
 // which must be stopped or ended (a past session): like ClaimStopped, it
 // atomically moves the session to idle, clears its tmux_target and bumps its
 // launch sequence, but only if the session is still in state from (the
-// caller checks it has a Claude session id; hooks never clear one). It reports whether this caller won; only the
+// caller checks it has a Claude session id; only an Antigravity hook clears
+// one, of a session that is over: MoveClaudeSessionID). It reports whether this caller won; only the
 // winner may launch `claude --resume` for it.
 func (s *Store) ClaimFrom(ctx context.Context, id int64, from model.SessionState, at time.Time) (bool, error) {
 	if from != model.StateStopped && from != model.StateEnded {
@@ -380,6 +385,61 @@ func (s *Store) SetClaudeSession(ctx context.Context, id int64, claudeSessionID 
 func (s *Store) SetClaudeSessionID(ctx context.Context, id int64, claudeSessionID string, at time.Time) error {
 	return s.execOne(ctx, "session", id, `UPDATE sessions SET claude_session_id = ?, last_event_at = ? WHERE id = ?`,
 		claudeSessionID, toMS(normTime(at)), id)
+}
+
+// MoveClaudeSessionID moves the Claude session id (an Antigravity
+// conversation id) cid from session from, which must still have it and be
+// over (stopped or ended: no longer running it), to session to
+// (last_event_at = at, now if zero; its state and every other column
+// untouched), in one transaction: two rows never share an id. It reports
+// whether it moved it; it does not when from no longer has cid or is live
+// again (a resume claimed it meanwhile).
+func (s *Store) MoveClaudeSessionID(ctx context.Context, from, to int64, cid string, at time.Time) (bool, error) {
+	if cid == "" || from == to {
+		return false, nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `UPDATE sessions SET claude_session_id = ''
+		WHERE id = ? AND claude_session_id = ? AND state IN ('stopped', 'ended')`, from, cid)
+	if err != nil {
+		return false, err
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return false, err
+	}
+	res, err = tx.ExecContext(ctx, `UPDATE sessions SET claude_session_id = ?, last_event_at = ? WHERE id = ?`,
+		cid, toMS(normTime(at)), to)
+	if err != nil {
+		return false, err
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		if err == nil {
+			err = fmt.Errorf("session %d: %w", to, ErrNotFound)
+		}
+		return false, err
+	}
+	return true, tx.Commit()
+}
+
+// EndHookAgySessions ends (last_event_at = at, now if zero) the live
+// Antigravity sessions no atl window ever ran: rows an earlier atl's agy
+// hooks made (for a subagent's conversation, or a nested agy's) and that
+// nothing ends (agy has no SessionEnd). atl names every row it launches
+// (CreateNamedSession), and a resume names it too, so such a row has no
+// name, no window and launch sequence 0. Hooks make no such row any more.
+// It returns how many it ended.
+func (s *Store) EndHookAgySessions(ctx context.Context, at time.Time) (int64, error) {
+	res, err := s.db.ExecContext(ctx, `UPDATE sessions SET state = 'ended', last_event_at = ?, background = ''
+		WHERE harness = 'antigravity' AND state IN ('running', 'waiting', 'idle')
+		AND tmux_target = '' AND name = '' AND launch_seq = 0`, toMS(normTime(at)))
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }
 
 // EndLive sets a live session (running, waiting, idle) ended (last_event_at

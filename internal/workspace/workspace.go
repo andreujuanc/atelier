@@ -16,6 +16,7 @@ import (
 	"github.com/BurntSushi/toml"
 
 	"github.com/andreujuanc/atelier/internal/config"
+	"github.com/andreujuanc/atelier/internal/harness"
 	"github.com/andreujuanc/atelier/internal/learn"
 	"github.com/andreujuanc/atelier/internal/sandbox"
 )
@@ -116,6 +117,9 @@ type Config struct {
 	Context    string         `toml:"context,omitempty"`
 	TmuxSocket string         `toml:"tmux_socket,omitempty"`
 	Sandbox    *SandboxConfig `toml:"sandbox,omitempty"`
+	// Harness is the agent CLI new sessions run in (a harness name or
+	// alias; "": detected, see docs/harness.md).
+	Harness string `toml:"harness,omitempty"`
 	// Learn is the [learn] table: learn.Defaults with the keys it sets
 	// (validated); nil without the table.
 	Learn *learn.Config `toml:"learn,omitempty"`
@@ -161,6 +165,11 @@ func ReadConfig(dir string) (Config, error) {
 	}
 	if strings.Contains(c.TmuxSocket, "/") {
 		return c, fmt.Errorf("%s: tmux_socket %q: a socket name, not a path", path, c.TmuxSocket)
+	}
+	if c.Harness != "" {
+		if _, err := harness.Get(c.Harness); err != nil {
+			return c, fmt.Errorf("%s: harness: %v", path, err)
+		}
 	}
 	if c.Sandbox != nil {
 		for _, m := range c.Sandbox.Mounts {
@@ -284,6 +293,7 @@ func Load(dir string) (*Workspace, error) {
 	} else {
 		add("tmux_socket", "ATL_TMUX_SOCKET", defaultSocket(dir), FromDefault)
 	}
+	add("harness", harness.EnvVar, c.Harness, FromFile)
 	sb := c.Sandbox
 	if sb == nil {
 		sb = &SandboxConfig{}
@@ -314,7 +324,7 @@ func defaultSocket(dir string) string {
 }
 
 // settingVars are the variables of the settings, in Settings order.
-var settingVars = []string{"ATL_REPOS", "GIT_CONFIG_GLOBAL", "ATL_CONTEXT", "ATL_TMUX_SOCKET", "ATL_SANDBOX_IMAGE", sandbox.MountsVar, "ATL_SANDBOX_CONTEXT",
+var settingVars = []string{"ATL_REPOS", "GIT_CONFIG_GLOBAL", "ATL_CONTEXT", "ATL_TMUX_SOCKET", harness.EnvVar, "ATL_SANDBOX_IMAGE", sandbox.MountsVar, "ATL_SANDBOX_CONTEXT",
 	sandbox.RegistriesVar}
 
 // WindowEnv is what atl gives every tmux window it creates (tmux -e), so

@@ -285,6 +285,8 @@ func (a *App) addRepoLocked(ctx context.Context, id int64, name string, mode mod
 	if err := gen.WriteClaudeMD(a.Paths.TaskDir(t.Slug), *t, a.repoInfos(t)); err != nil {
 		a.warnf("repo %s added but CLAUDE.md not updated: %v", name, err)
 	}
+	// And, as far as atl wrote them, what agy is told (AGENTS.md, the links).
+	a.refreshAgyRepos(t)
 	if mode == model.ModeRW {
 		if err := a.runSetup(ctx, t, func(x model.TaskRepo) bool { return x.Name == name }); err != nil {
 			a.warnf("setup for %s in task %s failed (repo kept): %v", name, t.Slug, err)

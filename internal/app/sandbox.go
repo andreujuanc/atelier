@@ -56,7 +56,9 @@ func outsideSandbox(what string) error {
 // here: the task dir; the git database of each rw repo's canonical clone
 // (a worktree keeps its objects and refs there) and each ro repo, read-only;
 // and the task's own Claude config dir (Paths.ClaudeDir, see
-// seedClaudeDir), as $CLAUDE_CONFIG_DIR; and the host paths of
+// seedClaudeDir), as $CLAUDE_CONFIG_DIR; its own Antigravity config dir
+// (Paths.AgyDir, see seedAgyDir) at ~/.gemini if the image has agy
+// (imageHasAgy); and the host paths of
 // $ATL_SANDBOX_MOUNTS (sandbox.ROMounts), read-only. The run dir, with the
 // gate's sockets and the atl binary, is at sandbox.RunMount. It does not see the
 // host's Docker socket, the SSH agent, other repos, other tasks, the user's
@@ -148,6 +150,22 @@ func (a *App) sandboxSpecFor(ctx context.Context, t *model.Task, image string) (
 	}
 	same(claude, false)
 	spec.Env["CLAUDE_CONFIG_DIR"] = claude
+	// Antigravity's config dir is ~/.gemini, which only $HOME moves: the
+	// task's own is mounted there (see seedAgyDir) when the image has agy.
+	// A container of an image without it keeps the spec it had before
+	// (not replaced on upgrade) and the image's own ~/.gemini. An image
+	// docker cannot ask is an error: the spec is never guessed.
+	hasAgy, err := a.imageHasAgy(ctx, image, a.projectPath(t))
+	if err != nil {
+		return sandbox.Spec{}, err
+	}
+	if hasAgy {
+		agy := a.Paths.AgyDir(t.Slug)
+		if err := os.MkdirAll(agy, 0o700); err != nil {
+			return sandbox.Spec{}, err
+		}
+		spec.Mounts = append(spec.Mounts, sandbox.Mount{Src: agy, Dst: filepath.Join(home, ".gemini")})
+	}
 	spec.Mounts = append(spec.Mounts, sandbox.Mount{Src: a.Paths.RunDir(t.Slug), Dst: sandbox.RunMount, RO: true})
 	// What the workspace gives every task, read-only ($ATL_SANDBOX_MOUNTS,
 	// checked when atl started).
@@ -247,18 +265,24 @@ func (a *App) checkAtlBin(path string) error {
 }
 
 // checkSandboxNeeds refuses, one line each and in this order, to start a
-// container without a Docker daemon (without one, `atl token` would not
-// help), an atl binary that runs in it (checkAtlBin) or a Claude Code token
-// (claudeAuth).
+// container for Claude Code without a Docker daemon (without one, `atl
+// token` would not help), an atl binary that runs in it (checkAtlBin) or a
+// Claude Code token (claudeAuth).
 func (a *App) checkSandboxNeeds(ctx context.Context) error {
-	if _, err := a.checkDocker(ctx); err != nil {
-		return err
-	}
-	if err := a.checkAtlBin(a.AtlBin); err != nil {
+	if err := a.checkContainerNeeds(ctx); err != nil {
 		return err
 	}
 	_, err := a.claudeAuth()
 	return err
+}
+
+// checkContainerNeeds is checkSandboxNeeds without the token: what any task
+// container needs.
+func (a *App) checkContainerNeeds(ctx context.Context) error {
+	if _, err := a.checkDocker(ctx); err != nil {
+		return err
+	}
+	return a.checkAtlBin(a.AtlBin)
 }
 
 func fileExists(path string) bool {
@@ -272,25 +296,13 @@ func fileExists(path string) bool {
 // otherwise it is kept and a warning says so. A container that has the
 // task container's name but is not atl's own (sandbox.Agent) is an error,
 // and left alone. A new container gets its Claude dir seeded first
-// (seedClaudeDir). Without a Docker daemon (checked first: without one,
-// `atl token` would not help), an atl binary that runs in the container (a
-// static Linux one, see checkAtlBin) or a token for Claude Code
-// (claudeAuth) nothing is started.
+// (seedClaudeDir). Without a Docker daemon (checked first) or an atl
+// binary that runs in the container (a static Linux one, see checkAtlBin)
+// nothing is started. A session's harness needs more (Claude Code a token:
+// claudeAuth), which its launch checks: which harness runs is asked of the
+// container (selectHarness).
 func (a *App) ensureSandbox(ctx context.Context, t *model.Task) (string, error) {
-	if err := a.checkSandboxNeeds(ctx); err != nil {
-		return "", err
-	}
-	return a.ensureContainer(ctx, t)
-}
-
-// ensureScriptSandbox is ensureSandbox for a project script (see
-// runScript), which needs no Claude Code token: only a Docker daemon and an
-// atl binary that runs in the container.
-func (a *App) ensureScriptSandbox(ctx context.Context, t *model.Task) (string, error) {
-	if _, err := a.checkDocker(ctx); err != nil {
-		return "", err
-	}
-	if err := a.checkAtlBin(a.AtlBin); err != nil {
+	if err := a.checkContainerNeeds(ctx); err != nil {
 		return "", err
 	}
 	return a.ensureContainer(ctx, t)
@@ -321,7 +333,16 @@ func (a *App) ensureContainer(ctx context.Context, t *model.Task) (string, error
 		return "", err
 	}
 	image, from := a.taskImage(t)
+	// The spec asks the image whether it has agy (imageHasAgy), pulling it
+	// first if docker run would.
 	spec, err := a.sandboxSpecFor(ctx, t, image)
+	var noImage *missingImageError
+	if errors.As(err, &noImage) {
+		if noImage.pull != nil {
+			return "", fmt.Errorf("%w (docker pull: %s)", missingImage(image, from), cleanLine(noImage.pull.Error()))
+		}
+		return "", missingImage(image, from)
+	}
 	if err != nil {
 		return "", err
 	}
@@ -361,17 +382,19 @@ func (a *App) gateLog(t *model.Task) string {
 }
 
 // removeSandbox removes the task's container, everything the task created
-// through its gate, the gate and the run dir, and empties the task's Claude
-// dir but for its transcripts (pruneClaudeDir). It runs for any task that
+// through its gate, the gate and the run dir, empties the task's Claude
+// dir but for its transcripts (pruneClaudeDir) and removes its Antigravity
+// config dir (removeAgyDir). It runs for any task that
 // has a run dir, so a task started while the sandbox was on is cleaned up
 // after it was switched off. Failures are warnings: they never keep a task
 // open.
 func (a *App) removeSandbox(ctx context.Context, t *model.Task) {
 	runDir := a.Paths.RunDir(t.Slug)
-	if a.Sandbox == nil && !fileExists(runDir) && !fileExists(a.Paths.ClaudeDir(t.Slug)) {
+	if a.Sandbox == nil && !fileExists(runDir) && !fileExists(a.Paths.ClaudeDir(t.Slug)) && !fileExists(a.Paths.AgyDir(t.Slug)) {
 		return
 	}
-	// The containers go first: then nothing writes to the Claude dir.
+	// The containers go first: then nothing writes to the config dirs.
+	defer a.removeAgyDir(t)
 	defer a.pruneClaudeDir(t)
 	// The gate before them: a container of the task with the gate's socket
 	// could otherwise create another after Cleanup has listed them, which
@@ -414,7 +437,7 @@ func (a *App) killSessionProcs(ctx context.Context, t *model.Task, id int64) {
 }
 
 // scriptContainer returns the full ID of the task container the project's
-// setup and teardown scripts run in (ensureScriptSandbox: started, or
+// setup and teardown scripts run in (ensureSandbox: started, or
 // created, if it is not running, or was made from another spec), or "" when
 // the sandbox is off: they then run here. The task controls the worktree
 // they run in (a compose file, a Makefile, npm's lifecycle scripts): on the
@@ -423,7 +446,7 @@ func (a *App) scriptContainer(ctx context.Context, t *model.Task) (string, error
 	if a.Sandbox == nil {
 		return "", nil
 	}
-	c, err := a.ensureScriptSandbox(ctx, t)
+	c, err := a.ensureSandbox(ctx, t)
 	if err != nil {
 		return "", fmt.Errorf("cannot start the task's container to run it in: %w", err)
 	}

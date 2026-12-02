@@ -89,10 +89,15 @@ func (c *cli) openApp() (*app.App, error) {
 			return nil, err
 		}
 		a.Workspace = c.ws
+		a.LookPath = lookPath
 		c.app = a
 	}
 	return c.app, nil
 }
+
+// lookPath, if set (tests), finds harness binaries on PATH with the
+// sandbox off instead of exec.LookPath (see app.App.LookPath).
+var lookPath func(file string) (string, error)
 
 // recoverOnce runs App.Recover the first time it is called: sessions whose
 // tmux window is gone become stopped on every atl start (spec "Crash
@@ -274,7 +279,7 @@ func insideContainer(cmd *cobra.Command) error {
 func (c *cli) rootCmd() *cobra.Command {
 	root := &cobra.Command{
 		Use:   "atl",
-		Short: "atelier: task studio for parallel Claude Code work",
+		Short: "atelier: task studio for parallel coding-agent work (Claude Code, Antigravity)",
 		Long: "atelier groups Claude Code sessions by task. Each task has its own git worktrees\n" +
 			"across one or more repos; Claude runs inside tmux.",
 		SilenceErrors: true,

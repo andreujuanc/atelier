@@ -32,6 +32,7 @@ git_config = "gitconfig"          # global git config for atl and all it runs (G
                                   # default: "gitconfig" if that file exists in the workspace, else unset (git's own default)
 context = "..."                   # ATL_CONTEXT (what runs next to atl: the assistant)
 tmux_socket = "atl-work"            # tmux -L name of atl's tmux server (was ATL_TMUX_SOCKET); default "atl-<name>"
+harness = "claude"                # ATL_HARNESS: agent CLI of new sessions (claude, antigravity); default: the one installed
 
 [sandbox]
 image = "atelier-task"            # ATL_SANDBOX_IMAGE
@@ -56,6 +57,7 @@ process before anything else reads them.**
 | git_config | `GIT_CONFIG_GLOBAL` |
 | context | `ATL_CONTEXT` |
 | tmux_socket | `ATL_TMUX_SOCKET` |
+| harness | `ATL_HARNESS` |
 | sandbox.image | `ATL_SANDBOX_IMAGE` |
 | sandbox.mounts | `ATL_SANDBOX_MOUNTS` (joined with `:`) |
 | sandbox.context | `ATL_SANDBOX_CONTEXT` |
@@ -100,7 +102,7 @@ cleanup.)
   without `atelier.toml` is marked "not adopted" so it can be adopted. Marks the current
   one (if any) with `*`. `--json`: `name`, `path`, `adopted`, `current`. No counts (see
   Decisions, the plain selector).
-- `atl workspace new <name> [--repos DIR] [--mount PATH]... [--image IMAGE]` — creates
+- `atl workspace new <name> [--repos DIR] [--mount PATH]... [--image IMAGE] [--harness NAME]` — creates
   `$ATL_WORKSPACES/<name>/` with `atelier.toml`, `tasks/ data/ config/ state/`, and the
   repos dir if it is inside the workspace. If the directory exists without `atelier.toml`
   it is adopted (existing contents are kept), and its box's

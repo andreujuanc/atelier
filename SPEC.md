@@ -89,4 +89,4 @@ M7 projects, scripts, port offsets, diff, pr
 M8 crash recovery + an end-to-end test script that builds fake repos in a temp dir and exercises new → session → done (claude/gh mocked with stub scripts on PATH)
 
 ## Non-goals
-Web UI, custom chat rendering, other agents than Claude Code, sway integration (later, via CLI).
+Web UI, custom chat rendering, agents other than Claude Code and Google's Antigravity CLI (docs/harness.md), sway integration (later, via CLI).

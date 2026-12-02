@@ -421,16 +421,17 @@ type TaskView struct { Task model.Task; Sessions []model.Session; RepoStatus []R
 type RepoStatus struct { Name string; Mode model.Mode; Path string; Dirty bool; Err string }
 
 // M3 session.go
-func ClaudeArgv(roPaths []string, resumeID string) []string   // ["claude", ("--resume", id)?, "--add-dir", p...]
-func (a *App) NewSession(ctx, ref string) (*model.Session, error) // row (state idle) → tmux window → save target
-func (a *App) Resume(ctx, ref string) (int, error)  // Recover, then relaunch every stopped session with a claude id; stopped w/o id → ended
-func (a *App) Open(ctx, ref string) (*exec.Cmd, error) // ensure tmux session (resume stopped, else NewSession), return AttachCmd (plain `atl open`)
+// the session's harness builds its command line: harness.Harness.Argv(roPaths, resumeID),
+// ["claude", ("--resume="+id)?, "--add-dir", p...] or ["agy", ("--resume", id)?, "--add-dir", p...] (docs/harness.md)
+func (a *App) NewSession(ctx, ref, harness string) (*model.Session, error) // select harness → row (state idle) → tmux window → save target
+func (a *App) Resume(ctx, ref string) (int, error)  // Recover, then relaunch every stopped session with a conversation id, in its harness; stopped w/o id → ended
+func (a *App) Open(ctx, ref, harness string) (*exec.Cmd, error) // ensure tmux session (resume stopped, else NewSession with harness; ignored with a warning otherwise), return AttachCmd (plain `atl open`)
 // open.go: choosing a session (TUI enter, `atl open --session/--new`)
 type SessionChoice struct { Session model.Session; Live bool; Window string; Title, LastPrompt string }
 func (a *App) OpenChoices(ctx, ref string) ([]SessionChoice, error) // Recover; "openable" sessions: live = a live (not dead) tagged window, whatever the DB state (an ended row keeps one across /clear); then (open tasks only) resumable = ended/stopped, no live window, a claude id, and `claude --resume` in the task dir can find it: recorded transcript exists and sits directly in ${CLAUDE_CONFIG_DIR:-~/.claude}/projects/<task dir, non-[A-Za-z0-9] → '-'> (no path recorded: only if atl launched it, i.e. name set); each group last_event_at desc
-func (a *App) OpenOrChoose(ctx, ref string) (*exec.Cmd, []SessionChoice, error) // choices if any (nothing launched), else OpenNew's attach cmd
+func (a *App) OpenOrChoose(ctx, ref, harness string) (*exec.Cmd, []SessionChoice, error) // choices if any (nothing launched), else OpenNew's attach cmd
 func (a *App) OpenSession(ctx, ref string, sessionID int64) (*exec.Cmd, error) // live tagged window (any DB state) → select it, never resume over it; past → refuse unless resumable (as OpenChoices), else ClaimFrom + claude --resume (failed launch restores the state); then AttachCmd. resumeClaimed (also Resume) adopts a still-live tagged window instead of launching
-func (a *App) OpenNew(ctx, ref string) (*exec.Cmd, error)                      // NewSession, select its window, AttachCmd
+func (a *App) OpenNew(ctx, ref, harness string) (*exec.Cmd, error)             // NewSession, select its window, AttachCmd
 // M5 task.go
 func (a *App) NewTask(ctx, o NewTaskOpts) (*model.Task, error)
 func (a *App) List(ctx, statuses ...model.Status) ([]TaskView, error) // RepoStatus filled (dirty check) only by Get
@@ -450,10 +451,11 @@ func (a *App) PR(ctx, ref string) ([]PRResult, error) // type PRResult struct{ R
 func (a *App) Recover(ctx) (int, error) // live sessions whose tagged window is gone → stopped; returns count
 ```
 
-Tmux window launch details (NewSession/Resume): session `atl-<slug>`, window name `claude-<sessions.id>`,
-dir = task dir, tag = sessions.id, env = project env + `ATL_TASK=<slug>`, `ATL_SESSION=<id>`,
-`ATL_PORT_OFFSET=<n>`, `ATL_TASK_DIR=<dir>`; argv = `ClaudeArgv(ro canonical paths, resumeID)`. Before launching,
-`gen.WriteSettings` is re-run (keeps the atl path current); `CLAUDE.md` is written only if missing.
+Tmux window launch details (NewSession/Resume): session `atl-<slug>`, window name `<harness prefix>-<sessions.id>`
+(`claude-3`, `agy-4`), dir = task dir, tag = sessions.id, env = project env + `ATL_TASK=<slug>`, `ATL_SESSION=<id>`,
+`ATL_PORT_OFFSET=<n>`, `ATL_TASK_DIR=<dir>`; argv = the harness's `Argv(roPaths, resumeID)` (roPaths: the ro canonical paths; agy: their `.atl-ro` links). Before launching,
+the harness's hooks file is re-written (`gen.WriteSettings`, `gen.WriteAgyHooks`: keeps the atl path current); its
+instructions file (`CLAUDE.md`, `AGENTS.md`) is written only if missing.
 
 NewTask flow: validate title (collapse whitespace; non-empty; ≤ model.MaxTitleLen runes, same cap as rename); load project (if given) and merge repos (`--repo` overrides mode of a project repo or adds
 one); ≥1 repo required; every repo must be `gitx.IsRepo(Paths.RepoPath(name))`; slug = `UniqueSlug(Slugify(title))`
@@ -491,8 +493,8 @@ Task reference `<task>` = slug, numeric id, or unique slug prefix. Exit codes: 0
 | `atl ls [--status S[,S...]\|all] [--json]` | default: open statuses. Text columns: `ID SLUG STATUS PROJECT SESSIONS TITLE` (sessions like `2 (1 waiting)`) |
 | `atl add <task> <name>[:rw\|ro]... [--no-fetch] [--force-restart]` | add repos to an open task (`App.AddRepos`); `:rw` on a repo the task has as ro upgrades it (worktree, same row via `Store.UpgradeTaskRepo`); any other repeat is refused; prints `slug\trepo\tmode\tpath` per repo added. Live sessions that would not see a repo (sandboxed, or ro) are restarted around the adds; refused (`BusyError`, nothing changed) while things run unless `--force-restart`; `App.AddRepo` alone refuses under such sessions (`ErrRestartNeeded`) |
 | `atl repos` | list repos available under `$ATL_REPOS` |
-| `atl open <task> [--session ID \| --new]` | `App.Open` (no flags; unchanged), `App.OpenSession` (`--session`) or `App.OpenNew` (`--new`), then run attach cmd with stdio attached. The flags are mutually exclusive (usage error) |
-| `atl session <task>` | new Claude session (does not attach; prints window) |
+| `atl open <task> [--session ID \| --new] [--harness NAME]` | `App.Open` (no flags), `App.OpenSession` (`--session`) or `App.OpenNew` (`--new`), then run attach cmd with stdio attached. `--session` excludes `--new` and `--harness` (the harness of a new session) (usage error) |
+| `atl session <task> [--harness NAME]` | new session (does not attach; prints window) |
 | `atl resume <task>` | `App.Resume`; prints count |
 | `atl status <task> <status>` | `App.SetStatus` |
 | `atl rename <task> <new title...>` | `App.Rename` (words joined with spaces, like `atl note`); prints the new title. Empty/whitespace-only, control characters or over 200 runes → usage error (exit 2; `atl new` rejects an over-long title the same way) |
@@ -522,7 +524,7 @@ Task reference `<task>` = slug, numeric id, or unique slug prefix. Exit codes: 0
   the right pane; blank title → slug), truncated to the pane width, then `*` if an open task has uncommitted changes
   (kept when the title is truncated).
 - Right pane: title, slug, project, branch, port offset, task dir; repos (`rw`/`ro`, dirty `*`); sessions
-  (`claude-<id>  <state>  <age since last_event_at>`), waiting rendered highlighted (bold + accent colour); then the
+  (`<window name>  <state>  <age since last_event_at>`, the harness named when not Claude Code), waiting rendered highlighted (bold + accent colour); then the
   notes area filling the remaining height (≥3 lines; details are cut first on short terminals): `TaskView.Notes` from
   `App.Get`, sanitised, wrapped, from the top, "… N more line(s)" when cut, "(no notes — press m to write)" when empty.
 - Notes editor (`m`, refused while the task is busy): `GetNotes` then a bubbles/textarea in the notes area, prefilled,

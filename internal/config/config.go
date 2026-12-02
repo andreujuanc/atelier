@@ -148,9 +148,17 @@ func (p Paths) ClaudeDir(slug string) string {
 	return filepath.Join(p.runRoot(), "claude", p.taskHash(slug))
 }
 
-// RunRoot returns the directory of the run dirs, the task Claude dirs, the
-// origin pins and the stored Claude token: $ATL_WORKSPACE/run, else
-// <StateDir>-run. No task container sees it, only its own entries in it.
+// AgyDir returns the Antigravity config dir of task slug's container (its
+// ~/.gemini: settings, login, conversations): agy/<hash> next to the run
+// dirs and the task Claude dirs, the hash as in RunDir. As with ClaudeDir,
+// a task container mounts its own only.
+func (p Paths) AgyDir(slug string) string {
+	return filepath.Join(p.runRoot(), "agy", p.taskHash(slug))
+}
+
+// RunRoot returns the directory of the run dirs, the task Claude and
+// Antigravity dirs, the origin pins and the stored Claude token:
+// $ATL_WORKSPACE/run, else <StateDir>-run. No task container sees it, only its own entries in it.
 func (p Paths) RunRoot() string { return p.runRoot() }
 
 func (p Paths) runRoot() string {

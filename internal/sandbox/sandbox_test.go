@@ -1096,9 +1096,9 @@ func TestBuildImagesScript(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(fake), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	run := func(box string) ([]string, string, error) {
+	run := func(box string, args ...string) ([]string, string, error) {
 		os.Remove(log)
-		cmd := exec.Command("sh", script, "--no-cache")
+		cmd := exec.Command("sh", append([]string{script, "--no-cache"}, args...)...)
 		cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "ATL_BOX_IMAGE=", "ATL_SANDBOX_IMAGE=", "ATL_BUILD_BOX="+box)
 		out, err := cmd.CombinedOutput()
 		b, _ := os.ReadFile(log)
@@ -1123,5 +1123,20 @@ func TestBuildImagesScript(t *testing.T) {
 	calls, out, err = run("no")
 	if err == nil || len(calls) != 0 || !strings.Contains(out, "ATL_BUILD_BOX must be 0 or 1") {
 		t.Errorf("ATL_BUILD_BOX=no: %q %q %v", calls, out, err)
+	}
+	// --with-antigravity is not docker's: it becomes the build arg, for both.
+	// (A version of the user's skips the lookup of the current one, with
+	// curl: see test/build_test.go.)
+	calls, out, err = run("", "--with-antigravity", "--build-arg", "ANTIGRAVITY_VERSION=1.5.21", "--pull")
+	if err != nil || len(calls) != 2 || !strings.Contains(out, "(task image) with the Antigravity CLI") {
+		t.Fatalf("--with-antigravity: %q %q %v", calls, out, err)
+	}
+	for _, c := range calls {
+		if !strings.Contains(c, " --build-arg INSTALL_ANTIGRAVITY=1 --no-cache --build-arg ANTIGRAVITY_VERSION=1.5.21 --pull ") || strings.Contains(c, "--with-antigravity") {
+			t.Errorf("--with-antigravity: %q", c)
+		}
+	}
+	if calls, _, _ = run(""); strings.Contains(strings.Join(calls, "\n"), "INSTALL_ANTIGRAVITY") {
+		t.Errorf("the Antigravity CLI without asking: %q", calls)
 	}
 }

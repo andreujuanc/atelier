@@ -64,6 +64,12 @@ func setup(t *testing.T) *fixture {
 		"XDG_CONFIG_HOME": filepath.Join(root, "config"),
 		"ATL_SESSION":     "",
 		"ATL_TASK":        "",
+		// Neither the harness nor agy's credentials or wrapper of an atl task
+		// the tests may run in.
+		"ATL_HARNESS":         "",
+		"GEMINI_API_KEY":      "",
+		"AGY_ADC_AUTH":        "",
+		"ATL_AGY_WRAPPER_PID": "",
 	} {
 		t.Setenv(k, v)
 	}

@@ -19,6 +19,8 @@ import (
 	"syscall"
 	"time"
 	"unicode/utf8"
+
+	"github.com/andreujuanc/atelier/internal/harness"
 )
 
 // A task container has neither git credentials nor atelier's database, so
@@ -75,7 +77,14 @@ type ControlRequest struct {
 	Repo  string `json:"repo,omitempty"`  // push, fetch: only this repo of the task; "" → all
 	Force bool   `json:"force,omitempty"` // push: --force (with lease)
 
-	Event    string            `json:"event,omitempty"`    // hook: the hook event
+	Event   string `json:"event,omitempty"`   // hook: the hook event
+	Harness string `json:"harness,omitempty"` // hook: the agent harness (atl hook --harness) if not Claude Code
+	// Nested (hook, Antigravity only) says the event comes from an agy that
+	// a tool of the session's agy started, not from the agy its window runs
+	// (hook.agyNested): the gate then changes no session row for it. It is
+	// the task's own claim and can only leave its own task's rows alone, or
+	// (false) let an event apply to its own session as any hook may.
+	Nested   bool              `json:"nested,omitempty"`
 	Env      map[string]string `json:"env,omitempty"`      // hook, statusline: the caller's values of HookEnv / StatusLineEnv
 	ReadErr  string            `json:"read_err,omitempty"` // hook: reading the input failed after Body bytes
 	Landings []Landing         `json:"landings,omitempty"` // hook: where PreToolUse targets land in the container
@@ -254,6 +263,19 @@ func validEvent(e string) bool {
 	return true
 }
 
+// validHarness reports whether h names a harness (harness.Get, which
+// takes its aliases).
+func validHarness(h string) bool {
+	_, err := harness.Get(h)
+	return err == nil
+}
+
+// isHarness reports whether h names harness want.
+func isHarness(h string, want harness.Name) bool {
+	hh, err := harness.Get(h)
+	return err == nil && hh.Name() == want
+}
+
 // check returns why req is refused, or nil.
 func (c *Control) check(req ControlRequest) error {
 	notFor := func(what string) error { return fmt.Errorf("%s is not for %s", what, req.Op) }
@@ -272,10 +294,14 @@ func (c *Control) check(req ControlRequest) error {
 		return fmt.Errorf("invalid repo name %q", req.Repo)
 	case req.Force && req.Op != OpPush:
 		return errors.New("force is for push only")
-	case (req.Event != "" || req.ReadErr != "" || len(req.Landings) > 0) && req.Op != OpHook:
+	case (req.Event != "" || req.ReadErr != "" || len(req.Landings) > 0 || req.Harness != "" || req.Nested) && req.Op != OpHook:
 		return notFor("a hook event")
 	case req.Event != "" && !validEvent(req.Event):
 		return errors.New("invalid hook event")
+	case req.Harness != "" && !validHarness(req.Harness):
+		return errors.New("invalid harness")
+	case req.Nested && !isHarness(req.Harness, harness.Antigravity):
+		return errors.New("nested is for an Antigravity hook only")
 	case req.Author != "" && req.Op != OpNote:
 		return notFor("an author")
 	case (req.Set || req.Clear) && req.Op != OpNotes:

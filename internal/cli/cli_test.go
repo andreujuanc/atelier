@@ -25,6 +25,10 @@ func TestMain(m *testing.M) {
 			os.Unsetenv(k)
 		}
 	}
+	// Nor do the agy credentials of the machine the tests run on reach them.
+	for _, k := range []string{"GEMINI_API_KEY", "AGY_ADC_AUTH", "GOOGLE_APPLICATION_CREDENTIALS"} {
+		os.Unsetenv(k)
+	}
 	dir, err := os.MkdirTemp("", "cli-test-git")
 	if err != nil {
 		panic(err)
@@ -86,6 +90,12 @@ func setup(t *testing.T) string {
 	} {
 		t.Setenv(k, v)
 	}
+	// Harness binaries are looked for only in the test's own dirs on PATH:
+	// a claude or agy installed on the machine must not count.
+	lookPath = func(file string) (string, error) {
+		return testLookPath(root, file)
+	}
+	t.Cleanup(func() { lookPath = nil })
 	if err := os.MkdirAll(filepath.Join(root, "ws"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -104,6 +114,20 @@ func setup(t *testing.T) string {
 	git(t, seed, "push", "-q", origin, "main")
 	git(t, filepath.Join(root, "repos"), "clone", "-q", origin, "api")
 	return root
+}
+
+// testLookPath is exec.LookPath limited to the dirs on PATH under root.
+func testLookPath(root, file string) (string, error) {
+	for _, d := range filepath.SplitList(os.Getenv("PATH")) {
+		if d != root && !strings.HasPrefix(d, root+string(filepath.Separator)) {
+			continue
+		}
+		p := filepath.Join(d, file)
+		if fi, err := os.Stat(p); err == nil && fi.Mode().IsRegular() && fi.Mode()&0o111 != 0 {
+			return p, nil
+		}
+	}
+	return "", exec.ErrNotFound
 }
 
 // testDB is the database of the workspace setup made.
@@ -493,11 +517,15 @@ func TestStartupRecover(t *testing.T) {
 	}
 	var tasks []struct {
 		Sessions []struct {
-			State string `json:"state"`
+			State   string `json:"state"`
+			Harness string `json:"harness"`
 		} `json:"sessions"`
 	}
 	if err := json.Unmarshal([]byte(out), &tasks); err != nil || len(tasks) != 1 || len(tasks[0].Sessions) != 1 {
 		t.Fatalf("ls json: %v %s", err, out)
+	}
+	if got := tasks[0].Sessions[0].Harness; got != "claude" {
+		t.Fatalf("session harness = %q, want claude", got)
 	}
 	if got := tasks[0].Sessions[0].State; got != "stopped" {
 		t.Fatalf("session state after startup recover = %s, want stopped", got)

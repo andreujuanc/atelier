@@ -197,7 +197,8 @@ func testPoisonedRepoApp(t *testing.T, refusing bool) {
 		}, ""},
 		{"sandboxSpec (git config)", func() error {
 			e.app.Sandbox = &sandbox.Config{Image: "x"}
-			defer func() { e.app.Sandbox = nil }()
+			e.app.Docker = (&fakeDocker{}).run
+			defer func() { e.app.Sandbox, e.app.Docker = nil, nil }()
 			_, err := e.app.sandboxSpec(ctx, task)
 			return err
 		}, ""},

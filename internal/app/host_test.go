@@ -26,7 +26,7 @@ func TestSandboxRefusesDynamicAtl(t *testing.T) {
 	e, fd := sandboxEnv(t)
 	e.app.CheckBin = nil // the real check: AtlBin is a shell script
 	e.task(t, "boxed", model.StatusActive, true)
-	_, err := e.app.NewSession(context.Background(), "boxed")
+	_, err := e.app.NewSession(context.Background(), "boxed", "")
 	if err == nil {
 		t.Fatal("a session started with a script for atl")
 	}
@@ -46,7 +46,7 @@ func TestSandboxRefusesDynamicAtl(t *testing.T) {
 
 	// The checker's verdict is what counts.
 	e.app.CheckBin = func(path string) error { return errors.New(path + " is dynamically linked") }
-	if _, err := e.app.NewSession(context.Background(), "boxed"); err == nil || !strings.Contains(err.Error(), "is dynamically linked") {
+	if _, err := e.app.NewSession(context.Background(), "boxed", ""); err == nil || !strings.Contains(err.Error(), "is dynamically linked") {
 		t.Errorf("injected checker: %v", err)
 	}
 }

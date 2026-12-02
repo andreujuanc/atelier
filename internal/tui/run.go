@@ -16,8 +16,10 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/andreujuanc/atelier/internal/app"
+	"github.com/andreujuanc/atelier/internal/harness"
 	"github.com/andreujuanc/atelier/internal/model"
 	"github.com/andreujuanc/atelier/internal/store"
+	"github.com/andreujuanc/atelier/internal/workspace"
 )
 
 // forceGrace is how long a forced quit waits for cancelled operations.
@@ -51,6 +53,16 @@ func RunContext(parent context.Context, a *app.App) error {
 	m.execing = execing
 	if a.Workspace != nil && a.Workspace.Workspace != nil {
 		m.workspace = a.Workspace.Name
+		ws := a.Workspace
+		m.saveHarness = func(name string) error {
+			if err := workspace.SetHarness(ws.Dir, name); err != nil {
+				return err
+			}
+			// The preference as the workspace's settings give it: this
+			// atl's next new sessions use it too, and so do the atl
+			// commands run in the windows it creates.
+			return ws.SetSetting(harness.EnvVar, name)
+		}
 	}
 	m.updater = NewUpdater()
 	bin, err := os.Executable()
@@ -278,12 +290,12 @@ func (b *trackedBackend) NewTask(ctx context.Context, o app.NewTaskOpts) (*model
 	return b.Backend.NewTask(ctx, o)
 }
 
-func (b *trackedBackend) OpenOrChoose(ctx context.Context, ref string) (*exec.Cmd, []app.SessionChoice, error) {
+func (b *trackedBackend) OpenOrChoose(ctx context.Context, ref, harness string) (*exec.Cmd, []app.SessionChoice, error) {
 	if !b.tr.begin() {
 		return nil, nil, errStopped
 	}
 	defer b.tr.end()
-	return b.Backend.OpenOrChoose(ctx, ref)
+	return b.Backend.OpenOrChoose(ctx, ref, harness)
 }
 
 func (b *trackedBackend) OpenSession(ctx context.Context, ref string, sessionID int64) (*exec.Cmd, error) {
@@ -294,20 +306,20 @@ func (b *trackedBackend) OpenSession(ctx context.Context, ref string, sessionID 
 	return b.Backend.OpenSession(ctx, ref, sessionID)
 }
 
-func (b *trackedBackend) OpenNew(ctx context.Context, ref string) (*exec.Cmd, error) {
+func (b *trackedBackend) OpenNew(ctx context.Context, ref, harness string) (*exec.Cmd, error) {
 	if !b.tr.begin() {
 		return nil, errStopped
 	}
 	defer b.tr.end()
-	return b.Backend.OpenNew(ctx, ref)
+	return b.Backend.OpenNew(ctx, ref, harness)
 }
 
-func (b *trackedBackend) NewSession(ctx context.Context, ref string) (*model.Session, error) {
+func (b *trackedBackend) NewSession(ctx context.Context, ref, harness string) (*model.Session, error) {
 	if !b.tr.begin() {
 		return nil, errStopped
 	}
 	defer b.tr.end()
-	return b.Backend.NewSession(ctx, ref)
+	return b.Backend.NewSession(ctx, ref, harness)
 }
 
 func (b *trackedBackend) Resume(ctx context.Context, ref string) (int, error) {

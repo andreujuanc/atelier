@@ -211,14 +211,11 @@ func loadSettings(d *nofollow.Dir) (map[string]any, error) {
 // saveSettings writes root as indented JSON to d's .claude/settings.json
 // atomically.
 func saveSettings(d *nofollow.Dir, root map[string]any) error {
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	enc.SetIndent("", "  ")
-	if err := enc.Encode(root); err != nil {
+	data, err := EncodeJSON(root)
+	if err != nil {
 		return fmt.Errorf("gen: encode settings: %w", err)
 	}
-	if err := d.WriteFile(settingsRel, buf.Bytes(), 0o644); err != nil {
+	if err := d.WriteFile(settingsRel, data, 0o644); err != nil {
 		return fmt.Errorf("gen: write settings: %w", err)
 	}
 	return nil
@@ -228,17 +225,9 @@ func saveSettings(d *nofollow.Dir, root map[string]any) error {
 // "hooks" (if present and not null) is an object of arrays; a null event
 // list is dropped. Numbers are kept verbatim.
 func parseSettings(data []byte) (map[string]any, error) {
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.UseNumber()
-	var root map[string]any
-	if err := dec.Decode(&root); err != nil {
+	root, err := ParseJSONObject(data)
+	if err != nil {
 		return nil, err
-	}
-	if root == nil {
-		return nil, errors.New("settings is not a JSON object")
-	}
-	if _, err := dec.Token(); err != io.EOF {
-		return nil, errors.New("trailing data after settings object")
 	}
 	if h, ok := root["hooks"]; ok && h != nil {
 		hm, ok := h.(map[string]any)

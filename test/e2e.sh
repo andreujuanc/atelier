@@ -62,7 +62,20 @@ unset TMUX TMUX_PANE CLAUDE_CONFIG_DIR
 for v in $(compgen -e); do
 	if [[ $v == GIT_* || $v == ATL_* ]]; then unset "$v"; fi
 done
-export PATH="$W/bin:$STUBS:$PATH"
+# atl picks the agent harness by what is on PATH: a claude or agy installed
+# here must not count, so the directories that have one are left out.
+clean_path=
+IFS=: read -r -a path_dirs <<<"$PATH"
+for d in "${path_dirs[@]}"; do
+	if [[ -z $d || -e $d/claude || -e $d/agy ]]; then continue; fi
+	clean_path+="${clean_path:+:}$d"
+done
+export PATH="$W/bin:$STUBS:$clean_path"
+# Sessions that run Antigravity: only the stub agy on PATH.
+AGY_PATH="$W/bin:$STUBS/antigravity:$clean_path"
+for tool in git tmux "$JSON"; do
+	command -v "$tool" >/dev/null || fail "$tool is only in a directory on PATH that has claude or agy too"
+done
 export HOME="$W/home"
 export ATL_REPOS="$W/repos"
 export ATL_TASKS="$W/tasks"
@@ -598,5 +611,82 @@ expect_eq "worktrees of api after done from inside" "$(git -C "$ATL_REPOS/api" w
 sigign="$(sed -n 's/^SigIgn:[[:space:]]*//p' "$E2E_OUT/self-close-sigign")"
 [[ -n $sigign ]] || fail "teardown did not record its ignored signals: $(cat "$E2E_OUT/self-close.log")"
 ((((16#$sigign) & 1) == 0)) || fail "teardown inherited an ignored SIGHUP (SigIgn $sigign)"
+
+# ---- Antigravity -----------------------------------------------------------
+
+# With only agy on PATH (the stub, test/stubs/antigravity) a new session runs
+# it without asking, with AGENTS.md and .agents/hooks.json, and gets its
+# conversation id from the stub's hooks (agy's JSON, atl hook --harness
+# antigravity); a resume runs agy --resume <id>; closing the task removes
+# atl's files. The tmux server starts anew with that PATH: a window finds its
+# command on the server's.
+step "antigravity"
+tm kill-server
+PATH="$AGY_PATH" start_tmux
+agy_atl() { PATH="$AGY_PATH" atl "$@"; }
+G="$ATL_TASKS/agy-task"
+out="$(agy_atl new "Agy task" --repo api --repo docs:ro --no-fetch)" || fail "atl new (agy) failed: $out"
+out="$(agy_atl session agy-task)" || fail "atl session agy-task failed: $out"
+[[ $out == agy-* ]] || fail "atl session agy-task did not start an agy window: $out"
+has_gcid() { [[ -n "$(sess_field agy-task claude_session_id)" ]]; }
+wait_for "the conversation id from the stub agy's hooks" has_gcid
+GCID="$(sess_field agy-task claude_session_id)"
+GSID="$(sess_field agy-task id)"
+expect_state agy-task idle "after agy's first turn (SessionStart, PreInvocation, Stop)"
+# agy gets the ro repo by its link in the task dir (it runs commands in the
+# first of its workspace dirs in sorted order: the task dir, not the repo).
+grep -qF "cid=$GCID argv=[--add-dir][$G/.atl-ro/docs]" "$E2E_LOG" || fail "stub agy argv wrong: $(grep '^agy ' "$E2E_LOG")"
+expect_eq "agy's link to docs" "$(readlink "$G/.atl-ro/docs")" "$ATL_REPOS/docs"
+grep -q "docs.*$ATL_REPOS/docs.*READ-ONLY" "$G/AGENTS.md" || fail "AGENTS.md does not list docs as read-only"
+grep -qF "'$W/bin/atl' hook --harness antigravity PreToolUse" "$G/.agents/hooks.json" ||
+	fail ".agents/hooks.json lacks the PreToolUse hook: $(cat "$G/.agents/hooks.json")"
+grep -qF '"matcher": "*"' "$G/.agents/hooks.json" || fail ".agents/hooks.json lacks the PreToolUse matcher"
+grep -q '^{"injectSteps":\[{"systemMessage":{"systemMessage":"# atelier task context' "$E2E_OUT/agy-start-$GSID.json" ||
+	fail "SessionStart did not print agy's injectSteps: $(cat "$E2E_OUT/agy-start-$GSID.json")"
+
+agy_guard() { # path → the decision atl hook --harness antigravity PreToolUse prints
+	printf '{"conversationId":"%s","cwd":"%s","hookEventName":"PreToolUse","toolCall":{"name":"write_file","args":{"Path":"%s","Content":"x"}}}' \
+		"$GCID" "$G" "$1" | atl hook --harness antigravity PreToolUse
+}
+out="$(agy_guard "$ATL_REPOS/docs/README.md")" || fail "agy PreToolUse on ro repo exit code"
+[[ $out == '{"decision":"deny","reason":"atelier: '*"inside read-only repo docs"* ]] || fail "agy PreToolUse on ro repo: $out"
+out="$(agy_guard "$G/.atl-ro/docs/README.md")" || fail "agy PreToolUse through the link exit code"
+[[ $out == '{"decision":"deny","reason":"atelier: '*"inside read-only repo docs"* ]] || fail "agy PreToolUse through the link: $out"
+out="$(agy_guard "$G/api/new.txt")" || fail "agy PreToolUse on rw worktree exit code"
+expect_eq "agy PreToolUse on rw worktree" "$out" '{"decision":"allow"}'
+
+tm kill-window -t "$(sess_field agy-task tmux_target)"
+out="$(agy_atl resume agy-task)" || fail "atl resume agy-task failed: $out"
+expect_eq "atl resume agy-task count" "$out" "1"
+agy_resumed() { grep -qF "cid=$GCID argv=[--resume][$GCID][--add-dir][$G/.atl-ro/docs]" "$E2E_LOG"; }
+wait_for "stub agy relaunched with --resume $GCID" agy_resumed
+expect_eq "conversation id after resume" "$(sess_field agy-task claude_session_id)" "$GCID"
+expect_eq "session count after resume" "$(sess_count agy-task)" "1"
+
+# agy has no SessionEnd hook: its window reports one (atl's own) when agy
+# exits 0. A crash (non-zero) leaves the session to crash recovery: stopped,
+# and resumed; the user quitting agy (0) ends it: not resumed.
+agy_exit() { # status → the stub agy of the agy-task session exits with it; waits for its window to go
+	local win
+	win="$(sess_field agy-task tmux_target)"
+	printf '%s\n' "$1" >"$E2E_OUT/agy-exit-$GSID"
+	agy_win_gone() { ! tm list-windows -a -F '#{window_id}' | grep -qxF "$win"; }
+	wait_for "the agy window to close after agy exited $1" agy_win_gone
+}
+agy_exit 3
+expect_state agy-task stopped "after agy crashed (no SessionEnd: atl ls recovers it)"
+out="$(agy_atl resume agy-task)" || fail "atl resume agy-task after a crash failed: $out"
+expect_eq "atl resume agy-task count after a crash" "$out" "1"
+agy_relaunched() { [[ "$(grep -cF "cid=$GCID argv=[--resume][$GCID]" "$E2E_LOG")" -ge 2 ]]; }
+wait_for "stub agy relaunched after the crash" agy_relaunched
+agy_exit 0
+agy_ended() { [[ "$(sess_field agy-task state)" == ended ]]; }
+wait_for "the agy session ended after agy exited 0" agy_ended
+out="$(agy_atl resume agy-task)" || fail "atl resume agy-task after quitting failed: $out"
+expect_eq "atl resume agy-task count after quitting agy" "$out" "0"
+expect_state agy-task ended "after atl resume of a quit agy session"
+
+out="$(agy_atl cancel agy-task 2>&1)" || fail "atl cancel agy-task failed: $out"
+[[ ! -e "$G" ]] || fail "agy-task dir still exists ($(ls -A "$G")): $out"
 
 echo "E2E OK"

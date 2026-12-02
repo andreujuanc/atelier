@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/andreujuanc/atelier/internal/gen"
 	"github.com/andreujuanc/atelier/internal/gitx"
+	"github.com/andreujuanc/atelier/internal/harness"
 	"github.com/andreujuanc/atelier/internal/model"
 	"github.com/andreujuanc/atelier/internal/nofollow"
 	"github.com/andreujuanc/atelier/internal/project"
@@ -158,8 +160,9 @@ func validRepoArg(name string, mode model.Mode) (string, model.Mode, error) {
 	if name == "" || strings.ContainsAny(name, `/\`) || name == "." || name == ".." {
 		return "", "", fmt.Errorf("invalid repo name %q", name)
 	}
-	// The task dir also holds the generated CLAUDE.md and .claude/.
-	if strings.EqualFold(name, ".claude") || strings.EqualFold(name, "CLAUDE.md") {
+	// The task dir also holds the generated CLAUDE.md and .claude/ (and,
+	// for Antigravity, AGENTS.md, .agents/ and the links to the ro repos).
+	if slices.ContainsFunc([]string{".claude", "CLAUDE.md", ".agents", gen.AgentsMD, gen.ROLinksDir}, func(r string) bool { return strings.EqualFold(name, r) }) {
 		return "", "", fmt.Errorf("invalid repo name %q (reserved in the task dir)", name)
 	}
 	if mode == "" {
@@ -870,17 +873,10 @@ func (a *App) rewriteClaudeMD(ctx context.Context, id int64) error {
 	} else if err != nil {
 		return err
 	}
-	// Lstat: the task dir is the task's to write; RewriteClaudeMD replaces a
-	// symlink there rather than writing through it.
-	if _, err := os.Lstat(filepath.Join(dir, "CLAUDE.md")); errors.Is(err, os.ErrNotExist) {
-		return nil
-	} else if err != nil {
-		return err
-	}
-	if beforeClaudeMDRewrite != nil {
-		beforeClaudeMDRewrite(dir)
-	}
-	return gen.RewriteClaudeMD(dir, *t, a.repoInfos(t))
+	// Every harness's instructions file atl owns (CLAUDE.md first; AGENTS.md
+	// only if atl wrote it). The task dir is the task's to write: a symlink
+	// in place of CLAUDE.md is replaced, not written through.
+	return a.rewriteOwnInstructions(t)
 }
 
 // beforeClaudeMDRewrite, if set (tests only), runs in rewriteClaudeMD
@@ -1188,11 +1184,28 @@ func notOursHint(err error) string {
 		"(and run such containers as your user)"
 }
 
-// removeTaskDir removes task slug's generated files, then its task dir if
-// that is empty; failures are warnings.
+// removeTaskDir removes task slug's generated files (CLAUDE.md; AGENTS.md
+// and .agents/hooks.json only as far as atl wrote them; the links to the
+// ro repos), then its task dir if that is empty; failures are warnings.
 func (a *App) removeTaskDir(slug string) {
 	dir := a.Paths.TaskDir(slug)
-	if err := os.Remove(filepath.Join(dir, "CLAUDE.md")); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if d, err := nofollow.Open(dir); err == nil {
+		for _, h := range harness.All() {
+			name := h.InstructionsFile()
+			own, err := ownsInstructions(d, name)
+			if err == nil && own {
+				err = d.Remove(name)
+			}
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				a.warnf("%v", err)
+			}
+		}
+		d.Close()
+	}
+	if err := gen.RemoveAgyHooks(dir); err != nil {
+		a.warnf("%v", err)
+	}
+	if err := removeROLinks(dir); err != nil {
 		a.warnf("%v", err)
 	}
 	if err := os.RemoveAll(filepath.Join(dir, ".claude")); err != nil {

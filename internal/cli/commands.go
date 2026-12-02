@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,8 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -19,6 +22,7 @@ import (
 
 	"github.com/andreujuanc/atelier/internal/app"
 	"github.com/andreujuanc/atelier/internal/config"
+	"github.com/andreujuanc/atelier/internal/harness"
 	"github.com/andreujuanc/atelier/internal/hook"
 	"github.com/andreujuanc/atelier/internal/model"
 	"github.com/andreujuanc/atelier/internal/project"
@@ -124,8 +128,8 @@ func (c *cli) addCmd() *cobra.Command {
 		Short: "Add repos to an open task (rw: worktree on atl/<slug>), restarting its sessions; prints slug, repo, mode and path",
 		Long: "Add repos to an open task (rw: worktree on atl/<slug>); prints slug, repo, mode and path per repo added.\n\n" +
 			"Running sessions cannot see a repo added under them (sandboxed: their container cannot get a new mount;\n" +
-			"ro: Claude gets it at launch), so when the task has any, atl closes them, adds the repos and resumes the\n" +
-			"same conversations in a new container. While things run in the task (Claude working or waiting for a\n" +
+			"ro: the agent gets it at launch), so when the task has any, atl closes them, adds the repos and resumes the\n" +
+			"same conversations in a new container. While things run in the task (an agent working or waiting for a\n" +
 			"permission answer, commands, background processes, shells) it refuses and changes nothing, unless\n" +
 			"--force-restart, which ends them.",
 		Args: args(cobra.MinimumNArgs(2)),
@@ -250,6 +254,7 @@ type jsonRepo struct {
 
 type jsonSession struct {
 	ID              int64  `json:"id"`
+	Harness         string `json:"harness"`
 	ClaudeSessionID string `json:"claude_session_id"`
 	State           string `json:"state"`
 	TmuxTarget      string `json:"tmux_target"`
@@ -293,7 +298,7 @@ func toJSON(ap *app.App, v app.TaskView) jsonTask {
 		jt.Repos = append(jt.Repos, jsonRepo{Name: r.Name, Mode: string(r.Mode), Path: ap.RepoPathFor(&t, r)})
 	}
 	for _, s := range v.Sessions {
-		jt.Sessions = append(jt.Sessions, jsonSession{ID: s.ID, ClaudeSessionID: s.ClaudeSessionID,
+		jt.Sessions = append(jt.Sessions, jsonSession{ID: s.ID, Harness: sessionHarness(s), ClaudeSessionID: s.ClaudeSessionID,
 			State: string(s.State), TmuxTarget: s.TmuxTarget, LastEventAt: rfc3339(s.LastEventAt)})
 	}
 	return jt
@@ -382,15 +387,19 @@ func (c *cli) lsCmd() *cobra.Command {
 func (c *cli) openCmd() *cobra.Command {
 	var sessionID int64
 	var newSession bool
+	var harnessName string
 	cmd := &cobra.Command{
-		Use:   "open <task> [--session ID | --new]",
-		Short: "Ensure the task's tmux session (resume or start Claude) and attach to it",
+		Use:   "open <task> [--session ID | --new] [--harness NAME]",
+		Short: "Ensure the task's tmux session (resume or start a session) and attach to it",
 		Long: "Ensure the task's tmux session and attach to it.\n\n" +
-			"Without flags: attach if a Claude window is live, else resume the task's stopped sessions,\n" +
+			"Without flags: attach if a session window is live, else resume the task's stopped sessions,\n" +
 			"else start a new session. --session ID opens that session of the task (one with a live\n" +
-			"window is selected, an ended or stopped one is resumed with claude --resume if it can\n" +
+			"window is selected, an ended or stopped one is resumed in the harness it ran in if it can\n" +
 			"be found from the task dir); --new starts a new session. Either way the window is\n" +
-			"selected before attaching.",
+			"selected before attaching.\n\n" +
+			"A new session runs in the agent harness --harness names (claude or antigravity), else\n" +
+			"the workspace's (harness in atelier.toml), else the one installed; when several are\n" +
+			"and none is chosen, atl asks on a terminal and fails otherwise.",
 		Args: args(cobra.ExactArgs(1)),
 		RunE: func(cmd *cobra.Command, a []string) error {
 			hasSession := cmd.Flags().Changed("session")
@@ -399,6 +408,9 @@ func (c *cli) openCmd() *cobra.Command {
 			}
 			if hasSession && sessionID <= 0 {
 				return usagef("--session must be a positive session id")
+			}
+			if hasSession && cmd.Flags().Changed("harness") {
+				return usagef("--harness is for a new session; --session resumes one in the harness it ran in")
 			}
 			ap, err := c.App()
 			if err != nil {
@@ -409,9 +421,15 @@ func (c *cli) openCmd() *cobra.Command {
 			case hasSession:
 				attach, err = ap.OpenSession(cmd.Context(), a[0], sessionID)
 			case newSession:
-				attach, err = ap.OpenNew(cmd.Context(), a[0])
+				err = c.withHarness(cmd, harnessName, func(h string) (err error) {
+					attach, err = ap.OpenNew(cmd.Context(), a[0], h)
+					return err
+				})
 			default:
-				attach, err = ap.Open(cmd.Context(), a[0])
+				err = c.withHarness(cmd, harnessName, func(h string) (err error) {
+					attach, err = ap.Open(cmd.Context(), a[0], h)
+					return err
+				})
 			}
 			if err != nil {
 				return err
@@ -420,7 +438,8 @@ func (c *cli) openCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().Int64Var(&sessionID, "session", 0, "open this session (id from atl show): attach to it if live, else resume it")
-	cmd.Flags().BoolVar(&newSession, "new", false, "start a new Claude session and attach to it")
+	cmd.Flags().BoolVar(&newSession, "new", false, "start a new session and attach to it")
+	cmd.Flags().StringVar(&harnessName, "harness", "", harnessFlagUsage)
 	return cmd
 }
 
@@ -468,16 +487,21 @@ func (c *cli) runOnTerminal(cmd *exec.Cmd) error {
 }
 
 func (c *cli) sessionCmd() *cobra.Command {
-	return &cobra.Command{
-		Use:   "session <task>",
-		Short: "Start a new Claude session in the task (does not attach); prints window name and id",
+	var harnessName string
+	cmd := &cobra.Command{
+		Use:   "session <task> [--harness NAME]",
+		Short: "Start a new session in the task (does not attach); prints window name and id",
 		Args:  args(cobra.ExactArgs(1)),
 		RunE: func(cmd *cobra.Command, a []string) error {
 			ap, err := c.App()
 			if err != nil {
 				return err
 			}
-			s, err := ap.NewSession(cmd.Context(), a[0])
+			var s *model.Session
+			err = c.withHarness(cmd, harnessName, func(h string) (err error) {
+				s, err = ap.NewSession(cmd.Context(), a[0], h)
+				return err
+			})
 			if err != nil {
 				return err
 			}
@@ -485,12 +509,143 @@ func (c *cli) sessionCmd() *cobra.Command {
 			return nil
 		},
 	}
+	cmd.Flags().StringVar(&harnessName, "harness", "", harnessFlagUsage)
+	return cmd
+}
+
+// harnessFlagUsage is the help of --harness.
+const harnessFlagUsage = "the agent harness of a new session: claude or antigravity (default: harness in atelier.toml, " +
+	"else the one installed; asked on a terminal when several are)"
+
+// withHarness runs start, which starts a new session, with the harness
+// choice choice ("": none). When start needs a choice (a
+// *harness.ChoiceError) and stdin is a terminal it lists the harnesses,
+// reads the user's pick and runs start again with it; with a workspace
+// active it also offers to make the pick the workspace's harness
+// (atelier.toml). Otherwise that error (which lists them and says how to
+// choose) is returned.
+func (c *cli) withHarness(cmd *cobra.Command, choice string, start func(harnessName string) error) error {
+	if choice != "" {
+		if _, err := harness.Get(choice); err != nil {
+			return usageError{fmt.Errorf("--harness: %w", err)}
+		}
+	}
+	err := start(choice)
+	var ce *harness.ChoiceError
+	if !errors.As(err, &ce) || len(ce.Available) == 0 {
+		return err
+	}
+	in := cmd.InOrStdin()
+	if !isTerminal(in) {
+		return err
+	}
+	var ws *workspace.Workspace
+	if c.app != nil && c.app.Workspace != nil {
+		ws = c.app.Workspace.Workspace
+	}
+	wsName := ""
+	if ws != nil {
+		wsName = ws.Name
+	}
+	pick, remember, perr := askHarness(cmd.Context(), in, c.stderr, ce.Available, wsName)
+	if perr != nil {
+		return perr
+	}
+	if remember && ws != nil {
+		rememberHarness(c.stderr, ws.Dir, pick)
+	}
+	return start(string(pick))
+}
+
+// rememberHarness makes name the harness of the workspace in dir (its
+// atelier.toml), saying so on w; a failure is only a warning there (the
+// session starts anyway).
+func rememberHarness(w io.Writer, dir string, name harness.Name) {
+	if err := workspace.SetHarness(dir, string(name)); err != nil {
+		fmt.Fprintf(w, "warning: %s not saved as the workspace's harness: %v\n", name, err)
+		return
+	}
+	fmt.Fprintf(w, "harness = %q saved in %s\n", string(name), filepath.Join(dir, workspace.File))
+}
+
+// askHarness prints the numbered list of names to w and reads, from in, the
+// number (or the name) of one of them, asking again on a bad answer. With
+// workspace not "" it then asks whether to use the pick for that
+// workspace's new sessions from now on (remember; default no). Once ctx is
+// done (Ctrl-C at either question) it returns ctx's error and no pick.
+func askHarness(ctx context.Context, in io.Reader, w io.Writer, names []harness.Name, workspace string) (pick harness.Name, remember bool, err error) {
+	fmt.Fprintln(w, "Several agent harnesses are available for the new session:")
+	for i, n := range names {
+		fmt.Fprintf(w, "  %d. %s\n", i+1, n)
+	}
+	r := bufio.NewReader(in)
+	for pick == "" {
+		fmt.Fprintf(w, "Harness [1-%d]: ", len(names))
+		line, rerr := readLine(ctx, r)
+		if ctx.Err() != nil {
+			fmt.Fprintln(w)
+			return "", false, ctx.Err()
+		}
+		answer := strings.TrimSpace(line)
+		if answer != "" {
+			if i, aerr := strconv.Atoi(answer); aerr == nil && i >= 1 && i <= len(names) {
+				pick = names[i-1]
+				break
+			}
+			if h, herr := harness.Get(answer); herr == nil && slices.Contains(names, h.Name()) {
+				pick = h.Name()
+				break
+			}
+			fmt.Fprintf(w, "%q is not one of them.\n", answer)
+		}
+		if rerr != nil {
+			if errors.Is(rerr, io.EOF) {
+				return "", false, errors.New("no agent harness chosen")
+			}
+			return "", false, rerr
+		}
+	}
+	if workspace == "" {
+		return pick, false, nil
+	}
+	fmt.Fprintf(w, "Use %s for new sessions in workspace %s from now on (harness in atelier.toml)? [y/N] ", pick, workspace)
+	line, _ := readLine(ctx, r)
+	if ctx.Err() != nil {
+		fmt.Fprintln(w)
+		return "", false, ctx.Err()
+	}
+	switch strings.ToLower(strings.TrimSpace(line)) {
+	case "y", "yes":
+		remember = true
+	}
+	return pick, remember, nil
+}
+
+// readLine is r.ReadString('\n') that gives up when ctx is done: atl
+// catches SIGINT (Execute), so a read blocked on the terminal would
+// otherwise ignore Ctrl-C. An abandoned read ends with the process.
+func readLine(ctx context.Context, r *bufio.Reader) (string, error) {
+	type result struct {
+		line string
+		err  error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		line, err := r.ReadString('\n')
+		ch <- result{line, err}
+	}()
+	select {
+	case res := <-ch:
+		return res.line, res.err
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
 }
 
 func (c *cli) resumeCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "resume <task>",
-		Short: "Recreate the task's tmux session and resume its stopped Claude sessions; prints the count",
+		Short: "Recreate the task's tmux session and resume its stopped sessions; prints the count",
 		Args:  args(cobra.ExactArgs(1)),
 		RunE: func(cmd *cobra.Command, a []string) error {
 			ap, err := c.App()
@@ -833,8 +988,8 @@ func (c *cli) taskGate(ctx context.Context, p config.Paths, slug string, taskID 
 		Registries: registries(p, workspace.UserEnv(sandbox.RegistriesVar)),
 	}
 	ts.SetROMounts(roMounts)
-	// A session ended (Claude exits): what it left running in the
-	// container goes once Claude is gone.
+	// A session ended (its agent exits): what it left running in the
+	// container goes once the agent is gone.
 	ts.OnSessionEnd(func(session int64) {
 		go func() {
 			if err := g.EndSession(session); err != nil {
@@ -1093,7 +1248,7 @@ func (c *cli) viaGate(req sandbox.ControlRequest, ref string, body []byte, timeo
 func (c *cli) hookCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:                "hook <event>",
-		Short:              "Claude Code hook handler (internal)",
+		Short:              "Agent hook handler (internal)",
 		Hidden:             true,
 		DisableFlagParsing: true,
 		RunE: func(_ *cobra.Command, a []string) error {

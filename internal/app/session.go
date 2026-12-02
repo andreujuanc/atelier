@@ -7,36 +7,21 @@ import (
 	"os"
 	"os/exec"
 	"strconv"
+	"strings"
 	"syscall"
 
+	"github.com/andreujuanc/atelier/internal/harness"
 	"github.com/andreujuanc/atelier/internal/model"
 	"github.com/andreujuanc/atelier/internal/sandbox"
 	"github.com/andreujuanc/atelier/internal/tmux"
 )
-
-// ClaudeArgv returns the command line for a Claude window:
-// ["claude", ("--resume=" + id)?, "--add-dir", p...]. The id is joined to
-// --resume, whose value is optional: a separate one that starts with "-"
-// (the id comes from a hook, so from the task) would be a claude option.
-func ClaudeArgv(roPaths []string, resumeID string) []string {
-	argv := []string{"claude"}
-	if resumeID != "" {
-		argv = append(argv, "--resume="+resumeID)
-	}
-	for _, p := range roPaths {
-		argv = append(argv, "--add-dir", p)
-	}
-	return argv
-}
-
-func windowName(id int64) string { return fmt.Sprintf("claude-%d", id) }
 
 type attachKey struct{}
 
 // attaching marks ctx as that of a launch the caller attaches a terminal
 // to right after (Open, OpenNew, OpenSession): a sandboxed window then
 // waits for that client before it starts docker exec (see
-// sandbox.WindowArgv), so that Claude starts at the terminal's size.
+// sandbox.WindowArgv), so that the agent starts at the terminal's size.
 func attaching(ctx context.Context) context.Context {
 	return context.WithValue(ctx, attachKey{}, true)
 }
@@ -49,11 +34,11 @@ func attachFollows(ctx context.Context) bool {
 // checkLaunchable refuses closed tasks and tasks whose dir is missing, and
 // returns the task dir.
 func (a *App) checkLaunchable(t *model.Task) (string, error) {
-	if err := outsideSandbox("start Claude sessions"); err != nil {
+	if err := outsideSandbox("start sessions"); err != nil {
 		return "", err
 	}
 	if !t.Status.Open() {
-		return "", fmt.Errorf("task %s is %s; cannot start Claude sessions in it", t.Slug, t.Status)
+		return "", fmt.Errorf("task %s is %s; cannot start sessions in it", t.Slug, t.Status)
 	}
 	dir := a.Paths.TaskDir(t.Slug)
 	fi, err := os.Stat(dir)
@@ -93,33 +78,86 @@ func (a *App) lockLaunch(ctx context.Context, t *model.Task) (*model.Task, strin
 	return t, dir, unlock, nil
 }
 
-// launch refreshes the task dir and starts a Claude window for s in the
-// task's tmux session, returning the window id.
-func (a *App) launch(ctx context.Context, t *model.Task, s *model.Session, dir, resumeID string) (string, error) {
-	if err := a.prepareTaskDir(ctx, t); err != nil {
+// launch refreshes the task dir and starts a window running s's harness
+// (sessionHarness) for s in the task's tmux session, returning the window
+// id. selected is the harness selectHarness picked for a new session (its
+// container, if sandboxed, just ensured, and its harness found there), or
+// nil for a resume (resumeID not ""), which, sandboxed, first ensures the
+// container and checks that the session's harness is still in it (with the
+// sandbox off the window runs it, or fails to, and is then stopped: atl's
+// PATH need not be the window's).
+func (a *App) launch(ctx context.Context, t *model.Task, s *model.Session, dir, resumeID string, selected *selection) (string, error) {
+	h, err := sessionHarness(s)
+	if err != nil {
+		return "", err
+	}
+	if h.Name() != harness.Claude && strings.HasPrefix(resumeID, "-") {
+		// The id comes from a hook, so from the task: as a separate
+		// argument it would be an option (claude's is joined to --resume).
+		return "", fmt.Errorf("conversation id %q looks like an option; not resuming it", resumeID)
+	}
+	if err := a.prepareTaskDir(ctx, t, h); err != nil {
 		return "", fmt.Errorf("prepare task dir: %w", err)
 	}
 	env := a.launchEnv(t, s)
-	argv := ClaudeArgv(a.roPaths(t), resumeID)
+	ro := a.roPaths(t)
+	if h.Name() == harness.Antigravity {
+		// agy runs its commands in the first of its workspace dirs in
+		// sorted order: the ro repos go by their links in the task dir
+		// (syncROLinks), which sort after it.
+		ro = a.agyROPaths(t)
+	}
+	argv := h.Argv(ro, resumeID)
+	if h.Name() == harness.Antigravity {
+		// agy reports no end of its own: the window does once it exits 0.
+		argv = agyEndArgv(a.hookBin(), argv)
+	}
+	if a.Sandbox != nil && selected == nil {
+		// A resume: without a Docker daemon, that is what to say first.
+		if err := a.checkContainerNeeds(ctx); err != nil {
+			return "", fmt.Errorf("sandbox: %w", err)
+		}
+	}
 	var auth map[string]string
+	if a.Sandbox != nil && h.Name() == harness.Claude {
+		// Before the container starts: without a token nothing is started.
+		if auth, err = a.sandboxAuth(); err != nil {
+			return "", fmt.Errorf("sandbox: %w", err)
+		}
+	}
 	if a.Sandbox != nil {
-		// The window runs a docker client attached to Claude in the task's
+		// The window runs a docker client attached to the agent in the task's
 		// container. Should the window die first, what it started there is
 		// ended when that is noticed (Recover, resumeClaimed).
 		// It names the container by the ID ensureSandbox checked to be atl's
 		// own: the token goes there.
-		container, err := a.ensureSandbox(ctx, t)
-		if err != nil {
-			return "", fmt.Errorf("sandbox: %w", err)
+		var container string
+		if selected != nil {
+			container = selected.container
+		} else {
+			if container, err = a.ensureContainer(ctx, t); err != nil {
+				return "", fmt.Errorf("sandbox: %w", err)
+			}
+			if err := a.checkHarnessAvailable(ctx, t, h, container); err != nil {
+				return "", err
+			}
 		}
-		if auth, err = a.sandboxAuth(); err != nil {
-			return "", fmt.Errorf("sandbox: %w", err)
+		if h.Name() == harness.Antigravity {
+			if err := a.agyMountMissing(ctx, t, container); err != nil {
+				return "", err
+			}
+			// Its config dir is mounted at ~/.gemini (sandboxSpecFor); its
+			// credentials, if atl has any, go by name like Claude's token.
+			auth = agyAuth()
+			for k, v := range agyContainerEnv {
+				env[k] = v
+			}
 		}
 		// The window takes the token from the tmux server's global
 		// environment: set from atl's own (current) one, or the stored
 		// token, on tmux's standard input, in the same tmux call that
 		// creates the window, and the server if none runs yet.
-		// The window starts docker exec so that Claude has the window's
+		// The window starts docker exec so that the agent has the window's
 		// size from its first frame on (sandbox.WindowArgv).
 		argv = sandbox.WindowArgv(attachFollows(ctx), a.sandboxArgv(container, dir, env, auth, argv))
 		env = sandboxWindowEnv(env)
@@ -136,15 +174,20 @@ func (a *App) launch(ctx context.Context, t *model.Task, s *model.Session, dir, 
 }
 
 // NewSession creates a session row (state idle) for the task, launches a
-// Claude window for it in the task's tmux session and records the window.
+// window for it in the task's tmux session and records the window.
 //
 // The row exists (named after its window) before its window and has an
 // empty tmux target until the launch is recorded; Recover leaves such a row
 // alone while the task's launch lock is held, so a concurrent Recover cannot
 // mark the session stopped mid-launch. The window is
-// recorded with a targeted update (SetSessionLaunch) so that a claude session
+// recorded with a targeted update (SetSessionLaunch) so that a conversation
 // id or state written meanwhile by a hook is never clobbered.
-func (a *App) NewSession(ctx context.Context, ref string) (*model.Session, error) {
+//
+// The session runs in the harness selectHarness picks, with harnessName
+// ("" for none) as the explicit choice, before anything is created: when
+// that needs the user's choice the error is a *harness.ChoiceError
+// (errors.As), and the caller may call again with the answer.
+func (a *App) NewSession(ctx context.Context, ref, harnessName string) (*model.Session, error) {
 	t, err := a.Store.ResolveTask(ctx, ref)
 	if err != nil {
 		return nil, err
@@ -154,12 +197,16 @@ func (a *App) NewSession(ctx context.Context, ref string) (*model.Session, error
 		return nil, err
 	}
 	defer unlock()
-	now := a.now()
-	s := &model.Session{TaskID: t.ID, State: model.StateIdle, CreatedAt: now, LastEventAt: now}
-	if err := a.Store.CreateNamedSession(ctx, s, windowName); err != nil {
+	sel, err := a.selectHarness(ctx, t, harnessName)
+	if err != nil {
 		return nil, err
 	}
-	win, err := a.launch(ctx, t, s, dir, "")
+	now := a.now()
+	s := &model.Session{TaskID: t.ID, State: model.StateIdle, CreatedAt: now, LastEventAt: now, Harness: string(sel.harness.Name())}
+	if err := a.Store.CreateNamedSession(ctx, s, windowNamer(sel.harness)); err != nil {
+		return nil, err
+	}
+	win, err := a.launch(ctx, t, s, dir, "", sel)
 	if err != nil {
 		if serr := a.Store.SetSessionState(context.WithoutCancel(ctx), s.ID, model.StateEnded, a.now()); serr != nil {
 			err = errors.Join(err, serr)
@@ -179,10 +226,11 @@ func (a *App) NewSession(ctx context.Context, ref string) (*model.Session, error
 }
 
 // Resume runs Recover, then relaunches every stopped session of the task
-// that has a Claude session id with `claude --resume <id>`. Stopped sessions
-// without a Claude id cannot be resumed and are marked ended. It returns the
-// number of sessions relaunched; failures for individual sessions are
-// joined into the error and leave those sessions stopped.
+// that has a conversation id, in the harness it ran in (`claude --resume`,
+// `agy --resume`). Stopped sessions without one cannot be resumed and are
+// marked ended. It returns the number of sessions relaunched; failures for
+// individual sessions are joined into the error and leave those sessions
+// stopped.
 //
 // Each session is first claimed with Store.ClaimStopped (stopped → idle,
 // target cleared); only the winner launches, so concurrent Resumes never
@@ -248,24 +296,24 @@ func (a *App) Resume(ctx context.Context, ref string) (int, error) {
 	return n, errors.Join(errs...)
 }
 
-// resumeClaimed launches `claude --resume` for a session this caller has
-// claimed (from state restore: stopped or ended), then kills any other window
-// still tagged with the session (e.g. a dead remain-on-exit window) and
-// records the new window, returning its id; on a failed launch it puts the
-// session back to restore (see Resume).
+// resumeClaimed resumes (`claude --resume`, `agy --resume`) a session this
+// caller has claimed (from state restore: stopped or ended), then kills any
+// other window still tagged with the session (e.g. a dead remain-on-exit
+// window) and records the new window, returning its id; on a failed launch
+// it puts the session back to restore (see Resume).
 //
-// It never resumes over a running claude: if the session still has a live
-// tagged window (its row was ended or stopped while claude kept running,
+// It never resumes over a running agent: if the session still has a live
+// tagged window (its row was ended or stopped while the agent kept running,
 // e.g. during /clear), that window is recorded and returned instead, and
 // nothing is launched or killed.
 func (a *App) resumeClaimed(ctx context.Context, t *model.Task, id int64, dir string, restore model.SessionState) (win string, err error) {
 	bg := context.WithoutCancel(ctx)
 	s, err := a.Store.GetSession(bg, id)
 	if err == nil && s.ClaudeSessionID == "" {
-		err = errors.New("no claude session id")
+		err = errors.New("no conversation id")
 	}
 	if err == nil && s.Name == "" {
-		s.Name = windowName(s.ID)
+		s.Name = sessionName(*s)
 	}
 	var tags map[string]string
 	if err == nil {
@@ -280,9 +328,9 @@ func (a *App) resumeClaimed(ctx context.Context, t *model.Task, id int64, dir st
 	if err == nil {
 		// No live window: whatever of the session still runs in the task's
 		// container (its docker exec client died with the window) goes
-		// first, so that two Claudes never share the conversation.
+		// first, so that two agents never share the conversation.
 		a.killSessionProcs(ctx, t, id)
-		win, err = a.launch(ctx, t, s, dir, s.ClaudeSessionID)
+		win, err = a.launch(ctx, t, s, dir, s.ClaudeSessionID, nil)
 	}
 	if err != nil {
 		if serr := a.Store.SetSessionState(bg, id, restore, a.now()); serr != nil {
@@ -309,15 +357,17 @@ func (a *App) resumeClaimed(ctx context.Context, t *model.Task, id int64, dir st
 	return win, nil
 }
 
-// Open makes sure the task has a live Claude window — resuming stopped
-// sessions, else starting a new Claude session — and returns the command that
+// Open makes sure the task has a live session window — resuming stopped
+// sessions, else starting a new session — and returns the command that
 // attaches the terminal to the task's tmux session.
 //
 // It runs Recover first and attaches straight away only if one of the task's
 // sessions has a live tagged window: a tmux session holding nothing but dead
-// (remain-on-exit) windows does not count, so a crashed claude is relaunched
-// rather than attached to.
-func (a *App) Open(ctx context.Context, ref string) (*exec.Cmd, error) {
+// (remain-on-exit) windows does not count, so a crashed agent is relaunched
+// rather than attached to. A new session gets harnessName as NewSession's
+// explicit choice (a *harness.ChoiceError when one is needed); when no new
+// session starts, a harnessName given is ignored, with a warning.
+func (a *App) Open(ctx context.Context, ref, harnessName string) (*exec.Cmd, error) {
 	ctx = attaching(ctx)
 	t, err := a.Store.ResolveTask(ctx, ref)
 	if err != nil {
@@ -327,11 +377,17 @@ func (a *App) Open(ctx context.Context, ref string) (*exec.Cmd, error) {
 	if _, err := a.Recover(ctx); err != nil {
 		return nil, err
 	}
+	ignored := func(why string) {
+		if harnessName != "" {
+			a.warnf("--harness ignored: task %s %s (--new starts a new session)", t.Slug, why)
+		}
+	}
 	live, err := a.hasLiveWindow(ctx, t, name)
 	if err != nil {
 		return nil, err
 	}
 	if live {
+		ignored("has a live session")
 		return a.Tmux.AttachCmd(name), nil
 	}
 	sessions, err := a.Store.ListSessions(ctx, t.ID)
@@ -349,10 +405,10 @@ func (a *App) Open(ctx context.Context, ref string) (*exec.Cmd, error) {
 	if live, err = a.hasLiveWindow(ctx, t, name); err != nil {
 		return nil, err
 	}
-	if !live {
-		if _, err := a.NewSession(ctx, t.Slug); err != nil {
-			return nil, err
-		}
+	if live {
+		ignored("had stopped sessions, resumed in the harness each ran in")
+	} else if _, err := a.NewSession(ctx, t.Slug, harnessName); err != nil {
+		return nil, err
 	}
 	return a.Tmux.AttachCmd(name), nil
 }

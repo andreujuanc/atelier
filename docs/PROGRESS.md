@@ -121,3 +121,19 @@ Decisions:
 - First real run on the host (`atl learn --task <slug>`): prompt quality, `structured_output` with `--json-schema`, haiku with `--effort`, cost per task. Not possible inside a task container (claude not logged in there).
 - Open question for the user: wire `context`/`ATL_CONTEXT` into the assistant's start context (README claims it; never wired).
 - Future: incremental pre-clean (only items without a digest).
+
+## Harnesses (`docs/harness.md`)
+
+| Phase | State |
+|---|---|
+| H1 `internal/harness`, selection (flag > `harness` in atelier.toml / `$ATL_HARNESS` > detection: none → error, one → use, several → ask), `sessions.harness` (migration v12), resume reuses it | done |
+| H2 Antigravity (`agy`): `.agents/hooks.json`, hook adapter, ro guard, per-task `~/.gemini`, `.atl-ro` links, auth by name, `build-images --with-antigravity` | done (verified against real agy 1.5.21 with the sandbox off; the sandboxed path in a built image, but not yet in a full sandboxed atl run) |
+| H3 TUI picker (`w` saves the workspace default), CLI TTY prompt, harness in `ls`/`show --json` | done |
+| Reviews | 3 rounds, all findings fixed or documented (harness.md "Known limitations") |
+
+Decisions:
+- (user, 2026-12-01) Support more agent CLIs than Claude Code; first other one: Antigravity CLI `agy` (Google replaced Gemini CLI with it). Assistant, `atl learn`, `atl token`, status line and transcript titles stay Claude-only.
+- agy has no Notification/SessionEnd hooks: no `waiting` state; a synthetic SessionEnd runs when agy exits 0 (crash → stopped, resumable).
+- `~/.gemini` is mounted only for images that contain agy (probed per image ID and session PATH), so Claude-only containers keep their exact spec.
+
+Next: a full sandboxed `atl session --harness antigravity` run against real agy; an Antigravity assistant.

@@ -1,10 +1,10 @@
 # atelier (`atl`)
 
-A terminal task studio for parallel Claude Code work. Each task gets its own git
-worktrees (branch `atl/<slug>` in every read-write repo), runs the real Claude Code TUI in
-tmux (one window per session), and runs those sessions in the task's own Docker container
-behind a gate that limits what the task can do. Session state is tracked in SQLite through
-Claude Code hooks.
+A terminal task studio for parallel coding-agent work: Claude Code, or Google's Antigravity CLI
+([Harnesses](#harnesses)). Each task gets its own git worktrees (branch `atl/<slug>` in every
+read-write repo), runs the agent's real TUI in tmux (one window per session), and runs those
+sessions in the task's own Docker container behind a gate that limits what the task can do.
+Session state is tracked in SQLite through the agent's hooks.
 
 ## Install on the host
 
@@ -17,8 +17,8 @@ atl runs on a Linux host. Requirements, on `PATH`:
   tasks could not write their worktrees.
 
 Not needed: Go (atl builds in Docker), and Claude Code: task sessions, the assistant and
-`atl token` run `claude` from the task image. Only `ATL_SANDBOX=off` needs `claude` on the
-host, logged in.
+`atl token` run `claude` (Antigravity sessions `agy`) from the task image. Only
+`ATL_SANDBOX=off` needs `claude` (or `agy`) on the host, logged in.
 
 Pushing and fetching use your own SSH agent, `~/.ssh` and git credentials.
 
@@ -151,7 +151,7 @@ running, idle, stopped). Colours follow the terminal's light or dark background.
 |---|---|
 | `n` | new task (title, project, repos, base branch) |
 | `enter` | open: new session if none, else a picker of new / live / resumable sessions |
-| `s` | new session in the task |
+| `s` | new session in the task (several agent CLIs installed: a picker asks which, `w` remembers it for the workspace; [Harnesses](#harnesses)) |
 | `r` | resume stopped sessions |
 | `a` | add repos to the task (or upgrade ro → rw); live sessions are restarted to see them |
 | `m` | edit the task's notes (`ctrl+s` save, `esc` leave) |
@@ -178,6 +178,10 @@ refresh, `l` run `atl learn`, `?` keys, `esc`/`q` back. Changes are refused whil
 Repo picker: type to filter, `↑`/`↓` move, `space` cycles none → rw → ro, `enter`
 confirms, `esc` clears the filter, else cancels.
 
+Harness picker (a new session with several agent CLIs installed and none chosen):
+`↑`/`↓` move, `enter` starts it with the highlighted one, `w` also makes that the workspace's
+`harness` (in `atelier.toml`), `esc` cancels.
+
 ## CLI
 
 `<task>` is a slug, numeric id or unique slug prefix. `-w <workspace>` works on every command.
@@ -190,8 +194,8 @@ atl new "Hotfix" --project shop --base default   # base: auto (default) | defaul
 atl add <task> web[:rw|ro]... [--no-fetch] [--force-restart]   # add repos (restarts live sessions); docs:rw upgrades ro → rw
 atl ls [--status active,review|all] [--json]
 atl show <task> [--json | --notes]   # repos (dirty, ahead, pushed), sessions, notes
-atl open <task> [--session ID | --new]           # attach (resume or start Claude)
-atl session <task>                   # start another session
+atl open <task> [--session ID | --new] [--harness NAME]   # attach (resume or start a session)
+atl session <task> [--harness NAME]  # start another session (NAME: claude, antigravity)
 atl resume <task>                    # relaunch stopped sessions (after a crash/reboot)
 atl status <task> <backlog|active|review|done|cancelled>   # reopening a closed task restores it
 atl rename <task> <new title...>
@@ -219,13 +223,91 @@ atl doctor                           # check everything; says what to fix
 atl version                          # the release (v0.1.7), or dev for a local build
 atl update [--check] [--force]       # install the latest release (see "Updating")
 atl workspace list [--json]
-atl workspace new <name> [--repos DIR] [--mount PATH]... [--image IMAGE]
+atl workspace new <name> [--repos DIR] [--mount PATH]... [--image IMAGE] [--harness NAME]
 atl workspace open [<name>]          # TUI in that workspace, or the selector
 ```
 
 `push`/`fetch` default to `$ATL_TASK`, so a session can run them with no argument. Inside a
 task container only `note`, `notes`, `push`, `fetch` (and the hooks and status line) work; the
 assistant's container forwards an allowlist ([docs/assistant.md](docs/assistant.md)).
+
+## Harnesses
+
+A session runs one agent CLI (a *harness*) in its tmux window: Claude Code (`claude`, the
+default) or Google's Antigravity CLI (`antigravity`, binary `agy`). Design:
+[docs/harness.md](docs/harness.md).
+
+| harness | binary | instructions | hooks |
+|---|---|---|---|
+| `claude` (alias `claude-code`) | `claude` | `CLAUDE.md` | `.claude/settings.json` |
+| `antigravity` (alias `agy`) | `agy` | `AGENTS.md` | `.agents/hooks.json` |
+
+A new session runs, in this order: the harness asked for (`atl session --harness agy`,
+`atl open --harness agy` when it starts a session, the TUI's picker), else the workspace's
+(`harness` in `atelier.toml`, or `ATL_HARNESS`), else the one installed where sessions run (in
+the task image with the sandbox on, on `PATH` with it off). With several installed and no
+choice, the TUI asks, `atl` asks on a terminal and fails otherwise; with none, it fails. A
+harness asked for that is not installed is an error, never a fallback. A session is always
+resumed in the harness it started in (`atl open --harness` that attaches to or resumes
+sessions says the flag was ignored).
+
+The TUI's picker (on `enter`, `s` or the session picker's "New session") lists the installed
+harnesses: `enter` starts the session with the highlighted one, `w` also makes it the
+workspace's harness (writes `harness = "…"` into its `atelier.toml`; offered when a workspace
+is active), `esc` cancels. `atl session`/`atl open` on a terminal ask by number, then, in a
+workspace, `Use … for new sessions in workspace … from now on? [y/N]` (`y` writes the same
+key). A failure to write is a warning: the session still starts. `atl ls --json` and
+`atl show --json` give each session's `harness`; `atl show` and the TUI's details name it
+when it is not `claude`.
+
+**Antigravity in the task image** is opt-in (about 265 MB; the latest release, checked
+against Google's manifest):
+
+```bash
+ATL_BUILD_BOX=0 ./build-images --with-antigravity
+```
+
+`build-images` looks up the manifest's current version first and passes it as the build arg
+`ANTIGRAVITY_VERSION`, the cache key of the install layer: a new release rebuilds it, the same
+one keeps the cache (`--no-cache` rebuilds everything anyway). The SHA-512 it checks comes from
+the same server as the download: it guards against corruption in transit, not against that
+server. Task containers of an image with agy get the task's Antigravity config dir at
+`~/.gemini` (which hides the image's own); atl asks each image once (per image ID and session
+PATH) whether it has agy, so containers of a Claude-only image keep exactly the spec they had
+(and are not recreated on upgrade).
+
+**Antigravity's login.** Each task has its own Antigravity config dir (`run/agy/<hash>` in the
+workspace, at `~/.gemini` in the task container when its image has agy, removed when the task
+closes), seeded so that agy starts without its first-run screens and trusts the task dir.
+Whatever agy logs in with is readable by the task's agent (it runs in the same container), as
+Claude Code's token is. The recommended login is `GEMINI_API_KEY` in atl's environment (passed
+to sessions by name, never on a command line; atl then sets agy's `modelProvider` to `gemini`
+unless the settings name one, and takes it out again once the key is gone): a key you can
+restrict to the Gemini API. With none set agy
+shows its own Google login in the window, once per task; its OAuth token is then stored in that
+task's config dir, which the task can read and write. `AGY_ADC_AUTH` (Application Default
+Credentials, with `GOOGLE_CLOUD_QUOTA_PROJECT` and `GOOGLE_CLOUD_LOCATION`) needs a credentials
+file in the container: put it in a `[sandbox] mounts` path and set
+`GOOGLE_APPLICATION_CREDENTIALS` to it (also passed by name). Every task's agent can read that
+file, so make it the key of a dedicated service account with the least privilege agy needs. Do
+not mount your own gcloud ADC (`~/.config/gcloud/application_default_credentials.json`): it
+holds a refresh token for all your Google Cloud access. `atl doctor` warns whenever
+`AGY_ADC_AUTH` is set. Claude Code's token (`atl token`) is needed only for Claude Code
+sessions. With `ATL_SANDBOX=off` agy uses your own `~/.gemini`, which atl leaves alone: agy asks
+whether to trust the task dir, as Claude Code does on the host (see
+[docs/sandbox.md](docs/sandbox.md) for what to read first).
+
+agy is given the task's ro repos as links in the task dir (`.atl-ro/<name>`, made before each
+Antigravity launch, removed when the task closes): it runs its commands in the first of its
+workspace dirs in sorted order, and the task dir must be that one.
+
+What Antigravity sessions get: state tracking (running, idle, stopped, ended: quitting agy
+ends the session, a crash leaves it stopped and resumable), the start context, the read-only
+repo guard (every tool call that writes to a path in a canonical clone is denied; reads are
+not), resume (`agy --resume <conversation id>`). agy asks its own approvals (file creation,
+commands) in its window, as Claude Code does. Not (yet): the `waiting` state (agy has no hook
+for a permission prompt), the status line, conversation titles in the picker (it shows the
+window name). The assistant, `atl learn` and `atl token` are Claude Code only.
 
 ## Configuration
 
@@ -241,6 +323,7 @@ Strict TOML: every key optional, unknown keys are an error. `~/` expands in `rep
 | `git_config` | `"gitconfig"` if that file exists, else git's own | global git config for atl and everything it runs (`GIT_CONFIG_GLOBAL`) |
 | `context` | none | text added to the start context of the assistant and of unsandboxed sessions (max 1000 bytes) |
 | `tmux_socket` | `"atl-<name>"` | `tmux -L` name of the workspace's tmux server |
+| `harness` | none: the one installed (asked when several are) | agent CLI new sessions run in: `claude` or `antigravity` ([docs/harness.md](docs/harness.md)); `--harness` on `atl session`/`atl open` wins |
 | `[sandbox] image` | `"atelier-task"` | task container image (a project's `image` wins) |
 | `[sandbox] mounts` | none | host paths every task gets read-only ([docs/sandbox.md](docs/sandbox.md#host-files-for-every-task)) |
 | `[sandbox] context` | none | text added to sandboxed sessions' start context (max 1000 bytes) |
@@ -286,6 +369,7 @@ A variable set in the environment wins over `atelier.toml`.
 | `ATL_REPOS` | `repos` | canonical clones |
 | `ATL_TASKS` | `<workspace>/tasks` | task dirs |
 | `ATL_TMUX_SOCKET` | `tmux_socket` | tmux server name |
+| `ATL_HARNESS` | `harness` | agent CLI of new sessions |
 | `ATL_CONTEXT` | `context` | see `context` |
 | `ATL_SANDBOX` | on | `off` runs sessions next to atl, unsandboxed (temporary escape hatch; going away). Anything but unset, empty, `docker` or `off` is an error |
 | `ATL_SANDBOX_IMAGE` | `[sandbox] image` | task image (also read by `build-images`) |
@@ -295,6 +379,7 @@ A variable set in the environment wins over `atelier.toml`.
 | `ATL_UPDATE_CHECK` | on | `off`: the TUI does not check for newer releases (`atl update` still works) |
 | `CLAUDE_CODE_OAUTH_TOKEN` | the token from `atl token` | token for sandboxed sessions and the assistant; wins over the stored one |
 | `ANTHROPIC_API_KEY` | none | API key instead of a token (also wins) |
+| `GEMINI_API_KEY`, `AGY_ADC_AUTH`, `GOOGLE_CLOUD_QUOTA_PROJECT`, `GOOGLE_CLOUD_LOCATION`, `GOOGLE_APPLICATION_CREDENTIALS` | none | Antigravity's login in sandboxed sessions ([Harnesses](#harnesses)) |
 
 Sessions and project scripts get `ATL_TASK`, `ATL_TASK_DIR` and `ATL_PORT_OFFSET` (0, 100,
 200…, chosen to avoid other open tasks in every workspace: add it to every port you bind) plus the

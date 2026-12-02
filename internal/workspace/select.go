@@ -257,6 +257,28 @@ func Apply(ws *Workspace, by string) (*Applied, error) {
 	return a, nil
 }
 
+// SetSetting sets setting variable k to value ("" unsets it) as Apply does
+// for a value from atelier.toml, for a setting saved there while atl runs
+// (the TUI saving the harness): the new value is recorded in
+// $ATL_WORKSPACE_VARS, so that an atl started in a window atl creates
+// afterwards takes it for the workspace's, not the user's. a.Settings is
+// left as it is (other goroutines may be reading it).
+func (a *Applied) SetSetting(k, value string) error {
+	if err := a.set(k, value); err != nil {
+		return err
+	}
+	var rec []string
+	for _, e := range strings.Split(os.Getenv(VarsVar), ",") {
+		if name, _, ok := strings.Cut(e, "="); ok && name != k {
+			rec = append(rec, e)
+		}
+	}
+	if value != "" {
+		rec = append(rec, k+"="+valueHash(value))
+	}
+	return a.set(VarsVar, strings.Join(rec, ","))
+}
+
 // valueHash is the short hash of an environment value in $ATL_WORKSPACE_VARS.
 func valueHash(v string) string {
 	sum := sha256.Sum256([]byte(v))

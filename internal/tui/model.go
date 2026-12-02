@@ -53,6 +53,9 @@ const (
 	modeLearnEdit
 	// modeAsk: a yes/no question (Model.ask), e.g. before atl learn runs.
 	modeAsk
+	// modeHarness: a new session needs its agent harness chosen
+	// (Model.harnPick).
+	modeHarness
 )
 
 // confirmState is the done/cancel dialog: confirming (space ticks the box,
@@ -103,9 +106,11 @@ type (
 	// opMsg ends an async operation on a task.
 	opMsg struct {
 		id   int64
+		slug string
 		op   string
 		text string
 		err  error
+		note harnessNote
 	}
 	// closeCheckMsg ends the dirty check `d`/`c` runs before its dialog;
 	// dirty is false when it could not be told.
@@ -134,6 +139,10 @@ type (
 		cmd     *exec.Cmd
 		choices []app.SessionChoice
 		err     error
+		// action is the call that ran, retried with a harness if err
+		// asks to choose one; note what remembering that choice gave.
+		action harnessAction
+		note   harnessNote
 	}
 	assistantMsg struct {
 		cmd  *exec.Cmd
@@ -144,6 +153,7 @@ type (
 		op, slug string
 		stderr   *bytes.Buffer
 		err      error
+		note     harnessNote
 	}
 	warnMsg string
 
@@ -251,6 +261,11 @@ type Model struct {
 	repos    []string // last AvailableRepos result
 	// sessPick is the session picker Enter opened (modeSessions).
 	sessPick *sessionPicker
+	// harnPick is the agent harness picker (modeHarness).
+	harnPick *harnessPicker
+	// saveHarness makes name the harness of the workspace (atelier.toml);
+	// nil: no workspace is active, and the picker does not offer it.
+	saveHarness func(name string) error
 	// notes is the in-place notes editor (`m`), bound to the task it was
 	// opened on; nil when not editing.
 	notes *notesEditor
@@ -505,7 +520,7 @@ func (m *Model) startOp(t *app.TaskView, op string, fn func(ctx context.Context)
 	m.busy[id] = op + " " + t.Task.Slug
 	return func() tea.Msg {
 		text, err := fn(ctx)
-		return opMsg{id: id, op: op, text: text, err: err}
+		return opMsg{id: id, slug: t.Task.Slug, op: op, text: text, err: err}
 	}
 }
 
@@ -1008,6 +1023,9 @@ func (m *Model) projectReposLoaded(msg projectReposMsg) tea.Cmd {
 // opDone reports a finished task operation (startOp, rename).
 func (m *Model) opDone(msg opMsg) tea.Cmd {
 	delete(m.busy, msg.id)
+	if msg.op == "session" && m.askHarness(msg.id, msg.slug, harnessSession, msg.err) {
+		return nil
+	}
 	if msg.err != nil {
 		if msg.text != "" {
 			m.setStatusErr(strings.TrimSpace(msg.text+"; "+msg.err.Error()), true)
@@ -1017,6 +1035,7 @@ func (m *Model) opDone(msg opMsg) tea.Cmd {
 	} else {
 		m.setOK(msg.text)
 	}
+	m.addNote(msg.note)
 	return m.reload()
 }
 
@@ -1056,8 +1075,12 @@ func (m *Model) taskCreated(msg newTaskMsg) tea.Cmd {
 // the task's sessions.
 func (m *Model) opened(msg openMsg) tea.Cmd {
 	delete(m.busy, msg.id)
+	if m.askHarness(msg.id, msg.slug, msg.action, msg.err) {
+		return nil
+	}
 	if msg.err != nil {
 		m.setErr(fmt.Errorf("open: %w", msg.err))
+		m.addNote(msg.note)
 		return m.reload()
 	}
 	if msg.cmd != nil {
@@ -1065,9 +1088,10 @@ func (m *Model) opened(msg openMsg) tea.Cmd {
 			// Don't attach over the form/filter/editor: the keys
 			// typed there would go to Claude. Its window is running.
 			m.setStatus("open " + msg.slug + ": ready — press enter again")
+			m.addNote(msg.note)
 			return m.reload()
 		}
-		return m.exec("open", msg.slug, msg.cmd)
+		return m.execNote("open", msg.slug, msg.cmd, msg.note)
 	}
 	if len(msg.choices) == 0 { // defensive: the backend returns one or the other
 		return m.reload()
@@ -1075,10 +1099,12 @@ func (m *Model) opened(msg openMsg) tea.Cmd {
 	if !m.canTakeOver() {
 		// Don't yank the user out of the form/filter/another prompt.
 		m.setStatus("open " + msg.slug + ": it has sessions to choose from — press enter again")
+		m.addNote(msg.note)
 		return nil
 	}
 	m.sessPick = newSessionPicker(msg.id, msg.slug, msg.choices)
 	m.mode = modeSessions
+	m.addNote(msg.note)
 	return nil
 }
 
@@ -1121,6 +1147,7 @@ func (m *Model) execDone(msg execDoneMsg) tea.Cmd {
 	} else if msg.op == "open" {
 		m.setOK("attached " + msg.slug)
 	}
+	m.addNote(msg.note)
 	return m.reload()
 }
 
@@ -1180,12 +1207,17 @@ func (m *Model) closeCheckCmd(id int64, slug, verb string) tea.Cmd {
 // exec runs c with the terminal handed over; stderr is captured for the
 // status line.
 func (m *Model) exec(op, slug string, c *exec.Cmd) tea.Cmd {
+	return m.execNote(op, slug, c, harnessNote{})
+}
+
+// execNote is exec, adding note to the status line once c is done.
+func (m *Model) execNote(op, slug string, c *exec.Cmd, note harnessNote) tea.Cmd {
 	buf := &bytes.Buffer{}
 	if c.Stderr == nil {
 		c.Stderr = buf
 	}
 	return guardedExec(m.execing, cmdExec{c}, func(err error) tea.Msg {
-		return execDoneMsg{op: op, slug: slug, stderr: buf, err: err}
+		return execDoneMsg{op: op, slug: slug, stderr: buf, err: err, note: note}
 	})
 }
 
@@ -1211,7 +1243,7 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 	// ("jjj"): in normal mode and the session picker (j/k move there too)
 	// replay them one key at a time (the mode may change on the way, e.g.
 	// "/abc"). Pastes arrive as tea.PasteMsg and are ignored there.
-	replay := m.mode == modeNormal || m.mode == modeSessions || m.mode == modeLearnings
+	replay := m.mode == modeNormal || m.mode == modeSessions || m.mode == modeLearnings || m.mode == modeHarness
 	if rs := []rune(msg.Text); replay && len(rs) > 1 && msg.Mod&(tea.ModAlt|tea.ModCtrl) == 0 {
 		var cmds []tea.Cmd
 		for _, r := range rs {
@@ -1238,6 +1270,8 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 		return m.renameKey(msg)
 	case modeSessions:
 		return m.sessionsKey(msg)
+	case modeHarness:
+		return m.harnessKey(msg)
 	case modeLearnings:
 		return m.learningsKey(key)
 	case modeLearnEdit:
@@ -1370,8 +1404,8 @@ func (m *Model) sessionsKey(msg tea.KeyPressMsg) tea.Cmd {
 		}
 	}
 	return func() tea.Msg {
-		cmd, err := be.OpenNew(ctx, slug)
-		return openMsg{id: id, slug: slug, cmd: cmd, err: err}
+		cmd, err := be.OpenNew(ctx, slug, "")
+		return openMsg{id: id, slug: slug, cmd: cmd, err: err, action: harnessOpenNew}
 	}
 }
 
@@ -1565,15 +1599,15 @@ func (m *Model) normalKey(key string) tea.Cmd {
 		m.busy[t.Task.ID] = "open " + slug
 		be, ctx, id := m.be, m.ctx, t.Task.ID
 		return func() tea.Msg {
-			c, choices, err := be.OpenOrChoose(ctx, slug)
-			return openMsg{id: id, slug: slug, cmd: c, choices: choices, err: err}
+			c, choices, err := be.OpenOrChoose(ctx, slug, "")
+			return openMsg{id: id, slug: slug, cmd: c, choices: choices, err: err, action: harnessOpen}
 		}
 	case "s":
 		be := m.be
 		return m.startOp(t, "session", func(ctx context.Context) (string, error) {
-			s, err := be.NewSession(ctx, slug)
+			s, err := be.NewSession(ctx, slug, "")
 			if err != nil {
-				return "", err
+				return "", err // a *harness.ChoiceError opens the picker (opDone)
 			}
 			return fmt.Sprintf("started %s in %s", s.Name, slug), nil
 		})

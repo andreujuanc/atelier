@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# Stub `agy` (Antigravity CLI) for test/e2e.sh, mirroring test/stubs/claude.
+# It lives outside test/stubs so that it is not on test/e2e.sh's PATH (with
+# both claude and agy there, a new session would need --harness); put this
+# directory on PATH to run sessions in it. It logs its argv and selected
+# env, then emulates Antigravity's hooks the way atl installs them
+# (.agents/hooks.json: `atl hook --harness antigravity <event>`, camelCase
+# JSON on stdin): a new conversation reports SessionStart (whose stdout,
+# agy's injectSteps, goes to $E2E_OUT/agy-start-$ATL_SESSION.json),
+# PreInvocation and Stop (a first turn); a resumed one no SessionStart, as
+# the real agy does.
+# Then it idles like an interactive session, until $E2E_OUT/agy-exit-$ATL_SESSION
+# appears: it exits with the status in it (0: the user quit agy; else a crash).
+set -euo pipefail
+
+if [[ "${1:-}" == "--version" ]]; then
+	echo "1.5.0 (agy stub)"
+	exit 0
+fi
+
+log="${E2E_LOG:-${ATL_TASK_DIR:-$PWD}/.e2e-agy.log}"
+
+cid="" prev=""
+for a in "$@"; do
+	if [[ "$prev" == "--resume" ]]; then
+		cid="$a"
+	fi
+	prev="$a"
+done
+resumed="$cid"
+if [[ -z "$cid" ]]; then
+	if [[ -r /proc/sys/kernel/random/uuid ]]; then
+		cid="$(cat /proc/sys/kernel/random/uuid)"
+	else
+		cid="stub-$$-$RANDOM$RANDOM"
+	fi
+fi
+
+{
+	printf 'agy task=%s session=%s port=%s foo=%s cwd=%s cid=%s argv=' \
+		"${ATL_TASK:-}" "${ATL_SESSION:-}" "${ATL_PORT_OFFSET:-}" "${FOO:-}" "$PWD" "$cid"
+	printf '[%s]' "$@"
+	printf '\n'
+} >>"$log"
+
+payload() { # event
+	printf '{"hookEventName":"%s","conversationId":"%s","cwd":"%s","workspacePaths":["%s"],"transcriptPath":"%s/.gemini/antigravity-cli/brain/%s/.system_generated/logs/transcript.jsonl"}' \
+		"$1" "$cid" "$PWD" "$PWD" "${HOME:-}" "$cid"
+}
+
+if [[ -z "$resumed" ]]; then
+	payload SessionStart | atl hook --harness antigravity SessionStart \
+		>"${E2E_OUT:-${TMPDIR:-/tmp}}/agy-start-${ATL_SESSION:-x}.json"
+fi
+payload PreInvocation | atl hook --harness antigravity PreInvocation
+payload Stop | atl hook --harness antigravity Stop
+
+exit_file="${E2E_OUT:-${TMPDIR:-/tmp}}/agy-exit-${ATL_SESSION:-x}"
+for ((i = 0; i < 36000; i++)); do
+	if [[ -e $exit_file ]]; then
+		code="$(<"$exit_file")"
+		rm -f "$exit_file"
+		exit "$code"
+	fi
+	sleep 0.1
+done

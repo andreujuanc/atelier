@@ -26,7 +26,7 @@ func env(t *testing.T) string {
 	t.Setenv("HOME", home)
 	t.Setenv(RootVar, root)
 	for _, k := range []string{Var, VarsVar, "ATL_REPOS", "GIT_CONFIG_GLOBAL", "ATL_CONTEXT", "ATL_TMUX_SOCKET",
-		"ATL_SANDBOX_IMAGE", "ATL_SANDBOX_MOUNTS", "ATL_SANDBOX_CONTEXT", "ATL_SANDBOX_REGISTRIES"} {
+		"ATL_SANDBOX_IMAGE", "ATL_SANDBOX_MOUNTS", "ATL_SANDBOX_CONTEXT", "ATL_SANDBOX_REGISTRIES", "ATL_HARNESS"} {
 		t.Setenv(k, "")
 		os.Unsetenv(k)
 	}
@@ -215,6 +215,7 @@ func TestLoadStrict(t *testing.T) {
 		"[sandbox]\nimages = \"x\"":       "unknown keys: sandbox.images",
 		`repos = `:                        "parse",
 		`tmux_socket = "a/b"`:             "not a path",
+		`harness = "gemini"`:              `harness: unknown agent harness "gemini"`,
 		"[sandbox]\nmounts = [\"/a:/b\"]": "contains ':'",
 		"[sandbox]\nregistries = [\"127.0.0.1:5000/x\"]": "sandbox.registries",
 		`repos = 3`: "parse",
@@ -281,6 +282,7 @@ func TestLoadDefaults(t *testing.T) {
 		"sandbox.mounts":     {Var: "ATL_SANDBOX_MOUNTS"},
 		"sandbox.context":    {Var: "ATL_SANDBOX_CONTEXT"},
 		"sandbox.registries": {Var: "ATL_SANDBOX_REGISTRIES"},
+		"harness":            {Var: "ATL_HARNESS"},
 	} {
 		want.Key = key
 		if got := setting(ws.Settings, key); got != want {
@@ -301,6 +303,7 @@ func TestLoadDefaults(t *testing.T) {
 git_config = "~/gc"
 context = "ctx"
 tmux_socket = "sock"
+harness = "agy"
 [sandbox]
 image = "img"
 mounts = ["~/.npmrc", "/etc/x"]
@@ -320,6 +323,7 @@ registries = ["registry.corp:5000", "*.pkg.dev"]
 		"sandbox.mounts":     "~/.npmrc:/etc/x",
 		"sandbox.context":    "sctx",
 		"sandbox.registries": "registry.corp:5000,*.pkg.dev",
+		"harness":            "agy",
 	} {
 		if s := setting(ws.Settings, key); s.Value != want || s.Source != FromFile {
 			t.Errorf("%s = %+v, want %q from the file", key, s, want)
@@ -329,7 +333,7 @@ registries = ["registry.corp:5000", "*.pkg.dev"]
 	for i, s := range ws.Settings {
 		vars[i] = s.Var
 	}
-	if want := []string{"ATL_REPOS", "GIT_CONFIG_GLOBAL", "ATL_CONTEXT", "ATL_TMUX_SOCKET", "ATL_SANDBOX_IMAGE",
+	if want := []string{"ATL_REPOS", "GIT_CONFIG_GLOBAL", "ATL_CONTEXT", "ATL_TMUX_SOCKET", "ATL_HARNESS", "ATL_SANDBOX_IMAGE",
 		"ATL_SANDBOX_MOUNTS", "ATL_SANDBOX_CONTEXT", "ATL_SANDBOX_REGISTRIES"}; !slices.Equal(vars, want) {
 		t.Errorf("vars %v", vars)
 	}
@@ -459,6 +463,50 @@ func TestWindowEnv(t *testing.T) {
 	}
 	if _, ok := got["GIT_CONFIG_GLOBAL"]; ok {
 		t.Error("GIT_CONFIG_GLOBAL given empty")
+	}
+}
+
+// TestSetSetting: a harness saved while atl runs (the TUI) is recorded as
+// atl's, so an atl started in a window created afterwards still follows
+// atelier.toml when it changes again, and Undo restores the variable.
+func TestSetSetting(t *testing.T) {
+	root := env(t)
+	dir := mk(t, root, "alpha", "")
+	ws, _ := Load(dir)
+	a, err := Apply(ws, ByFlag)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := SetHarness(dir, "antigravity"); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.SetSetting("ATL_HARNESS", "antigravity"); err != nil {
+		t.Fatal(err)
+	}
+	if os.Getenv("ATL_HARNESS") != "antigravity" || !AtlSet("ATL_HARNESS") || !AtlSet(Var) || !AtlSet("ATL_TMUX_SOCKET") {
+		t.Errorf("not recorded as atl's: %q", os.Getenv(VarsVar))
+	}
+
+	// An atl in a window atl creates now, after atelier.toml switched to
+	// claude.
+	for k, v := range WindowEnv() {
+		t.Setenv(k, v)
+	}
+	if err := SetHarness(dir, "claude"); err != nil {
+		t.Fatal(err)
+	}
+	ws2, _ := Load(dir)
+	b, err := Apply(ws2, ByEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := setting(b.Settings, "harness"); s.Value != "claude" || s.Source != FromFile || os.Getenv("ATL_HARNESS") != "claude" {
+		t.Errorf("nested atl: %+v, $ATL_HARNESS %q", s, os.Getenv("ATL_HARNESS"))
+	}
+	b.Undo()
+	a.Undo()
+	if v, ok := os.LookupEnv("ATL_HARNESS"); ok {
+		t.Errorf("after Undo $ATL_HARNESS = %q", v)
 	}
 }
 
@@ -845,5 +893,25 @@ func TestCreateWithoutHardLinks(t *testing.T) {
 	}
 	if err := (&Plan{Name: "nolinks", Dir: dir}).Write(); err == nil || !strings.Contains(err.Error(), "already exists") {
 		t.Fatalf("second write: %v", err)
+	}
+}
+
+// `atl workspace new --harness`: written by its canonical name, an
+// unknown one refused before anything is written.
+func TestCreateHarness(t *testing.T) {
+	root := env(t)
+	dir, _, err := create(root, "h", Config{Harness: "agy"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws, err := Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := setting(ws.Settings, "harness"); s.Value != "antigravity" || s.Var != "ATL_HARNESS" || s.Source != FromFile {
+		t.Errorf("harness %+v", s)
+	}
+	if _, err := Prepare(root, "bad", Config{Harness: "gemini"}); err == nil || !strings.Contains(err.Error(), `harness (from --harness): unknown agent harness "gemini"`) {
+		t.Errorf("unknown harness: %v", err)
 	}
 }

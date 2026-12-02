@@ -20,7 +20,8 @@ and no commit that another branch or remote-tracking ref lacks) is removed, work
 branch, and the add goes on. If that worktree holds work, the add fails and keeps it.
 
 Titles: trimmed, spaces collapsed, at most 200 characters, no control characters.
-`atl rename` (TUI `t`) changes only the title and rewrites the task's `CLAUDE.md`.
+`atl rename` (TUI `t`) changes only the title and rewrites the task's `CLAUDE.md` (and
+`AGENTS.md`, if atl wrote one).
 
 ## Opening sessions
 
@@ -83,8 +84,11 @@ closed tasks.
 
 `atl done` / `atl cancel` (TUI `d` / `c`) run the project's teardown (in the task's
 container, see [sandbox.md](sandbox.md#project-setup-and-teardown)), remove each worktree,
-the task dir, the task's container and everything the task created on Docker (containers,
-networks, volumes), and kill its tmux session.
+the task dir (with what atl generated there: `CLAUDE.md`, `.claude/`, and, as far as atl
+wrote them, `AGENTS.md`, its hook definition in `.agents/hooks.json` and the `.atl-ro`
+links), the task's Antigravity config dir (login and conversations), the task's container
+and everything the task created on Docker (containers, networks, volumes), and kill its tmux
+session.
 
 Branches: `atl/<slug>` is deleted only if every commit on it is reachable from another local
 branch or remote-tracking ref (local refs only; no fetch). Otherwise it is kept and

@@ -2,7 +2,17 @@
 # Builds atelier's two images for the user running it, from the checkout this
 # script is in (from any directory): the box, then the task image (the
 # Dockerfile's "task" target). Arguments are passed on to both docker build
-# calls (e.g. --no-cache).
+# calls (e.g. --no-cache), but for:
+#
+#   --with-antigravity  also install Google's Antigravity CLI (agy), for
+#                       sessions that run it (build arg INSTALL_ANTIGRAVITY=1;
+#                       the latest release, about 265 MB). Its current
+#                       version is looked up first (curl, Google's release
+#                       manifest) and passed as ANTIGRAVITY_VERSION: a new
+#                       release rebuilds the layer, the same one keeps the
+#                       cache. A --build-arg ANTIGRAVITY_VERSION=<v> of yours
+#                       skips the lookup (the build fails unless <v> is still
+#                       the manifest's); --no-cache rebuilds everything.
 #
 #   ATL_BOX_IMAGE      name of the box image  (default atelier)
 #   ATL_SANDBOX_IMAGE  name of the task image (default atelier-task; atl reads
@@ -18,6 +28,27 @@ user=$(id -un)
 uid=$(id -u)
 gid=$(id -g)
 
+# The manifest of the Antigravity CLI's latest release per platform (the
+# Dockerfile reads the same).
+agy_manifests=https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests
+
+agy=0
+agy_version_given=0
+prev=
+for a do
+	shift
+	case $a in
+	--with-antigravity) agy=1 ;;
+	*)
+		case $prev,$a in
+		--build-arg,ANTIGRAVITY_VERSION=* | *,--build-arg=ANTIGRAVITY_VERSION=*) agy_version_given=1 ;;
+		esac
+		set -- "$@" "$a"
+		;;
+	esac
+	prev=$a
+done
+
 case $build_box in
 0 | 1) ;;
 *)
@@ -26,13 +57,45 @@ case $build_box in
 	;;
 esac
 
+with=
+if [ "$agy" = 1 ]; then
+	if [ "$agy_version_given" = 0 ]; then
+		# The images are built for the Docker daemon's platform.
+		arch=$(docker version --format '{{.Server.Arch}}')
+		case $arch in
+		amd64 | arm64) ;;
+		*)
+			echo "build-images: no Antigravity CLI build for the Docker daemon's architecture '$arch'" >&2
+			exit 1
+			;;
+		esac
+		manifest=$(curl -fsSL "$agy_manifests/linux_$arch.json") || {
+			echo "build-images: cannot fetch the Antigravity CLI's release manifest ($agy_manifests/linux_$arch.json)" >&2
+			exit 1
+		}
+		# The version as the Dockerfile reads it, by the very same pipeline (the
+		# first "version" of the manifest; one with other characters is none).
+		version=$(printf '%s\n' "$manifest" | tr ',{}' '\n\n\n' | sed -n 's/^[[:space:]]*"version"[[:space:]]*:[[:space:]]*"\([0-9A-Za-z._+-]*\)"[[:space:]]*$/\1/p' | head -n 1)
+		if [ -z "$version" ]; then
+			echo "build-images: no version in the Antigravity CLI's release manifest:" >&2
+			printf '%s\n' "$manifest" >&2
+			exit 1
+		fi
+		set -- --build-arg ANTIGRAVITY_VERSION="$version" "$@"
+		with=" with the Antigravity CLI $version"
+	else
+		with=" with the Antigravity CLI"
+	fi
+	set -- --build-arg INSTALL_ANTIGRAVITY=1 "$@"
+fi
+
 if [ "$build_box" = 1 ]; then
 	docker build -t "$box" --build-arg USERNAME="$user" --build-arg UID="$uid" --build-arg GID="$gid" "$@" "$here"
 fi
 docker build --target task -t "$task" --build-arg USERNAME="$user" --build-arg UID="$uid" --build-arg GID="$gid" "$@" "$here"
 
 if [ "$build_box" = 1 ]; then
-	echo "built $box (box) and $task (task image)"
+	echo "built $box (box) and $task (task image)$with"
 else
-	echo "built $task (task image)"
+	echo "built $task (task image)$with"
 fi

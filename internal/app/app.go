@@ -14,6 +14,7 @@ import (
 
 	"github.com/andreujuanc/atelier/internal/config"
 	"github.com/andreujuanc/atelier/internal/gen"
+	"github.com/andreujuanc/atelier/internal/harness"
 	"github.com/andreujuanc/atelier/internal/hook"
 	"github.com/andreujuanc/atelier/internal/model"
 	"github.com/andreujuanc/atelier/internal/nofollow"
@@ -45,6 +46,9 @@ type App struct {
 	// CheckBin checks that AtlBin can run in a task container; nil →
 	// sandbox.CheckStaticBin.
 	CheckBin func(path string) error
+	// LookPath finds a harness binary on PATH with the sandbox off (which
+	// harnesses are available); nil → exec.LookPath.
+	LookPath func(file string) (string, error)
 
 	// Workspace is the workspace the CLI applied (nil when none was, as
 	// in a task container); WorkspaceErr why none could be (doctor reports
@@ -55,6 +59,9 @@ type App struct {
 	// composeWarned holds the projects whose COMPOSE_PROJECT_NAME a
 	// sandboxed launch overrode, and said so (see composeEnv).
 	composeWarned sync.Map
+	// agyImages holds, by image ID, whether a task image has agy (see
+	// imageHasAgy).
+	agyImages sync.Map
 }
 
 // New resolves paths from the environment, opens the store and returns an
@@ -137,21 +144,35 @@ func (a *App) now() time.Time {
 	return time.Now()
 }
 
-// prepareTaskDir refreshes generated files in the task dir before a Claude
-// window is launched: .claude/settings.json is always rewritten (keeping the
-// atl path current) and CLAUDE.md is written only if missing.
-func (a *App) prepareTaskDir(ctx context.Context, t *model.Task) error {
+// prepareTaskDir refreshes generated files in the task dir before a window
+// of harness h is launched. For Claude: .claude/settings.json is always
+// rewritten (keeping the atl path current) and CLAUDE.md is written only if
+// missing. For Antigravity: .agents/hooks.json likewise (gen.WriteAgyHooks),
+// its config dir seeded (seedAgyDir), and AGENTS.md, with CLAUDE.md's
+// contents, only if missing.
+func (a *App) prepareTaskDir(ctx context.Context, t *model.Task, h harness.Harness) error {
 	dir := a.Paths.TaskDir(t.Slug)
-	if err := gen.WriteSettings(dir, a.hookBin()); err != nil {
-		return err
+	switch h.Name() {
+	case harness.Claude:
+		if err := gen.WriteSettings(dir, a.hookBin()); err != nil {
+			return err
+		}
+	case harness.Antigravity:
+		if err := a.prepareAgy(t); err != nil {
+			return err
+		}
+		if err := a.syncROLinks(t); err != nil {
+			return fmt.Errorf("links to the ro repos: %w", err)
+		}
 	}
 	d, err := nofollow.Open(dir)
 	if err != nil {
 		return err
 	}
 	defer d.Close()
-	if _, err := d.Lstat("CLAUDE.md"); errors.Is(err, os.ErrNotExist) {
-		return gen.WriteClaudeMD(dir, *t, a.repoInfos(t))
+	name := h.InstructionsFile()
+	if _, err := d.Lstat(name); errors.Is(err, os.ErrNotExist) {
+		return gen.WriteInstructions(dir, name, *t, a.repoInfos(t))
 	} else if err != nil {
 		return err
 	}

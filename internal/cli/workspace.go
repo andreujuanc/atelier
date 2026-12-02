@@ -90,7 +90,7 @@ func (c *cli) workspaceNewCmd() *cobra.Command {
 	var mounts []string
 	var image string
 	cmd := &cobra.Command{
-		Use: "new <name> [--repos DIR] [--mount PATH]... [--image IMAGE]",
+		Use: "new <name> [--repos DIR] [--mount PATH]... [--image IMAGE] [--harness NAME]",
 		Short: "Create workspace <name> (atelier.toml, tasks/ data/ config/ state/), or adopt the directory if it has no atelier.toml " +
 			"(taking the box's settings from its .devcontainer/devcontainer.json); settings not given are taken from $ATL_REPOS, " +
 			"$ATL_SANDBOX_MOUNTS, $ATL_SANDBOX_IMAGE, $ATL_SANDBOX_CONTEXT, $ATL_SANDBOX_REGISTRIES and $ATL_CONTEXT",
@@ -112,6 +112,7 @@ func (c *cli) workspaceNewCmd() *cobra.Command {
 				ms = append(ms, m)
 			}
 			cfg.Repos = strings.TrimSpace(cfg.Repos)
+			cfg.Harness = strings.TrimSpace(cfg.Harness)
 			cfg.Sandbox = &workspace.SandboxConfig{Image: strings.TrimSpace(image), Mounts: ms}
 			p, err := workspace.Create(root, name, cfg)
 			if err != nil {
@@ -129,6 +130,7 @@ func (c *cli) workspaceNewCmd() *cobra.Command {
 		"else $ATL_REPOS, else <workspace>/repos; needed to adopt a box's workspace, one with a database, when neither has it)")
 	f.StringArrayVar(&mounts, "mount", nil, "a host path every task gets read-only (repeatable; default: from .devcontainer/devcontainer.json, else $ATL_SANDBOX_MOUNTS)")
 	f.StringVar(&image, "image", "", "the task container image (default: from .devcontainer/devcontainer.json, else $ATL_SANDBOX_IMAGE, else atelier-task)")
+	f.StringVar(&cfg.Harness, "harness", "", "the agent CLI new sessions run in: claude or antigravity (default: none set; the one installed, asking when both are)")
 	return cmd
 }
 

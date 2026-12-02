@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -65,6 +66,113 @@ func TestDockerfileNoPipeToShell(t *testing.T) {
 	}
 	for _, run := range pipesDownloadToShell(string(data)) {
 		t.Errorf("the Dockerfile pipes a download into a shell: %s", run)
+	}
+}
+
+// TestDockerfileAntigravity: the Antigravity CLI is opt-in (build arg
+// INSTALL_ANTIGRAVITY, default 0) in the stage both images share, checked
+// against the manifest's SHA-512, and installed as agy. ANTIGRAVITY_VERSION
+// (empty by default) is the layer's cache key, checked against the
+// manifest's version when set.
+func TestDockerfileAntigravity(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "Dockerfile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(data)
+	base := strings.Index(s, "AS base\n")
+	task := strings.Index(s, "FROM base AS task")
+	arg := strings.Index(s, "\nARG INSTALL_ANTIGRAVITY=0\n")
+	if base < 0 || task < 0 || arg < base || arg > task {
+		t.Fatalf("ARG INSTALL_ANTIGRAVITY=0 is not in the base stage (base %d, arg %d, task %d)", base, arg, task)
+	}
+	for _, want := range []string{"/manifests/linux_$arch.json", "| sha512sum -c -", "ln -sf antigravity /usr/local/bin/agy",
+		"\nARG ANTIGRAVITY_VERSION=\nRUN ", `[ -z "$ANTIGRAVITY_VERSION" ] || [ "$version" = "$ANTIGRAVITY_VERSION" ]`, `"version"`} {
+		if !strings.Contains(s[arg:task], want) {
+			t.Errorf("the Antigravity CLI install lacks %q", want)
+		}
+	}
+}
+
+// TestBuildImagesAntigravityVersion: build-images --with-antigravity looks
+// up the manifest's current version (curl) for the Docker daemon's
+// architecture and passes it, with INSTALL_ANTIGRAVITY=1, to both builds;
+// a version given as a build arg skips the lookup; a failed lookup fails
+// before anything is built.
+func TestBuildImagesAntigravityVersion(t *testing.T) {
+	root, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	docker := "#!/bin/sh\nif [ \"$1\" = version ]; then echo arm64; exit 0; fi\nprintf '%s\\n' \"$*\" >> \"$DOCKER_LOG\"\n"
+	curl := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$CURL_LOG\"\n[ -n \"$CURL_FAIL\" ] && exit 22\n[ -n \"$CURL_BODY\" ] && { printf '%s\\n' \"$CURL_BODY\"; exit 0; }\n" +
+		"printf '{\\n  \"version\": \"1.5.21\",\\n  \"url\": \"https://x/cli.tar.gz\",\\n  \"sha512\": \"ab\"\\n}\\n'\n"
+	for name, body := range map[string]string{"docker": docker, "curl": curl} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run := func(env []string, args ...string) (docker, curl string, err error) {
+		t.Helper()
+		dir := t.TempDir()
+		dlog, clog := filepath.Join(dir, "docker.log"), filepath.Join(dir, "curl.log")
+		cmd := exec.Command("sh", append([]string{filepath.Join(root, "build-images")}, args...)...)
+		cmd.Env = append(append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "DOCKER_LOG="+dlog, "CURL_LOG="+clog), env...)
+		out, err := cmd.CombinedOutput()
+		d, _ := os.ReadFile(dlog)
+		c, _ := os.ReadFile(clog)
+		if err != nil {
+			err = fmt.Errorf("%v: %s", err, out)
+		}
+		return string(d), string(c), err
+	}
+
+	d, c, err := run(nil, "--with-antigravity", "--pull")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(c, "/manifests/linux_arm64.json") {
+		t.Errorf("curl %q", c)
+	}
+	builds := strings.Split(strings.TrimSpace(d), "\n")
+	if len(builds) != 2 {
+		t.Fatalf("docker builds %q", d)
+	}
+	for _, b := range builds {
+		for _, want := range []string{"--build-arg INSTALL_ANTIGRAVITY=1 ", "--build-arg ANTIGRAVITY_VERSION=1.5.21 ", " --pull "} {
+			if !strings.Contains(b, want) {
+				t.Errorf("docker %s lacks %q", b, want)
+			}
+		}
+		if strings.Contains(b, "--with-antigravity") {
+			t.Errorf("docker %s got --with-antigravity", b)
+		}
+	}
+
+	d, c, err = run(nil, "--with-antigravity", "--build-arg", "ANTIGRAVITY_VERSION=1.5.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c != "" || strings.Contains(d, "ANTIGRAVITY_VERSION=1.5.21") || !strings.Contains(d, "--build-arg ANTIGRAVITY_VERSION=1.5.0") {
+		t.Errorf("given version: curl %q, docker %q", c, d)
+	}
+
+	if d, _, err = run([]string{"CURL_FAIL=1"}, "--with-antigravity"); err == nil || d != "" {
+		t.Errorf("failed lookup: %v, docker %q", err, d)
+	}
+	// A manifest whose version the Dockerfile would not read either.
+	if d, _, err = run([]string{`CURL_BODY={"version":"1.0 beta","url":"https://x/a.tar.gz"}`}, "--with-antigravity"); err == nil || d != "" {
+		t.Errorf("manifest without a version: %v, docker %q", err, d)
+	}
+	if d, _, err = run([]string{`CURL_BODY={"version":"7.1","deps":{"version":"2"}}`}, "--with-antigravity"); err != nil || !strings.Contains(d, "ANTIGRAVITY_VERSION=7.1 ") {
+		t.Errorf("one-line manifest: %v, docker %q", err, d)
+	}
+
+	// Without it: no lookup, no build arg.
+	d, c, err = run(nil)
+	if err != nil || c != "" || strings.Contains(d, "ANTIGRAVITY") {
+		t.Errorf("without --with-antigravity: %v, curl %q, docker %q", err, c, d)
 	}
 }
 
@@ -221,5 +329,51 @@ func TestSignRelease(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "SHA256SUMS.sig")); err == nil {
 		t.Error("left a signature atl would refuse")
+	}
+}
+
+// agyVersionPipeline matches the pipeline that reads the version of the
+// Antigravity CLI's release manifest, from its tr to its head.
+var agyVersionPipeline = regexp.MustCompile(`tr ',\{\}' .*? \| head -n 1`)
+
+// TestAgyVersionExtraction: build-images and the Dockerfile read the
+// manifest's version by the very same pipeline: the first "version" (also
+// in a one-line manifest, and before a nested one), only of the
+// characters [0-9A-Za-z._+-], else none, which fails the build.
+func TestAgyVersionExtraction(t *testing.T) {
+	var pipelines []string
+	for _, f := range []string{"build-images", "Dockerfile"} {
+		data, err := os.ReadFile(filepath.Join("..", f))
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := agyVersionPipeline.FindAllString(string(data), -1)
+		if len(m) != 1 {
+			t.Fatalf("%s: %d version pipelines: %q", f, len(m), m)
+		}
+		pipelines = append(pipelines, m[0])
+	}
+	if pipelines[0] != pipelines[1] {
+		t.Fatalf("build-images and the Dockerfile read the version differently:\n%s\n%s", pipelines[0], pipelines[1])
+	}
+	dockerfile, _ := os.ReadFile(filepath.Join("..", "Dockerfile"))
+	if !strings.Contains(string(dockerfile), `[ -n "$version" ]`) {
+		t.Error("the Dockerfile does not fail on a manifest without a version")
+	}
+	for _, c := range []struct{ manifest, want string }{
+		{"{\n  \"version\": \"1.5.21\",\n  \"url\": \"https://x/cli.tar.gz\"\n}\n", "1.5.21"},
+		{`{"version":"2.0.0-rc.1+b7","url":"https://x/a.tar.gz","deps":{"version":"9"}}`, "2.0.0-rc.1+b7"},
+		{`{"url":"https://x/a.tar.gz","version" : "3.1"}`, "3.1"},
+		{`{"deps":{"minVersion":"1"},"version":"4"}`, "4"},
+		{`{"version":"1.0 beta"}`, ""},
+		{`{"version":"$(id)"}`, ""},
+		{`{"url":"https://x/a.tar.gz"}`, ""},
+	} {
+		cmd := exec.Command("sh", "-c", pipelines[0])
+		cmd.Stdin = strings.NewReader(c.manifest)
+		out, err := cmd.Output()
+		if err != nil || strings.TrimSuffix(string(out), "\n") != c.want {
+			t.Errorf("%s: version %q, %v; want %q", c.manifest, out, err, c.want)
+		}
 	}
 }

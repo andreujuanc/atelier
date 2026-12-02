@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 
+	"github.com/andreujuanc/atelier/internal/harness"
 	"github.com/andreujuanc/atelier/internal/model"
 	"github.com/andreujuanc/atelier/internal/store"
 	"github.com/andreujuanc/atelier/internal/tmux"
@@ -21,7 +22,7 @@ type SessionChoice struct {
 	// Live: the session has a live (not dead) tagged tmux window (Window),
 	// whatever its recorded state (an ended row may still have one, e.g.
 	// during /clear); picking it attaches. Otherwise it is a past (ended or
-	// stopped) session that can be resumed with `claude --resume`.
+	// stopped) session that can be resumed (`claude --resume`, `agy --resume`).
 	Live   bool
 	Window string
 	// Title is Claude Code's title for the conversation (custom, else
@@ -49,8 +50,8 @@ func (a *App) OpenChoices(ctx context.Context, ref string) ([]SessionChoice, err
 //   - live sessions: those with a live (not dead) tagged tmux window, as
 //     TaggedWindows reports, whatever their recorded state;
 //   - past sessions (ended or stopped, without a live window) of an open
-//     task that `claude --resume` run in the task dir can find
-//     (resumableHere) and whose recorded transcript file still exists.
+//     task that the harness, resuming in the task dir, can find
+//     (resumable) and whose recorded transcript file still exists.
 //
 // Live sessions come first, then past ones; each group is ordered by last
 // activity, newest first. Titles and prompts are read from the transcripts
@@ -76,7 +77,7 @@ func (a *App) sessionChoices(ctx context.Context, t *model.Task) ([]SessionChoic
 		} else if s.State.Live() {
 			continue // not launched by atl, or its window is being launched
 		} else if !resumableState(s.State) || s.ClaudeSessionID == "" || !t.Status.Open() ||
-			resumableHere(a.claudeConfigDirFor(t), dir, s) != nil {
+			a.resumable(t, dir, s) != nil {
 			continue
 		}
 		var info transcriptInfo
@@ -113,6 +114,17 @@ func resumableState(st model.SessionState) bool {
 	return st == model.StateEnded || st == model.StateStopped
 }
 
+// resumable returns nil if the past session s of t can be resumed in the
+// task dir dir, in the harness it ran in: an Antigravity conversation
+// (agyResumable) in the config dir its sessions use, a Claude Code one
+// (resumableHere) likewise.
+func (a *App) resumable(t *model.Task, dir string, s model.Session) error {
+	if s.Harness == string(harness.Antigravity) {
+		return agyResumable(a.agyConfigDirFor(t), s)
+	}
+	return resumableHere(a.claudeConfigDirFor(t), dir, s)
+}
+
 // resumableHere returns nil if `claude --resume` run in the task dir dir
 // with the Claude config dir cfg (the task's own when sandboxed, see
 // claudeConfigDirFor) can find the past session s's conversation, else why
@@ -142,15 +154,16 @@ func sessionName(s model.Session) string {
 	if s.Name != "" {
 		return s.Name
 	}
-	return windowName(s.ID)
+	return harness.WindowName(s.Harness, s.ID)
 }
 
 // OpenOrChoose is the TUI's Enter: after Recover, if the task has sessions
 // that can be opened (OpenChoices) it returns them and launches nothing, so
 // the user can pick one (OpenSession) or a new session (OpenNew). Otherwise
-// it starts a new Claude session and returns the command that attaches to
-// it. Exactly one of the command and the choices is non-nil on success.
-func (a *App) OpenOrChoose(ctx context.Context, ref string) (*exec.Cmd, []SessionChoice, error) {
+// it starts a new session and returns the command that attaches to
+// it (harnessName: NewSession's explicit harness choice). Exactly one of
+// the command and the choices is non-nil on success.
+func (a *App) OpenOrChoose(ctx context.Context, ref, harnessName string) (*exec.Cmd, []SessionChoice, error) {
 	t, err := a.Store.ResolveTask(ctx, ref)
 	if err != nil {
 		return nil, nil, err
@@ -165,20 +178,20 @@ func (a *App) OpenOrChoose(ctx context.Context, ref string) (*exec.Cmd, []Sessio
 	if len(choices) > 0 {
 		return nil, choices, nil
 	}
-	cmd, err := a.OpenNew(ctx, t.Slug)
+	cmd, err := a.OpenNew(ctx, t.Slug, harnessName)
 	return cmd, nil, err
 }
 
-// OpenNew starts a new Claude session in the task (as NewSession) and
-// returns the command that attaches to the task's tmux session with the new
-// window selected.
-func (a *App) OpenNew(ctx context.Context, ref string) (*exec.Cmd, error) {
+// OpenNew starts a new session in the task (as NewSession, with harnessName
+// its explicit harness choice) and returns the command that attaches to the
+// task's tmux session with the new window selected.
+func (a *App) OpenNew(ctx context.Context, ref, harnessName string) (*exec.Cmd, error) {
 	ctx = attaching(ctx)
 	t, err := a.Store.ResolveTask(ctx, ref)
 	if err != nil {
 		return nil, err
 	}
-	s, err := a.NewSession(ctx, t.Slug)
+	s, err := a.NewSession(ctx, t.Slug, harnessName)
 	if err != nil {
 		return nil, err
 	}
@@ -190,15 +203,16 @@ func (a *App) OpenNew(ctx context.Context, ref string) (*exec.Cmd, error) {
 // attaches to the task's tmux session with that session's window selected:
 //   - a session with a live (not dead) tagged window is simply selected,
 //     whatever its recorded state: it is never resumed over;
-//   - a past (ended or stopped) session is resumed with `claude --resume
-//     <claude id>`. It is claimed first with Store.ClaimFrom (a compare-and-
-//     set on the state seen here, bumping launch_seq), so concurrent opens or
-//     Resumes never start two windows for it; a failed launch puts it back
-//     to the state it had. Other stopped sessions are left alone.
+//   - a past (ended or stopped) session is resumed in the harness it ran in
+//     (`claude --resume <id>`, `agy --resume <id>`). It is claimed first
+//     with Store.ClaimFrom (a compare-and-set on the state seen here,
+//     bumping launch_seq), so concurrent opens or Resumes never start two
+//     windows for it; a failed launch puts it back to the state it had.
+//     Other stopped sessions are left alone.
 //
 // It refuses sessions of other tasks, live sessions without an atelier
-// window, sessions without a Claude id, past sessions `claude --resume`
-// cannot find from the task dir (resumableHere) or whose transcript file is
+// window, sessions without a conversation id, past sessions the harness
+// cannot find from the task dir (resumable) or whose transcript file is
 // gone, and closed tasks (for resuming).
 func (a *App) OpenSession(ctx context.Context, ref string, sessionID int64) (*exec.Cmd, error) {
 	ctx = attaching(ctx)
@@ -237,10 +251,10 @@ func (a *App) OpenSession(ctx context.Context, ref string, sessionID int64) (*ex
 			s.ID, t.Slug, s.State)
 	}
 	if s.ClaudeSessionID == "" {
-		return nil, fmt.Errorf("session %d of task %s is %s and has no Claude session id; it cannot be resumed (use --new for a new session)",
+		return nil, fmt.Errorf("session %d of task %s is %s and has no conversation id; it cannot be resumed (use --new for a new session)",
 			s.ID, t.Slug, s.State)
 	}
-	if err := resumableHere(a.claudeConfigDirFor(t), a.Paths.TaskDir(t.Slug), *s); err != nil {
+	if err := a.resumable(t, a.Paths.TaskDir(t.Slug), *s); err != nil {
 		return nil, fmt.Errorf("session %d of task %s cannot be resumed: %w (use --new for a new session)", s.ID, t.Slug, err)
 	}
 	if s.TranscriptPath != "" {

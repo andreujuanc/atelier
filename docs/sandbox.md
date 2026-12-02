@@ -1,6 +1,6 @@
 # Sandbox
 
-Each task gets its own Docker container (`atl-<slug>-<hash>`); its Claude sessions run there.
+Each task gets its own Docker container (`atl-<slug>-<hash>`); its sessions run there.
 The assistant gets one per workspace ([assistant.md](assistant.md)). atl stays on the host
 and is the only thing that talks to the Docker daemon. Claude Code runs from the image, so
 the host needs no `claude`. On by default. `ATL_SANDBOX=off` runs sessions (and the
@@ -30,8 +30,10 @@ With `ATL_SANDBOX=off`, Claude on the host reads what containers could write:
   warning naming what moved: a `.git` with `core.fsmonitor` would run on any git there.
   Nothing is deleted; move back what you trust. Once per container run: your own files there
   stay on later host launches.
-- Task dirs: no such step. A task's `CLAUDE.md`, `.claude/`, `.mcp.json` and worktrees were
-  writable by its container; read them before you run a task's sessions on the host.
+- Task dirs: no such step. A task's `CLAUDE.md`, `.claude/`, `.mcp.json`, `AGENTS.md`, `.agents/`
+  (Antigravity's hooks, `.agents/hooks.json`, run commands) and worktrees were writable by its
+  container; read them before you run a task's sessions on the host. atl does not pre-trust a
+  task dir in your own `~/.gemini`: agy asks, as Claude Code does.
 
 ## What the container sees
 
@@ -41,10 +43,12 @@ At the same paths as on the host:
 - the `.git` of each rw repo's canonical clone (shared with every task that has that repo rw);
 - each ro repo, read-only;
 - the task's own Claude config dir (`<workspace>/run/claude/<hash>`, as `CLAUDE_CONFIG_DIR`);
+- the task's own Antigravity config dir (`<workspace>/run/agy/<hash>`) at the container user's
+  `~/.gemini`, only when the task image has agy ([harness.md](harness.md));
 - the paths in `[sandbox] mounts`, read-only.
 
 It does not see: the Docker socket, your SSH agent, other repos, other tasks, your Claude
-config dir, atelier's database, state dir (logs) or config dir (projects).
+or Antigravity config dir, atelier's database, state dir (logs) or config dir (projects).
 
 ## Lifecycle
 
@@ -221,6 +225,13 @@ It is stored in `<workspace>/run/claude-token.json` (mode 0600), which no contai
 - Passed to each session by name (`docker exec -e`): never on a command line or in the
   container's config. A new token reaches the next session without a new container.
 - Token sessions can only make model requests: no claude.ai connectors, no Remote Control.
+
+Antigravity sessions need no Claude token. They log in with `GEMINI_API_KEY`, or
+`AGY_ADC_AUTH` with `GOOGLE_CLOUD_QUOTA_PROJECT`, `GOOGLE_CLOUD_LOCATION` and
+`GOOGLE_APPLICATION_CREDENTIALS` (a file in a `[sandbox] mounts` path), from atl's environment
+and passed by name the same way; with neither, agy's own Google login in its window, stored in
+the task's Antigravity config dir. Whatever agy logs in with is readable by the task's agent
+([harness.md](harness.md#authentication)).
 
 ## The task's Claude config dir
 

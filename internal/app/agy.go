@@ -1,0 +1,260 @@
+package app
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/andreujuanc/atelier/internal/gen"
+	"github.com/andreujuanc/atelier/internal/model"
+	"github.com/andreujuanc/atelier/internal/nofollow"
+)
+
+// Antigravity (agy) keeps its settings, login and conversations in
+// ~/.gemini (only $HOME moves it). A sandboxed task's agy gets its own:
+// Paths.AgyDir, mounted at the container user's ~/.gemini when the task
+// image has agy (imageHasAgy), seeded before each launch (seedAgyDir) and
+// removed when the task closes. With the sandbox off agy uses the user's
+// own, which atl does not touch. See docs/harness.md.
+
+// agyAuthVars are the variables that authenticate agy in a task container,
+// passed by name like claudeAuthVars: a Gemini API key, or Google
+// Application Default Credentials (AGY_ADC_AUTH) with their project and
+// location and, for credentials from a file, its path (the file itself
+// must be in a [sandbox] mount). Those that go with ADC are passed
+// whatever is set, but authenticate nothing without $AGY_ADC_AUTH. With
+// neither $GEMINI_API_KEY nor $AGY_ADC_AUTH, agy asks for a Google login in
+// its window, once per task (each task has its own config dir).
+var agyAuthVars = []string{"GEMINI_API_KEY", "AGY_ADC_AUTH", "GOOGLE_CLOUD_QUOTA_PROJECT", "GOOGLE_CLOUD_LOCATION",
+	"GOOGLE_APPLICATION_CREDENTIALS"}
+
+// agyContainerEnv are the settings of agy in a task container: no
+// self-update (the image provides it), and its login in a file in its
+// config dir (there is no keyring).
+var agyContainerEnv = map[string]string{
+	"AGY_CLI_DISABLE_AUTO_UPDATE":      "true",
+	"AGY_CLI_FORCE_FILE_TOKEN_STORAGE": "true",
+}
+
+// agyOnboarding is agy's record of its first-run screens, all done.
+const agyOnboarding = `{"consumerOnboardingComplete":true,"enterpriseOnboardingComplete":false,"onboardingComplete":true}` + "\n"
+
+// Where agy keeps things, relative to its config dir (~/.gemini).
+const (
+	agySettingsRel = "antigravity-cli/settings.json"
+	agyOnboardRel  = "antigravity-cli/cache/onboarding.json"
+	agyBrainRel    = "antigravity-cli/brain"
+	maxAgySettings = 4 << 20
+	// agyProviderMark, in a task's own config dir, records that atl set
+	// "modelProvider" in its settings (for $GEMINI_API_KEY): atl then
+	// takes it out again once the key is gone. agy's settings are read
+	// strictly, so the mark is a file of its own, not a key there.
+	agyProviderMark = ".atl-model-provider"
+)
+
+// agyEndScript runs, in a session's window (in the task container when
+// sandboxed), agy as "$@" (after the atl binary, $1), then exits with its
+// status. When agy exits 0 (the user quit it: /quit, ctrl-c twice) it
+// first reports the session's end to atl as atl's own hook event
+// `atl hook --harness antigravity SessionEnd` (agy has no such hook): the
+// session is then ended, not resumed by atl open, atl resume or a restart.
+// agy killed, crashed or gone with its window (non-zero, a signal) leaves
+// no end: crash recovery marks the session stopped (resumable). The
+// session is the window's own ($ATL_SESSION, $ATL_LAUNCH: see
+// hook.envLaunch), so the input names no conversation. INT and QUIT get a
+// handler (not ignored: agy inherits the default) so that the script waits
+// for agy, whose terminal they come from. agy runs as the script's child
+// (not exec'd: the script goes on after it) with ATL_AGY_WRAPPER_PID set to
+// the script's pid (hook.AgyWrapperEnv): its hooks tell by it the window's
+// agy from one a tool of it runs (hook.agyNested).
+const agyEndScript = `atl=$1
+shift
+trap : INT QUIT
+ATL_AGY_WRAPPER_PID=$$
+export ATL_AGY_WRAPPER_PID
+"$@"
+rc=$?
+if [ "$rc" -eq 0 ]; then
+	printf '%s\n' '{"hookEventName":"SessionEnd"}' | "$atl" hook --harness antigravity SessionEnd > /dev/null 2>&1
+fi
+exit "$rc"`
+
+// agyEnd is $0 of agyEndScript.
+const agyEnd = "atl-agy"
+
+// agyEndArgv wraps agy's command line argv in agyEndScript, with atl the
+// atl binary of the hooks (App.hookBin).
+func agyEndArgv(atl string, argv []string) []string {
+	return append([]string{"/bin/sh", "-c", agyEndScript, agyEnd, atl}, argv...)
+}
+
+// agyAuth returns the agyAuthVars set in atl's environment.
+func agyAuth() map[string]string {
+	vars := map[string]string{}
+	for _, k := range agyAuthVars {
+		if v := os.Getenv(k); v != "" {
+			vars[k] = v
+		}
+	}
+	return vars
+}
+
+// agyConfigDirFor is the agy config dir the task's sessions use: the
+// task's own with the sandbox on, else the user's ~/.gemini ("" if there
+// is no home directory).
+func (a *App) agyConfigDirFor(t *model.Task) string {
+	if a.Sandbox != nil {
+		return a.Paths.AgyDir(t.Slug)
+	}
+	return userAgyDir()
+}
+
+// userAgyDir is the user's agy config dir, ~/.gemini ("" if there is no
+// home directory).
+func userAgyDir() string {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return ""
+	}
+	return filepath.Join(home, ".gemini")
+}
+
+// prepareAgy writes what an Antigravity window of t needs in the task dir
+// (.agents/hooks.json) and in its config dir (seedAgyDir).
+func (a *App) prepareAgy(t *model.Task) error {
+	if err := gen.WriteAgyHooks(a.Paths.TaskDir(t.Slug), a.hookBin()); err != nil {
+		return err
+	}
+	return a.seedAgyDir(t)
+}
+
+// seedAgyDir prepares agy's config dir for a window of t. With the sandbox
+// on, the task's own (Paths.AgyDir): the task dir among the trusted
+// workspaces, the Gemini provider while $GEMINI_API_KEY is passed (only
+// if the settings name no provider of their own; taken out again once the
+// key is gone, if atl set it: agyProviderMark), and the first-run screens
+// marked done (unless agy recorded them already). The dir is the task's to
+// write (its container mounts it), so it is reached through package
+// nofollow: a symlink in it is never read or written through. With the
+// sandbox off agy uses the user's own ~/.gemini, which atl leaves alone:
+// agy asks there whether to trust the task dir (as Claude Code does on the
+// host), so that hooks a task wrote into its .agents/hooks.json while it
+// was sandboxed never run on the host unasked.
+func (a *App) seedAgyDir(t *model.Task) error {
+	taskDir := a.Paths.TaskDir(t.Slug)
+	if a.Sandbox == nil {
+		return nil
+	}
+	dir := a.Paths.AgyDir(t.Slug)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	d, err := nofollow.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	if err := d.MkdirAll(filepath.Dir(agyOnboardRel), 0o700); err != nil {
+		return fmt.Errorf("task %s: Antigravity config dir: %w", t.Slug, err)
+	}
+	settings := map[string]any{}
+	if data, err := d.ReadFile(agySettingsRel, maxAgySettings); err == nil {
+		if s, err := gen.ParseJSONObject(data); err == nil {
+			settings = s
+		}
+	}
+	// The container sees the task dir at the same path (sandboxSpecFor).
+	addTrusted(settings, taskDir)
+	_, markErr := d.Lstat(agyProviderMark)
+	marked := markErr == nil
+	_, has := settings["modelProvider"]
+	mark := marked
+	switch key := os.Getenv("GEMINI_API_KEY") != ""; {
+	case key && !has:
+		settings["modelProvider"] = "gemini"
+		mark = true
+	case key:
+		// The user's (or agy's) own choice, or the one atl set: kept.
+	case marked:
+		if settings["modelProvider"] == "gemini" {
+			delete(settings, "modelProvider")
+		}
+		mark = false
+	}
+	data, err := gen.EncodeJSON(settings)
+	if err != nil {
+		return err
+	}
+	if err := d.WriteFile(agySettingsRel, data, 0o600); err != nil {
+		return fmt.Errorf("task %s: Antigravity settings: %w", t.Slug, err)
+	}
+	switch {
+	case mark && !marked:
+		err = d.WriteFile(agyProviderMark, []byte("modelProvider gemini, set by atl for $GEMINI_API_KEY\n"), 0o600)
+	case !mark && marked:
+		if err = d.Remove(agyProviderMark); errors.Is(err, os.ErrNotExist) {
+			err = nil
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("task %s: Antigravity config dir: %w", t.Slug, err)
+	}
+	if _, err := d.Lstat(agyOnboardRel); errors.Is(err, os.ErrNotExist) {
+		if err := d.WriteFile(agyOnboardRel, []byte(agyOnboarding), 0o600); err != nil {
+			return fmt.Errorf("task %s: Antigravity onboarding: %w", t.Slug, err)
+		}
+	}
+	return nil
+}
+
+// paths) if it is missing. The settings are a task's own: a
+// trustedWorkspaces that is not a list is replaced.
+func addTrusted(settings map[string]any, dir string) {
+	list, _ := settings["trustedWorkspaces"].([]any)
+	if !slices.ContainsFunc(list, func(e any) bool { s, ok := e.(string); return ok && s == dir }) {
+		list = append(list, dir)
+	}
+	settings["trustedWorkspaces"] = list
+}
+
+// removeAgyDir removes the task's Antigravity config dir (login and
+// conversations included) when the task closes: nothing of it is read
+// once the task cannot be resumed. A failure is a warning.
+func (a *App) removeAgyDir(t *model.Task) {
+	if err := os.RemoveAll(a.Paths.AgyDir(t.Slug)); err != nil {
+		a.warnf("task %s: %v", t.Slug, err)
+	}
+}
+
+// agyResumable returns nil if `agy --resume <id>` with the config dir cfg
+// can find the past session s's conversation: agy keeps each one in
+// brain/<conversation id>, a directory. A task's own config dir is the
+// task's to write (its container mounts it): the path is walked without
+// following a symlink in it (package nofollow), only cfg itself is
+// resolved (atl chose it, or it is the user's ~/.gemini).
+func agyResumable(cfg string, s model.Session) error {
+	id := s.ClaudeSessionID
+	if id == "" || id == "." || id == ".." || strings.ContainsAny(id, `/\`) {
+		return fmt.Errorf("its conversation id %q is not one agy keeps a conversation under", id)
+	}
+	if cfg == "" {
+		return errors.New("there is no Antigravity config dir (no home directory)")
+	}
+	missing := fmt.Errorf("Antigravity has no conversation %q in %s, so agy --resume cannot find it", id, filepath.Join(cfg, agyBrainRel))
+	root := cfg
+	if r, err := filepath.EvalSymlinks(cfg); err == nil {
+		root = r
+	}
+	d, err := nofollow.Open(root)
+	if err != nil {
+		return missing
+	}
+	defer d.Close()
+	if fi, err := d.Lstat(agyBrainRel + "/" + id); err != nil || !fi.IsDir() {
+		return missing
+	}
+	return nil
+}

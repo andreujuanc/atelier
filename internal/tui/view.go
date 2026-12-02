@@ -11,6 +11,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/andreujuanc/atelier/internal/app"
+	"github.com/andreujuanc/atelier/internal/harness"
 	"github.com/andreujuanc/atelier/internal/learn"
 	"github.com/andreujuanc/atelier/internal/model"
 	"github.com/andreujuanc/atelier/internal/palette"
@@ -641,6 +642,9 @@ func (m *Model) sessionLines(sessions []model.Session, w int) []string {
 		st := stateStyle(s.State)
 		name := padRight(sessionName(s), sessW)
 		state := fmt.Sprintf("%-7s", clean(string(s.State)))
+		if h := harnessTag(s); h != "" {
+			age += "  " + h
+		}
 		var line string
 		switch s.State {
 		case model.StateWaiting:
@@ -660,7 +664,17 @@ func sessionName(s model.Session) string {
 	if n := clean(s.Name); n != "" {
 		return n
 	}
-	return "claude-" + strconv.FormatInt(s.ID, 10)
+	return harness.WindowName(s.Harness, s.ID)
+}
+
+// harnessTag names the agent harness s runs in when it is not Claude Code
+// (the default, left unsaid), e.g. "antigravity".
+func harnessTag(s model.Session) string {
+	h, err := harness.Get(s.Harness)
+	if err != nil || h.Name() == harness.Claude {
+		return ""
+	}
+	return string(h.Name())
 }
 
 // sessionGlyph is the dot of a session in the session lists ("·" for a
@@ -944,6 +958,12 @@ func (m *Model) helpLine(w int) string {
 			{"enter", "confirm"}, {"esc", "clear filter/cancel"}}
 	case modeSessions:
 		items = []helpItem{{"↑/↓", "move"}, {"enter", "open (live: attach, past: resume)"}, {"esc", "cancel"}}
+	case modeHarness:
+		items = []helpItem{{"↑/↓", "move"}, {"enter", "start with it"}}
+		if m.harnPick != nil && m.harnPick.remember {
+			items = append(items, helpItem{"w", "start, and make it the workspace's harness"})
+		}
+		items = append(items, helpItem{"esc", "cancel"})
 	case modeFilter:
 		items = []helpItem{{"", "type to filter"}, {"enter", "apply"}, {"esc", "clear"}, {"↑/↓", "move"}}
 	case modeHelp:
@@ -1021,6 +1041,8 @@ func (m *Model) overlay(w, h int) *dialog {
 		return m.picker.dialog(w, h)
 	case m.mode == modeSessions && m.sessPick != nil:
 		return m.sessPick.dialog(w, h, m.now())
+	case m.mode == modeHarness && m.harnPick != nil:
+		return m.harnPick.dialog(w, h)
 	case m.mode == modeConfirm && m.confirm != nil:
 		return m.confirm.dialog(w, h)
 	case m.mode == modeRestart && m.restart != nil:
@@ -1340,10 +1362,10 @@ func welcomeLines(w int) []string {
 	}
 	return []string{
 		trunc(titleStyle.Render("Welcome to atelier"), w),
-		trunc(dimStyle.Render("A task studio for parallel Claude Code work."), w),
+		trunc(dimStyle.Render("A task studio for parallel coding-agent work."), w),
 		"",
 		item("n", "create a task: its own worktrees, on branch atl/<slug>"),
-		item("enter", "open it: Claude Code in tmux, one window per session"),
+		item("enter", "open it: its agent in tmux, one window per session"),
 		item("A", "ask the atelier assistant"),
 		item("?", "every key"),
 	}

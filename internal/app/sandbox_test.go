@@ -43,7 +43,7 @@ func TestSandboxStoredTokenFirstSession(t *testing.T) {
 	}
 	e.task(t, "boxed", model.StatusActive, true)
 	for i := 0; i < 2; i++ {
-		s, err := e.app.NewSession(ctx, "boxed")
+		s, err := e.app.NewSession(ctx, "boxed", "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -65,7 +65,7 @@ func TestSandboxOpenWaitsForTheTerminal(t *testing.T) {
 	e, _ := sandboxEnv(t)
 	ctx := context.Background()
 	task := e.task(t, "boxed", model.StatusActive, true)
-	s, err := e.app.NewSession(ctx, "boxed")
+	s, err := e.app.NewSession(ctx, "boxed", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +74,7 @@ func TestSandboxOpenWaitsForTheTerminal(t *testing.T) {
 		t.Errorf("window command of atl session: %s", cmd)
 	}
 
-	if _, err := e.app.OpenNew(ctx, "boxed"); err != nil {
+	if _, err := e.app.OpenNew(ctx, "boxed", ""); err != nil {
 		t.Fatal(err)
 	}
 	sessions, err := e.app.Store.ListSessions(ctx, task.ID)
@@ -119,7 +119,7 @@ func TestSandboxEndsWhatADeadWindowLeft(t *testing.T) {
 	e, fd := sandboxEnv(t)
 	ctx := context.Background()
 	e.task(t, "boxed", model.StatusActive, true)
-	s, err := e.app.NewSession(ctx, "boxed")
+	s, err := e.app.NewSession(ctx, "boxed", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -161,9 +161,16 @@ func TestSandboxEndsWhatADeadWindowLeft(t *testing.T) {
 		t.Errorf("after Resume: %d kills, want 2 (one right before the relaunch)", n)
 	}
 	// The kill came before the new window's Claude: its docker exec runs in
-	// the window, so the last exec atl itself ran is the kill.
-	if calls := fd.find("exec"); strings.Join(calls[len(calls)-1], " ") != kill {
-		t.Errorf("last docker exec of atl: %q", calls[len(calls)-1])
+	// the window, so the last exec atl itself ran is the kill, but for the
+	// harness probe (a resume checks its harness is still there).
+	var last []string
+	for _, c := range fd.find("exec") {
+		if !slices.Contains(c, harnessProbe) {
+			last = c
+		}
+	}
+	if strings.Join(last, " ") != kill {
+		t.Errorf("last docker exec of atl: %q", last)
 	}
 }
 
@@ -232,7 +239,7 @@ func TestSandboxLeavesAContainerNotItsOwn(t *testing.T) {
 	task := e.task(t, "boxed", model.StatusActive, true)
 	id := e.app.sandboxID(task)
 	fd.label, fd.agent, fd.task = "old", id, "other-1a2b3c"
-	_, err := e.app.NewSession(ctx, "boxed")
+	_, err := e.app.NewSession(ctx, "boxed", "")
 	if err == nil || !strings.Contains(err.Error(), sandbox.ContainerName(id)) || strings.Contains(err.Error(), "\n") {
 		t.Fatalf("NewSession = %v; want one line naming the container", err)
 	}
@@ -244,7 +251,7 @@ func TestSandboxLeavesAContainerNotItsOwn(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, c := range fd.changes() {
-		if !slices.Contains([]string{"inspect", "ps", "network", "volume"}, c[0]) {
+		if !slices.Contains([]string{"inspect", "image", "ps", "network", "volume"}, c[0]) {
 			t.Errorf("docker %q", c)
 		}
 	}
@@ -296,6 +303,17 @@ type fakeDocker struct {
 	onRm    func()          // called on docker rm
 	onPs    func()          // called on docker ps
 	onExec  func([]string)  // called on docker exec, with its arguments
+	// harnesses is what the harness probe (harnessProbeArgs) prints: the
+	// harness binaries in the container; "" → "claude".
+	harnesses string
+	// imageAgy: the image probe (agyImageProbeArgs) finds agy in the image.
+	imageAgy bool
+	// pullable: images of missing that docker pull fetches.
+	pullable map[string]bool
+	// imageErr: what docker image inspect fails with, if not nil.
+	imageErr error
+	// probeErr: what the image probe fails with, if not nil.
+	probeErr error
 }
 
 // fakeContainerID is the full ID of fakeDocker's container.
@@ -327,11 +345,23 @@ func (f *fakeDocker) run(_ context.Context, args ...string) (string, error) {
 		b, _ := json.Marshal(labels)
 		return fakeContainerID + " true " + string(b), nil
 	case "image":
+		if f.imageErr != nil {
+			return "", f.imageErr
+		}
 		if image := args[len(args)-1]; f.missing[image] {
 			return "", errors.New("docker image: Error response from daemon: No such image: " + image + ":latest")
 		}
 		return "sha256:0123", nil
 	case "run":
+		if args[len(args)-1] == agyImageProbe {
+			if f.probeErr != nil {
+				return "", f.probeErr
+			}
+			if f.imageAgy {
+				return "yes\n", nil
+			}
+			return "no\n", nil
+		}
 		if image := args[len(args)-3]; f.missing[image] { // image sleep infinity
 			return "", errors.New("docker run: Unable to find image '" + image + ":latest' locally\n" +
 				"docker: Error response from daemon: pull access denied for " + image + ", repository does not exist")
@@ -345,6 +375,13 @@ func (f *fakeDocker) run(_ context.Context, args ...string) (string, error) {
 			}
 		}
 		return fakeContainerID, nil
+	case "pull":
+		if image := args[len(args)-1]; f.missing[image] {
+			if !f.pullable[image] {
+				return "", errors.New("docker pull: Error response from daemon: pull access denied for " + image + ", repository does not exist")
+			}
+			delete(f.missing, image)
+		}
 	case "ps":
 		if f.onPs != nil {
 			f.onPs()
@@ -358,6 +395,12 @@ func (f *fakeDocker) run(_ context.Context, args ...string) (string, error) {
 		if f.onExec != nil {
 			f.onExec(args)
 		}
+		if slices.Contains(args, harnessProbe) {
+			if f.harnesses == "" {
+				return "claude", nil
+			}
+			return f.harnesses, nil
+		}
 		if args[len(args)-1] == "atl-activity" {
 			return f.ps, nil
 		}
@@ -366,25 +409,30 @@ func (f *fakeDocker) run(_ context.Context, args ...string) (string, error) {
 }
 
 // changes returns the calls other than the reachability check (docker
-// version), which starts nothing.
+// version) and the image probe (docker image inspect, and
+// agyImageProbeArgs: a throwaway container of the image, no network),
+// which change nothing.
 func (f *fakeDocker) changes() [][]string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	var out [][]string
 	for _, c := range f.calls {
-		if c[0] != "version" {
+		if c[0] != "version" && !(c[0] == "image" && c[1] == "inspect") && !(c[0] == "run" && c[len(c)-1] == agyImageProbe) {
 			out = append(out, c)
 		}
 	}
 	return out
 }
 
+// find returns the calls of verb; "run" leaves out the image probe
+// (agyImageProbeArgs), "probe" is only it.
 func (f *fakeDocker) find(verb string) [][]string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	var out [][]string
 	for _, c := range f.calls {
-		if c[0] == verb {
+		probe := c[0] == "run" && c[len(c)-1] == agyImageProbe
+		if (verb == "probe" && probe) || (c[0] == verb && !probe) {
 			out = append(out, c)
 		}
 	}
@@ -441,7 +489,7 @@ func TestSandboxSessionRunsInTaskContainer(t *testing.T) {
 		model.TaskRepo{Name: "api", Mode: model.ModeRW}, model.TaskRepo{Name: "docs", Mode: model.ModeRO})
 	dir := p.TaskDir("boxed")
 
-	s, err := e.app.NewSession(ctx, "boxed")
+	s, err := e.app.NewSession(ctx, "boxed", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -512,7 +560,7 @@ func TestSandboxSessionRunsInTaskContainer(t *testing.T) {
 	}
 
 	// A second session reuses the container.
-	if _, err := e.app.NewSession(ctx, "boxed"); err != nil {
+	if _, err := e.app.NewSession(ctx, "boxed", ""); err != nil {
 		t.Fatal(err)
 	}
 	if n := len(fd.find("run")); n != 1 {
@@ -772,7 +820,8 @@ func TestSandboxPinsOrigins(t *testing.T) {
 // gets no variable that only told atl in there where they are; with or
 // without a workspace.
 func TestSandboxSpecHidesAtelierDirs(t *testing.T) {
-	e, _ := sandboxEnv(t)
+	e, fd := sandboxEnv(t)
+	fd.imageAgy = true // agy's config dir mounted too
 	ctx := context.Background()
 	p := e.app.Paths
 	root := filepath.Dir(e.out)
@@ -805,7 +854,8 @@ func TestSandboxSpecHidesAtelierDirs(t *testing.T) {
 				}
 			}
 			if paths.Workspace != "" && inside(paths.Workspace, m.Src) &&
-				m.Src != paths.TaskDir("boxed") && m.Src != paths.RunDir("boxed") && m.Src != paths.ClaudeDir("boxed") {
+				m.Src != paths.TaskDir("boxed") && m.Src != paths.RunDir("boxed") && m.Src != paths.ClaudeDir("boxed") &&
+				m.Src != paths.AgyDir("boxed") {
 				t.Errorf("mount %s is in the workspace", m.Src)
 			}
 		}
@@ -817,15 +867,16 @@ func TestSandboxSpecHidesAtelierDirs(t *testing.T) {
 	}
 }
 
-// TestSandboxClaudeToken: without a token nothing starts and the error says
-// how to get one; an API key alone does; either goes by name only, and the
-// value is in no docker argument, spec (nor its hash) or output.
+// TestSandboxClaudeToken: without a token nothing starts for Claude Code
+// (the only harness the task image can have: it has no agy) and the error
+// says how to get one; an API key alone does; either goes by name only, and
+// the value is in no docker argument, spec (nor its hash) or output.
 func TestSandboxClaudeToken(t *testing.T) {
 	e, fd := sandboxEnv(t)
 	ctx := context.Background()
 	task := e.task(t, "boxed", model.StatusActive, true)
 	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "")
-	_, err := e.app.NewSession(ctx, "boxed")
+	_, err := e.app.NewSession(ctx, "boxed", "")
 	if err == nil || !strings.Contains(err.Error(), "atl token") || !strings.Contains(err.Error(), "CLAUDE_CODE_OAUTH_TOKEN") {
 		t.Fatalf("NewSession without a token: %v", err)
 	}
@@ -835,7 +886,7 @@ func TestSandboxClaudeToken(t *testing.T) {
 
 	const key = "sk-ant-api03-made-up-key-0123456789abcdefghij"
 	t.Setenv("ANTHROPIC_API_KEY", key)
-	s, err := e.app.NewSession(ctx, "boxed")
+	s, err := e.app.NewSession(ctx, "boxed", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -867,7 +918,7 @@ func TestSandboxClaudeToken(t *testing.T) {
 		t.Error("the spec hash depends on the token")
 	}
 	// A new token reaches the next session without a new container.
-	s2, err := e.app.NewSession(ctx, "boxed")
+	s2, err := e.app.NewSession(ctx, "boxed", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -896,7 +947,7 @@ func TestSandboxClaudeToken(t *testing.T) {
 // TestSandboxTaskImage: the project's image wins over $ATL_SANDBOX_IMAGE,
 // which wins over the default. A missing default image stops the launch
 // before anything is created, in one line with the command that builds it;
-// another missing image is left to docker (it may pull it) and, when that
+// another missing image is pulled (as docker run would) and, when that
 // fails, said in one line too.
 func TestSandboxTaskImage(t *testing.T) {
 	e, fd := sandboxEnv(t)
@@ -930,7 +981,7 @@ func TestSandboxTaskImage(t *testing.T) {
 	// The default image is missing: one line with the build command.
 	e.app.Sandbox = &sandbox.Config{Image: sandbox.DefaultImage}
 	fd.missing = map[string]bool{sandbox.DefaultImage: true}
-	_, err := e.app.NewSession(ctx, "boxed")
+	_, err := e.app.NewSession(ctx, "boxed", "")
 	if err == nil || strings.Contains(err.Error(), "\n") || !strings.Contains(err.Error(), "task image atelier-task is not on the Docker daemon") ||
 		!strings.Contains(err.Error(), sandbox.BuildDefaultImage) {
 		t.Fatalf("NewSession without the default image: %v", err)
@@ -947,8 +998,8 @@ func TestSandboxTaskImage(t *testing.T) {
 		!strings.Contains(err.Error(), "task image mine:1 (from $ATL_SANDBOX_IMAGE) is not on the Docker daemon and could not be pulled") {
 		t.Fatalf("ensureSandbox without the image: %v", err)
 	}
-	if n := len(fd.find("run")); n != 1 {
-		t.Errorf("docker run calls = %d, want 1 (docker may pull)", n)
+	if p, r := len(fd.find("pull")), len(fd.find("run")); p != 1 || r != 0 {
+		t.Errorf("docker pull, run calls = %d, %d, want 1, 0 (pulled first, as docker run would)", p, r)
 	}
 	// A project that does not load is said once, not again for the error.
 	broken := e.app.Paths.ProjectFile("broken")
@@ -1076,7 +1127,7 @@ func TestSandboxDockerUnreachable(t *testing.T) {
 	task := e.task(t, "boxed", model.StatusActive, true)
 	fd.down = true
 	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "")
-	_, err := e.app.NewSession(ctx, "boxed")
+	_, err := e.app.NewSession(ctx, "boxed", "")
 	if err == nil || strings.Contains(err.Error(), "\n") || !strings.Contains(err.Error(), "cannot reach Docker, which runs each task's sessions") ||
 		!strings.Contains(err.Error(), "(docker version: Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?)") ||
 		!strings.Contains(err.Error(), "start Docker or give atl access to it, or set ATL_SANDBOX=off") {
@@ -1086,9 +1137,10 @@ func TestSandboxDockerUnreachable(t *testing.T) {
 		t.Errorf("started something without Docker: %q", fd.calls)
 	}
 
-	// Docker is back: the next missing thing is the token, then the image.
+	// Docker is back: the next missing thing is Claude Code's token, then
+	// the image.
 	fd.down = false
-	if _, err := e.app.ensureSandbox(ctx, task); err == nil || !strings.Contains(err.Error(), "atl token") ||
+	if _, err := e.app.NewSession(ctx, "boxed", ""); err == nil || !strings.Contains(err.Error(), "atl token") ||
 		strings.Contains(err.Error(), "ATL_SANDBOX") {
 		t.Errorf("without a token: %v", err)
 	}
@@ -1336,14 +1388,14 @@ func TestInsideSandboxRefusesToLaunchAndRecover(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
 	e.task(t, "t1", model.StatusActive, true)
-	s, err := e.app.NewSession(ctx, "t1")
+	s, err := e.app.NewSession(ctx, "t1", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	e.argv(t, s.ID)
 
 	t.Setenv(sandbox.InEnv, "t1-abcdef")
-	if _, err := e.app.NewSession(ctx, "t1"); err == nil || !strings.Contains(err.Error(), "task container") {
+	if _, err := e.app.NewSession(ctx, "t1", ""); err == nil || !strings.Contains(err.Error(), "task container") {
 		t.Errorf("NewSession inside a task container: %v", err)
 	}
 	// atl in a task container sees no tmux windows: it must not conclude
@@ -1380,7 +1432,7 @@ func TestSandboxProjectPath(t *testing.T) {
 	if err := os.MkdirAll(e.app.Paths.TaskDir("boxed"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	s, err := e.app.NewSession(ctx, "boxed")
+	s, err := e.app.NewSession(ctx, "boxed", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1420,7 +1472,7 @@ func TestSandboxComposeProject(t *testing.T) {
 	ns := sandbox.ComposeProject(sandbox.ID("boxed", e.app.Paths.TaskDir("boxed")))
 	var ids []int64
 	for range 2 {
-		s, err := e.app.NewSession(ctx, "boxed")
+		s, err := e.app.NewSession(ctx, "boxed", "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1468,7 +1520,7 @@ func TestSandboxMakesHome(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.task(t, "boxed", model.StatusActive, true)
-	if _, err := e.app.NewSession(context.Background(), "boxed"); err != nil {
+	if _, err := e.app.NewSession(context.Background(), "boxed", ""); err != nil {
 		t.Fatal(err)
 	}
 	var verbs []string

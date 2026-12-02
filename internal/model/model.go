@@ -194,7 +194,15 @@ type Session struct {
 	// and when a window is recorded for it. A Claude is
 	// started with the value at its launch as $ATL_LAUNCH.
 	LaunchSeq int64
+	// Harness is the agent CLI the session runs in (a harness.Name:
+	// "claude", "antigravity"); "" is written as DefaultHarness.
+	// ClaudeSessionID holds that harness's conversation id.
+	Harness string
 }
+
+// DefaultHarness is the harness of a session that names none: every
+// session from before there was a choice ran Claude Code.
+const DefaultHarness = "claude"
 
 // Note authors. AuthorAgent is a Claude in a task's container (its gate
 // forces it). AuthorUnknown is only read, never written: the author of a

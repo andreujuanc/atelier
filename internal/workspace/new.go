@@ -15,11 +15,12 @@ import (
 	"github.com/BurntSushi/toml"
 
 	"github.com/andreujuanc/atelier/internal/config"
+	"github.com/andreujuanc/atelier/internal/harness"
 	"github.com/andreujuanc/atelier/internal/sandbox"
 )
 
 // settingKeys are atelier.toml's keys, in the order of the design's table.
-var settingKeys = []string{"repos", "git_config", "context", "tmux_socket", "sandbox.image", "sandbox.mounts", "sandbox.context", "sandbox.registries"}
+var settingKeys = []string{"repos", "git_config", "context", "tmux_socket", "harness", "sandbox.image", "sandbox.mounts", "sandbox.context", "sandbox.registries"}
 
 // getKey returns setting key of c; sandbox.mounts joined with ':' (a
 // mount never contains one).
@@ -45,6 +46,8 @@ func getKey(c *Config, key string) string {
 		return sb.Context
 	case "sandbox.registries":
 		return strings.Join(sb.Registries, ",")
+	case "harness":
+		return c.Harness
 	}
 	return ""
 }
@@ -78,6 +81,8 @@ func setKey(c *Config, key, v string) {
 		c.Sandbox.Context = v
 	case "sandbox.registries":
 		c.Sandbox.Registries = strings.FieldsFunc(v, func(r rune) bool { return r == ',' || unicode.IsSpace(r) })
+	case "harness":
+		c.Harness = v
 	}
 }
 
@@ -168,6 +173,8 @@ func flagSource(key string) string {
 		return "--mount"
 	case "sandbox.image":
 		return "--image"
+	case "harness":
+		return "--harness"
 	}
 	return "the command line"
 }
@@ -296,6 +303,13 @@ func Prepare(root, name string, flags Config) (*Plan, error) {
 	}
 	if strings.Contains(c.TmuxSocket, "/") {
 		return nil, fmt.Errorf("tmux_socket %q (from %s): a socket name, not a path", c.TmuxSocket, from["tmux_socket"])
+	}
+	if c.Harness != "" {
+		h, err := harness.Get(c.Harness)
+		if err != nil {
+			return nil, fmt.Errorf("harness (from %s): %v", from["harness"], err)
+		}
+		c.Harness = string(h.Name())
 	}
 	if p.keepTmux {
 		c.TmuxSocket = "default"

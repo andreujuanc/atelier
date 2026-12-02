@@ -34,7 +34,7 @@ COPY internal ./internal
 RUN CGO_ENABLED=0 go build -buildmode=exe -trimpath -ldflags="-s -w" -o /out/atl ./cmd/atl
 
 # What both images have: git, ssh client, the Docker CLI, the user and
-# Claude Code.
+# Claude Code; with INSTALL_ANTIGRAVITY=1, the Antigravity CLI too.
 FROM debian:trixie-slim AS base
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates curl git less openssh-client gnupg \
@@ -48,6 +48,42 @@ RUN install -m 0755 -d /etc/apt/keyrings \
         > /etc/apt/sources.list.d/docker.list \
     && apt-get update && apt-get install -y --no-install-recommends docker-ce-cli docker-compose-plugin \
     && rm -rf /var/lib/apt/lists/*
+
+# Antigravity CLI (agy), opt-in (build-images --with-antigravity): the
+# latest release for the platform per Google's release manifest (it offers
+# no other: no version pinning), checked against the manifest's SHA-512,
+# into /usr/local/bin. About 265 MB. It does not update itself in a task
+# container (atl sets AGY_CLI_DISABLE_AUTO_UPDATE there): rebuild for a new
+# release. The SHA-512 comes from the same server as the release's URL, so
+# it only checks the download's integrity in transit, not who made it.
+#
+# ANTIGRAVITY_VERSION is the cache key of this layer: Docker caches it by
+# its command and build args, never by what the manifest says, so without a
+# new value a rebuild keeps the release it installed first. build-images
+# --with-antigravity passes the manifest's current version; when set, the
+# manifest must still name it (the build fails otherwise: it cannot install
+# an older one). Empty, the layer is cached until a build with --no-cache.
+# The version is read as build-images reads it, by the very same pipeline
+# (the first "version" of the manifest; one with other characters is none);
+# a manifest without one fails the build.
+ARG INSTALL_ANTIGRAVITY=0
+ARG ANTIGRAVITY_VERSION=
+RUN case "$INSTALL_ANTIGRAVITY" in 0) exit 0 ;; 1) ;; *) echo "INSTALL_ANTIGRAVITY must be 0 or 1" >&2; exit 1 ;; esac \
+    && arch="$(dpkg --print-architecture)" \
+    && case "$arch" in amd64 | arm64) ;; *) echo "no Antigravity CLI build for $arch" >&2; exit 1 ;; esac \
+    && curl -fsSL "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_$arch.json" -o /tmp/agy.json \
+    && url="$(sed -n 's/.*"url"[[:space:]]*:[[:space:]]*"\(https:[^"]*\.tar\.gz\)".*/\1/p' /tmp/agy.json)" \
+    && sha="$(sed -n 's/.*"sha512"[[:space:]]*:[[:space:]]*"\([0-9a-f]\{128\}\)".*/\1/p' /tmp/agy.json)" \
+    && version="$(cat /tmp/agy.json | tr ',{}' '\n\n\n' | sed -n 's/^[[:space:]]*"version"[[:space:]]*:[[:space:]]*"\([0-9A-Za-z._+-]*\)"[[:space:]]*$/\1/p' | head -n 1)" \
+    && { [ -n "$url" ] && [ -n "$sha" ] && [ -n "$version" ] || { echo "unexpected Antigravity CLI manifest:" >&2; cat /tmp/agy.json >&2; exit 1; }; } \
+    && { [ -z "$ANTIGRAVITY_VERSION" ] || [ "$version" = "$ANTIGRAVITY_VERSION" ] \
+        || { echo "the Antigravity CLI manifest has version '$version', not ANTIGRAVITY_VERSION=$ANTIGRAVITY_VERSION (it offers only its latest)" >&2; exit 1; }; } \
+    && curl -fsSL "$url" -o /tmp/agy.tar.gz \
+    && echo "$sha  /tmp/agy.tar.gz" | sha512sum -c - \
+    && tar -xzf /tmp/agy.tar.gz -C /usr/local/bin --no-same-owner antigravity \
+    && chmod 0755 /usr/local/bin/antigravity \
+    && ln -sf antigravity /usr/local/bin/agy \
+    && rm /tmp/agy.json /tmp/agy.tar.gz
 
 # UTF-8 everywhere, otherwise tmux replaces Claude's logo and box characters.
 ENV LANG=C.UTF-8

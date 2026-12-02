@@ -277,7 +277,7 @@ func (a *App) liveSessions(ctx context.Context, t *model.Task) ([]model.Session,
 // (Claude works or waits for a permission answer), an idle one whose
 // Claude still has background work in flight (a background subagent,
 // shell, monitor, ...: as its last Stop hook reported it), one that has not
-// reported its Claude id yet (it could not be resumed), and what runs in
+// reported its conversation id yet (it could not be resumed), and what runs in
 // the task's container besides idle sessions (sandbox.ParseActivity:
 // commands of Claude's Bash tool, in the foreground or the background,
 // processes they left running, shells of a docker exec). A live session
@@ -301,11 +301,11 @@ func (a *App) taskActivity(ctx context.Context, t *model.Task) ([]string, error)
 		names[s.ID] = name
 		switch {
 		case s.State == model.StateRunning:
-			out = append(out, "session "+name+": Claude is working")
+			out = append(out, "session "+name+": the agent is working")
 		case s.State == model.StateWaiting:
-			out = append(out, "session "+name+": Claude waits for a permission answer")
+			out = append(out, "session "+name+": the agent waits for a permission answer")
 		case s.ClaudeSessionID == "":
-			out = append(out, "session "+name+": has not reported its Claude session yet, so it could not be resumed")
+			out = append(out, "session "+name+": has not reported its conversation yet, so it could not be resumed")
 		}
 		if s.State == model.StateIdle {
 			for _, b := range strings.Split(s.Background, "\n") {
@@ -334,7 +334,7 @@ func (a *App) taskActivity(ctx context.Context, t *model.Task) ([]string, error)
 	if a.Sandbox != nil {
 		for _, s := range live {
 			if !roots[s.ID] {
-				out = append(out, "session "+names[s.ID]+": its Claude is not found in the container, so what it runs cannot be told")
+				out = append(out, "session "+names[s.ID]+": its agent is not found in the container, so what it runs cannot be told")
 			}
 		}
 	}
@@ -444,7 +444,7 @@ func (a *App) resumeSessions(ctx context.Context, t *model.Task, ids []int64) (i
 			if err := a.Store.SetSessionState(ctx, id, model.StateEnded, a.now()); err != nil {
 				errs = append(errs, err)
 			}
-			a.warnf("session %s of %s had not reported its Claude session: ended, not resumed", sessionName(*s), t.Slug)
+			a.warnf("session %s of %s had not reported its conversation: ended, not resumed", sessionName(*s), t.Slug)
 			continue
 		}
 		claimed, err := a.Store.ClaimFrom(ctx, id, from, a.now())

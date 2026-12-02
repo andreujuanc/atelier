@@ -39,7 +39,7 @@ func TestAddReposRestartsSandboxedSessions(t *testing.T) {
 	gitInit(t, p.RepoPath("docs"))
 	gitInit(t, p.RepoPath("web"))
 	task := e.task(t, "boxed", model.StatusActive, true, model.TaskRepo{Name: "api", Mode: model.ModeRW})
-	s, err := e.app.NewSession(ctx, "boxed")
+	s, err := e.app.NewSession(ctx, "boxed", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +81,7 @@ func TestAddReposRestartsSandboxedSessions(t *testing.T) {
 		t.Fatalf("AddRepos while things run: %v", err)
 	}
 	name := fmt.Sprintf("claude-%d", s.ID)
-	want := []string{"session " + name + ": Claude is working", "session " + name + " runs npm run dev",
+	want := []string{"session " + name + ": the agent is working", "session " + name + " runs npm run dev",
 		"process 30: python3 -m http.server", "process 40: bash"}
 	if !slices.Equal(busy.Running, want) {
 		t.Fatalf("running = %q, want %q", busy.Running, want)
@@ -169,7 +169,7 @@ func TestAddReposRestartsSandboxedSessions(t *testing.T) {
 	}
 
 	// A live session whose Claude is not in the container, or that has not
-	// reported its Claude id: what it runs, or how to resume it, is unknown.
+	// reported its conversation id: what it runs, or how to resume it, is unknown.
 	fd.ps = "1\t0\t\t/sbin/docker-init -- sleep infinity\n7\t1\t\tsleep infinity\n"
 	gitInit(t, p.RepoPath("more"))
 	_, err = e.app.AddRepos(ctx, "boxed", []RepoArg{{"more", model.ModeRO}}, AddOpts{NoFetch: true})
@@ -177,13 +177,13 @@ func TestAddReposRestartsSandboxedSessions(t *testing.T) {
 		t.Fatalf("Claude missing from the container: %v", err)
 	}
 	fd.ps = idle
-	fresh, err := e.app.NewSession(ctx, "boxed") // no SessionStart yet
+	fresh, err := e.app.NewSession(ctx, "boxed", "") // no SessionStart yet
 	if err != nil {
 		t.Fatal(err)
 	}
 	fd.ps = idle + "50\t0\t" + fmt.Sprint(fresh.ID) + "\tclaude\n"
 	_, err = e.app.AddRepos(ctx, "boxed", []RepoArg{{"more", model.ModeRO}}, AddOpts{NoFetch: true})
-	if !errors.As(err, &busy) || !slices.Contains(busy.Running, fmt.Sprintf("session claude-%d: has not reported its Claude session yet, so it could not be resumed", fresh.ID)) {
+	if !errors.As(err, &busy) || !slices.Contains(busy.Running, fmt.Sprintf("session claude-%d: has not reported its conversation yet, so it could not be resumed", fresh.ID)) {
 		t.Fatalf("session without a Claude id: %v", err)
 	}
 }
@@ -196,7 +196,7 @@ func TestAddReposWithoutSandbox(t *testing.T) {
 	p := e.app.Paths
 	gitInit(t, p.RepoPath("docs"))
 	e.task(t, "plain", model.StatusActive, true)
-	s, err := e.app.NewSession(ctx, "plain")
+	s, err := e.app.NewSession(ctx, "plain", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -237,7 +237,7 @@ func s2task(t *testing.T, e *env, slug string) *model.Task {
 	return task
 }
 
-// A forced restart ends a live session that has not reported its Claude id
+// A forced restart ends a live session that has not reported its conversation id
 // (it cannot be resumed) with a warning, instead of relaunching it; the
 // repo is still added.
 func TestAddReposForcedEndsUnreportedSession(t *testing.T) {
@@ -245,7 +245,7 @@ func TestAddReposForcedEndsUnreportedSession(t *testing.T) {
 	ctx := context.Background()
 	gitInit(t, e.app.Paths.RepoPath("docs"))
 	e.task(t, "plain", model.StatusActive, true)
-	s, err := e.app.NewSession(ctx, "plain") // no SessionStart: no Claude id
+	s, err := e.app.NewSession(ctx, "plain", "") // no SessionStart: no Claude id
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -261,7 +261,7 @@ func TestAddReposForcedEndsUnreportedSession(t *testing.T) {
 	if got := e.session(t, s.ID); got.State != model.StateEnded {
 		t.Fatalf("unreported session is %s, want ended", got.State)
 	}
-	if out := e.app.Out.(*bytes.Buffer).String(); !strings.Contains(out, "had not reported its Claude session: ended, not resumed") {
+	if out := e.app.Out.(*bytes.Buffer).String(); !strings.Contains(out, "had not reported its conversation: ended, not resumed") {
 		t.Fatalf("no warning:\n%s", out)
 	}
 	if _, err := os.Stat(filepath.Join(e.out, fmt.Sprintf("argv-%d", s.ID))); err == nil {
