@@ -1,0 +1,1460 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>atelier (atl) — a terminal task studio for parallel coding-agent work</title>
+<meta name="description" content="atelier (atl) gives every coding-agent task its own git worktrees, its own Docker container behind atl gate, its own ports and its own tmux session. Run Claude Code or Antigravity in parallel on the same repos. Open source, MIT.">
+<meta name="theme-color" content="#0a1d36">
+<meta name="color-scheme" content="dark">
+<meta property="og:type" content="website">
+<meta property="og:title" content="atelier (atl) — a terminal task studio for parallel coding-agent work">
+<meta property="og:description" content="Each task gets its own git worktrees on atl/&lt;slug&gt;, its own Docker container behind atl gate, its own port offset and its own tmux session. Open source, MIT.">
+<meta property="og:site_name" content="atelier">
+<meta name="twitter:card" content="summary_large_image">
+<meta property="og:image" content="https://andreujuanc.github.io/atelier/blueprint/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='5' fill='%230a1d36'/%3E%3Cpath d='M16 5.5l9.5 5.5v10L16 26.5 6.5 21V11z M6.5 11L16 16.5 25.5 11 M16 16.5v10' fill='none' stroke='%238fd6ff' stroke-width='1.6' stroke-linejoin='round'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@300;400;500;600;700&family=IBM+Plex+Mono:ital,wght@0,300;0,400;0,500;0,600;1,400&display=swap" rel="stylesheet">
+<style>
+:root{
+  --bg:#0a1d36; --bg2:#0d2443; --bg3:#071528; --bg4:#05101f;
+  --ln:#8fd6ff; --ln2:rgba(143,214,255,.55); --ln3:rgba(143,214,255,.22); --ln4:rgba(143,214,255,.10);
+  --wh:#f1f8ff; --tx:#cfe2f6; --mu:#88a6c8; --dim:#56769c;
+  --amber:#ffbe5c; --red:#ff7a66; --ok:#7ff0c4;
+  --g1:rgba(143,214,255,.045); --g2:rgba(143,214,255,.09);
+  --mono:"IBM Plex Mono",ui-monospace,SFMono-Regular,Menlo,monospace;
+  --disp:"Barlow Condensed","Arial Narrow",sans-serif;
+  --pad:clamp(16px,4.2vw,64px);
+  --gut:calc(var(--pad) + 8px);
+  --ease:cubic-bezier(.65,.05,.2,1);
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
+body{
+  margin:0; color:var(--tx); font:400 15px/1.6 var(--mono); background-color:var(--bg);
+  background-image:
+    linear-gradient(var(--g2) 1px,transparent 1px),
+    linear-gradient(90deg,var(--g2) 1px,transparent 1px),
+    linear-gradient(var(--g1) 1px,transparent 1px),
+    linear-gradient(90deg,var(--g1) 1px,transparent 1px);
+  background-size:80px 80px,80px 80px,16px 16px,16px 16px;
+  background-position:-1px -1px;
+  overflow-x:hidden;
+}
+@supports (overflow:clip){body{overflow-x:clip}}
+body::before{ /* paper tooth + vignette */
+  content:""; position:fixed; inset:0; pointer-events:none; z-index:0;
+  background:
+    radial-gradient(ellipse 80% 60% at 70% 10%,rgba(56,130,210,.18),transparent 70%),
+    radial-gradient(ellipse 120% 90% at 50% 50%,transparent 55%,rgba(2,8,18,.55));
+}
+::selection{background:var(--ln);color:var(--bg)}
+a{color:var(--ln);text-decoration:none}
+a:hover{color:var(--wh)}
+:focus-visible{outline:2px solid var(--amber);outline-offset:3px;border-radius:1px}
+code,kbd{font-family:var(--mono)}
+.skip{position:absolute;left:-999px;top:8px;z-index:200;background:var(--amber);color:var(--bg);padding:8px 12px}
+.skip:focus{left:16px}
+main,header,footer{position:relative;z-index:1}
+
+/* ---------- sheet frame ---------- */
+.frame{position:fixed;inset:12px;z-index:40;pointer-events:none;border:1px solid var(--ln3)}
+.frame::before{content:"";position:absolute;inset:12px;border:1px solid var(--ln3)}
+.frame .rz{position:absolute;display:flex;font:500 9px/1 var(--mono);color:var(--dim);letter-spacing:.1em}
+.frame .rz.t,.frame .rz.b{left:12px;right:12px;height:12px;align-items:center}
+.frame .rz.t{top:0}.frame .rz.b{bottom:0}
+.frame .rz.l,.frame .rz.r{top:12px;bottom:12px;width:12px;flex-direction:column;justify-content:stretch}
+.frame .rz.l{left:0}.frame .rz.r{right:0}
+.frame .rz span{flex:1;display:flex;align-items:center;justify-content:center;border-left:1px solid var(--ln4)}
+.frame .rz.l span,.frame .rz.r span{border-left:0;border-top:1px solid var(--ln4)}
+.frame .rz span:first-child{border:0}
+.frame .mk{position:absolute;width:0;height:0;border:5px solid transparent;transition:opacity .2s}
+.frame .mk.x{top:1px;border-top-color:var(--amber);transform:translateX(-5px)}
+.frame .mk.y{left:1px;border-left-color:var(--amber);transform:translateY(-5px)}
+.frame .reg{position:absolute;width:22px;height:22px}
+.frame .reg::before,.frame .reg::after{content:"";position:absolute;background:var(--ln2)}
+.frame .reg::before{left:50%;top:0;bottom:0;width:1px}
+.frame .reg::after{top:50%;left:0;right:0;height:1px}
+.frame .reg i{position:absolute;inset:5px;border:1px solid var(--ln2);border-radius:50%}
+.frame .reg.a{left:-11px;top:-11px}.frame .reg.b{right:-11px;top:-11px}.frame .reg.c{left:-11px;bottom:-11px}.frame .reg.d{right:-11px;bottom:-11px}
+@media (max-width:860px){.frame{display:none}}
+
+/* ---------- crosshair ---------- */
+.xh{position:fixed;inset:0;z-index:60;pointer-events:none;opacity:0;transition:opacity .25s}
+.xh.on{opacity:1}
+.xh i{position:absolute;background:rgba(143,214,255,.28)}
+.xh .h{left:0;right:0;top:0;height:1px}
+.xh .v{top:0;bottom:0;left:0;width:1px}
+.xh .ring{position:absolute;left:0;top:0;width:22px;height:22px;margin:-11px 0 0 -11px;border:1px solid var(--ln);border-radius:50%;background:none;transition:width .2s,height .2s,margin .2s,border-color .2s}
+.xh.hot .ring{width:34px;height:34px;margin:-17px 0 0 -17px;border-color:var(--amber)}
+.xh .ro{position:absolute;left:0;top:0;transform:translate(16px,14px);font:500 10px/1.45 var(--mono);color:var(--ln);background:rgba(7,21,40,.86);border:1px solid var(--ln3);padding:4px 7px;white-space:nowrap;letter-spacing:.04em}
+.xh .ro b{color:var(--dim);font-weight:500}
+.xh .ro em{display:block;font-style:normal;color:var(--amber)}
+.xh .ro em:empty{display:none}
+@media (hover:hover) and (pointer:fine){ .hero, .xstage, .detail svg{cursor:crosshair} }
+
+/* ---------- nav ---------- */
+.nav{position:sticky;top:0;z-index:30;display:flex;align-items:center;gap:24px;padding:22px calc(var(--pad) + 8px) 14px;background:rgba(10,29,54,.88);-webkit-backdrop-filter:blur(10px) saturate(1.2);backdrop-filter:blur(10px) saturate(1.2);border-bottom:1px solid var(--ln4);}
+.brand{display:flex;align-items:center;gap:10px;color:var(--wh);font:600 22px/1 var(--disp);letter-spacing:.02em}
+.brand svg{width:26px;height:26px}
+.brand small{font:500 11px/1 var(--mono);color:var(--bg);background:var(--ln);padding:3px 5px 2px;letter-spacing:.06em}
+.nav nav{display:flex;gap:4px;margin-left:auto}
+.nav nav a{font:500 12px/1 var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--mu);padding:8px 10px;position:relative}
+.nav nav a i{font-style:normal;color:var(--dim);margin-right:6px}
+.nav nav a:hover{color:var(--wh)}
+.nav nav a::after{content:"";position:absolute;left:10px;right:10px;bottom:2px;height:1px;background:var(--ln);transform:scaleX(0);transform-origin:left;transition:transform .35s var(--ease)}
+.nav nav a:hover::after{transform:scaleX(1)}
+.ghb{display:inline-flex;align-items:center;gap:8px;font:500 12px/1 var(--mono);letter-spacing:.06em;text-transform:uppercase;color:var(--wh);border:1px solid var(--ln2);padding:9px 12px}
+.ghb svg{width:15px;height:15px;fill:currentColor}
+.ghb:hover{background:var(--ln);color:var(--bg)}
+@media (max-width:980px){.nav nav{display:none}.ghb{margin-left:auto}}
+
+/* ---------- common ---------- */
+.wrap{padding:0 var(--gut);max-width:1560px;margin:0 auto}
+.sheet{position:relative;padding-top:120px;padding-bottom:40px}
+.shead{display:grid;grid-template-columns:auto 1fr auto;align-items:end;gap:20px 28px;margin-bottom:56px}
+.shead .no{font:300 clamp(64px,8vw,112px)/.8 var(--disp);color:transparent;-webkit-text-stroke:1px var(--ln2);letter-spacing:-.01em}
+.shead h2{margin:0;font:500 clamp(34px,4.4vw,60px)/.95 var(--disp);color:var(--wh);text-transform:uppercase;letter-spacing:.01em}
+.shead h2 small{display:block;font:500 11px/1.4 var(--mono);color:var(--ln);letter-spacing:.2em;margin-bottom:12px}
+.shead .meta{font:500 10px/1.7 var(--mono);color:var(--dim);letter-spacing:.14em;text-align:right;text-transform:uppercase;border-left:1px solid var(--ln3);padding-left:14px}
+.shead::after{content:"";grid-column:1/-1;height:1px;background:linear-gradient(90deg,var(--ln2),var(--ln3) 40%,transparent);}
+.lab{font:500 10.5px/1.4 var(--mono);letter-spacing:.18em;text-transform:uppercase;color:var(--ln)}
+.sc{font-variant:all-small-caps;letter-spacing:.08em}
+p{margin:0 0 1em}
+.rv{opacity:0;transform:translateY(18px);transition:opacity .9s var(--ease),transform .9s var(--ease)}
+.rv.in{opacity:1;transform:none}
+
+.btn{display:inline-flex;align-items:center;gap:10px;font:500 13px/1 var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--wh);border:1px solid var(--ln2);padding:15px 18px;position:relative;transition:background .25s,color .25s,border-color .25s}
+.btn::before,.btn::after{content:"";position:absolute;width:6px;height:6px;border:1px solid var(--ln);transition:transform .3s var(--ease)}
+.btn::before{left:-4px;top:-4px;border-right:0;border-bottom:0}
+.btn::after{right:-4px;bottom:-4px;border-left:0;border-top:0}
+.btn:hover::before{transform:translate(-3px,-3px)}.btn:hover::after{transform:translate(3px,3px)}
+.btn.pri{background:var(--ln);color:var(--bg);border-color:var(--ln)}
+.btn.pri:hover{background:var(--wh);color:var(--bg)}
+.btn:hover{border-color:var(--ln);color:var(--wh)}
+.btn .ar{transition:transform .3s var(--ease)}
+.btn:hover .ar{transform:translateX(3px)}
+
+.cmd{display:flex;align-items:stretch;border:1px solid var(--ln3);background:rgba(5,16,31,.72);max-width:100%}
+.cmd .pr{color:var(--dim);padding:13px 0 13px 14px;user-select:none}
+.cmd code{flex:1;min-width:0;padding:13px 14px 13px 10px;color:var(--wh);font-size:13px;white-space:pre;overflow-x:auto;scrollbar-width:thin}
+.cp{flex:none;font:600 10px/1 var(--mono);letter-spacing:.14em;color:var(--ln);background:none;border:0;border-left:1px solid var(--ln3);padding:0 14px;cursor:pointer;min-width:86px;transition:background .2s,color .2s}
+.cp:hover{background:var(--ln4);color:var(--wh)}
+.cp.ok{color:var(--ok)}
+
+/* ---------- hero ---------- */
+.hero{display:grid;grid-template-columns:minmax(360px,4.3fr) 8fr;gap:0 2vw;align-items:stretch;min-height:clamp(680px,calc(100vh - 66px),980px);padding:0 calc(var(--pad) + 8px) 34px;position:relative}
+.hero-copy{align-self:center;position:relative;z-index:2;padding:12px 0 40px}
+.eyebrow{display:flex;gap:10px;flex-wrap:wrap;margin:0 0 30px}
+.eyebrow span{font:500 10.5px/1 var(--mono);letter-spacing:.2em;text-transform:uppercase;color:var(--ln);border:1px solid var(--ln3);padding:6px 8px}
+.eyebrow span+span{color:var(--mu)}
+.h1wrap{position:relative;display:inline-block;padding-top:26px}
+.dimline{position:absolute;left:0;right:0;top:0;height:14px;border-left:1px solid var(--ln2);border-right:1px solid var(--ln2)}
+.dimline::before{content:"";position:absolute;left:0;right:0;top:7px;height:1px;background:var(--ln2)}
+.dimline::after{content:"";position:absolute;left:0;right:0;top:3px;height:9px;background:
+  linear-gradient(45deg,transparent 45%,var(--ln) 46%,var(--ln) 54%,transparent 55%) left/9px 9px no-repeat,
+  linear-gradient(45deg,transparent 45%,var(--ln) 46%,var(--ln) 54%,transparent 55%) right/9px 9px no-repeat}
+.dimline span{position:absolute;left:50%;top:0;transform:translateX(-50%);background:var(--bg);padding:0 8px;font:500 10px/14px var(--mono);color:var(--ln);letter-spacing:.1em;white-space:nowrap}
+h1{margin:0;font:400 clamp(92px,11.4vw,184px)/.8 var(--disp);color:var(--wh);letter-spacing:-.012em;position:relative}
+h1 span{display:inline-block;position:relative}
+h1 span::before,h1 span::after{content:"";position:absolute;left:-24px;right:-40px;height:0;border-top:1px dashed var(--ln3)}
+h1 span::before{bottom:.035em}
+h1 span::after{top:.235em}
+.bin{display:flex;flex-wrap:wrap;align-items:center;gap:12px;margin:22px 0 0;font:500 10.5px/1 var(--mono);letter-spacing:.18em;color:var(--mu)}
+.bin code{font:600 14px/1 var(--mono);color:var(--bg);background:var(--ln);padding:5px 7px 4px;letter-spacing:.04em}
+.bin .sep{width:28px;height:1px;background:var(--ln3)}
+.pitch{font:500 clamp(24px,2.2vw,32px)/1.12 var(--disp);color:var(--wh);margin:34px 0 14px;max-width:24ch;letter-spacing:.005em}
+.lede{color:var(--mu);max-width:52ch;font-size:14px;line-height:1.7;margin-bottom:28px}
+.lede b{color:var(--tx);font-weight:500}
+.ctas{display:flex;gap:16px;flex-wrap:wrap;margin-bottom:22px}
+.hero .cmd{max-width:520px}
+.hero .cmd code{white-space:normal;font-size:12.5px}
+.hero-fig{margin:0;position:relative;display:flex;flex-direction:column;min-width:0;min-height:0}
+.hero-fig .dwbox{flex:1;min-height:440px;position:relative}
+.hero-fig svg.dw{position:absolute;inset:0;width:100%;height:100%}
+.legend{display:none}
+
+/* title block */
+.tblock{align-self:flex-end;width:min(520px,100%);border:1px solid var(--ln2);background:rgba(7,21,40,.88);font:500 9.5px/1.3 var(--mono);color:var(--mu);display:grid;grid-template-columns:1.4fr 1fr .8fr .8fr .9fr;position:relative;z-index:2;backdrop-filter:blur(3px)}
+.tblock>div{border-right:1px solid var(--ln3);border-bottom:1px solid var(--ln3);padding:6px 8px;min-width:0}
+.tblock>div:nth-child(5n){border-right:0}
+.tblock .k{display:block;font-size:8px;letter-spacing:.18em;color:var(--dim);text-transform:uppercase;margin-bottom:3px}
+.tblock .v{color:var(--wh);font-size:11px;letter-spacing:.04em}
+.tblock .ttl{grid-column:1/5;display:flex;align-items:center;gap:10px}
+.tblock .ttl .v{font:600 17px/1 var(--disp);letter-spacing:.06em;text-transform:uppercase}
+.tblock .logo{grid-column:5;display:flex;align-items:center;justify-content:center;border-right:0}
+.tblock .logo svg{width:30px;height:30px}
+.tblock .spec{grid-column:1/-1;border-bottom:0;border-right:0;min-height:74px;padding:8px 10px 9px;position:relative}
+.tblock .spec .k{display:flex;justify-content:space-between}
+.tblock .spec .k b{color:var(--amber);font-weight:500}
+.tblock .spec h3{margin:2px 0 3px;font:600 15px/1.1 var(--disp);color:var(--ln);letter-spacing:.08em;text-transform:uppercase}
+.tblock .spec p{margin:0;font-size:11px;line-height:1.45;color:var(--tx)}
+.tblock .spec.flash h3{animation:flash .5s}
+@keyframes flash{from{color:var(--wh);text-shadow:0 0 12px var(--ln)}}
+
+/* ---------- SVG drawing ---------- */
+svg.dw{overflow:visible;font-family:var(--mono)}
+.dw .ln{fill:none;stroke:var(--ln);stroke-width:1;stroke-linejoin:round;stroke-linecap:round}
+.dw .hid{fill:none;stroke:var(--ln2);stroke-width:.7;stroke-dasharray:3 2.5;opacity:.7}
+.dw .thin{fill:none;stroke:var(--ln3);stroke-width:.6}
+.dw .fl{fill:#0c2645}.dw .fr{fill:#0f2d52}.dw .ft{fill:#143a66}
+.dw .glass.fl{fill:rgba(143,214,255,.035)}.dw .glass.fr{fill:rgba(143,214,255,.055)}.dw .glass.ft{fill:rgba(143,214,255,.07)}
+.dw .flo{fill:rgba(143,214,255,.04)}
+.dw .hit{fill:rgba(0,0,0,0)}
+.dw .host.ft{fill:#0e2a4c}.dw .host.fl{fill:#0a2140}.dw .host.fr{fill:#0c2546}
+.dw .gate.ft{fill:#123761}.dw .gate.fl{fill:#0e2d51}.dw .gate.fr{fill:#103258}
+.dw .wt.ft{fill:#1a4878}.dw .wt.fl{fill:#113561}.dw .wt.fr{fill:#143c6b}
+.dw .ro.ft{fill:url(#H)}
+.dw .pane{fill:rgba(5,16,31,.92);stroke:var(--ln);stroke-width:1}
+.dw .bar{fill:rgba(143,214,255,.28)}
+.dw .tl{stroke:var(--ln2);stroke-width:1.6;stroke-linecap:round}
+.dw .tl.hi{stroke:var(--wh)}
+.dw .cur{fill:var(--wh);animation:blink 1s steps(1) infinite}
+.dw .gm.ft{fill:#3a7dbd}.dw .gm.fl{fill:#1d4f86}.dw .gm.fr{fill:#2a64a0}.dw .gm.fb{fill:#123c6a}
+.dw .aura{fill:none;stroke:var(--ln);stroke-width:.8;stroke-dasharray:2 3}
+.dw .aura.waiting{stroke:var(--amber);stroke-dasharray:none;animation:blink 1.4s ease-in-out infinite}
+.dw .aura.running{animation:spin 6s linear infinite}
+.dw .aura.idle{stroke:var(--dim)}
+@keyframes blink{50%{opacity:.25}}
+@keyframes spin{to{stroke-dashoffset:-50}}
+.dw .t{fill:var(--ln);font-family:var(--mono);font-weight:500}
+.dw .t.w{fill:var(--wh)}.dw .t.m{fill:var(--mu)}.dw .t.d{fill:var(--dim)}.dw .t.a{fill:var(--amber)}
+.dw .t.disp{font-family:var(--disp);font-weight:600;letter-spacing:.1em}
+.dw .dim{fill:none;stroke:var(--ln);stroke-width:.7}
+.dw .ext{fill:none;stroke:var(--ln2);stroke-width:.6}
+.dw .hook{fill:none;stroke:var(--amber);stroke-width:1;stroke-dasharray:3 4;opacity:0;transition:opacity .5s}
+.dw[data-act="5"] .hook{opacity:.9;animation:flow 1s linear infinite}
+.dw .cline{fill:none;stroke:var(--amber);stroke-width:.8;stroke-dasharray:14 3 2 3;opacity:0}
+.dw .call .ld{fill:none;stroke:var(--ln);stroke-width:.8}
+.dw .call .dot{fill:var(--ln)}
+.dw .call .num{fill:var(--bg);stroke:var(--ln);stroke-width:1}
+.dw .call .nt{fill:var(--ln);font:600 10px var(--mono);text-anchor:middle;dominant-baseline:central}
+.dw .call .ct{fill:var(--wh);font:600 14px var(--disp);letter-spacing:.12em}
+.dw .call .cs{fill:var(--mu);font:400 9.5px var(--mono)}
+.dw .tag .ld{fill:none;stroke:var(--ln2);stroke-width:.7;stroke-dasharray:1 2.5}
+.dw .tag .tk{fill:var(--wh);font:600 13px var(--disp);letter-spacing:.14em;text-anchor:end}
+.dw .tag .tn{fill:var(--amber);font:500 10px var(--mono);text-anchor:end}
+.dw .tag circle{fill:var(--ln)}
+.dw [data-key]{transition:opacity .35s var(--ease)}
+.dw.hov [data-key]:not(.hl){opacity:.38}
+.dw [data-key].hl .ln,.dw [data-key].hl .pane{stroke:var(--wh);stroke-width:1.5}
+.dw [data-key].hl{filter:drop-shadow(0 0 5px rgba(143,214,255,.55))}
+.dw .call.hl .ct{fill:var(--amber)}
+.dw .call.hl .num{stroke:var(--amber)}
+.dw .layer{transition:opacity .5s var(--ease)}
+.dw[data-act] .layer:not(.on){opacity:.22}
+.dw[data-act] .layer.on .ln{stroke:var(--wh)}
+.dw[data-act] .tag:not(.on){opacity:.35}
+.dw[data-act] .tag.on .tk{fill:var(--amber)}
+
+/* draw-on */
+.dw.anim .ln{stroke-dasharray:1 1;stroke-dashoffset:1}
+.dw.anim .fl,.dw.anim .fr,.dw.anim .ft,.dw.anim .flo,.dw.anim .hid,.dw.anim .t,.dw.anim .tl,.dw.anim .bar,.dw.anim .dim,.dw.anim .ext,.dw.anim .aura,.dw.anim .pane,.dw.anim .thin{opacity:0}
+.dw.anim .call{opacity:0}
+.dw.go .ln{animation:draw 1.5s var(--ease) var(--d,0s) forwards}
+.dw.go .fl,.dw.go .fr,.dw.go .ft,.dw.go .flo,.dw.go .hid,.dw.go .t,.dw.go .tl,.dw.go .bar,.dw.go .dim,.dw.go .ext,.dw.go .pane,.dw.go .thin{animation:fadein .9s ease calc(var(--d,0s) + .7s) forwards}
+.dw.go .aura{animation:fadein .9s ease calc(var(--d,0s) + .9s) forwards}
+.dw.go .aura.waiting{animation:fadein .9s ease calc(var(--d,0s) + .9s) forwards,blink 1.4s ease-in-out 3s infinite}
+.dw.go .aura.running{animation:fadein .9s ease calc(var(--d,0s) + .9s) forwards,spin 6s linear 3s infinite}
+.dw.go .call{animation:callin .7s var(--ease) var(--d,0s) forwards}
+@keyframes draw{to{stroke-dashoffset:0}}
+@keyframes fadein{to{opacity:var(--o,1)}}
+@keyframes callin{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
+.dw .hid{--o:.7}
+
+/* ---------- notes (problem) ---------- */
+.notes{display:grid;grid-template-columns:5fr 7fr;gap:56px;align-items:start}
+.gn h3{font:600 13px/1 var(--mono);letter-spacing:.2em;color:var(--ln);margin:0 0 22px;text-transform:uppercase}
+.gn ol{list-style:none;margin:0;padding:0;counter-reset:n}
+.gn li{counter-increment:n;position:relative;padding:0 0 26px 52px;border-left:1px dashed var(--ln3);margin-left:14px}
+.gn li:last-child{border-left-color:transparent}
+.gn li::before{content:counter(n);position:absolute;left:-15px;top:-2px;width:28px;height:28px;border:1px solid var(--red);border-radius:50%;display:grid;place-items:center;font:600 12px/1 var(--mono);color:var(--red);background:var(--bg)}
+.gn li b{display:block;font:600 22px/1.1 var(--disp);color:var(--wh);letter-spacing:.03em;margin-bottom:6px;text-transform:uppercase}
+.gn li span{color:var(--mu);font-size:14px}
+.figs{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}
+.fig{border:1px solid var(--ln3);background:rgba(5,16,31,.5);padding:14px 14px 12px;position:relative}
+.fig svg{display:block;width:100%;height:auto}
+.fig figcaption{display:flex;justify-content:space-between;font:500 10px/1.3 var(--mono);letter-spacing:.14em;color:var(--mu);text-transform:uppercase;border-top:1px solid var(--ln4);padding-top:9px;margin-top:6px}
+.fig figcaption b{color:var(--red);font-weight:500}
+.fig .ln{fill:none;stroke:var(--ln);stroke-width:1.1}
+.fig .lnd{fill:none;stroke:var(--ln2);stroke-width:1;stroke-dasharray:3 3}
+.fig .fill{fill:#123761}
+.fig .cloud{fill:none;stroke:var(--red);stroke-width:1.3;stroke-linejoin:round}
+.fig .rt{fill:var(--red);font:600 10px var(--mono)}
+.fig .lt{fill:var(--tx);font:500 9.5px var(--mono)}
+.fig .lt.d{fill:var(--mu)}
+.fig .cloud{stroke-dasharray:var(--len,600);stroke-dashoffset:var(--len,600);transition:stroke-dashoffset 1.6s var(--ease) .3s}
+.fig.in .cloud{stroke-dashoffset:0}
+.resol{margin-top:64px;border:1px solid var(--ln2);display:grid;grid-template-columns:auto repeat(4,1fr);position:relative;background:rgba(7,21,40,.6)}
+.resol>div{padding:22px 22px 20px;border-left:1px solid var(--ln3)}
+.resol>div:first-child{border-left:0;display:flex;flex-direction:column;justify-content:center;background:var(--ln);color:var(--bg);min-width:200px}
+.resol>div:first-child b{font:600 30px/1 var(--disp);letter-spacing:.04em;text-transform:uppercase}
+.resol>div:first-child span{font:600 10px/1.5 var(--mono);letter-spacing:.16em;text-transform:uppercase;margin-top:8px}
+.resol i{font:500 10px/1 var(--mono);color:var(--dim);font-style:normal;letter-spacing:.14em}
+.resol h4{margin:10px 0 6px;font:600 21px/1.05 var(--disp);color:var(--wh);text-transform:uppercase;letter-spacing:.04em}
+.resol p{margin:0;font-size:12.5px;color:var(--mu);line-height:1.55}
+.resol code{color:var(--ln)}
+
+/* ---------- exploded ---------- */
+.xsec{display:grid;grid-template-columns:minmax(0,7fr) minmax(0,5fr);gap:0 48px;position:relative}
+.xstage{position:sticky;top:0;height:min(100vh,1000px);display:flex;flex-direction:column;padding:72px 0 24px}
+.xstage .dwbox{flex:1;position:relative;min-height:0}
+.xstage svg.dw{position:absolute;inset:0;width:100%;height:100%}
+.xread{display:flex;justify-content:space-between;align-items:flex-end;gap:16px;font:500 10px/1.5 var(--mono);color:var(--dim);letter-spacing:.14em;text-transform:uppercase;border-top:1px solid var(--ln3);padding-top:10px}
+.xread b{color:var(--ln);font-weight:500}
+.xread .bar{flex:1;max-width:200px;height:3px;background:var(--ln4);position:relative;align-self:center}
+.xread .bar i{position:absolute;left:0;top:0;bottom:0;background:var(--amber);width:0}
+.xnotes{padding:18vh 0 26vh}
+.xn{min-height:74vh;display:flex;flex-direction:column;justify-content:center;opacity:.32;transition:opacity .5s var(--ease)}
+.xn.on{opacity:1}
+.xn .lab{display:flex;align-items:center;gap:10px;margin-bottom:14px}
+.xn .lab i{font-style:normal;color:var(--bg);background:var(--ln);padding:3px 6px 2px}
+.xn.on .lab i{background:var(--amber)}
+.xn h3{margin:0 0 14px;font:500 clamp(30px,3vw,44px)/1 var(--disp);color:var(--wh);text-transform:uppercase;letter-spacing:.015em}
+.xn p{color:var(--mu);font-size:14px;max-width:46ch}
+.xn p b{color:var(--tx);font-weight:500}
+.xn code{color:var(--ln);font-size:.95em}
+.kv{margin:10px 0 0;border-top:1px solid var(--ln3);font-size:12.5px;max-width:520px}
+.kv div{display:grid;grid-template-columns:150px 1fr;gap:12px;padding:8px 0;border-bottom:1px solid var(--ln4)}
+.kv dt{color:var(--dim);letter-spacing:.12em;text-transform:uppercase;font-size:10.5px;padding-top:2px}
+.kv dd{margin:0;color:var(--tx)}
+.kv dd.no{color:var(--mu)}
+.kv dd.no s{text-decoration-color:var(--red);text-decoration-thickness:1px}
+.states{display:flex;flex-wrap:wrap;gap:8px;margin:6px 0 4px}
+.st{font:500 11.5px/1 var(--mono);padding:6px 9px 6px 22px;border:1px solid var(--ln3);position:relative;color:var(--tx)}
+.st::before{content:"";position:absolute;left:8px;top:50%;width:7px;height:7px;margin-top:-3.5px;border-radius:50%;background:var(--c,var(--ln))}
+.st.running{--c:var(--ln)}.st.waiting{--c:var(--amber);border-color:rgba(255,190,92,.6);color:var(--amber)}.st.idle{--c:var(--mu)}.st.ended{--c:var(--dim)}.st.stopped{--c:var(--red)}
+.st.waiting::before{animation:blink 1.4s infinite}
+/* port ruler */
+.ruler{margin:18px 0 6px;max-width:520px;position:relative}
+.ruler svg{width:100%;height:auto;display:block}
+.ruler .tk{stroke:var(--ln2);stroke-width:1}
+.ruler .tk.M{stroke:var(--ln)}
+.ruler .base{stroke:var(--ln);stroke-width:1}
+.ruler text{font:500 10px var(--mono);fill:var(--mu)}
+.ruler .pv{fill:var(--wh);font-weight:600;font-size:12px}
+.ruler .sl{fill:var(--amber);font-size:9.5px}
+.ruler .seg{fill:rgba(143,214,255,.09);stroke:var(--ln);stroke-width:1}
+.ruler .seg.b{fill:rgba(255,190,92,.08);stroke:var(--amber)}
+.ruler code{display:block;margin-top:10px}
+
+/* ---------- spec sheet ---------- */
+.spec-t{width:100%;border-collapse:collapse;font-size:13px;border:1px solid var(--ln2)}
+.spec-t caption{caption-side:top;text-align:left;font:500 10.5px/1.4 var(--mono);letter-spacing:.18em;color:var(--ln);padding-bottom:12px;text-transform:uppercase}
+.spec-t th{font:500 10px/1.3 var(--mono);letter-spacing:.18em;color:var(--dim);text-transform:uppercase;text-align:left;padding:10px 14px;border-bottom:1px solid var(--ln2);background:rgba(7,21,40,.7)}
+.spec-t td{padding:13px 14px;border-bottom:1px solid var(--ln4);vertical-align:top;color:var(--mu);transition:background .2s}
+.spec-t td+td,.spec-t th+th{border-left:1px solid var(--ln4)}
+.spec-t tr:hover td{background:rgba(143,214,255,.05)}
+.spec-t tr:hover td:first-child{color:var(--amber)}
+.spec-t td:first-child{color:var(--dim);font-weight:500;width:56px}
+.spec-t td.c{color:var(--wh);font:600 18px/1.15 var(--disp);letter-spacing:.05em;text-transform:uppercase;width:18%}
+.spec-t td.r{white-space:nowrap;width:1%}
+.spec-t td.r code{color:var(--ln);font-size:12px}
+.spec-t td code{color:var(--tx)}
+.spec-t kbd{display:inline-block;font:600 11px/1 var(--mono);color:var(--bg);background:var(--ln);padding:3px 5px 2px;margin-right:6px}
+.details{display:grid;grid-template-columns:repeat(3,1fr);gap:20px;margin-top:64px}
+.detail{border:1px solid var(--ln3);background:rgba(7,21,40,.55);padding:20px;position:relative;display:flex;flex-direction:column}
+.detail .dh{display:flex;align-items:center;gap:12px;margin-bottom:14px}
+.detail .dh .bub{width:36px;height:36px;border:1px solid var(--ln);border-radius:50%;display:grid;place-items:center;font:600 18px/1 var(--disp);color:var(--wh);flex:none;position:relative}
+.detail .dh .bub::after{content:"";position:absolute;left:50%;right:-40px;top:50%;height:1px;background:var(--ln2);z-index:-1}
+.detail h3{margin:0;font:600 19px/1.05 var(--disp);color:var(--wh);letter-spacing:.06em;text-transform:uppercase}
+.detail h3 small{display:block;font:500 9.5px/1.5 var(--mono);letter-spacing:.16em;color:var(--dim)}
+.detail .dfig{aspect-ratio:1/0.82;border:1px solid var(--ln4);background:radial-gradient(circle at 50% 50%,rgba(143,214,255,.06),transparent 70%);margin-bottom:14px;position:relative}
+.detail .dfig svg{position:absolute;inset:0;width:100%;height:100%}
+.detail p{font-size:12.5px;color:var(--mu);margin:0}
+.detail p b{color:var(--tx);font-weight:500}
+.detail p code{white-space:nowrap;color:var(--ln)}
+.d2 text{font-family:var(--mono)}
+.d2 .ln{fill:none;stroke:var(--ln);stroke-width:1}
+.d2 .lnd{fill:none;stroke:var(--ln2);stroke-width:1;stroke-dasharray:3 3}
+.d2 .hatch{fill:url(#H2);stroke:var(--ln);stroke-width:1}
+.d2 .lt{fill:var(--tx);font-size:10px;font-weight:500}
+.d2 .lt.d{fill:var(--mu)}
+.d2 .lt.k{fill:var(--wh);font-family:var(--disp);font-weight:600;font-size:13px;letter-spacing:.12em}
+.d2 .ok{stroke:var(--ok)}.d2 .okt{fill:var(--ok)}
+.d2 .no{stroke:var(--red)}.d2 .not{fill:var(--red)}
+.d2 .flow{stroke-dasharray:4 4;animation:flow 1.2s linear infinite}
+@keyframes flow{to{stroke-dashoffset:-16}}
+
+/* ---------- TUI ---------- */
+.tuiwrap{display:grid;grid-template-columns:minmax(0,1fr) 280px;gap:32px;align-items:start}
+.term{border:1px solid var(--ln2);background:var(--bg4);font:400 13px/1.55 var(--mono);color:#cfe3f7;box-shadow:0 0 0 6px rgba(7,21,40,.6),0 30px 80px -30px rgba(0,0,0,.8);position:relative}
+.term:focus-visible{outline:2px solid var(--amber);outline-offset:6px}
+.term .tb{display:flex;align-items:center;gap:14px;padding:7px 12px;border-bottom:1px solid var(--ln3);background:#0a1a30;font-size:12px;white-space:nowrap;overflow:hidden}
+.term .tb .w{color:var(--wh);font-weight:600}
+.term .tb .u{margin-left:auto;color:var(--ok)}
+.term .tb .l{color:var(--amber)}
+.term .tb .k{color:var(--bg);background:var(--mu);padding:0 4px;font-weight:600}
+.term .body{display:grid;grid-template-columns:minmax(220px,38%) 1fr;min-height:400px}
+.term .lp{border-right:1px solid var(--ln3);padding:10px 0}
+.term .grp{padding:6px 14px 2px;color:var(--dim);font-size:11px;letter-spacing:.14em;text-transform:uppercase}
+.term .task{display:flex;width:100%;gap:10px;align-items:center;padding:3px 14px;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.term .task .nm{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.term .task .ss{font-size:11.5px;color:var(--mu)}
+.term .task .ss.w{color:var(--amber)}
+.term .task:hover{background:rgba(143,214,255,.06)}
+.term .task.sel{background:rgba(143,214,255,.14);color:var(--wh)}
+.term .task.sel::before{content:"▸";color:var(--ln);margin-left:-10px;width:0}
+.term .rp{padding:12px 16px;min-width:0}
+.term .rp .h{color:var(--wh);font-weight:600}
+.term .rp .h small{font-weight:400;color:var(--mu);margin-left:10px}
+.term .sub{color:var(--dim);font-size:11px;letter-spacing:.14em;text-transform:uppercase;margin:14px 0 4px}
+.term .row{display:grid;grid-template-columns:70px 34px 1fr 64px 40px;gap:8px;white-space:nowrap;font-size:12.5px}
+.term .row .m{color:var(--mu)}.term .row .rw{color:var(--ln)}.term .row .ro{color:var(--mu)}.term .row .dt{color:var(--amber)}
+.term .srow{display:grid;grid-template-columns:22px 90px 1fr 50px;gap:8px;white-space:nowrap;font-size:12.5px;padding:1px 6px;margin:0 -6px}
+.term .srow.waiting{background:rgba(255,190,92,.14);color:var(--amber)}
+.term .srow .s-running{color:var(--ln)}.term .srow .s-idle{color:var(--mu)}.term .srow .s-ended{color:var(--dim)}.term .srow .s-stopped{color:var(--red)}
+.term .note{color:var(--mu);font-size:12px;margin-top:2px}
+.term .kb{border-top:1px solid var(--ln3);padding:7px 12px;font-size:11.5px;color:var(--mu);display:flex;flex-wrap:wrap;gap:4px 14px;background:#0a1a30}
+.term .kb span b{color:var(--wh);font-weight:600;margin-right:4px}
+.term .kb span.fl{color:var(--amber)}.term .kb span.fl b{color:var(--amber)}
+.term .msg{padding:6px 12px;border-top:1px solid var(--ln4);font-size:12px;color:var(--ln);min-height:32px}
+.term .msg em{color:var(--dim);font-style:normal}
+.tuiside .lab{display:block;margin-bottom:12px}
+.tuiside ul{list-style:none;margin:0 0 22px;padding:0;font-size:12.5px;color:var(--mu)}
+.tuiside li{display:flex;gap:10px;padding:6px 0;border-bottom:1px solid var(--ln4)}
+.tuiside li kbd{flex:none;min-width:44px;font:600 11px/18px var(--mono);color:var(--bg);background:var(--ln);padding:0 5px;text-align:center;height:18px}
+.tuiside p{font-size:12.5px;color:var(--mu)}
+.callrow{display:flex;gap:16px;margin:0 0 12px;font:500 10px/1.4 var(--mono);color:var(--dim);letter-spacing:.14em;text-transform:uppercase}
+.callrow span::before{content:"";display:inline-block;width:18px;height:1px;background:var(--ln2);vertical-align:middle;margin-right:8px}
+
+/* ---------- assembly ---------- */
+.asm{display:grid;grid-template-columns:300px minmax(0,1fr);gap:48px;align-items:start}
+.parts{border:1px solid var(--ln2);background:rgba(7,21,40,.6);position:sticky;top:96px}
+.parts h3{margin:0;padding:12px 16px;border-bottom:1px solid var(--ln2);font:600 16px/1 var(--disp);letter-spacing:.14em;color:var(--wh);text-transform:uppercase;display:flex;justify-content:space-between}
+.parts h3 span{font:500 10px/16px var(--mono);color:var(--dim);letter-spacing:.12em}
+.parts ul{list-style:none;margin:0;padding:6px 0}
+.parts li{display:grid;grid-template-columns:28px 1fr auto;gap:8px;padding:8px 16px;font-size:12.5px;color:var(--tx);border-bottom:1px solid var(--ln4);align-items:baseline}
+.parts li i{font-style:normal;color:var(--dim);font-size:11px}
+.parts li em{font-style:normal;color:var(--mu);font-size:10.5px}
+.parts .nn{padding:10px 16px 14px;font-size:11.5px;color:var(--mu)}
+.parts .nn b{display:block;color:var(--ok);font-weight:500;letter-spacing:.14em;font-size:10px;margin-bottom:4px}
+.steps{list-style:none;margin:0;padding:0;counter-reset:s}
+.step{display:grid;grid-template-columns:76px minmax(0,1fr);gap:0 22px;position:relative;padding-bottom:38px}
+.step::before{content:"";position:absolute;left:37px;top:64px;bottom:6px;border-left:1px dashed var(--ln3)}
+.step:last-child::before{display:none}
+.step .sn{width:76px;height:76px;border:1px solid var(--ln);border-radius:50%;display:grid;place-items:center;font:300 40px/1 var(--disp);color:var(--wh);position:relative;background:var(--bg)}
+.step .sn::after{content:"";position:absolute;inset:5px;border:1px dashed var(--ln3);border-radius:50%;transition:transform 1.2s var(--ease)}
+.step:hover .sn::after{transform:rotate(90deg);border-color:var(--ln)}
+.step .sn small{position:absolute;top:-6px;right:-14px;font:500 9px/1 var(--mono);color:var(--amber);letter-spacing:.1em;background:var(--bg);padding:2px}
+.step h3{margin:6px 0 4px;font:500 26px/1.05 var(--disp);color:var(--wh);text-transform:uppercase;letter-spacing:.02em}
+.step p{font-size:13px;color:var(--mu);max-width:64ch;margin-bottom:12px}
+.step .cmd code{font-size:12.5px;line-height:1.6}
+.step .cmd .cp{align-self:stretch}
+.step .alt{font-size:12px;color:var(--mu);margin-top:10px;overflow-wrap:anywhere}
+
+/* ---------- CLI schedule ---------- */
+.cli{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:0 40px}
+.clirow{display:grid;grid-template-columns:1fr auto;align-items:center;gap:6px;border-bottom:1px solid var(--ln4);padding:10px 0;position:relative}
+.clirow code{color:var(--wh);font-size:13px;white-space:pre-wrap;word-break:break-word}
+.clirow code .a{color:var(--ln)}
+.clirow code .s{color:var(--amber)}
+.clirow span{grid-column:1/-1;font-size:12px;color:var(--mu)}
+.clirow .cp{border:1px solid var(--ln3);padding:6px 8px;min-width:0;opacity:0;transition:opacity .2s}
+.clirow:hover .cp,.clirow .cp:focus-visible,.clirow .cp.ok{opacity:1}
+@media (hover:none){.clirow .cp{opacity:1}}
+
+/* ---------- footer ---------- */
+.foot{margin-top:72px;padding-bottom:60px}
+.ftb{border:1px solid var(--ln2);display:grid;grid-template-columns:2fr 1fr 1fr 1fr;background:rgba(7,21,40,.7)}
+.ftb>div{padding:16px 18px;border-left:1px solid var(--ln3);border-bottom:1px solid var(--ln3)}
+.ftb>div:first-child{border-left:0;grid-row:span 2;display:flex;flex-direction:column;justify-content:space-between;gap:30px}
+.ftb .big{font:300 clamp(64px,8vw,120px)/.8 var(--disp);color:var(--wh);letter-spacing:-.01em}
+.ftb .k{display:block;font:500 9px/1.3 var(--mono);letter-spacing:.18em;color:var(--dim);text-transform:uppercase;margin-bottom:6px}
+.ftb .v{font-size:13px;color:var(--tx)}
+.ftb a{display:block;font-size:13px;padding:2px 0}
+.endd{display:flex;justify-content:space-between;gap:20px;flex-wrap:wrap;margin-top:16px;font:500 10px/1.4 var(--mono);color:var(--dim);letter-spacing:.16em;text-transform:uppercase}
+
+/* ---------- responsive ---------- */
+@media (max-width:1020px){
+  .hero{grid-template-columns:minmax(0,1fr);height:auto;padding-top:40px}
+  .hero-copy{padding-bottom:20px}
+  .hero-fig .dwbox{height:min(68vw,600px);flex:none}
+  .tblock{margin-top:8px}
+}
+@media (max-width:1180px){
+  .notes{grid-template-columns:minmax(0,1fr)}
+  .details{grid-template-columns:1fr 1fr}
+  .tuiwrap{grid-template-columns:minmax(0,1fr)}
+  .asm{grid-template-columns:minmax(0,1fr)}
+  .parts{position:static}
+}
+@media (max-width:860px){
+  body{font-size:14px}
+  .sheet{padding-top:84px}
+  .shead{grid-template-columns:auto 1fr;gap:14px 18px;margin-bottom:36px}
+  .shead .meta{display:none}
+  .figs{grid-template-columns:1fr}
+  .resol{grid-template-columns:1fr}
+  .resol>div{border-left:0;border-top:1px solid var(--ln3)}
+  .resol>div:first-child{border-top:0}
+  .xsec{grid-template-columns:minmax(0,1fr)}
+  .xnotes{min-width:0}
+  .nav{background:var(--bg)}
+  .xstage{height:50vh;top:62px;z-index:3;background:var(--bg);padding:8px 0 6px;margin:0 calc(-1 * var(--gut));padding-left:var(--gut);padding-right:var(--gut);border-bottom:1px solid var(--ln3);
+    background-image:linear-gradient(var(--g2) 1px,transparent 1px),linear-gradient(90deg,var(--g2) 1px,transparent 1px);background-size:80px 80px}
+  .xnotes{padding:6vh 0 10vh}
+  .xn{min-height:auto;padding:36px 0;opacity:1}
+  .details{grid-template-columns:1fr}
+  .cli{grid-template-columns:minmax(0,1fr)}
+  .ftb{grid-template-columns:1fr 1fr}
+  .ftb>div:first-child{grid-column:1/-1;grid-row:auto}
+  .nav{padding:14px calc(var(--pad) + 4px) 10px}
+}
+@media (max-width:640px){
+  :root{--gut:20px}
+  .wrap,.hero{padding-left:20px;padding-right:20px}
+  .hero{padding-top:18px}
+  .eyebrow{margin-bottom:22px}
+  .bin .sep{display:none}
+  .bin{gap:8px 12px}
+  .pitch{margin-top:26px}
+  .hero-fig .dwbox{height:auto;aspect-ratio:1/0.86}
+  .legend{display:grid;grid-template-columns:1fr 1fr;gap:6px 14px;list-style:none;margin:6px 0 14px;padding:0;font-size:11px;color:var(--mu)}
+  .legend li{display:flex;gap:8px;align-items:center}
+  .legend li b{flex:none;width:18px;height:18px;border:1px solid var(--ln);border-radius:50%;display:grid;place-items:center;font:600 9.5px/1 var(--mono);color:var(--ln)}
+  .tblock{grid-template-columns:1.3fr 1fr 1fr 1fr}
+  .tblock>div:nth-child(5n){border-right:1px solid var(--ln3)}
+  .tblock .ttl{grid-column:1/4}.tblock .logo{grid-column:4}
+  .tblock .hide-s{display:none}
+  .term{font-size:12px}
+  .term .body{grid-template-columns:minmax(0,1fr)}
+  .term .lp{border-right:0;border-bottom:1px solid var(--ln3)}
+  .term .row{grid-template-columns:40px 24px minmax(0,1fr) 42px;font-size:11.5px}
+  .term .row>*,.term .srow>*{overflow:hidden;text-overflow:ellipsis}
+  .term .row :nth-child(5){display:none}
+  .term .srow{grid-template-columns:16px 52px minmax(0,1fr) 30px;gap:6px;font-size:11.5px}
+  .term .tb .l{display:none}
+  .kv div{grid-template-columns:1fr;gap:2px}
+  .step{grid-template-columns:52px minmax(0,1fr);gap:0 14px}
+  .step .sn{width:52px;height:52px;font-size:28px}
+  .step::before{left:25px;top:52px}
+  .step h3{font-size:22px}
+  .step .cmd code,.hero .cmd code{white-space:pre-wrap;overflow-wrap:anywhere}
+  .ftb{grid-template-columns:1fr}
+  .ftb>div{border-left:0}
+  .spec-t,.spec-t tbody,.spec-t tr,.spec-t td{display:block;width:auto !important}
+  .spec-t thead{display:none}
+  .spec-t tr{border-bottom:1px solid var(--ln3);padding:10px 0}
+  .spec-t td{border:0 !important;padding:2px 12px}
+  .spec-t td:first-child,.spec-t td.c{display:inline-block}
+  .spec-t td:first-child{padding-right:0}
+  .spec-t td.r{margin-top:4px}
+  .spec-t td.r{white-space:normal}
+}
+@media (prefers-reduced-motion:reduce){
+  html{scroll-behavior:auto}
+  *,*::before,*::after{animation-duration:.001s !important;animation-delay:0s !important;animation-iteration-count:1 !important;transition-duration:.001s !important}
+  .rv{opacity:1;transform:none}
+  .dw .layer{transition:none}
+}
+</style>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<div class="frame" aria-hidden="true">
+  <div class="rz t" id="rzt"></div><div class="rz b" id="rzb"></div><div class="rz l" id="rzl"></div><div class="rz r" id="rzr"></div>
+  <i class="mk x" id="mkx"></i><i class="mk y" id="mky"></i>
+  <span class="reg a"><i></i></span><span class="reg b"><i></i></span><span class="reg c"><i></i></span><span class="reg d"><i></i></span>
+</div>
+<div class="xh" id="xh" aria-hidden="true"><i class="h"></i><i class="v"></i><span class="ring"></span><div class="ro"><b>X</b> <span id="xhx">000.0</span>&nbsp; <b>Y</b> <span id="xhy">000.0</span> <b>mm</b><em id="xhi"></em></div></div>
+
+<header class="nav">
+  <a class="brand" href="#top" aria-label="atelier — top of page">
+    <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M16 4.5l10 5.8v11.4L16 27.5 6 21.7V10.3z M6 10.3l10 5.8 10-5.8 M16 16.1v11.4" fill="none" stroke="#8fd6ff" stroke-width="1.4" stroke-linejoin="round"/><path d="M11 13.2l10-5.8" stroke="#8fd6ff" stroke-width=".8" stroke-dasharray="1.5 1.5"/></svg>
+    atelier <small>atl</small>
+  </a>
+  <nav aria-label="Sections">
+    <a href="#notes"><i>02</i>Notes</a><a href="#mechanism"><i>03</i>Mechanism</a><a href="#spec"><i>04</i>Spec</a><a href="#tui"><i>05</i>TUI</a><a href="#install"><i>06</i>Assembly</a><a href="#cli"><i>07</i>CLI</a>
+  </nav>
+  <a class="ghb" href="https://github.com/andreujuanc/atelier"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>GitHub</a>
+</header>
+
+<main id="main">
+<!-- ============ SHEET 01 · HERO ============ -->
+<section class="hero" id="top" aria-labelledby="h1t">
+  <div class="hero-copy">
+    <p class="eyebrow"><span>DWG ATL-001</span><span>General arrangement</span></p>
+    <div class="h1wrap">
+      <div class="dimline" aria-hidden="true"><span id="h1w">— mm</span></div>
+      <h1><span id="h1t">atelier</span></h1>
+    </div>
+    <p class="bin"><span>BINARY</span><code>atl</code><span class="sep"></span><span>OPEN SOURCE · MIT · LINUX</span></p>
+    <p class="pitch">A terminal task studio for parallel coding-agent work.</p>
+    <p class="lede">Each task gets <b>its own git worktrees</b>, <b>its own Docker container</b>, <b>its own ports</b> and <b>its own tmux session</b> — so several Claude Code or Antigravity agents can work on the same repos at once without stepping on each other, or on your host.</p>
+    <div class="ctas">
+      <a class="btn pri" href="#install">Assembly instructions <span class="ar" aria-hidden="true">↓</span></a>
+      <a class="btn" href="https://github.com/andreujuanc/atelier">View on GitHub <span class="ar" aria-hidden="true">↗</span></a>
+    </div>
+    <div class="cmd"><span class="pr" aria-hidden="true">$</span><code>atl workspace new work --repos ~/src/work &amp;&amp; atl</code><button class="cp" type="button" data-copy="atl workspace new work --repos ~/src/work &amp;&amp; atl" aria-label="Copy command">COPY</button></div>
+  </div>
+
+  <figure class="hero-fig">
+    <div class="dwbox">
+      <svg class="dw anim" id="heroDw" role="img" aria-labelledby="heroDwT heroDwD">
+        <title id="heroDwT">Isometric general arrangement of atelier</title>
+        <desc id="heroDwD">A host plate carrying the atl binary, SQLite, tmux and Docker. On it, one atl gate per task, and on each gate a glass task container holding its git worktrees on branch atl/slug, a tmux pane and the agent. Port offsets 3000, 3100 and 3200 are dimensioned under the containers.</desc>
+      </svg>
+    </div>
+    <ol class="legend" aria-label="Drawing legend">
+      <li><b>1</b>Host · atl</li><li><b>2</b>atl gate</li><li><b>3</b>Task container</li><li><b>4</b>Worktrees</li><li><b>5</b>tmux session</li><li><b>6</b>Agent</li><li><b>7</b>Port offset</li>
+    </ol>
+    <figcaption class="tblock" id="tblock" aria-live="polite">
+      <div class="ttl"><div><span class="k">Title</span><span class="v">atelier — terminal task studio</span></div></div>
+      <div class="logo"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M16 4.5l10 5.8v11.4L16 27.5 6 21.7V10.3z M6 10.3l10 5.8 10-5.8 M16 16.1v11.4" fill="none" stroke="#8fd6ff" stroke-width="1.2" stroke-linejoin="round"/></svg></div>
+      <div><span class="k">Dwg no.</span><span class="v">ATL-001</span></div>
+      <div><span class="k">Rev</span><span class="v">v0.1</span></div>
+      <div><span class="k">Scale</span><span class="v">1:1</span></div>
+      <div><span class="k">Sheet</span><span class="v">1 / 7</span></div>
+      <div class="hide-s"><span class="k">Drawn by</span><span class="v">atl</span></div>
+      <div class="spec" id="tspec"><span class="k"><span>Spec ▸ <b id="tsn">—</b></span><span>Projection: isometric</span></span><h3 id="tst">Hover a component</h3><p id="tsd">Point at any part of the drawing to read its specification here.</p></div>
+    </figcaption>
+  </figure>
+</section>
+
+<!-- ============ SHEET 02 · NOTES ============ -->
+<section class="sheet wrap" id="notes" aria-labelledby="notes-h">
+  <div class="shead rv">
+    <div class="no" aria-hidden="true">02</div>
+    <h2 id="notes-h"><small>General notes · the problem</small>Parallel agents collide</h2>
+    <div class="meta">Sheet 02 of 07<br>Red-line markup</div>
+  </div>
+  <div class="notes">
+    <div class="gn rv">
+      <h3>Notes —</h3>
+      <ol>
+        <li><b>One checkout, many agents</b><span>Two agents in the same working copy edit the same files on the same branch. Their changes tangle.</span></li>
+        <li><b>One port 3000</b><span>Two dev servers or compose stacks started from two tasks want the same ports. The second one fails.</span></li>
+        <li><b>The agent is on your host</b><span>An agent running directly on your machine can reach your Docker socket, your SSH agent, your other repos and your config.</span></li>
+      </ol>
+    </div>
+    <div class="figs">
+      <figure class="fig rv" style="margin:0">
+        <svg viewBox="0 0 200 170" aria-hidden="true">
+          <path class="ln fill" d="M58 22l12 7-12 7-12-7z"/><path class="ln fill" d="M142 22l12 7-12 7-12-7z"/>
+          <text class="lt d" x="58" y="14" text-anchor="middle">agent</text><text class="lt d" x="142" y="14" text-anchor="middle">agent</text>
+          <path class="lnd" d="M58 38 L92 104 M142 38 L108 104"/>
+          <path class="ln fill" d="M40 112h120v18H40z"/>
+          <text class="lt" x="100" y="125" text-anchor="middle">~/src/api</text>
+          <path class="cloud" data-cloud="30 96 140 46"/>
+          <text class="rt" x="100" y="160" text-anchor="middle">✕ same files</text>
+        </svg>
+        <figcaption><span>Fig 1</span><b>Shared checkout</b></figcaption>
+      </figure>
+      <figure class="fig rv" style="margin:0">
+        <svg viewBox="0 0 200 170" aria-hidden="true">
+          <rect class="ln fill" x="22" y="18" width="62" height="28"/><rect class="ln fill" x="116" y="18" width="62" height="28"/>
+          <text class="lt" x="53" y="36" text-anchor="middle">dev srv</text><text class="lt" x="147" y="36" text-anchor="middle">dev srv</text>
+          <path class="lnd" d="M53 46 L94 104 M147 46 L106 104"/>
+          <circle class="ln fill" cx="100" cy="116" r="15"/>
+          <text class="lt" x="100" y="120" text-anchor="middle">:3000</text>
+          <path class="cloud" data-cloud="68 92 64 48"/>
+          <text class="rt" x="100" y="160" text-anchor="middle">✕ port in use</text>
+        </svg>
+        <figcaption><span>Fig 2</span><b>Shared ports</b></figcaption>
+      </figure>
+      <figure class="fig rv" style="margin:0">
+        <svg viewBox="0 0 200 170" aria-hidden="true">
+          <rect class="lnd" x="14" y="10" width="172" height="128"/>
+          <text class="lt d" x="22" y="24">host</text>
+          <path class="ln fill" d="M100 42l12 7-12 7-12-7z"/>
+          <text class="lt d" x="122" y="46">agent</text>
+          <path class="lnd" d="M90 54 L52 100 M100 58 V100 M110 54 L148 100"/>
+          <text class="lt" x="44" y="114" text-anchor="middle">docker</text><text class="lt" x="44" y="125" text-anchor="middle">.sock</text>
+          <text class="lt" x="100" y="114" text-anchor="middle">ssh</text><text class="lt" x="100" y="125" text-anchor="middle">agent</text>
+          <text class="lt" x="156" y="114" text-anchor="middle">other</text><text class="lt" x="156" y="125" text-anchor="middle">repos</text>
+          <path class="cloud" data-cloud="20 98 160 36"/>
+          <text class="rt" x="100" y="160" text-anchor="middle">✕ reaches it all</text>
+        </svg>
+        <figcaption><span>Fig 3</span><b>Exposed host</b></figcaption>
+      </figure>
+    </div>
+  </div>
+  <div class="resol rv">
+    <div><b>∴ Resolution</b><span>One task,<br>one of everything</span></div>
+    <div><i>R1</i><h4>Own worktrees</h4><p>A git worktree on branch <code>atl/&lt;slug&gt;</code> in every read-write repo.</p></div>
+    <div><i>R2</i><h4>Own container</h4><p>Sessions run in the task's Docker container, behind <code>atl gate</code>.</p></div>
+    <div><i>R3</i><h4>Own ports</h4><p>A unique <code>ATL_PORT_OFFSET</code>: 0, 100, 200, …</p></div>
+    <div><i>R4</i><h4>Own tmux session</h4><p><code>atl-&lt;slug&gt;</code>, one window per agent session.</p></div>
+  </div>
+</section>
+
+<!-- ============ SHEET 03 · EXPLODED ============ -->
+<section class="sheet wrap" id="mechanism" aria-labelledby="mech-h" style="padding-bottom:0">
+  <div class="shead rv">
+    <div class="no" aria-hidden="true">03</div>
+    <h2 id="mech-h"><small>Exploded axonometric · how it works</small>Six layers, one task</h2>
+    <div class="meta">Sheet 03 of 07<br>Scroll to explode</div>
+  </div>
+  <div class="xsec" id="xsec">
+    <div class="xstage">
+      <div class="dwbox">
+        <svg class="dw" id="xDw" role="img" aria-labelledby="xDwT">
+          <title id="xDwT">Exploded axonometric of atelier: host, atl gate, task container, worktrees, tmux session and agent separated into layers</title>
+        </svg>
+      </div>
+      <div class="xread" aria-hidden="true"><span>Explode <b id="xe">0.00</b></span><span class="bar"><i id="xbar"></i></span><span>Layer <b id="xl">L0 · Host</b></span></div>
+    </div>
+    <div class="xnotes">
+      <article class="xn" data-l="0">
+        <div class="lab"><i>L0</i>Host &amp; workspace</div>
+        <h3>One static binary on a Linux host</h3>
+        <p><code>atl</code> is a single static Go binary — a Bubble Tea TUI, SQLite via modernc, no cgo. A <b>workspace</b> is one directory (<code>~/atelier/workspaces/&lt;name&gt;</code>) holding its tasks, database, projects and settings, with <b>its own tmux server</b>.</p>
+        <dl class="kv"><div><dt>Requires</dt><dd>Linux, tmux ≥ 3.2, git, Docker (rootful; your user in the docker group), <code>gh</code> for PRs</dd></div><div><dt>Not required</dt><dd>Go (builds in Docker) · a host <code>claude</code> (agents run from the task image)</dd></div><div><dt>Projects</dt><dd>Named sets of repos + setup/teardown scripts, env, image — <code>config/projects/&lt;name&gt;.toml</code></dd></div></dl>
+      </article>
+      <article class="xn" data-l="1">
+        <div class="lab"><i>L1</i>The gate</div>
+        <h3><code style="font-size:.9em">atl gate</code> — the only way out</h3>
+        <p>One gate per container. It is the container's <b>only</b> way to Docker, atl's database, git credentials and your clipboard.</p>
+        <dl class="kv"><div><dt>Docker in a task</dt><dd>Allowed through the gate: bind mounts only from the task dir, names prefixed per task, no privileged mode</dd></div><div><dt>Compose</dt><dd>Works inside the task; use <code>${ATL_PORT_OFFSET}</code> in compose files</dd></div></dl>
+      </article>
+      <article class="xn" data-l="2">
+        <div class="lab"><i>L2</i>Isolation</div>
+        <h3>Each task in its own container</h3>
+        <p>Every session of a task runs in <b>the task's own Docker container</b>. What it can't see is the point:</p>
+        <dl class="kv"><div><dt>Not visible</dt><dd class="no"><s>Docker socket</s> · <s>your SSH agent</s> · <s>other repos</s> · <s>other tasks</s> · <s>your Claude config</s> · <s>atl's database</s></dd></div><div><dt>The assistant</dt><dd><code>atl assistant</code> (key <code>A</code>): an atelier-aware Claude in its own container per workspace</dd></div></dl>
+      </article>
+      <article class="xn" data-l="3">
+        <div class="lab"><i>L3</i>Worktrees</div>
+        <h3>Branch <code style="font-size:.9em">atl/&lt;slug&gt;</code> in every rw repo</h3>
+        <p>A task gets its own <b>git worktrees</b>: one per read-write repo, all on <code>atl/&lt;slug&gt;</code>. Read-only repos are given to the agent read-only, and <b>every write to them is blocked by a hook</b>.</p>
+        <dl class="kv"><div><dt>Ship</dt><dd><code>atl pr &lt;task&gt;</code> opens a PR per rw repo (via gh) and moves the task to review</dd></div><div><dt>Clean up</dt><dd><code>atl done</code> removes worktrees, Docker objects and fully pushed branches — and refuses to lose unpushed work</dd></div></dl>
+      </article>
+      <article class="xn" data-l="4">
+        <div class="lab"><i>L4</i>tmux</div>
+        <h3>The agent's real TUI, in tmux</h3>
+        <p>One tmux session per task (<code>atl-&lt;slug&gt;</code>), one window per agent session. <b>No web UI, no custom chat rendering</b> — you get the harness itself. <code>Ctrl-q</code> returns to atl's TUI while the agent keeps running.</p>
+        <dl class="kv"><div><dt>Harnesses</dt><dd>Claude Code · Google's Antigravity CLI (<code>agy</code>)</dd></div><div><dt>Another session</dt><dd><code>atl session fix-login --harness agy</code></dd></div></dl>
+      </article>
+      <article class="xn" data-l="5">
+        <div class="lab"><i>L5</i>State tracking</div>
+        <h3>Hooks report to SQLite</h3>
+        <p>The agent's hooks write session state into atl's <b>SQLite</b> database, so the TUI always knows which session needs you.</p>
+        <div class="states" aria-label="Session states"><span class="st running">running</span><span class="st waiting">waiting · needs you</span><span class="st idle">idle</span><span class="st ended">ended</span><span class="st stopped">stopped</span></div>
+        <dl class="kv"><div><dt>Crash recovery</dt><dd><code>atl resume &lt;task&gt;</code> relaunches stopped sessions</dd></div><div><dt>Task status</dt><dd>backlog · active · review · done · cancelled</dd></div></dl>
+      </article>
+      <article class="xn" data-l="p">
+        <div class="lab"><i>DIM</i>Port offsets</div>
+        <h3>Every task, its own port range</h3>
+        <p>Each task gets a unique <code>ATL_PORT_OFFSET</code> — 0, 100, 200, … — so parallel dev servers and compose stacks don't collide.</p>
+        <div class="ruler" id="ruler"></div>
+        <div class="cmd"><span class="pr" aria-hidden="true">$</span><code>PORT=$((3000 + ATL_PORT_OFFSET))</code><button class="cp" type="button" aria-label="Copy command">COPY</button></div>
+        <p style="margin-top:12px;font-size:12.5px">→ 3000, 3100, 3200, … per task. In compose files: <code>${ATL_PORT_OFFSET}</code>.</p>
+      </article>
+    </div>
+  </div>
+</section>
+
+<!-- ============ SHEET 04 · SPEC ============ -->
+<section class="sheet wrap" id="spec" aria-labelledby="spec-h">
+  <div class="shead rv">
+    <div class="no" aria-hidden="true">04</div>
+    <h2 id="spec-h"><small>Specification sheet · features</small>Bill of capabilities</h2>
+    <div class="meta">Sheet 04 of 07<br>All items as built</div>
+  </div>
+  <div class="rv" style="overflow-x:auto">
+  <table class="spec-t">
+    <caption>Table 4.1 — Components &amp; specifications</caption>
+    <thead><tr><th scope="col">Item</th><th scope="col">Component</th><th scope="col">Specification</th><th scope="col">Key · CLI</th></tr></thead>
+    <tbody>
+      <tr><td>01</td><td class="c">Harnesses</td><td>Runs Claude Code or Google's Antigravity CLI (<code>agy</code>) — the agent's real TUI, in tmux.</td><td class="r"><code>--harness agy</code></td></tr>
+      <tr><td>02</td><td class="c">Projects</td><td>Named sets of repos plus setup/teardown scripts, env and image, in <code>config/projects/&lt;name&gt;.toml</code>.</td><td class="r"><code>atl new "Fix login" --project shop</code></td></tr>
+      <tr><td>03</td><td class="c">Workspaces</td><td>One directory with tasks, database, projects, settings and its own tmux server.</td><td class="r"><kbd>w</kbd><code>switch</code></td></tr>
+      <tr><td>04</td><td class="c">Pull requests</td><td>Opens a PR per read-write repo via <code>gh</code> and moves the task to review.</td><td class="r"><kbd>p</kbd><code>atl pr</code></td></tr>
+      <tr><td>05</td><td class="c">Safe cleanup</td><td>Removes worktrees, Docker objects and fully pushed branches. Refuses to lose unpushed work.</td><td class="r"><kbd>d</kbd><code>atl done</code></td></tr>
+      <tr><td>06</td><td class="c">Crash recovery</td><td>Relaunches stopped sessions after a crash or reboot.</td><td class="r"><kbd>r</kbd><code>atl resume</code></td></tr>
+      <tr><td>07</td><td class="c">The assistant</td><td>An atelier-aware Claude in its own container per workspace.</td><td class="r"><kbd>A</kbd><code>atl assistant</code></td></tr>
+      <tr><td>08</td><td class="c">Learnings</td><td>Reads what you told your agents across tasks, groups it into proposed learnings and scores them. You accept or reject; accepted ones are injected into future tasks' context.</td><td class="r"><kbd>L</kbd><code>atl learn</code></td></tr>
+      <tr><td>09</td><td class="c">Signed releases</td><td>Every merge to <code>main</code> is a release (<code>v0.1.&lt;n&gt;</code>). Installed only if <code>SHA256SUMS.sig</code> verifies against the release key and the checksum matches.</td><td class="r"><kbd>U</kbd><code>atl update</code></td></tr>
+      <tr><td>10</td><td class="c">Scriptable</td><td>Every TUI action also exists as a CLI command.</td><td class="r"><code>atl ls --status active,review</code></td></tr>
+      <tr><td>11</td><td class="c">Docker in a task</td><td>Through the gate: bind mounts only from the task dir, names prefixed per task, no privileged mode.</td><td class="r"><code>${ATL_PORT_OFFSET}</code></td></tr>
+      <tr><td>12</td><td class="c">Build</td><td>Single static Go binary, no cgo. No Go needed to build it (builds in Docker).</td><td class="r"><code>docker build --target build</code></td></tr>
+    </tbody>
+  </table>
+  </div>
+
+  <div class="details">
+    <article class="detail rv">
+      <div class="dh"><span class="bub">A</span><h3><small>Detail A · scale 4:1</small>Read-only guard</h3></div>
+      <div class="dfig"><svg class="dw d-iso" id="detA" viewBox="0 0 300 246" role="img" aria-label="Detail drawing: an agent's write to a read-only repo is blocked by a hook"></svg></div>
+      <p>Read-only repos are given to the agent <b>read-only</b>, and <b>every write to them is blocked by a hook</b>. Add them per task: <code>--repo docs:ro</code>.</p>
+    </article>
+    <article class="detail rv">
+      <div class="dh"><span class="bub">B</span><h3><small>Detail B · section through gate</small>The gate</h3></div>
+      <div class="dfig"><svg class="d2" viewBox="0 0 300 246" role="img" aria-label="Section through atl gate: Docker, database, git credentials and clipboard pass through the gate; the Docker socket, SSH agent, other repos, other tasks and Claude config are not visible">
+        <defs><pattern id="H2" patternUnits="userSpaceOnUse" width="6" height="6" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="6" stroke="#8fd6ff" stroke-width="1" opacity=".55"/></pattern></defs>
+        <text class="lt k" x="16" y="22">CONTAINER</text><text class="lt k" x="284" y="22" text-anchor="end">HOST</text>
+        <rect class="hatch" x="140" y="30" width="20" height="200"/>
+        <text class="lt d" x="140" y="242" text-anchor="middle">atl gate</text>
+        <g class="ok"><path class="ln ok flow" d="M20 52H280"/><path class="ln ok flow" d="M20 80H280"/><path class="ln ok flow" d="M20 108H280"/><path class="ln ok flow" d="M20 136H280"/></g>
+        <text class="lt" x="22" y="46">docker (rules)</text><text class="lt" x="22" y="74">atl's database</text><text class="lt" x="22" y="102">git credentials</text><text class="lt" x="22" y="130">clipboard</text>
+        <text class="lt okt" x="278" y="46" text-anchor="end">✓</text><text class="lt okt" x="278" y="74" text-anchor="end">✓</text><text class="lt okt" x="278" y="102" text-anchor="end">✓</text><text class="lt okt" x="278" y="130" text-anchor="end">✓</text>
+        <g><path class="ln no" d="M280 164H166"/><path class="ln no" d="M280 184H166"/><path class="ln no" d="M280 204H166"/><path class="ln no" d="M280 224H166"/>
+        <path class="ln no" d="M160 159l8 10m0-10l-8 10M160 179l8 10m0-10l-8 10M160 199l8 10m0-10l-8 10M160 219l8 10m0-10l-8 10" stroke-width="1.6"/></g>
+        <text class="lt d" x="278" y="160" text-anchor="end">docker.sock</text><text class="lt d" x="278" y="180" text-anchor="end">ssh agent</text><text class="lt d" x="278" y="200" text-anchor="end">other repos · tasks</text><text class="lt d" x="278" y="220" text-anchor="end">claude config</text>
+        <text class="lt not" x="22" y="196">not visible</text><text class="lt not" x="22" y="208">in container</text>
+      </svg></div>
+      <p>The container's only way to Docker, atl's database, git credentials and your clipboard. It does <b>not</b> see the Docker socket, your SSH agent, other repos, other tasks, your Claude config or atl's database.</p>
+    </article>
+    <article class="detail rv">
+      <div class="dh"><span class="bub">C</span><h3><small>Detail C · signal path</small>Session state</h3></div>
+      <div class="dfig"><svg class="d2" id="detC" viewBox="0 0 300 246" role="img" aria-label="Session state: agent hooks write running, waiting, idle, ended or stopped to SQLite; atl resume relaunches stopped sessions">
+        <path class="ln" d="M40 30l14 8-14 8-14-8z"/><text class="lt" x="62" y="36">agent</text><text class="lt d" x="62" y="48">hooks</text>
+        <path class="ln flow" d="M40 50V82"/>
+        <ellipse class="ln" cx="40" cy="92" rx="22" ry="7"/><path class="ln" d="M18 92v30M62 92v30"/><path class="ln" d="M18 122a22 7 0 0 0 44 0"/><path class="ln" d="M18 106a22 7 0 0 0 44 0" opacity=".5"/>
+        <text class="lt" x="70" y="104">SQLite</text><text class="lt d" x="70" y="117">state</text>
+        <path class="lnd" d="M110 108H136"/>
+        <g font-size="10">
+          <rect class="ln" x="140" y="30" width="142" height="24"/><circle cx="153" cy="42" r="4" fill="#8fd6ff"/><text class="lt" x="165" y="46">running</text>
+          <rect class="ln" x="140" y="62" width="142" height="24" style="stroke:#ffbe5c"/><circle cx="153" cy="74" r="4" fill="#ffbe5c"><animate attributeName="opacity" values="1;.2;1" dur="1.4s" repeatCount="indefinite"/></circle><text class="lt" x="165" y="78" style="fill:#ffbe5c">waiting · needs you</text>
+          <rect class="ln" x="140" y="94" width="142" height="24"/><circle cx="153" cy="106" r="4" fill="#88a6c8"/><text class="lt" x="165" y="110">idle</text>
+          <rect class="ln" x="140" y="126" width="142" height="24"/><circle cx="153" cy="138" r="4" fill="#56769c"/><text class="lt" x="165" y="142">ended</text>
+          <rect class="ln" x="140" y="158" width="142" height="24"/><circle cx="153" cy="170" r="4" fill="#ff7a66"/><text class="lt" x="165" y="174">stopped</text>
+        </g>
+        <path class="ln" d="M282 170h8v-128h-8" style="stroke:#7ff0c4"/><path d="M288 46l-6-4 6-4" fill="none" stroke="#7ff0c4"/>
+        <text class="lt okt" x="140" y="206">atl resume &lt;task&gt;</text><text class="lt d" x="140" y="219">relaunches stopped</text><text class="lt d" x="140" y="231">sessions</text>
+      </svg></div>
+      <p>The agent's hooks write session state into SQLite: <b>running</b>, <b>waiting</b> (needs you), <b>idle</b>, <b>ended</b>, <b>stopped</b>. After a crash, <code>atl resume &lt;task&gt;</code> relaunches stopped sessions.</p>
+    </article>
+  </div>
+</section>
+
+<!-- ============ SHEET 05 · TUI ============ -->
+<section class="sheet wrap" id="tui" aria-labelledby="tui-h">
+  <div class="shead rv">
+    <div class="no" aria-hidden="true">05</div>
+    <h2 id="tui-h"><small>Section view B–B · the TUI</small>One screen, every task</h2>
+    <div class="meta">Sheet 05 of 07<br>Interactive mock</div>
+  </div>
+  <div class="tuiwrap">
+    <div class="rv">
+      <div class="callrow"><span>Click a task or focus and press keys</span></div>
+      <div class="term" id="term" tabindex="0" role="application" aria-label="Interactive mock of the atl TUI. Use up and down arrows or j and k to select a task; other keys show what they do.">
+        <div class="tb"><span class="w">atl</span><span>workspace <span style="color:var(--wh)">work</span></span><span class="u">↑ atl v0.1.7 <span class="k">U</span> update</span><span class="l">2 learnings to review (L)</span></div>
+        <div class="body">
+          <div class="lp" id="tlist"></div>
+          <div class="rp" id="tdet"></div>
+        </div>
+        <div class="msg" id="tmsg"><em>› press a key — e.g. n, enter, s, D, p, ?</em></div>
+        <div class="kb" id="tkb"></div>
+      </div>
+    </div>
+    <aside class="tuiside rv">
+      <span class="lab">Key schedule</span>
+      <ul>
+        <li><kbd>n</kbd>new task</li><li><kbd>enter</kbd>open (attach to tmux)</li><li><kbd>s</kbd>new session</li><li><kbd>D</kbd>diff</li><li><kbd>p</kbd>open PRs</li><li><kbd>d</kbd>done</li><li><kbd>A</kbd>assistant</li><li><kbd>L</kbd>learnings</li><li><kbd>1–5</kbd>set status</li><li><kbd>Ctrl-q</kbd>back to atl, agent keeps running</li>
+      </ul>
+      <p>Left: tasks grouped by status. Right: the selected task's repos (rw/ro, dirty, ahead) and sessions with state and age. <span style="color:var(--amber)">Waiting</span> sessions are highlighted.</p>
+    </aside>
+  </div>
+</section>
+
+<!-- ============ SHEET 06 · ASSEMBLY ============ -->
+<section class="sheet wrap" id="install" aria-labelledby="inst-h">
+  <div class="shead rv">
+    <div class="no" aria-hidden="true">06</div>
+    <h2 id="inst-h"><small>Assembly instructions · install</small>Six steps to a studio</h2>
+    <div class="meta">Sheet 06 of 07<br>Linux host</div>
+  </div>
+  <div class="asm">
+    <aside class="parts rv" aria-label="Parts list">
+      <h3>Parts list <span>QTY 1 EA</span></h3>
+      <ul>
+        <li><i>P1</i>Linux host<em>req.</em></li>
+        <li><i>P2</i>tmux ≥ 3.2<em>req.</em></li>
+        <li><i>P3</i>git<em>req.</em></li>
+        <li><i>P4</i>Docker, rootful · user in docker group<em>req.</em></li>
+        <li><i>P5</i>gh, logged in<em>for PRs</em></li>
+      </ul>
+      <div class="nn"><b>NOT REQUIRED</b>Go — atl builds in Docker.<br>Host <code>claude</code> — agents run from the task image.</div>
+    </aside>
+    <ol class="steps">
+      <li class="step rv"><div class="sn">1<small>GET</small></div><div>
+        <h3>Get atl</h3>
+        <p>Download the latest signed release — the README's <a href="https://github.com/andreujuanc/atelier#install-on-the-host">Install on the host</a> checks the signature and checksum, line by line — or build it without Go:</p>
+        <div class="cmd"><code>docker build --target build -t atl-build . &amp;&amp; id=$(docker create atl-build) \
+  &amp;&amp; docker cp "$id:/out/atl" ~/.local/bin/atl &amp;&amp; docker rm "$id"</code><button class="cp" type="button" aria-label="Copy build command">COPY</button></div>
+        <p class="alt">Releases: <a href="https://github.com/andreujuanc/atelier/releases">github.com/andreujuanc/atelier/releases</a></p>
+      </div></li>
+      <li class="step rv"><div class="sn">2<small>WS</small></div><div>
+        <h3>Create a workspace</h3>
+        <p>Point it at the directory where your git clones live.</p>
+        <div class="cmd"><code>atl workspace new work --repos ~/src/work</code><button class="cp" type="button" aria-label="Copy command">COPY</button></div>
+      </div></li>
+      <li class="step rv"><div class="sn">3<small>IMG</small></div><div>
+        <h3>Build the task image</h3>
+        <p>With Claude Code, Antigravity, or both.</p>
+        <div class="cmd"><code>atl image build</code><button class="cp" type="button" aria-label="Copy command">COPY</button></div>
+      </div></li>
+      <li class="step rv"><div class="sn">4<small>AUTH</small></div><div>
+        <h3>Log the agent in</h3>
+        <p>Once per workspace.</p>
+        <div class="cmd"><code>atl token</code><button class="cp" type="button" aria-label="Copy command">COPY</button></div>
+      </div></li>
+      <li class="step rv"><div class="sn">5<small>QA</small></div><div>
+        <h3>Inspect</h3>
+        <p>Checks everything and says what to fix.</p>
+        <div class="cmd"><code>atl doctor</code><button class="cp" type="button" aria-label="Copy command">COPY</button></div>
+      </div></li>
+      <li class="step rv"><div class="sn">6<small>RUN</small></div><div>
+        <h3>Open the studio</h3>
+        <p>The TUI. Press <code>g</code> for get started, <code>n</code> for a new task.</p>
+        <div class="cmd"><code>atl</code><button class="cp" type="button" aria-label="Copy command">COPY</button></div>
+      </div></li>
+    </ol>
+  </div>
+</section>
+
+<!-- ============ SHEET 07 · CLI ============ -->
+<section class="sheet wrap" id="cli" aria-labelledby="cli-h">
+  <div class="shead rv">
+    <div class="no" aria-hidden="true">07</div>
+    <h2 id="cli-h"><small>Command schedule · CLI</small>Every key is a command</h2>
+    <div class="meta">Sheet 07 of 07<br>Scriptable</div>
+  </div>
+  <div class="cli rv" id="clilist"></div>
+</section>
+</main>
+
+<footer class="wrap foot">
+  <div class="ftb">
+    <div><span class="big">atl</span><span class="v" style="color:var(--mu);font-size:12.5px;max-width:40ch">A terminal task studio for parallel coding-agent work. Open source, by Juan C. Andreu.</span></div>
+    <div><span class="k">Source</span><a href="https://github.com/andreujuanc/atelier">GitHub ↗</a><a href="https://github.com/andreujuanc/atelier/releases">Releases ↗</a></div>
+    <div><span class="k">Docs</span><a href="https://github.com/andreujuanc/atelier#install-on-the-host">Install on the host ↗</a><a href="https://github.com/andreujuanc/atelier/tree/main/docs">docs/ ↗</a></div>
+    <div><span class="k">License</span><span class="v">MIT</span></div>
+    <div><span class="k">Dwg no.</span><span class="v">ATL-001</span></div>
+    <div><span class="k">Rev</span><span class="v">v0.1</span></div>
+    <div><span class="k">Drawn by</span><span class="v">atl</span></div>
+  </div>
+  <div class="endd"><span>End of drawing · sheet 7 of 7</span><span>Do not scale · all dimensions in ports</span></div>
+</footer>
+
+<script>
+(()=>{
+"use strict";
+const RM=matchMedia('(prefers-reduced-motion: reduce)').matches;
+const FINE=matchMedia('(hover:hover) and (pointer:fine)').matches;
+const NS='http://www.w3.org/2000/svg';
+const C=0.8660254,S=0.5;
+const P=(x,y,z=0)=>[(x-y)*C,(x+y)*S-z];
+const r2=n=>Math.round(n*100)/100;
+const ps=a=>a.map(p=>{const q=P(...p);return r2(q[0])+','+r2(q[1])}).join(' ');
+const cl=a=>(a.z=1,a);
+const pd=segs=>segs.map(s=>s.map((p,i)=>{const q=P(...p);return (i?'L':'M')+r2(q[0])+' '+r2(q[1])}).join('')+(s.z?'Z':'')).join('');
+function E(t,a,p){const e=document.createElementNS(NS,t);if(a)for(const k in a)e.setAttribute(k,a[k]);if(p)p.appendChild(e);return e}
+function T(p,txt,a){const e=E('text',a,p);e.textContent=txt;return e}
+const MT={
+  top:(x,y,z)=>{const q=P(x,y,z);return `matrix(${C},${S},${-C},${S},${r2(q[0])},${r2(q[1])})`},
+  left:(x,y,z)=>{const q=P(x,y,z);return `matrix(${C},${S},0,1,${r2(q[0])},${r2(q[1])})`},
+  right:(x,y,z)=>{const q=P(x,y,z);return `matrix(${C},${-S},0,1,${r2(q[0])},${r2(q[1])})`}
+};
+const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+
+/* ---------- primitives ---------- */
+function box(g,x0,y0,z0,dx,dy,dz,c='',hidden=true){
+  const x1=x0+dx,y1=y0+dy,z1=z0+dz;
+  if(hidden)E('path',{class:'hid',d:pd([[[x0,y0,z0],[x1,y0,z0]],[[x0,y0,z0],[x0,y1,z0]],[[x0,y0,z0],[x0,y0,z1]]])},g);
+  E('polygon',{class:'fl '+c,points:ps([[x0,y1,z0],[x1,y1,z0],[x1,y1,z1],[x0,y1,z1]])},g);
+  E('polygon',{class:'fr '+c,points:ps([[x1,y0,z0],[x1,y1,z0],[x1,y1,z1],[x1,y0,z1]])},g);
+  E('polygon',{class:'ft '+c,points:ps([[x0,y0,z1],[x1,y0,z1],[x1,y1,z1],[x0,y1,z1]])},g);
+  E('path',{class:'ln',pathLength:1,d:pd([cl([[x0,y0,z1],[x1,y0,z1],[x1,y1,z1],[x0,y1,z1]]),[[x0,y1,z1],[x0,y1,z0],[x1,y1,z0],[x1,y0,z0],[x1,y0,z1]],[[x1,y1,z0],[x1,y1,z1]]])},g);
+}
+function ring(cx,cy,z,r,a0,a1,n=40){const o=[];for(let i=0;i<=n;i++){const a=a0+(a1-a0)*i/n;o.push([cx+r*Math.cos(a),cy+r*Math.sin(a),z])}return o}
+function cyl(g,cx,cy,z0,h,r){
+  const D=Math.PI/180,a1=-45*D,a2=135*D,pt=(a,z)=>[cx+r*Math.cos(a),cy+r*Math.sin(a),z];
+  E('polygon',{class:'fl',points:ps([...ring(cx,cy,z0,r,a1,a2),...ring(cx,cy,z0+h,r,a2,a1)])},g);
+  E('polygon',{class:'ft',points:ps(ring(cx,cy,z0+h,r,0,2*Math.PI,48))},g);
+  E('path',{class:'ln',pathLength:1,d:pd([cl(ring(cx,cy,z0+h,r,0,2*Math.PI,48)),[pt(a1,z0+h),pt(a1,z0)],ring(cx,cy,z0,r,a1,a2),[pt(a2,z0),pt(a2,z0+h)]])},g);
+  E('path',{class:'thin',d:pd([ring(cx,cy,z0+h*.5,r,a1,a2)])},g);
+}
+function gem(g,cx,cy,cz,r,hh){
+  const t=[cx,cy,cz+hh],b=[cx,cy,cz-hh],px=[cx+r,cy,cz],nx=[cx-r,cy,cz],py=[cx,cy+r,cz],ny=[cx,cy-r,cz];
+  E('polygon',{class:'gm fb',points:ps([b,px,py])},g);
+  E('polygon',{class:'gm fr',points:ps([t,ny,px])},g);
+  E('polygon',{class:'gm fl',points:ps([t,nx,py])},g);
+  E('polygon',{class:'gm ft',points:ps([t,px,py])},g);
+  E('path',{class:'ln',pathLength:1,d:pd([cl([t,ny,px,b,py,nx]),[t,px],[t,py],[px,py]])},g);
+}
+
+/* ---------- model ---------- */
+const TASKS=[
+  {slug:'fix-login',h:'claude',st:'running',off:0,repos:[['api','rw'],['web','rw']]},
+  {slug:'spike',h:'agy',st:'waiting',off:100,repos:[['api','rw'],['docs','ro']]},
+  {slug:'ui-polish',h:'claude',st:'idle',off:200,repos:[['web','rw']]}
+];
+const CW=90,CD=100,CH=136,GAP=28,CZ=46;
+const LZ=[0,60,120,282,295,390];
+const LNAME=['Host','Gate','Container','Worktrees','tmux','Agent'];
+const colX=i=>i*(CW+GAP);
+
+const SPEC={
+  host:()=>['01','Host · Linux','One static Go binary (Bubble Tea TUI, SQLite via modernc, no cgo). A workspace is one directory with its own tmux server.'],
+  atl:()=>['01a','atl','The binary and its TUI. Every TUI action also exists as a CLI command.'],
+  db:()=>['01b','SQLite','atl\'s database. Session state arrives through the agents\' hooks; a container reaches it only through its gate.'],
+  tmuxsrv:()=>['01c','tmux server','tmux ≥ 3.2 — one server per workspace, one session per task (atl-<slug>).'],
+  docker:()=>['01d','Docker','Rootful daemon. A task reaches it only through atl gate: bind mounts from the task dir, prefixed names, no privileged mode.'],
+  gate:t=>['02','atl gate · '+t.slug,'One per container: its only way to Docker, atl\'s database, git credentials and your clipboard.'],
+  container:t=>['03','Task container · '+t.slug,'The task\'s own Docker container. It does not see the Docker socket, your SSH agent, other repos, other tasks, your Claude config or atl\'s database.'],
+  wt:(t,r)=>r[1]==='rw'?['04','Worktree · '+r[0]+' · rw','git worktree on branch atl/'+t.slug+' — its own checkout, no collisions with other tasks.']:['04','Repo · '+r[0]+' · ro','Given to the agent read-only. Every write to it is blocked by a hook.'],
+  tmux:t=>['05','tmux · atl-'+t.slug,'The agent\'s real TUI — one window per agent session. Ctrl-q returns to atl while it keeps running.'],
+  agent:t=>['06','Agent · '+(t.h==='agy'?'Antigravity (agy)':'Claude Code'),'Session state via hooks → SQLite: '+t.st+(t.st==='waiting'?' (needs you).':'.')],
+  ports:t=>['07','ATL_PORT_OFFSET='+t.off,'Unique per task. Add it to your ports — 3000 + '+t.off+' = :'+(3000+t.off)+' for '+t.slug+' — and parallel dev servers and compose stacks stop colliding.']
+};
+
+let uid=0;
+function build(svg,mode,compact){
+  while(svg.lastChild&&svg.lastChild.nodeName!=='title'&&svg.lastChild.nodeName!=='desc')svg.removeChild(svg.lastChild);
+  // keep title/desc; remove others
+  [...svg.children].forEach(c=>{if(c.nodeName!=='title'&&c.nodeName!=='desc')c.remove()});
+  const id='H'+(++uid);
+  const defs=E('defs',null,svg);
+  const pat=E('pattern',{id,patternUnits:'userSpaceOnUse',width:4,height:4,patternTransform:'rotate(45)'},defs);
+  E('rect',{width:4,height:4,fill:'#0f2d52'},pat);
+  E('line',{x1:0,y1:0,x2:0,y2:4,stroke:'#8fd6ff','stroke-width':.9,opacity:.6},pat);
+  const root=E('g',null,svg);
+  const layers=[];const D={svg,root,layers,calls:[],tags:[],clines:[],hooks:[],e:0};
+  const L=(k,extra={})=>{const g=E('g',Object.assign({class:'layer','data-layer':k},extra),root);layers.push(g);return g};
+  const delay=(g,d)=>g.style.setProperty('--d',d+'s');
+  const fine=!compact;
+
+  /* L0 host */
+  const h=L(0);delay(h,0);
+  const hg=E('g',{'data-key':'host'},h);
+  const HX0=-20,HY0=-20,HX1=346,HY1=226;
+  box(hg,HX0,HY0,0,HX1-HX0,HY1-HY0,14,'host',false);
+  // plate grid
+  const gl=[];for(let x=HX0+24;x<HX1;x+=24)gl.push([[x,HY0,14],[x,HY1,14]]);for(let y=HY0+24;y<HY1;y+=24)gl.push([[HX0,y,14],[HX1,y,14]]);
+  E('path',{class:'thin',d:pd(gl),opacity:.5},hg);
+  if(fine){
+    T(hg,'HOST · LINUX · ~/atelier/workspaces/work',{class:'t m',transform:MT.left(HX0+10,HY1,3.5),'font-size':7.2,'letter-spacing':'.08em'});
+    T(hg,'OWN TMUX SERVER · WORKSPACE work',{class:'t d',transform:MT.right(HX1,HY1-12,3.5),'font-size':7,'letter-spacing':'.08em'});
+  }
+  // host items
+  const it=(key,f)=>{const g=E('g',{'data-key':key},h);delay(g,.25);f(g);return g};
+  it('atl',g=>{box(g,-6,180,14,40,34,22);T(g,'atl',{class:'t w',transform:MT.top(2,202,36),'font-size':14,'font-weight':600})});
+  it('db',g=>{cyl(g,82,197,14,24,18);if(fine)T(g,'sqlite',{class:'t',transform:MT.top(70,202,38),'font-size':8})});
+  it('tmuxsrv',g=>{box(g,128,180,14,48,34,16);if(fine)T(g,'tmux',{class:'t',transform:MT.top(136,200,30),'font-size':10})});
+  it('docker',g=>{box(g,222,180,14,64,34,12);if(fine)T(g,'dockerd',{class:'t',transform:MT.top(230,200,26),'font-size':9})});
+
+  /* center lines (explode axes) */
+  const clg=E('g',null,root);
+  TASKS.forEach((t,i)=>{const cx=colX(i)+45;const p=E('path',{class:'cline'},clg);D.clines.push({p,cx,cy:58})});
+
+  /* per column */
+  const portsGroups=[];
+  TASKS.forEach((t,i)=>{
+    const x0=colX(i),x1=x0+CW;
+    const base=.55+i*.18;
+    // gate
+    const gg=L(1,{'data-col':i});delay(gg,.35+i*.12);
+    const gk=E('g',{'data-key':'gate','data-i':i},gg);
+    box(gk,x0-8,-8,28,CW+16,CD+46,5,'gate',false);
+    const rib=[];for(let x=x0;x<=x1;x+=6)rib.push([[x,-8,33],[x,CD+28,33]]);
+    E('path',{class:'thin',d:pd(rib),opacity:.6},gk);
+    if(fine)T(gk,'atl gate',{class:'t',transform:MT.top(x0+2,CD+36,33),'font-size':7.5,'letter-spacing':'.06em'});
+    // container back
+    const cb=L(2,{'data-col':i});delay(cb,base);
+    const ck=E('g',{'data-key':'container','data-i':i},cb);
+    const z0=CZ,z1=CZ+CH,y0=0,y1=CD;
+    E('polygon',{class:'hit',points:ps([[x0,y0,z1],[x1,y0,z1],[x1,y0,z0],[x1,y1,z0],[x0,y1,z0],[x0,y1,z1]])},ck);
+    E('polygon',{class:'flo',points:ps([[x0,y0,z0],[x1,y0,z0],[x1,y1,z0],[x0,y1,z0]])},ck);
+    E('path',{class:'hid',d:pd([[[x0,y0,z0],[x1,y0,z0]],[[x0,y0,z0],[x0,y1,z0]],[[x0,y0,z0],[x0,y0,z1]]])},ck);
+    // worktrees
+    const wg=L(3,{'data-col':i});delay(wg,base+.35);
+    const n=t.repos.length,span=(CD-20-(n-1)*6)/n;
+    t.repos.forEach((r,j)=>{
+      const ys=10+j*(span+6);
+      const g=E('g',{'data-key':'wt','data-i':i,'data-j':j},wg);
+      box(g,x0+8,ys,CZ+4,CW-16,span,5,r[1]==='ro'?'wt ro':'wt',false);
+      if(r[1]==='ro'){const top=g.querySelector('.ft');top.setAttribute('fill','url(#'+id+')');top.classList.remove('wt');top.style.fill='url(#'+id+')'}
+      if(fine){
+        T(g,r[0]+' · '+r[1],{class:'t w',transform:MT.top(x0+13,ys+10,CZ+9),'font-size':7.5,'font-weight':600});
+        T(g,r[1]==='rw'?'atl/'+t.slug:'read-only',{class:'t'+(r[1]==='ro'?' a':''),transform:MT.top(x0+13,ys+19,CZ+9),'font-size':6.3});
+      }
+    });
+    // tmux pane
+    const tg=L(4,{'data-col':i});delay(tg,base+.5);
+    const tk=E('g',{'data-key':'tmux','data-i':i},tg);
+    const py=8,pa=x0+10,pb=x1-10,pz0=CZ+22,pz1=CZ+108;
+    E('polygon',{class:'pane',points:ps([[pa,py,pz0],[pb,py,pz0],[pb,py,pz1],[pa,py,pz1]])},tk);
+    E('polygon',{class:'bar',points:ps([[pa,py,pz0],[pb,py,pz0],[pb,py,pz0+8],[pa,py,pz0+8]])},tk);
+    const lens=[[0,.55],[0,.8],[0,.35],[6,.7],[6,.5],[0,.62],[0,.25]];
+    lens.forEach((l,k)=>{const z=pz1-10-k*9;if(z<pz0+16)return;const a=pa+5+l[0],b=a+(pb-pa-10-l[0])*l[1];E('path',{class:'tl'+(k===0?' hi':''),d:pd([[[a,py,z],[b,py,z]]])},tk)});
+    if(t.st==='running'){const z=pz1-10,a=pa+5+(pb-pa-10)*.55+3;E('polygon',{class:'cur',points:ps([[a,py,z+3],[a+4,py,z+3],[a+4,py,z-3],[a,py,z-3]])},tk)}
+    if(fine)T(tk,'atl-'+t.slug,{class:'t w',transform:MT.left(pa+3,py,pz0+2),'font-size':5.6});
+    // agent
+    const ag=L(5,{'data-col':i});delay(ag,base+.65);
+    const ak=E('g',{'data-key':'agent','data-i':i},ag);
+    const acx=x0+45,acy=58,acz=CZ+64;
+    E('path',{class:'aura '+t.st,d:pd([cl(ring(acx,acy,acz-20,17,0,2*Math.PI,48))])},ak);
+    gem(ak,acx,acy,acz,11,15);
+    // container front (glass)
+    const cf=L(2,{'data-col':i});delay(cf,base);
+    const cfk=E('g',{'data-key':'container','data-i':i,style:'pointer-events:none'},cf);
+    E('polygon',{class:'fl glass',points:ps([[x0,y1,z0],[x1,y1,z0],[x1,y1,z1],[x0,y1,z1]])},cfk);
+    E('polygon',{class:'fr glass',points:ps([[x1,y0,z0],[x1,y1,z0],[x1,y1,z1],[x1,y0,z1]])},cfk);
+    E('polygon',{class:'ft glass',points:ps([[x0,y0,z1],[x1,y0,z1],[x1,y1,z1],[x0,y1,z1]])},cfk);
+    E('path',{class:'ln',pathLength:1,d:pd([cl([[x0,y0,z1],[x1,y0,z1],[x1,y1,z1],[x0,y1,z1]]),[[x0,y1,z1],[x0,y1,z0],[x1,y1,z0],[x1,y0,z0],[x1,y0,z1]],[[x1,y1,z0],[x1,y1,z1]]])},cfk);
+    // corner ticks on top
+    if(fine&&mode==='x')T(cfk,'TASK '+String(i+1).padStart(2,'0')+' · '+t.slug,{class:'t m',transform:MT.left(x0+4,y1,z1-9),'font-size':6.4,'letter-spacing':'.06em'});
+    // ports dimension
+    const pg=L(2,{'data-col':i,'data-part':'ports'});delay(pg,base+.8);
+    const pk=E('g',{'data-key':'ports','data-i':i},pg);
+    const dy=CD+14;
+    E('path',{class:'ext',d:pd([[[x0,CD+2,CZ],[x0,CD+20,CZ]],[[x1,CD+2,CZ],[x1,CD+20,CZ]]])},pk);
+    E('path',{class:'dim',d:pd([[[x0,dy,CZ],[x1,dy,CZ]],[[x0-3,dy+3,CZ],[x0+3,dy-3,CZ]],[[x1-3,dy+3,CZ],[x1+3,dy-3,CZ]]])},pk);
+    T(pk,':'+(3000+t.off),{class:'t w','text-anchor':'middle',transform:MT.top(x0+CW/2,dy-2.5,CZ),'font-size':compact?13:10.5,'font-weight':600});
+    if(fine)T(pk,'OFFSET '+t.off,{class:'t a','text-anchor':'middle',transform:MT.top(x0+CW/2,dy+8,CZ),'font-size':5.8,'letter-spacing':'.08em'});
+    portsGroups.push(pk);
+  });
+  D.root=root;
+  // hover meta
+  root.querySelectorAll('[data-key]').forEach(g=>{
+    const k=g.dataset.key,i=+g.dataset.i,t=TASKS[i];
+    g.__spec=k==='wt'?SPEC.wt(t,t.repos[+g.dataset.j]):SPEC[k](t);
+  });
+
+  /* callouts (hero) or tags (explode) */
+  if(mode==='hero'){
+    const cg=E('g',null,svg);
+    const defs2=[
+      {n:6,key:'agent',t:'AGENT',s:'claude · agy — real TUI',a:[45,58,CZ+64+15],l:5,i:0,lx:-216,ly:-160},
+      {n:2,key:'gate',t:'ATL GATE',s:'one per container',a:[4,CD+46-8,30.5],l:1,i:0,lx:-216,ly:-30},
+      {n:1,key:'host',t:'HOST',s:'atl · tmux · SQLite · Docker',a:[HX0+30,HY1,7],l:0,lx:-216,ly:254},
+      {n:5,key:'tmux',t:'TMUX SESSION',s:'atl-<slug>, one window/session',a:[colX(2)+CW-12,8,CZ+100],l:4,i:2,lx:214,ly:-176},
+      {n:3,key:'container',t:'TASK CONTAINER',s:'its own Docker container',a:[colX(2)+CW,34,CZ+CH*.62],l:2,i:2,lx:300,ly:-6},
+      {n:4,key:'wt',t:'WORKTREE',s:'branch atl/<slug>',a:[colX(2)+CW-8,64,CZ+6.5],l:3,i:2,lx:300,ly:84},
+      {n:7,key:'ports',t:'ATL_PORT_OFFSET',s:'+0 · +100 · +200 …',a:[colX(2)+CW*.75,CD+14,CZ],l:2,i:2,lx:206,ly:262}
+    ];
+    defs2.forEach(d=>{
+      d.A=P(...d.a);
+      const W=compact?18:Math.max(26+d.t.length*9.1,d.s.length*5.8)+6;
+      d.W=W;
+      const g=E('g',{class:'call','data-key':d.key,'data-i':d.i??''},cg);
+      g.style.setProperty('--d',(2.0+d.n*.09)+'s');
+      d.path=E('path',{class:'ld'},g);
+      d.dot=E('circle',{class:'dot',r:2},g);
+      d.nc=E('circle',{class:'num',cx:d.lx+9,cy:d.ly-4,r:compact?12:8.5},g);
+      d.nt=T(g,String(d.n),{class:'nt',x:d.lx+9,y:d.ly-3.5,style:compact?'font-size:14px':''});
+      if(!compact){
+        T(g,d.t,{class:'ct',x:d.lx+24,y:d.ly+1});
+        E('path',{class:'ld',d:`M${d.lx} ${d.ly+8}H${r2(d.lx+W)}`},g);
+        T(g,d.s,{class:'cs',x:d.lx,y:d.ly+20});
+        d.att=[d.A[0]<d.lx?d.lx:d.lx+W,d.ly+8];
+      } else {
+        d.cmp=g;d.off=[d.lx<0?-20:20,-20];
+      }
+      D.calls.push(d);
+      const t=TASKS[d.i||0];g.__spec=d.key==='wt'?SPEC.wt(t,t.repos[0]):SPEC[d.key](t);
+    });
+  } else if(mode==='x'){
+    const hg2=E('g',{class:'hooks'},svg);
+    TASKS.forEach((t,i)=>D.hooks.push({p:E('path',{class:'hook'},hg2),cx:colX(i)+45,cy:58,b:P(82,197,38)}));
+    const tg=E('g',null,svg);
+    const minX=-20-226*C-8; // host left corner
+    const anchors=[
+      [0,[HX0+40,HY1,7],'L0','HOST'],[1,[colX(0)-8,90,30.5],'L1','GATE'],[2,[0,CD,CZ+CH*.6],'L2','CONTAINER'],
+      [3,[8,CD-10,CZ+6.5],'L3','WORKTREES'],[4,[10,8,CZ+80],'L4','TMUX'],[5,[34,58,CZ+64],'L5','AGENT'],[2,[0,CD+14,CZ],'DIM','PORTS','p']
+    ];
+    anchors.forEach(a=>{
+      const g=E('g',{class:'tag layer','data-layer':a[0]},tg);if(a[4])g.dataset.part='ports';
+      const A=P(...a[1]);const tx=minX-(compact?6:24);
+      E('path',{class:'ld',d:`M${r2(tx+4)} ${r2(A[1])}H${r2(A[0])}`},g);
+      E('circle',{cx:A[0],cy:A[1],r:2},g);
+      if(compact){T(g,a[2],{class:'tk',x:tx,y:A[1]+4})}
+      else{T(g,a[3],{class:'tk',x:tx,y:A[1]+1});T(g,a[2],{class:'tn',x:tx,y:A[1]+13})}
+      D.tags.push(g);
+    });
+  }
+
+  D.setExplode=function(e){
+    D.e=e;
+    svg.querySelectorAll('.layer').forEach(g=>{const k=+g.dataset.layer;g.setAttribute('transform',`translate(0 ${r2(-LZ[k]*e)})`)});
+    D.clines.forEach(c=>{const a=P(c.cx,c.cy,14),b=P(c.cx,c.cy,CZ+64+15+18+LZ[5]*e);c.p.setAttribute('d',`M${r2(a[0])} ${r2(a[1])}V${r2(b[1])}`);c.p.style.opacity=clamp(e*2.2,0,1)*.9});
+    D.tags.forEach(g=>g.style.opacity=clamp((e-.55)/.35,0,1));
+    D.hooks.forEach(hk=>{const a=P(hk.cx,hk.cy,CZ+64-15+LZ[5]*e),b=hk.b;hk.p.setAttribute('d',`M${r2(a[0])} ${r2(a[1])}C${r2(a[0]-40)} ${r2(a[1]+120)} ${r2(b[0]-60)} ${r2(b[1]-140)} ${r2(b[0])} ${r2(b[1])}`)});
+    D.calls.forEach(d=>{
+      const ay=d.A[1]-LZ[d.l]*e,ax=d.A[0];
+      if(d.cmp){const cx=ax+d.off[0],cy=ay+d.off[1];d.nc.setAttribute('cx',r2(cx));d.nc.setAttribute('cy',r2(cy));d.nt.setAttribute('x',r2(cx));d.nt.setAttribute('y',r2(cy+.5));d.path.setAttribute('d',`M${r2(ax)} ${r2(ay)}L${r2(cx-d.off[0]*.42)} ${r2(cy-d.off[1]*.42)}`)}
+      else d.path.setAttribute('d',`M${r2(ax)} ${r2(ay)}L${r2(d.att[0])} ${r2(d.att[1])}`);
+      d.dot.setAttribute('cx',ax);d.dot.setAttribute('cy',ay);
+    });
+  };
+  D.setExplode(0);
+  return D;
+}
+
+function fitView(D,e,pad){
+  D.setExplode(e);
+  const b=D.svg.getBBox();
+  D.svg.setAttribute('viewBox',[b.x-pad,b.y-pad,b.width+pad*2,b.height+pad*2].map(r2).join(' '));
+}
+
+/* ---------- spec readout ---------- */
+const tsn=document.getElementById('tsn'),tst=document.getElementById('tst'),tsd=document.getElementById('tsd'),tspec=document.getElementById('tspec');
+const xhi=document.getElementById('xhi');
+let curSpec=null;
+function showSpec(s){
+  if(s===curSpec)return;curSpec=s;
+  xhi.textContent=s?('◆ '+s[1]):'';
+  if(!s)return;
+  tsn.textContent='ITEM '+s[0];tst.textContent=s[1];tsd.textContent=s[2];
+  tspec.classList.remove('flash');void tspec.offsetWidth;tspec.classList.add('flash');
+}
+function wireHover(D){
+  const svg=D.svg;
+  const clear=()=>{svg.classList.remove('hov');svg.querySelectorAll('.hl').forEach(n=>n.classList.remove('hl'));document.getElementById('xh').classList.remove('hot');showSpec(null)};
+  const over=ev=>{
+    const g=ev.target.closest&&ev.target.closest('[data-key]');
+    if(!g||!svg.contains(g)){clear();return}
+    const k=g.dataset.key,i=g.dataset.i;
+    svg.querySelectorAll('.hl').forEach(n=>n.classList.remove('hl'));
+    svg.querySelectorAll(`[data-key="${k}"]`).forEach(n=>{
+      if(i===undefined||i===''||n.dataset.i===undefined||n.dataset.i===''||n.dataset.i===i){
+        if(k==='wt'&&g.dataset.j!==undefined&&n.dataset.j!==undefined&&n.dataset.i===i&&n.dataset.j!==g.dataset.j)return;
+        n.classList.add('hl');
+      }
+    });
+    svg.classList.add('hov');document.getElementById('xh').classList.add('hot');
+    showSpec(g.__spec);
+  };
+  svg.addEventListener('pointerover',over);
+  svg.addEventListener('pointerleave',clear);
+  svg.addEventListener('click',over);
+}
+
+/* ---------- hero ---------- */
+const heroSvg=document.getElementById('heroDw');
+const xSvg=document.getElementById('xDw');
+let curAct='0';
+const xsec=document.getElementById('xsec'),notes=[...document.querySelectorAll('.xn')];
+const xeEl=document.getElementById('xe'),xbar=document.getElementById('xbar'),xl=document.getElementById('xl');
+function setAct(a,force){
+  if(a===curAct&&!force)return;curAct=a;
+  notes.forEach(n=>n.classList.toggle('on',n.dataset.l===a));
+  xSvg.setAttribute('data-act',a);
+  xSvg.querySelectorAll('.layer').forEach(g=>{
+    const on=a==='p'?g.dataset.part==='ports':(String(g.dataset.layer)===a&&g.dataset.part!=='ports')||(a==='2'&&g.dataset.layer==='2'&&!g.classList.contains('tag'));
+    g.classList.toggle('on',on);
+  });
+  xl.textContent=a==='p'?'DIM · Ports':'L'+a+' · '+LNAME[+a];
+}
+let HD,XD,compactNow=null;
+function buildAll(){
+  const compact=innerWidth<640;
+  if(compact===compactNow)return;compactNow=compact;
+  HD=build(heroSvg,'hero',compact);fitView(HD,0,compact?6:10);HD.setExplode(heroE);
+  XD=build(xSvg,'x',compact);fitView(XD,1,8);XD.setExplode(xE);
+  wireHover(HD);wireHover(XD);
+  if(!heroSvg.__wired){heroSvg.__wired=1}
+  setAct(curAct,true);
+}
+let heroE=0,xE=0;
+buildAll();
+if(RM){heroSvg.classList.remove('anim')}
+else{requestAnimationFrame(()=>requestAnimationFrame(()=>heroSvg.classList.add('go')))}
+// after draw-on, drop anim class so hover/explode styles are clean
+setTimeout(()=>{heroSvg.classList.remove('anim','go')},RM?0:4200);
+addEventListener('resize',()=>{clearTimeout(window.__rs);window.__rs=setTimeout(()=>{const was=compactNow;buildAll();if(was!==compactNow){heroSvg.classList.remove('anim','go')}measureH1()},150)});
+
+/* ---------- h1 dimension ---------- */
+function measureH1(){const w=document.getElementById('h1t').getBoundingClientRect().width;document.getElementById('h1w').textContent=(w*0.2646).toFixed(1)+' mm'}
+measureH1();document.fonts&&document.fonts.ready.then(measureH1);
+
+/* ---------- explode scroll ---------- */
+const ease=t=>t<.5?4*t*t*t:1-Math.pow(-2*t+2,3)/2;
+let ticking=false;
+function onScroll(){
+  ticking=false;
+  const vh=innerHeight;
+  // hero
+  const he=clamp(scrollY/(vh*1.1),0,1)*.32;
+  if(Math.abs(he-heroE)>.001){heroE=he;HD.setExplode(heroE)}
+  // exploded section
+  const r=xsec.getBoundingClientRect();
+  const p=clamp((-r.top+vh*.25)/(vh*1.3),0,1);
+  const e=RM?(p>0.05?1:0):ease(p);
+  if(Math.abs(e-xE)>.0005){xE=e;XD.setExplode(e);xeEl.textContent=e.toFixed(2);xbar.style.width=(e*100)+'%'}
+  let act=notes[0].dataset.l;
+  const th=innerWidth<=860?.78:.55;for(const n of notes){if(n.getBoundingClientRect().top<vh*th)act=n.dataset.l}
+  setAct(act);
+}
+addEventListener('scroll',()=>{if(!ticking){ticking=true;requestAnimationFrame(onScroll)}},{passive:true});
+onScroll();
+
+/* ---------- detail A (iso) ---------- */
+(function(){
+  const s=document.getElementById('detA');
+  const id='HA';const defs=E('defs',null,s);const pat=E('pattern',{id,patternUnits:'userSpaceOnUse',width:4,height:4,patternTransform:'rotate(45)'},defs);
+  E('rect',{width:4,height:4,fill:'#0f2d52'},pat);E('line',{x1:0,y1:0,x2:0,y2:4,stroke:'#8fd6ff','stroke-width':.9,opacity:.6},pat);
+  const g=E('g',{transform:'translate(158 158) scale(1.12)'},s);
+  box(g,-50,-30,0,100,60,8,'wt',false);
+  g.querySelector('.ft').style.fill='url(#'+id+')';
+  T(g,'docs · ro',{class:'t w',transform:MT.top(-40,-16,8),'font-size':9,'font-weight':600});
+  T(g,'mounted read-only',{class:'t a',transform:MT.top(-40,-5,8),'font-size':6.5});
+  const L=P(36,-20,8);
+  E('rect',{x:L[0]-6,y:L[1]-24,width:12,height:10,fill:'#0a1d36',stroke:'#ffbe5c','stroke-width':1},g);
+  E('path',{d:`M${L[0]-3.5} ${L[1]-24}v-3a3.5 3.5 0 0 1 7 0v3`,fill:'none',stroke:'#ffbe5c','stroke-width':1},g);
+  E('path',{d:`M${L[0]} ${L[1]-14}V${L[1]}`,stroke:'#ffbe5c','stroke-width':.6,'stroke-dasharray':'1 2'},g);
+  const ag=E('g',{transform:'translate(-72 -98)'},g);gem(ag,0,0,0,9,12);
+  T(g,'agent',{class:'t m','text-anchor':'middle',x:-72,y:-72,'font-size':7.5});
+  const b=[-30,-62];
+  E('path',{d:`M-60 -100Q-40 -100 ${b[0]-3} ${b[1]-5}`,fill:'none',stroke:'#8fd6ff','stroke-width':1,'stroke-dasharray':'3 2.5'},g);
+  T(g,'write',{class:'t',x:-48,y:-104,'font-size':7.5});
+  E('path',{d:`M${b[0]-12} ${b[1]+7}L${b[0]+12} ${b[1]-9}`,stroke:'#ff7a66','stroke-width':2.2},g);
+  E('path',{d:`M${b[0]-3} ${b[1]-3}l6 6m0-6l-6 6`,stroke:'#ff7a66','stroke-width':1.5,transform:'translate(-8 -9)'},g);
+  T(g,'blocked by hook',{class:'t',x:b[0]+16,y:b[1]-8,'font-size':7.5,style:'fill:#ff7a66'});
+  // detail circle
+  E('circle',{cx:150,cy:123,r:112,fill:'none',stroke:'#8fd6ff','stroke-width':.8,'stroke-dasharray':'10 4 2 4',opacity:.6},s);
+  T(s,'DETAIL A',{class:'t',x:14,y:236,'font-size':9,'letter-spacing':'.18em'});
+  T(s,'4:1',{class:'t d',x:286,y:236,'font-size':9,'text-anchor':'end'});
+})();
+
+/* ---------- revision clouds ---------- */
+document.querySelectorAll('[data-cloud]').forEach(p=>{
+  const [x,y,w,h]=p.dataset.cloud.split(' ').map(Number);
+  const pts=[];const step=11;
+  const per=(x0,y0,x1,y1)=>{const L=Math.hypot(x1-x0,y1-y0),n=Math.max(1,Math.round(L/step));for(let i=1;i<=n;i++)pts.push([x0+(x1-x0)*i/n,y0+(y1-y0)*i/n])};
+  per(x,y,x+w,y);per(x+w,y,x+w,y+h);per(x+w,y+h,x,y+h);per(x,y+h,x,y);
+  let d=`M${x} ${y}`;let prev=[x,y];
+  pts.forEach(q=>{const r=Math.hypot(q[0]-prev[0],q[1]-prev[1])*.62;d+=`A${r2(r)} ${r2(r)} 0 0 1 ${r2(q[0])} ${r2(q[1])}`;prev=q});
+  p.setAttribute('d',d);
+  try{p.style.setProperty('--len',Math.ceil(p.getTotalLength()))}catch(e){}
+});
+
+/* ---------- port ruler ---------- */
+(function(){
+  const host=document.getElementById('ruler');
+  const W=520,H=96,x0=14,x1=506,v0=3000,v1=3300;
+  const X=v=>x0+(v-v0)/(v1-v0)*(x1-x0);
+  const s=E('svg',{viewBox:`0 0 ${W} ${H}`,role:'img','aria-label':'Port ruler: task fix-login on 3000 (offset 0), spike on 3100 (offset 100), ui-polish on 3200 (offset 200)'},host);
+  TASKS.forEach((t,i)=>{const a=X(3000+t.off),b=X(3100+t.off)-3;E('rect',{class:'seg'+(i===1?' b':''),x:a+1.5,y:14,width:b-a-1.5,height:22},s);T(s,t.slug,{class:'sl',x:a+8,y:29});T(s,'+'+t.off,{x:b-6,y:29,'text-anchor':'end'})});
+  E('line',{class:'base',x1:x0,y1:48,x2:x1,y2:48},s);
+  for(let v=v0;v<=v1;v+=10){const x=X(v),M=v%100===0,m=v%50===0;E('line',{class:'tk'+(M?' M':''),x1:x,y1:48,x2:x,y2:48+(M?14:m?9:5)},s)}
+  [3000,3100,3200,3300].forEach(v=>T(s,String(v),{class:'pv',x:X(v),y:80,'text-anchor':v===3000?'start':v===3300?'end':'middle'}));
+  T(s,'ATL_PORT_OFFSET',{x:x1,y:94,'text-anchor':'end',style:'fill:#56769c;font-size:9px;letter-spacing:.12em'});
+})();
+
+/* ---------- TUI mock ---------- */
+(function(){
+  const DATA=[
+    {g:'active',slug:'fix-login',title:'Fix login',proj:'shop',repos:[['api','rw','atl/fix-login','dirty','↑2'],['web','rw','atl/fix-login','','↑1'],['docs','ro','','','']],sess:[['1','claude','running','12m'],['2','claude','waiting','3m']],note:'login form loses the session cookie on refresh'},
+    {g:'active',slug:'spike',title:'Spike',proj:'',repos:[['api','rw','atl/spike','dirty','↑0'],['docs','ro','','','']],sess:[['1','agy','waiting','1m']],note:'why: try a cache in front of the search endpoint'},
+    {g:'active',slug:'ui-polish',title:'UI polish',proj:'shop',repos:[['web','rw','atl/ui-polish','','↑4']],sess:[['1','claude','idle','40m'],['2','claude','ended','2h']],note:''},
+    {g:'review',slug:'rate-limit',title:'Rate limit',proj:'shop',repos:[['api','rw','atl/rate-limit','','↑0']],sess:[['1','claude','ended','1d']],note:'PR opened with atl pr'},
+    {g:'backlog',slug:'dark-mode',title:'Dark mode',proj:'shop',repos:[['web','rw','atl/dark-mode','','']],sess:[],note:'later'},
+    {g:'backlog',slug:'docs-pass',title:'Docs pass',proj:'',repos:[['docs','rw','atl/docs-pass','','']],sess:[],note:''}
+  ];
+  const KEYS={n:['new task','atl new'],Enter:['open — attach to the task\'s tmux session','atl open'],s:['new session','atl session'],r:['resume stopped sessions','atl resume'],a:['add repos','atl add'],m:['notes','atl notes'],t:['rename','atl rename'],d:['done — worktrees, Docker objects, pushed branches','atl done'],c:['cancel','atl cancel'],p:['open PRs','atl pr'],D:['diff','atl diff'],A:['the assistant','atl assistant'],L:['review learnings','atl learnings'],l:['run atl learn','atl learn'],'/':['filter',''],w:['switch workspace',''],U:['update — verified signed release','atl update'],g:['get started',''],I:['build image','atl image build'],T:['token','atl token'],'?':['help',''],q:['quit','']};
+  for(let k=1;k<=5;k++)KEYS[String(k)]=['set status','atl status'];
+  const HINT=[['n','new'],['enter','open'],['s','session'],['r','resume'],['D','diff'],['p','PRs'],['d','done'],['A','assistant'],['L','learnings'],['/','filter'],['?','help'],['q','quit']];
+  const list=document.getElementById('tlist'),det=document.getElementById('tdet'),msg=document.getElementById('tmsg'),kb=document.getElementById('tkb'),term=document.getElementById('term');
+  let sel=0;
+  kb.innerHTML=HINT.map(h=>`<span data-k="${h[0]}"><b>${h[0]}</b>${h[1]}</span>`).join('');
+  function renderList(){
+    let html='',last='';
+    DATA.forEach((d,i)=>{
+      if(d.g!==last){const c=DATA.filter(x=>x.g===d.g).length;html+=`<div class="grp">${d.g} (${c})</div>`;last=d.g}
+      const w=d.sess.filter(s=>s[2]==='waiting').length,run=d.sess.filter(s=>s[2]==='running').length;
+      const ss=w?`<span class="ss w">◐ ${w} waiting</span>`:run?`<span class="ss">● running</span>`:d.sess.length?`<span class="ss">○ ${d.sess[0][2]}</span>`:'';
+      html+=`<button type="button" class="task${i===sel?' sel':''}" data-i="${i}" tabindex="-1"><span class="nm">${d.slug}</span>${ss}</button>`;
+    });
+    list.innerHTML=html;
+  }
+  function renderDet(){
+    const d=DATA[sel];
+    let h=`<div class="h">${d.slug}<small>${d.title}${d.proj?' · project '+d.proj:''} · ${d.g}</small></div>`;
+    h+=`<div class="sub">repos</div>`;
+    d.repos.forEach(r=>{h+=`<div class="row"><span>${r[0]}</span><span class="${r[1]}">${r[1]}</span><span class="m">${r[2]||'read-only'}</span><span class="dt">${r[3]}</span><span class="m">${r[4]}</span></div>`});
+    h+=`<div class="sub">sessions</div>`;
+    if(!d.sess.length)h+=`<div class="note">none — press s to start one</div>`;
+    d.sess.forEach(s=>{h+=`<div class="srow ${s[2]}"><span>${s[0]}</span><span>${s[1]}</span><span class="s-${s[2]}">${s[2]}${s[2]==='waiting'?' · needs you':''}</span><span>${s[3]}</span></div>`});
+    if(d.note)h+=`<div class="sub">notes</div><div class="note">${d.note}</div>`;
+    det.innerHTML=h;
+  }
+  function render(){renderList();renderDet()}
+  render();
+  list.addEventListener('click',e=>{const b=e.target.closest('.task');if(!b)return;sel=+b.dataset.i;render();term.focus({preventScroll:true})});
+  let ft;
+  term.addEventListener('keydown',e=>{
+    if(e.metaKey||e.ctrlKey||e.altKey)return;
+    let k=e.key;
+    if(k==='ArrowDown'||k==='j'){sel=(sel+1)%DATA.length;render();e.preventDefault();return}
+    if(k==='ArrowUp'||k==='k'){sel=(sel-1+DATA.length)%DATA.length;render();e.preventDefault();return}
+    if(k==='Tab'||k==='Escape')return;
+    const m=KEYS[k];if(!m)return;
+    e.preventDefault();
+    const slug=DATA[sel].slug;
+    const cli=m[1]?(m[1]+(['atl new','atl learn','atl learnings','atl update','atl image build','atl token'].includes(m[1])?'':' '+slug)+(m[1]==='atl status'?' '+['backlog','active','review','done','cancelled'][+k-1]:'')):'';
+    msg.innerHTML=`› <b style="color:var(--wh)">${k==='Enter'?'enter':k}</b>  ${m[0]}${cli?`   <em>≡</em> <span style="color:var(--wh)">${cli}</span>`:''}`;
+    kb.querySelectorAll('span').forEach(s=>s.classList.toggle('fl',s.dataset.k===(k==='Enter'?'enter':k)));
+    clearTimeout(ft);ft=setTimeout(()=>kb.querySelectorAll('.fl').forEach(s=>s.classList.remove('fl')),900);
+  });
+})();
+
+/* ---------- CLI list ---------- */
+(function(){
+  const rows=[
+    ['atl new "Fix login" --project shop','create a task from a project'],
+    ['atl new "Spike" --repo api:rw --repo docs:ro','ad-hoc repos: one read-write, one read-only'],
+    ['atl ls --status active,review','list tasks by status'],
+    ['atl open fix-login','attach (resume or start a session)'],
+    ['atl session fix-login --harness agy','start another session, in Antigravity'],
+    ['atl diff fix-login','each rw repo vs the commit it branched from'],
+    ['atl pr fix-login','a PR per rw repo via gh; status → review'],
+    ['atl done fix-login','remove worktrees, Docker objects, fully pushed branches'],
+    ['atl learn','group what you told your agents into proposed learnings'],
+    ['atl update','install the latest release — only if the signature verifies']
+  ];
+  const esc=s=>s.replace(/&/g,'&amp;').replace(/</g,'&lt;');
+  const hl=c=>esc(c).replace(/"([^"]+)"/g,'<span class=s>"$1"</span>').replace(/^atl (\w+)/,'atl <span class=a>$1</span>');
+  document.getElementById('clilist').innerHTML=rows.map(r=>`<div class="clirow"><code><span style="color:var(--dim)">$ </span>${hl(r[0])}</code><button class="cp" type="button" data-copy='${r[0].replace(/'/g,"&#39;")}' aria-label="Copy: ${esc(r[0]).replace(/"/g,'&quot;')}">COPY</button><span>${r[1]}</span></div>`).join('');
+})();
+
+/* ---------- copy ---------- */
+function copyText(t){
+  if(navigator.clipboard&&window.isSecureContext)return navigator.clipboard.writeText(t);
+  return new Promise((res,rej)=>{const ta=document.createElement('textarea');ta.value=t;ta.setAttribute('readonly','');ta.style.cssText='position:fixed;left:-9999px;top:0';document.body.appendChild(ta);ta.select();try{document.execCommand('copy')?res():rej()}catch(e){rej(e)}ta.remove()});
+}
+document.addEventListener('click',e=>{
+  const b=e.target.closest('.cp');if(!b)return;
+  const t=b.dataset.copy||b.parentElement.querySelector('code').textContent;
+  const done=ok=>{b.textContent=ok?'COPIED ✓':'PRESS ⌘C';b.classList.toggle('ok',ok);clearTimeout(b.__t);b.__t=setTimeout(()=>{b.textContent='COPY';b.classList.remove('ok')},1600)};
+  copyText(t.trim()).then(()=>done(true),()=>done(false));
+});
+
+/* ---------- reveal ---------- */
+let pend=[...document.querySelectorAll('.rv,.fig')];
+function reveal(){if(!pend.length)return;const lim=innerHeight*.92;pend=pend.filter(n=>{if(n.getBoundingClientRect().top<lim){n.classList.add('in');return false}return true})}
+let rvT=0;addEventListener('scroll',()=>{if(!rvT)rvT=requestAnimationFrame(()=>{rvT=0;reveal()})},{passive:true});
+addEventListener('resize',reveal);reveal();
+
+/* ---------- frame rulers + crosshair ---------- */
+(function(){
+  const z=(el,arr)=>{el.innerHTML=arr.map(v=>`<span>${v}</span>`).join('')};
+  const nums=[1,2,3,4,5,6,7,8,9,10],let_=['A','B','C','D','E','F'];
+  z(document.getElementById('rzt'),nums);z(document.getElementById('rzb'),nums);z(document.getElementById('rzl'),let_);z(document.getElementById('rzr'),let_);
+  if(!FINE)return;
+  const xh=document.getElementById('xh'),h=xh.querySelector('.h'),v=xh.querySelector('.v'),ring=xh.querySelector('.ring'),ro=xh.querySelector('.ro');
+  const xx=document.getElementById('xhx'),yy=document.getElementById('xhy'),mx=document.getElementById('mkx'),my=document.getElementById('mky');
+  let X=0,Y=0,raf=0;
+  function paint(){raf=0;
+    h.style.transform=`translateY(${Y}px)`;v.style.transform=`translateX(${X}px)`;ring.style.transform=`translate(${X}px,${Y}px)`;
+    const flip=X>innerWidth-200;ro.style.transform=`translate(${X+(flip?-16:16)}px,${Y+14}px)`+(flip?' translateX(-100%)':'');
+    mx.style.left=X+'px';my.style.top=Y+'px';
+    xx.textContent=(X*0.2646).toFixed(1).padStart(5,'0');yy.textContent=((Y+scrollY)*0.2646).toFixed(1).padStart(5,'0');
+  }
+  addEventListener('pointermove',e=>{if(e.pointerType!=='mouse')return;X=e.clientX;Y=e.clientY;xh.classList.add('on');if(!raf)raf=requestAnimationFrame(paint)},{passive:true});
+  document.addEventListener('pointerleave',()=>xh.classList.remove('on'));
+  addEventListener('blur',()=>xh.classList.remove('on'));
+  addEventListener('scroll',()=>{if(xh.classList.contains('on')&&!raf)raf=requestAnimationFrame(paint)},{passive:true});
+})();
+})();
+</script>
+</body>
+</html>

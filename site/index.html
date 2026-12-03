@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>atelier — landing page options</title>
+<meta name="description" content="Design review: four landing page options for atelier (atl).">
+<meta name="robots" content="noindex">
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #0b0c0e;
+    --panel: #121317;
+    --panel-hi: #17191e;
+    --line: #23262d;
+    --line-hi: #3a3f49;
+    --ink: #e9e7e2;
+    --muted: #8b8f98;
+    --faint: #5a5f69;
+    --accent: #d7ff6b;
+    --mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, "Liberation Mono", monospace;
+    --sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Inter, Roboto, "Helvetica Neue", Arial, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; }
+  body {
+    background: var(--bg);
+    color: var(--ink);
+    font: 16px/1.5 var(--sans);
+    -webkit-font-smoothing: antialiased;
+  }
+  a { color: inherit; }
+  .wrap { max-width: 1400px; margin: 0 auto; padding: 56px 40px 64px; }
+
+  header { display: grid; gap: 18px; margin-bottom: 44px; }
+  .eyebrow {
+    font: 12px/1 var(--mono);
+    letter-spacing: .14em;
+    text-transform: uppercase;
+    color: var(--muted);
+    display: flex; gap: 14px; align-items: center; flex-wrap: wrap;
+  }
+  .eyebrow .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 12px var(--accent); }
+  h1 {
+    margin: 0;
+    font-weight: 600;
+    font-size: clamp(30px, 4.2vw, 52px);
+    line-height: 1.05;
+    letter-spacing: -.025em;
+  }
+  h1 .atl { font-family: var(--mono); font-weight: 500; letter-spacing: -.04em; }
+  h1 .dash { color: var(--faint); font-weight: 400; }
+  .lede { margin: 0; max-width: 62ch; color: var(--muted); font-size: 17px; }
+
+  .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; }
+
+  .card {
+    position: relative;
+    display: flex; flex-direction: column;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    overflow: hidden;
+    transition: border-color .2s ease, background .2s ease, transform .2s ease;
+  }
+  .card:hover, .card:focus-within { border-color: var(--line-hi); background: var(--panel-hi); transform: translateY(-2px); }
+
+  .preview {
+    position: relative;
+    aspect-ratio: 16 / 10;
+    overflow: hidden;
+    background:
+      repeating-linear-gradient(45deg, transparent 0 10px, rgba(255,255,255,.015) 10px 20px),
+      #0e0f12;
+    border-bottom: 1px solid var(--line);
+  }
+  .preview::before {
+    content: "loading preview…";
+    position: absolute; inset: 0;
+    display: grid; place-items: center;
+    font: 12px var(--mono); color: var(--faint); letter-spacing: .08em;
+  }
+  /* The option renders at 3x the card's width, then is scaled to fit. */
+  .preview iframe {
+    position: absolute; top: 0; left: 0;
+    width: 300%; height: 300%;
+    border: 0;
+    transform: scale(calc(1 / 3));
+    transform-origin: 0 0;
+    pointer-events: none;
+    background: transparent;
+  }
+
+  .meta { display: grid; grid-template-columns: auto 1fr; gap: 6px 20px; padding: 22px 24px 24px; align-items: baseline; }
+  .num { font: 500 13px/1 var(--mono); color: var(--accent); letter-spacing: .06em; grid-row: span 2; padding-top: 6px; }
+  .name { margin: 0; font-size: 22px; font-weight: 600; letter-spacing: -.015em; display: flex; gap: 12px; align-items: baseline; flex-wrap: wrap; }
+  .path { font: 13px var(--mono); color: var(--faint); font-weight: 400; letter-spacing: 0; }
+  .desc { margin: 0; color: var(--muted); }
+  .open {
+    grid-column: 2;
+    margin-top: 14px;
+    justify-self: start;
+    font: 500 13px/1 var(--mono);
+    color: var(--ink);
+    text-decoration: none;
+    padding: 10px 14px;
+    border: 1px solid var(--line-hi);
+    border-radius: 999px;
+    transition: background .2s ease, color .2s ease, border-color .2s ease;
+  }
+  /* The whole card is the link's hit area. */
+  .open::after { content: ""; position: absolute; inset: 0; border-radius: inherit; }
+  .card:hover .open, .open:focus-visible { background: var(--accent); color: #0b0c0e; border-color: var(--accent); }
+  .open:focus-visible { outline: none; }
+  .card:focus-within { outline: 2px solid var(--accent); outline-offset: 3px; }
+
+  footer {
+    margin-top: 40px; padding-top: 22px;
+    border-top: 1px solid var(--line);
+    display: flex; justify-content: space-between; gap: 16px; flex-wrap: wrap;
+    font: 13px/1.6 var(--mono); color: var(--faint);
+  }
+  footer strong { color: var(--muted); font-weight: 500; }
+
+  @media (max-width: 860px) {
+    .wrap { padding: 36px 16px 48px; }
+    header { margin-bottom: 28px; }
+    .grid { grid-template-columns: 1fr; gap: 16px; }
+    .preview { display: none; }
+    .meta { padding: 20px 18px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .card, .open { transition: none; }
+    .card:hover, .card:focus-within { transform: none; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="eyebrow"><span class="dot" aria-hidden="true"></span><span>design review</span><span>·</span><span>4 options</span><span>·</span><span>temporary</span></div>
+    <h1><span class="atl">atelier</span> <span class="dash">—</span> landing page options</h1>
+    <p class="lede">Four directions for the <code style="font-family:var(--mono);color:var(--ink)">atl</code> landing page, each live below. Open one to explore it full-size.</p>
+  </header>
+
+  <main class="grid">
+    <article class="card">
+      <div class="preview"><iframe src="console/index.html" title="Live preview of option 01, Mission Control" loading="lazy" tabindex="-1" aria-hidden="true"></iframe></div>
+      <div class="meta">
+        <span class="num">01</span>
+        <h2 class="name">Mission Control <span class="path">console/</span></h2>
+        <p class="desc">The page is a living terminal multiplexer; playable TUI hero.</p>
+        <a class="open" href="console/">Open →</a>
+      </div>
+    </article>
+
+    <article class="card">
+      <div class="preview"><iframe src="blueprint/index.html" title="Live preview of option 02, Blueprint" loading="lazy" tabindex="-1" aria-hidden="true"></iframe></div>
+      <div class="meta">
+        <span class="num">02</span>
+        <h2 class="name">Blueprint <span class="path">blueprint/</span></h2>
+        <p class="desc">A precision technical drawing of the architecture that draws and explodes on scroll.</p>
+        <a class="open" href="blueprint/">Open →</a>
+      </div>
+    </article>
+
+    <article class="card">
+      <div class="preview"><iframe src="parallel/index.html" title="Live preview of option 03, Parallel" loading="lazy" tabindex="-1" aria-hidden="true"></iframe></div>
+      <div class="meta">
+        <span class="num">03</span>
+        <h2 class="name">Parallel <span class="path">parallel/</span></h2>
+        <p class="desc">Cinematic dark launch page; git branches as living light trails.</p>
+        <a class="open" href="parallel/">Open →</a>
+      </div>
+    </article>
+
+    <article class="card">
+      <div class="preview"><iframe src="studio/index.html" title="Live preview of option 04, Studio" loading="lazy" tabindex="-1" aria-hidden="true"></iframe></div>
+      <div class="meta">
+        <span class="num">04</span>
+        <h2 class="name">Studio <span class="path">studio/</span></h2>
+        <p class="desc">Light Swiss-brutalist editorial meets hardware console.</p>
+        <a class="open" href="studio/">Open →</a>
+      </div>
+    </article>
+  </main>
+
+  <footer>
+    <span><strong>Temporary page.</strong> Once an option is chosen, it becomes the site root and this gallery goes away.</span>
+    <span>atl · github pages</span>
+  </footer>
+</div>
+</body>
+</html>
