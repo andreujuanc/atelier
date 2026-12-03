@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -17,19 +18,21 @@ import (
 // substring), up/down (ctrl+p/ctrl+n) move, space cycles the highlighted
 // repo none → rw → ro → none, enter confirms and esc clears the filter (or
 // cancels when it is empty). Locked repos (already in the task) are shown
-// dimmed and cannot be selected, except that space on a locked ro repo
-// toggles upgrading it to rw; the cursor starts on the first unlocked repo.
+// dimmed; space cycles a locked ro repo keep → upgrade to rw → remove →
+// keep, a locked rw one keep → remove → keep. The cursor starts on the
+// first unlocked repo.
 type picker struct {
 	title     string
 	available []string              // repos found in $ATL_REPOS
 	locked    map[string]model.Mode // name → its mode in the task
 	sel       []app.RepoArg         // selection, in selection order
+	rm        map[string]bool       // locked repos marked for removal
 	filter    string
 	cursor    int // index into visible()
 	offset    int // first visible row shown
 	loading   bool
 	err       string
-	// msg is a hint (e.g. "already in the task") shown until the selection
+	// msg is a hint (the last-repo refusal) shown until the selection
 	// or the filter changes.
 	msg string
 	// moved: the user moved the cursor or filtered (the cursor no longer
@@ -151,20 +154,52 @@ func (p *picker) cycle(name string) {
 	p.sel = append(p.sel, app.RepoArg{Name: name, Mode: model.ModeRW})
 }
 
-// toggleUpgrade selects locked ro repo name as rw (upgrade), or deselects it.
-func (p *picker) toggleUpgrade(name string) {
-	for i, r := range p.sel {
-		if r.Name == name {
-			p.sel = append(p.sel[:i:i], p.sel[i+1:]...)
-			return
+// cycleLocked moves locked repo name keep → rw (an ro repo only: the
+// upgrade) → remove → keep.
+func (p *picker) cycleLocked(name string) {
+	switch {
+	case p.rm[name]:
+		delete(p.rm, name)
+	case p.locked[name] == model.ModeRO && p.modeOf(name) == "":
+		p.sel = append(p.sel, app.RepoArg{Name: name, Mode: model.ModeRW})
+	default:
+		p.sel = slices.DeleteFunc(p.sel, func(r app.RepoArg) bool { return r.Name == name })
+		if p.rm == nil {
+			p.rm = map[string]bool{}
 		}
+		p.rm[name] = true
 	}
-	p.sel = append(p.sel, app.RepoArg{Name: name, Mode: model.ModeRW})
 }
 
-// selection returns a copy of the selection.
+// selection returns a copy of the selection (repos to add or upgrade).
 func (p *picker) selection() []app.RepoArg {
 	return append([]app.RepoArg(nil), p.sel...)
+}
+
+// removals is the locked repos marked for removal, by name, with their
+// mode in the task.
+func (p *picker) removals() []app.RepoArg {
+	var out []app.RepoArg
+	for n := range p.rm {
+		out = append(out, app.RepoArg{Name: n, Mode: p.locked[n]})
+	}
+	slices.SortFunc(out, func(a, b app.RepoArg) int { return strings.Compare(a.Name, b.Name) })
+	return out
+}
+
+// leavesNone reports whether confirming would leave the task without a
+// repo: every repo it has is marked for removal and nothing new is added.
+func (p *picker) leavesNone() bool {
+	if len(p.rm) == 0 {
+		return false
+	}
+	n := len(p.locked) - len(p.rm)
+	for _, r := range p.sel {
+		if p.locked[r.Name] == "" {
+			n++
+		}
+	}
+	return n <= 0
 }
 
 func (p *picker) current() string {
@@ -234,11 +269,9 @@ func (p *picker) update(msg tea.KeyPressMsg) pickResult {
 		name := p.current()
 		switch {
 		case name == "":
-		case p.locked[name] == model.ModeRO:
-			p.msg = ""
-			p.toggleUpgrade(name)
 		case p.locked[name] != "":
-			p.msg = name + " is already in the task"
+			p.msg = ""
+			p.cycleLocked(name)
 		default:
 			p.msg = ""
 			p.cycle(name)
@@ -326,6 +359,9 @@ func (p *picker) lines(w, h int) []string {
 			s = dimStyle.Render("none")
 		}
 		line := labelStyle.Render("selected: ") + s
+		if rm := p.removals(); len(rm) > 0 {
+			line += "  " + errStyle.Render("remove: "+summary(rm))
+		}
 		if p.msg != "" {
 			line = errStyle.Render(clean(p.msg))
 		}
@@ -362,6 +398,9 @@ func (p *picker) lines(w, h int) []string {
 
 func (p *picker) row(name string, cur bool, w int) string {
 	plain := lipgloss.NewStyle()
+	if m := p.locked[name]; m != "" && p.rm[name] {
+		return rowText(cur, w, seg{fmt.Sprintf("[%s] %s", m, clean(name)), dimStyle}, seg{"  remove", errStyle})
+	}
 	if m := p.locked[name]; m == model.ModeRO && p.modeOf(name) == model.ModeRW {
 		return rowText(cur, w, seg{"[ro→rw]", modeStyle(model.ModeRW)}, seg{" " + clean(name), plain},
 			seg{"  (upgrade)", dimStyle})

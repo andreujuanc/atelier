@@ -44,7 +44,7 @@ const (
 	modeNotesLoading
 	// modeHelp: the key reference (?) is open; any key closes it.
 	modeHelp
-	// modeRestart: an `a` (or `x`) run waits for what runs in the task before it
+	// modeRestart: an `a` run waits for what runs in the task before it
 	// restarts its sessions (restartState).
 	modeRestart
 	// modeLearnings: the learnings view (L) has the keyboard (Model.learn).
@@ -66,13 +66,14 @@ const (
 
 // confirmState is the done/cancel dialog: confirming (space ticks the box,
 // then enter) closes the task, with force exactly when the dialog shows
-// the uncommitted-changes line. With rm set it is `x`'s instead: the same,
-// but confirming removes that repo from the task (rmrepo.go).
+// the uncommitted-changes line. With rm set it is the removal of repos the
+// `a` picker marked (an rw one among them): the same, but confirming adds
+// what the picker selected, then removes them (rmrepo.go).
 type confirmState struct {
 	verb string // "done", "cancel" or "remove"
 	id   int64
 	slug string
-	rm   *rmReq // the repo to remove (verb "remove")
+	rm   *rmReq // the removal (verb "remove")
 	// dirty: a rw worktree has uncommitted changes; the dialog says they
 	// will be deleted and confirming forces the close.
 	dirty  bool
@@ -258,7 +259,7 @@ type Model struct {
 	form        *newForm
 	lastForm    *newForm // kept after a failed create, to retry
 	confirm     *confirmState
-	// restart is the dialog of an `a` (or `x`) run that waits to restart the task's
+	// restart is the dialog of an `a` run that waits to restart the task's
 	// sessions (modeRestart); restartSeq numbers its ticks.
 	restart    *restartState
 	restartSeq int
@@ -1493,6 +1494,9 @@ func (m *Model) pickerKey(msg tea.KeyPressMsg) tea.Cmd {
 	if res == pickContinue {
 		return nil
 	}
+	if t != nil && res == pickConfirm {
+		return m.applyPicker(t, p) // adds, then removes (rmrepo.go)
+	}
 	m.picker, m.pickTask = nil, nil
 	if t == nil { // the new-task form's picker
 		m.mode = modeForm
@@ -1509,19 +1513,8 @@ func (m *Model) pickerKey(msg tea.KeyPressMsg) tea.Cmd {
 		return nil
 	}
 	m.mode = modeNormal
-	if res == pickCancel {
-		m.setStatus("add cancelled")
-		return nil
-	}
-	sel := p.selection()
-	if len(sel) == 0 {
-		m.setStatus("add: nothing selected")
-		return nil
-	}
-	if m.refuseBusy(t.Task.ID) {
-		return nil
-	}
-	return m.addRun(t.Task.ID, t.Task.Slug, sel, false)
+	m.setStatus("add cancelled")
+	return nil
 }
 
 func (m *Model) formKey(msg tea.KeyPressMsg) tea.Cmd {
@@ -1567,7 +1560,7 @@ func (m *Model) confirmKey(key string) tea.Cmd {
 	case "esc", "n", "N":
 		m.confirm, m.mode = nil, modeNormal
 		if c.rm != nil {
-			m.setStatus("remove " + c.rm.repo.Name + " from " + c.slug + " aborted")
+			m.setStatus(c.rm.aborted())
 		} else {
 			m.setStatus(c.verb + " " + c.slug + " aborted")
 		}
@@ -1591,7 +1584,7 @@ func (m *Model) confirmKey(key string) tea.Cmd {
 		return nil
 	}
 	if c.rm != nil {
-		return m.rmRun(*c.rm, force, false)
+		return m.rmStart(*c.rm, force)
 	}
 	m.busy[c.id] = c.verb + " " + c.slug
 	be, ctx := m.be, m.ctx
@@ -1608,7 +1601,7 @@ func (m *Model) confirmKey(key string) tea.Cmd {
 
 func (m *Model) normalKey(key string) tea.Cmd {
 	switch key {
-	case "n", "t", "a", "x", "d", "c", "/":
+	case "n", "t", "a", "d", "c", "/":
 		// The pending quit fires in any mode: input opened now would be
 		// thrown away.
 		if m.quitRequested {
@@ -1668,14 +1661,14 @@ func (m *Model) normalKey(key string) tea.Cmd {
 
 	t := m.selected()
 	if t == nil {
-		if strings.ContainsAny(key, "srdcpamxtD12345") && len(key) == 1 || key == "enter" {
+		if strings.ContainsAny(key, "srdcpamtD12345") && len(key) == 1 || key == "enter" {
 			m.setStatus("no task selected")
 		}
 		return nil
 	}
 	slug := t.Task.Slug
 	switch key {
-	case "enter", "s", "r", "d", "c", "p", "a", "x", "m", "t", "1", "2", "3", "4", "5":
+	case "enter", "s", "r", "d", "c", "p", "a", "m", "t", "1", "2", "3", "4", "5":
 		if m.refuseBusy(t.Task.ID) {
 			return nil
 		}
@@ -1731,8 +1724,6 @@ func (m *Model) normalKey(key string) tea.Cmd {
 		}
 		tv := *t
 		return m.openPicker(&tv, "Add repos to "+clean(slug), nil, locked)
-	case "x":
-		return m.askRemoveRepo(t)
 	case "m":
 		return m.openNotes(t)
 	case "t":

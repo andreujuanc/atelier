@@ -108,7 +108,7 @@ The task's Claude dir keeps its transcripts after closing; delete
 
 ## Removing a repo
 
-`atl rm <task> <repo>... [--force] [--force-restart]` (TUI `x`) is the reverse of `atl add`,
+`atl rm <task> <repo>... [--force] [--force-restart]` (TUI `a`) is the reverse of `atl add`,
 on open tasks only. An ro repo just leaves the task. An rw repo gets done's checks and
 cleanup, for that repo alone: its teardown runs, its worktree is removed and `atl/<slug>` is
 deleted there. Then `CLAUDE.md` (and, as far as atl wrote them, `AGENTS.md` and the `.atl-ro`
@@ -126,9 +126,13 @@ links) is rewritten without it, and its row goes last.
   already gone is only pruned, a branch already gone skipped. `atl add` of the repo works
   again afterwards, unless `origin` has `atl/<slug>` (pushed): add never takes over a branch.
 
-TUI: `x` lists the task's repos; the dialog says whether it is rw and what is deleted. Tick
-`[ ] Remove it` with `space`, then `enter`. A refusal for uncommitted changes asks again,
-saying they will be deleted (confirming forces); any other refusal is only shown.
+TUI: in the `a` picker, `space` cycles a task repo keep → rw (ro only: the upgrade) →
+remove → keep; a repo not in the task none → rw → ro → none. Typing filters, task repos
+included. `enter` adds and upgrades first, then removes (one `atl rm`); a failed add removes
+nothing, and removing every repo is refused there. Only ro repos going: no question. An rw
+repo going: one dialog says which worktrees and branch are deleted; tick `[ ] Remove it`
+with `space`, then `enter`. A refusal for uncommitted changes asks again, saying they will be
+deleted (confirming forces); any other refusal is only shown.
 
 ## Status and reopening
 

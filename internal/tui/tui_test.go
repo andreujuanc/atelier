@@ -1254,19 +1254,26 @@ func TestPicker(t *testing.T) {
 		t.Fatal("not none")
 	}
 	upd(" ")
-	// locked (in task) repos: dimmed, not selectable
+	// locked (in task) repos: dimmed; space on an rw one: keep → remove → keep
 	upd("ctrl+n")
 	if p.current() != "api" {
 		t.Fatalf("current %q", p.current())
 	}
-	upd(" ")
-	if p.modeOf("api") != "" || !strings.Contains(p.msg, "already in the task") {
-		t.Fatalf("locked repo selected: %v %q", p.sel, p.msg)
-	}
 	view := ansi.Strip(strings.Join(p.lines(60, 10), "\n"))
-	if !strings.Contains(view, "[rw] api  (in task)") || !strings.Contains(view, "already in the task") {
+	if !strings.Contains(view, "[rw] api  (in task)") {
 		t.Fatalf("locked row:\n%s", view)
 	}
+	upd(" ")
+	view = ansi.Strip(strings.Join(p.lines(60, 10), "\n"))
+	if p.modeOf("api") != "" || !p.rm["api"] || !strings.Contains(view, "▌ [rw] api  remove") ||
+		!strings.Contains(view, "remove: api(rw)") {
+		t.Fatalf("api not marked for removal: %v %v\n%s", p.sel, p.rm, view)
+	}
+	upd(" ")
+	if len(p.rm) != 0 || p.modeOf("api") != "" {
+		t.Fatalf("api not kept: %v %v", p.sel, p.rm)
+	}
+	upd(" ") // marked again: in the selection's footer below
 	upd("ctrl+n")
 	upd(" ")
 	upd("ctrl+p")
@@ -1284,7 +1291,7 @@ func TestPicker(t *testing.T) {
 		t.Fatalf("selection %v", p.selection())
 	}
 	view = ansi.Strip(strings.Join(p.lines(60, 12), "\n"))
-	for _, s := range []string{"[ro] gone", "[rw] Bill-app", "[  ] docs", "selected: gone(ro) Bill-app(rw) web-app(rw)", "› "} {
+	for _, s := range []string{"[ro] gone", "[rw] Bill-app", "[  ] docs", "selected: gone(ro) Bill-app(rw) web-app(rw)  remove: api(rw)", "[rw] api  remove", "› "} {
 		if !strings.Contains(view, s) {
 			t.Fatalf("view lacks %q:\n%s", s, view)
 		}
@@ -1359,28 +1366,31 @@ func TestAddRepoFlow(t *testing.T) {
 	if !strings.Contains(plainView(m), "▌ [ro] docs  (in task") {
 		t.Fatalf("no cursor on locked row:\n%s", plainView(m))
 	}
-	key(m, " ") // space toggles upgrading it to rw
+	key(m, " ") // space on an ro task repo: keep → upgrade to rw
 	if !strings.Contains(plainView(m), "▌ [ro→rw] docs  (upgrade)") || !strings.Contains(plainView(m), "selected: docs(rw)") {
 		t.Fatalf("upgrade not selected:\n%s", plainView(m))
 	}
-	key(m, " ")
-	if len(m.picker.sel) != 0 || !strings.Contains(plainView(m), "▌ [ro] docs  (in task") {
-		t.Fatalf("upgrade not deselected: %v\n%s", m.picker.sel, plainView(m))
+	key(m, " ") // → remove
+	if v := plainView(m); len(m.picker.sel) != 0 || !strings.Contains(v, "▌ [ro] docs  remove") ||
+		!strings.Contains(v, "selected: none  remove: docs(ro)") {
+		t.Fatalf("docs not marked for removal: %v\n%s", m.picker.sel, v)
 	}
-	key(m, "up") // api: locked rw, not selectable
+	key(m, " ") // → keep
+	if len(m.picker.sel) != 0 || len(m.picker.rm) != 0 || !strings.Contains(plainView(m), "▌ [ro] docs  (in task") {
+		t.Fatalf("docs not kept: %v %v\n%s", m.picker.sel, m.picker.rm, plainView(m))
+	}
+	key(m, "up") // api: rw task repo: keep → remove → keep
 	key(m, " ")
-	if len(m.picker.sel) != 0 {
-		t.Fatal("locked rw repo selected")
+	if len(m.picker.sel) != 0 || !m.picker.rm["api"] || !strings.Contains(plainView(m), "▌ [rw] api  remove") {
+		t.Fatalf("api not marked for removal: %v\n%s", m.picker.sel, plainView(m))
+	}
+	key(m, " ")
+	if len(m.picker.sel) != 0 || len(m.picker.rm) != 0 {
+		t.Fatalf("api not kept: %v %v", m.picker.sel, m.picker.rm)
 	}
 	key(m, "down")
-	key(m, "down") // lib: the hint stays until the selection changes
-	if !strings.Contains(plainView(m), "api is already in the task") {
-		t.Fatalf("hint cleared by a move:\n%s", plainView(m))
-	}
+	key(m, "down") // lib
 	key(m, " ")
-	if strings.Contains(plainView(m), "already in the task") {
-		t.Fatalf("hint kept after a selection change:\n%s", plainView(m))
-	}
 	key(m, " ") // lib ro
 	key(m, "down")
 	key(m, " ") // web rw
@@ -2346,8 +2356,8 @@ func TestPickerRefreshKeepsCursor(t *testing.T) {
 }
 
 // Locked rows: the cursor marker is drawn on them, the cursor starts on
-// the first unlocked row (also when the repo list is already known) and
-// the "already in the task" hint survives moves.
+// the first unlocked row (also when the repo list is already known) and a
+// hint (the last-repo refusal) survives moves.
 func TestPickerLockedRows(t *testing.T) {
 	locked := map[string]model.Mode{"api": model.ModeRW, "docs": model.ModeRO}
 	p := newPicker("Pick", nil, locked)
@@ -2356,19 +2366,19 @@ func TestPickerLockedRows(t *testing.T) {
 		t.Fatalf("initial cursor on %q", p.current())
 	}
 	p.update(keyMsg("home"))
-	p.update(keyMsg(" "))
 	view := ansi.Strip(strings.Join(p.lines(60, 10), "\n"))
-	if !strings.Contains(view, "▌ [rw] api  (in task)") || !strings.Contains(view, "api is already in the task") {
+	if !strings.Contains(view, "▌ [rw] api  (in task)") {
 		t.Fatalf("locked cursor row:\n%s", view)
 	}
+	p.msg = "a task keeps at least one repo"
 	p.update(keyMsg("down"))
 	p.update(keyMsg("down"))
-	if !strings.Contains(p.msg, "already in the task") {
+	if !strings.Contains(p.msg, "at least one repo") {
 		t.Fatal("hint cleared by moving")
 	}
 	// a refresh after the user moved keeps the cursor where it is
 	p.setAvailable([]string{"api", "docs", "lib", "web"}, nil)
-	if p.current() != "lib" || !strings.Contains(p.msg, "already in the task") {
+	if p.current() != "lib" || !strings.Contains(p.msg, "at least one repo") {
 		t.Fatalf("refresh moved the cursor to %q / dropped the hint", p.current())
 	}
 	p.update(keyMsg("x")) // filter change clears the hint

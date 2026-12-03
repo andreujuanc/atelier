@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 
 	tea "charm.land/bubbletea/v2"
 
@@ -11,24 +12,33 @@ import (
 	"github.com/andreujuanc/atelier/internal/model"
 )
 
-// Removing a repo from a task (`x`): a choice of the task's repos, then the
-// confirm dialog (confirmState with rm set: what will be deleted, an rw
-// repo's worktree and branch), then app.RemoveRepos. While things run in
-// the task it waits in the restart dialog, as `a` does. A refusal for
+// Removing repos from a task: space in the `a` picker marks the task's
+// repos for removal, and enter applies the picker: the adds and upgrades
+// first (AddRepos, as `a` always did), then the removals (one
+// app.RemoveRepos). Removing an rw repo asks first, in the confirm dialog
+// (confirmState with rm set: which worktrees and branch are deleted); ro
+// repos alone go without asking (nothing on disk is lost). While things run
+// in the task each call waits in the restart dialog. A refusal for
 // uncommitted changes asks again, now saying they will be deleted
 // (confirming forces); any other refusal (commits on no branch, unpushed
 // commits) is only shown: nothing forces it.
 
-// rmReq is an `x` run: repo of task id, its worktree path and the task
-// branch (for the dialog's text).
+// rmReq is the removal of an `a` picker's enter on task id: repos to add
+// first, repos to remove, the task dir and branch (for the dialog's text),
+// and what earlier steps of the same enter did (for the status line).
 type rmReq struct {
-	id           int64
-	slug         string
-	repo         app.RepoArg
-	path, branch string
+	id     int64
+	slug   string
+	add    []app.RepoArg // to add (or upgrade) before removing; done once added is set
+	repos  []app.RepoArg // to remove, with their mode in the task
+	dir    string        // the task dir: an rw repo's worktree is dir/<name>
+	branch string
+	// added, removed and restarted: what this enter did so far.
+	added, removed []app.RepoArg
+	restarted      int
 }
 
-// rmDoneMsg ends a RemoveRepos call of an `x` run (discard: uncommitted
+// rmDoneMsg ends a RemoveRepos call of rmReq req (discard: uncommitted
 // changes discarded; forceRestart: the restart forced).
 type rmDoneMsg struct {
 	req                   rmReq
@@ -46,47 +56,59 @@ func repoNames(repos []app.RepoArg) []string {
 	return out
 }
 
-// askRemoveRepo opens the choice of task t's repos for `x`.
-func (m *Model) askRemoveRepo(t *app.TaskView) tea.Cmd {
+// applyPicker applies the `a` picker p of task t, confirmed: refuses (the
+// picker stays open) to leave the task without a repo; else adds, then
+// removes, asking first when an rw repo goes.
+func (m *Model) applyPicker(t *app.TaskView, p *picker) tea.Cmd {
 	slug := t.Task.Slug
-	if !t.Task.Status.Open() {
-		m.setStatusErr(fmt.Sprintf("remove: task is closed (%s is %s)", slug, t.Task.Status), true)
+	if p.leavesNone() {
+		p.msg = "a task keeps at least one repo"
+		m.setStatusErr("remove: "+slug+" would have no repo left (a task keeps at least one); close it with d or c instead", true)
 		return nil
 	}
-	if len(t.Task.Repos) < 2 {
-		m.setStatusErr("remove: "+slug+" has only one repo (a task keeps at least one); close it with d or c instead", true)
+	m.picker, m.pickTask, m.mode = nil, nil, modeNormal
+	add, rm := p.selection(), p.removals()
+	if len(add) == 0 && len(rm) == 0 {
+		m.setStatus("nothing selected; repos unchanged")
 		return nil
 	}
-	dir := m.be.TaskDir(slug)
-	var opts []choiceOpt
-	reqs := map[string]rmReq{}
-	for _, r := range t.Task.Repos {
-		q := rmReq{id: t.Task.ID, slug: slug, repo: app.RepoArg{Name: r.Name, Mode: r.Mode}, branch: t.Task.Branch}
-		desc := "read-only: nothing on disk is deleted"
+	if m.refuseBusy(t.Task.ID) {
+		return nil
+	}
+	if len(rm) == 0 {
+		return m.addRun(t.Task.ID, slug, add, false, nil)
+	}
+	q := rmReq{id: t.Task.ID, slug: slug, add: add, repos: rm, dir: m.be.TaskDir(slug), branch: t.Task.Branch}
+	for _, r := range rm {
 		if r.Mode == model.ModeRW {
-			q.path = filepath.Join(dir, r.Name)
-			desc = "deletes its worktree " + q.path + " and branch " + t.Task.Branch
+			m.showConfirm(&confirmState{verb: "remove", id: q.id, slug: slug, rm: &q})
+			return nil
 		}
-		reqs[r.Name] = q
-		opts = append(opts, choiceOpt{label: clean(r.Name) + " (" + string(r.Mode) + ")", desc: clean(desc), value: r.Name})
 	}
-	c := newChoice("Remove a repo from "+clean(slug), []string{"Which repo should the task stop using?"}, opts, "")
-	c.back, c.cancel = modeNormal, "remove cancelled"
-	c.do = func(name string) tea.Cmd {
-		q := reqs[name]
-		m.showConfirm(&confirmState{verb: "remove", id: q.id, slug: q.slug, rm: &q})
-		return nil
+	return m.rmStart(q, false)
+}
+
+// rmStart runs q: its adds first, if any, then its removal.
+func (m *Model) rmStart(q rmReq, discard bool) tea.Cmd {
+	if len(q.add) > 0 {
+		return m.addRun(q.id, q.slug, q.add, false, &q)
 	}
-	m.choice, m.mode = c, modeChoice
-	return nil
+	return m.rmRun(q, discard, false)
+}
+
+// addedThen goes on with q's removal once its adds are done (added, and
+// restarted sessions).
+func (m *Model) addedThen(q rmReq, added []app.RepoArg, restarted int) tea.Cmd {
+	q.add, q.added, q.restarted = nil, added, restarted
+	return m.rmRun(q, false, false)
 }
 
 // rmRun runs RemoveRepos for q.
 func (m *Model) rmRun(q rmReq, discard, forceRestart bool) tea.Cmd {
-	m.busy[q.id] = "remove " + summary([]app.RepoArg{q.repo}) + " from " + q.slug
+	m.busy[q.id] = "remove " + summary(q.repos) + " from " + q.slug
 	be, ctx, flush := m.be, m.ctx, m.flushOut
 	return func() tea.Msg {
-		res, err := be.RemoveRepos(ctx, q.slug, []string{q.repo.Name}, app.RemoveOpts{Force: discard, ForceRestart: forceRestart})
+		res, err := be.RemoveRepos(ctx, q.slug, repoNames(q.repos), app.RemoveOpts{Force: discard, ForceRestart: forceRestart})
 		if flush != nil {
 			flush() // RemoveRepos' output lines land before this result
 		}
@@ -94,7 +116,7 @@ func (m *Model) rmRun(q rmReq, discard, forceRestart bool) tea.Cmd {
 	}
 }
 
-// rmDone reports an `x` run: waits in the restart dialog while things run
+// rmDone reports a removal: waits in the restart dialog while things run
 // in the task, asks again (to discard them) after a refusal for
 // uncommitted changes, else says how it went.
 func (m *Model) rmDone(msg rmDoneMsg) tea.Cmd {
@@ -117,7 +139,7 @@ func (m *Model) rmDone(msg rmDoneMsg) tea.Cmd {
 			m.setStatusErr(firstLine("remove from "+q.slug+" not done: "+busy.Error()), true)
 			return nil
 		}
-		m.restart = &restartState{id: q.id, slug: q.slug, repos: []app.RepoArg{q.repo}, running: busy.Running,
+		m.restart = &restartState{id: q.id, slug: q.slug, repos: q.repos, running: busy.Running,
 			rm: &q, discard: msg.discard}
 		m.mode = modeRestart
 		return m.restartTick(m.restart)
@@ -126,43 +148,108 @@ func (m *Model) rmDone(msg rmDoneMsg) tea.Cmd {
 		m.closeRestart()
 	}
 	var failed []error
-	removed, restarted := false, 0
 	if msg.res != nil {
-		failed, removed, restarted = msg.res.Failed, len(msg.res.Removed) > 0, msg.res.Restarted
+		failed = msg.res.Failed
+		q.removed = append(q.removed, msg.res.Removed...)
+		q.restarted = max(q.restarted, msg.res.Restarted)
 	}
-	err := errors.Join(append(failed, msg.err)...)
-	switch {
-	case removed && err == nil:
-		text := "removed " + summary([]app.RepoArg{q.repo}) + " from " + q.slug
-		if restarted > 0 {
-			text += fmt.Sprintf("; restarted %d session(s)", restarted)
+	// The repos refused for uncommitted changes alone.
+	var dirty []app.RepoArg
+	var errs []string
+	for _, f := range failed {
+		errs = append(errs, firstLine(f.Error()))
+		for _, x := range q.repos {
+			if strings.HasPrefix(f.Error(), x.Name+": ") && isDirtyErr(f) {
+				dirty = append(dirty, x)
+			}
 		}
+	}
+	if msg.err != nil {
+		errs = append(errs, firstLine(msg.err.Error()))
+	}
+	text := q.summary()
+	switch {
+	case len(errs) == 0 && text != "":
 		m.setOK(text)
-	case err != nil:
-		m.setErr(fmt.Errorf("remove %s: %w", q.repo.Name, err))
-		if !removed && !msg.discard && msg.err == nil && len(failed) == 1 && isDirtyErr(failed[0]) {
+	case len(errs) > 0:
+		e := "remove: " + strings.Join(errs, "; ")
+		if text != "" {
+			e = text + "; " + e
+		}
+		m.setStatusErr(e, true)
+		if !msg.discard && msg.err == nil && len(dirty) > 0 {
 			// Changes the dialog did not show: ask again, now saying
 			// they will be deleted. Never forced without that, and
 			// never for commits (no other refusal is offered a force).
-			m.showConfirm(&confirmState{verb: "remove", id: q.id, slug: q.slug, rm: &q, dirty: true})
-			return nil
+			next := q
+			next.repos = dirty
+			m.showConfirm(&confirmState{verb: "remove", id: q.id, slug: q.slug, rm: &next, dirty: true})
 		}
 	default:
-		m.setStatus("remove " + q.repo.Name + ": nothing removed")
+		m.setStatus("remove from " + q.slug + ": nothing removed")
 	}
 	return m.reload()
 }
 
-// removeText is the head and the text of the confirm dialog of an `x`
-// run (before the uncommitted-changes line and the box).
-func (q *rmReq) removeText() (head, what string) {
-	head = "Remove " + clean(summary([]app.RepoArg{q.repo})) + " from " + clean(q.slug) + "?"
-	if q.repo.Mode == model.ModeRW {
-		what = "This runs the project's teardown in it, then deletes its worktree " + clean(q.path) +
-			" and branch " + clean(q.branch) + " in its clone (refused while the branch has commits that are " +
-			"not pushed or on another branch). Files that are not committed cannot be recovered."
-	} else {
-		what = "It is read-only: nothing on disk is deleted."
+// summary is the status text of what q did so far: "added a(rw), removed
+// b(ro) in slug; restarted 1 session(s)", "" for nothing.
+func (q *rmReq) summary() string {
+	var text string
+	switch {
+	case len(q.added) > 0 && len(q.removed) > 0:
+		text = "added " + summary(q.added) + ", removed " + summary(q.removed) + " in " + q.slug
+	case len(q.added) > 0:
+		text = "added " + summary(q.added) + " to " + q.slug
+	case len(q.removed) > 0:
+		text = "removed " + summary(q.removed) + " from " + q.slug
+	default:
+		return ""
 	}
-	return head, what + " Running sessions are restarted (closed and resumed) so that they no longer see it."
+	if q.restarted > 0 {
+		text += fmt.Sprintf("; restarted %d session(s)", q.restarted)
+	}
+	return text
+}
+
+// aborted is the status text when q's dialog is given up on.
+func (q *rmReq) aborted() string {
+	if len(q.added) > 0 || len(q.removed) > 0 {
+		return "remove " + strings.Join(repoNames(q.repos), " ") + " from " + q.slug + " aborted"
+	}
+	return "remove from " + q.slug + " aborted; nothing changed"
+}
+
+// removeText is the head and the text of q's confirm dialog (before the
+// uncommitted-changes line and the box).
+func (q *rmReq) removeText() (head, what string) {
+	head = "Remove " + clean(summary(q.repos)) + " from " + clean(q.slug) + "?"
+	var rw, paths, ro []string
+	for _, r := range q.repos {
+		if r.Mode == model.ModeRW {
+			rw = append(rw, clean(r.Name))
+			paths = append(paths, clean(filepath.Join(q.dir, r.Name)))
+		} else {
+			ro = append(ro, clean(r.Name))
+		}
+	}
+	var parts []string
+	if len(q.add) > 0 {
+		parts = append(parts, "First "+clean(summary(q.add))+" is added.")
+	}
+	refused := " (refused while the branch has commits that are not pushed or on another branch). " +
+		"Files that are not committed cannot be recovered."
+	switch len(rw) {
+	case 0:
+	case 1:
+		parts = append(parts, "This runs the project's teardown in "+rw[0]+", then deletes its worktree "+paths[0]+
+			" and branch "+clean(q.branch)+" in its clone"+refused)
+	default:
+		parts = append(parts, "This runs the project's teardown in "+strings.Join(rw, ", ")+", then deletes their worktrees "+
+			strings.Join(paths, ", ")+" and branch "+clean(q.branch)+" in each clone"+refused)
+	}
+	if len(ro) > 0 {
+		parts = append(parts, "Read-only "+strings.Join(ro, ", ")+": nothing on disk is deleted.")
+	}
+	parts = append(parts, "Running sessions are restarted (closed and resumed) so that they no longer see them.")
+	return head, strings.Join(parts, " ")
 }

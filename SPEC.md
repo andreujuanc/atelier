@@ -77,7 +77,7 @@ atl doctor                 # check git, tmux, claude, gh, dirs, DB
 ## TUI (`atl` with no args)
 - Left: tasks grouped by status. Right: selected task's repos (rw/ro, dirty?) and sessions with state + age.
 - Highlight sessions in `waiting` state.
-- Keys: n new, enter open, s new session, r resume, a add repo, x remove repo, d done, c cancel, p pr, D diff, 1-5 set status, / filter, q quit.
+- Keys: n new, enter open, s new session, r resume, a add or remove repos (picker: space cycles), d done, c cancel, p pr, D diff, 1-5 set status, / filter, q quit.
 - Refresh from DB every 1s (hooks write there).
 
 ## Milestones

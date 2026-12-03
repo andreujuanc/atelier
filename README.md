@@ -239,8 +239,7 @@ each of those keys. `atl workspace new` prints the same steps as commands
 | `enter` | open: new session if none, else a picker of new / live / resumable sessions |
 | `s` | new session in the task (several agent CLIs installed: a picker asks which, `w` remembers it for the workspace; [Harnesses](#harnesses)) |
 | `r` | resume stopped sessions |
-| `a` | add repos to the task (or upgrade ro → rw); live sessions are restarted to see them |
-| `x` | remove a repo from the task: pick it, the dialog says what is deleted (asks first); live sessions are restarted ([removing a repo](docs/tasks.md#removing-a-repo)) |
+| `a` | add or remove repos: `space` cycles a new repo none → rw → ro, a task repo keep → rw (ro only) → remove; `enter` applies (removing an rw repo asks first); live sessions are restarted ([removing a repo](docs/tasks.md#removing-a-repo)) |
 | `m` | edit the task's notes (`ctrl+s` save, `esc` leave) |
 | `t` | rename (title only) |
 | `d` / `c` | done / cancel (asks first) |
