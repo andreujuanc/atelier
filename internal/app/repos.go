@@ -6,9 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
@@ -20,53 +18,21 @@ import (
 
 // AvailableRepos returns the sorted names of the direct subdirectories of
 // Paths.Repos (symlinks to directories included) that are git repositories
-// usable as a task repo. A missing Repos directory yields an empty list.
+// usable as a task repo (gitx.ReposIn, names gen.IsRepoName: the same
+// as workspace.ValidateReposDir finds). A missing Repos directory, or none
+// set, yields an empty list.
 func (a *App) AvailableRepos(ctx context.Context) ([]string, error) {
-	entries, err := os.ReadDir(a.Paths.Repos)
+	if a.Paths.Repos == "" {
+		return []string{}, nil
+	}
+	names, err := gitx.ReposIn(ctx, a.Paths.Repos, gen.IsRepoName, false)
 	if errors.Is(err, os.ErrNotExist) {
 		return []string{}, nil
 	}
-	if err != nil {
+	if err != nil && ctx.Err() == nil {
 		return nil, fmt.Errorf("list repos in %s: %w", a.Paths.Repos, err)
 	}
-	var cands []string
-	for _, e := range entries {
-		name := e.Name()
-		if _, _, err := validRepoArg(name, model.ModeRW); err != nil || name != e.Name() {
-			continue
-		}
-		if !e.IsDir() && e.Type()&os.ModeSymlink == 0 {
-			continue
-		}
-		cands = append(cands, name)
-	}
-	// IsRepo runs git twice per directory: check several at once.
-	ok := make([]bool, len(cands))
-	sem := make(chan struct{}, 8)
-	var wg sync.WaitGroup
-	for i, name := range cands {
-		if ctx.Err() != nil {
-			break
-		}
-		wg.Add(1)
-		sem <- struct{}{}
-		go func(i int, path string) {
-			defer func() { <-sem; wg.Done() }()
-			ok[i] = gitx.IsRepo(path) // follows symlinks (os.Stat)
-		}(i, filepath.Join(a.Paths.Repos, name))
-	}
-	wg.Wait()
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	names := []string{}
-	for i, name := range cands {
-		if ok[i] {
-			names = append(names, name)
-		}
-	}
-	sort.Strings(names)
-	return names, nil
+	return names, err
 }
 
 // taskLockWait is how long lockTask waits for another operation on the

@@ -22,7 +22,7 @@ func TestResolveDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := Paths{
-		Repos:     filepath.Join(home, "repos"),
+		Repos:     "", // no default: unset stays unset
 		Tasks:     filepath.Join(home, "tasks"),
 		DB:        filepath.Join(home, ".local/share/atelier/atelier.db"),
 		StateDir:  filepath.Join(home, ".local/state/atelier"),

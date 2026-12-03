@@ -16,7 +16,7 @@ import (
 // directory (Tasks default, DB, StateDir, ConfigDir) and XDG_* is ignored.
 type Paths struct {
 	Workspace string // $ATL_WORKSPACE        "" when unset
-	Repos     string // $ATL_REPOS            default ~/repos
+	Repos     string // $ATL_REPOS            "" when unset (no default: see workspace.ValidateReposDir)
 	Tasks     string // $ATL_TASKS            default $ATL_WORKSPACE/tasks, else ~/tasks
 	DB        string // $ATL_WORKSPACE/data/atelier.db, else $XDG_DATA_HOME/atelier/atelier.db (~/.local/share/atelier/atelier.db)
 	StateDir  string // $ATL_WORKSPACE/state,           else $XDG_STATE_HOME/atelier (~/.local/state/atelier)
@@ -70,11 +70,17 @@ func ResolveIn(workspace string) (Paths, error) {
 	if p.Workspace != "" {
 		tasksDef = filepath.Join(p.Workspace, "tasks")
 	}
+	// The repos dir has no default: atl refuses to run without one set
+	// (workspace.CheckRepos), so it stays "" when $ATL_REPOS is unset.
+	if v := ExpandHome(os.Getenv("ATL_REPOS"), home); v != "" {
+		if p.Repos, err = filepath.Abs(v); err != nil {
+			return Paths{}, fmt.Errorf("resolve $ATL_REPOS (%q): %w", v, err)
+		}
+	}
 	vars := []struct {
 		dst      *string
 		env, def string
 	}{
-		{&p.Repos, "ATL_REPOS", filepath.Join(home, "repos")},
 		{&p.Tasks, "ATL_TASKS", tasksDef},
 	}
 	var data, state, cfg string
@@ -238,6 +244,12 @@ func (p Paths) AssistantClaudeDir() string { return filepath.Join(p.runRoot(), "
 // container (its $CLAUDE_CONFIG_DIR, the one thing it mounts):
 // "claude/learner" next to the task and assistant Claude dirs.
 func (p Paths) LearnerClaudeDir() string { return filepath.Join(p.runRoot(), "claude", "learner") }
+
+// LearnerAgyDir returns the Antigravity config dir of `atl learn`'s
+// container when Antigravity is its analysis agent (its ~/.gemini, made
+// afresh each run): "agy/learner" next to the task Antigravity dirs
+// (named by 12 hex digits) and AgyAuthDir.
+func (p Paths) LearnerAgyDir() string { return filepath.Join(p.runRoot(), "agy", "learner") }
 
 // ClaudeConfigDir returns Claude Code's config dir: $CLAUDE_CONFIG_DIR,
 // else ~/.claude ("" if neither is known).

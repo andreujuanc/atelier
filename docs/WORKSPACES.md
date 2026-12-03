@@ -22,12 +22,25 @@ on the host.
   the one `ATL_WORKSPACE` already defines (`tasks/ data/ config/ state/ run/`).
 - **Name**: `^[a-z0-9][a-z0-9_-]{0,31}$`.
 
+## The repos dir (2026-12-02)
+
+The repos dir has no default (it was `~/repos`, then `<workspace>/repos`). It is set by
+`repos` in `atelier.toml` or `$ATL_REPOS`; `workspace.ValidateReposDir(wsDir, path)` checks it
+everywhere (`~` expanded, absolute; an existing readable directory with at least one git repo,
+found by `gitx.ReposIn` as `atl repos` finds them; not the workspace dir nor in its `tasks/`,
+`data/`, `config/`, `state/`, `run/` or `$ATL_TASKS`). The CLI checks it once, in the root's
+`PersistentPreRunE` (`workspace.CheckRepos`), exempting `hook`, `statusline`, `gate`,
+`workspace`, `doctor` (a failing check), `version`, `update`, `help`, `completion`, `note`,
+`notes`, `push` and `fetch`. `atl` shows only the repos prompt until one is saved
+(`workspace.SetRepos`, through the same line editing as `SetHarness`); `R` in the TUI's setup
+changes it and restarts atl.
+
 ## `atelier.toml`
 
 Strict TOML (unknown keys are an error, as in project files). Every key is optional.
 
 ```toml
-repos = "~/src/work"     # canonical clones (was ATL_REPOS); relative = to the workspace dir; default "repos"
+repos = "~/src/work"     # canonical clones (was ATL_REPOS); relative = to the workspace dir; no default (required, see below)
 git_config = "gitconfig"          # global git config for atl and all it runs (GIT_CONFIG_GLOBAL); relative = to the workspace dir;
                                   # default: "gitconfig" if that file exists in the workspace, else unset (git's own default)
 context = "..."                   # ATL_CONTEXT (what runs next to atl: the assistant)
@@ -103,14 +116,15 @@ cleanup.)
   one (if any) with `*`. `--json`: `name`, `path`, `adopted`, `current`. No counts (see
   Decisions, the plain selector).
 - `atl workspace new <name> [--repos DIR] [--mount PATH]... [--image IMAGE] [--agents LIST] [--harness NAME]` — creates
-  `$ATL_WORKSPACES/<name>/` with `atelier.toml`, `tasks/ data/ config/ state/`, and the
-  repos dir if it is inside the workspace. If the directory exists without `atelier.toml`
+  `$ATL_WORKSPACES/<name>/` with `atelier.toml` and `tasks/ data/ config/ state/`; the repos
+  dir (required, no default) must exist and hold a git repo (`ValidateReposDir`). If the directory exists without `atelier.toml`
   it is adopted (existing contents are kept), and its box's
   `.devcontainer/devcontainer.json`, when there is one, is imported (see Decisions,
   devcontainer import). Refuses when `atelier.toml` exists. Precedence per setting: flags,
   then the devcontainer.json, then the user's environment (`ATL_REPOS`,
   `ATL_SANDBOX_MOUNTS`, `ATL_SANDBOX_IMAGE`, `ATL_SANDBOX_CONTEXT`, `ATL_CONTEXT`, so
-  running it inside an old box writes that box's settings), then the defaults. Prints
+  running it inside an old box writes that box's settings), then the defaults (none for
+  `repos`: on a terminal it is asked, else refused with `*ReposError` pointing to `--repos`). Prints
   each setting written with its source and each skipped value with the reason. A
   directory with `data/atelier.db` (a box's workspace) is adopted outside its box only
   with the repos known (see Decisions, adoption). Refuses a name whose gate socket path
@@ -194,8 +208,7 @@ All workspaces share one Docker daemon, the host's ports and possibly canonical 
   the default server, and on `atl-<name>` Recover would stop them and atl would end Claude
   in their containers). Anywhere else (on the host, from an atl child, in another box) it
   needs the repos, `--repos`, `ATL_REPOS` of its devcontainer.json (since the change
-  request after review) or a user-set `ATL_REPOS` (checked before a repos dir equal
-  to the default is dropped from the file), and without them refuses with one line
+  request after review) or a user-set `ATL_REPOS`, and without them refuses with one line
   (`workspace.AdoptDBError`) naming `atl workspace new <name> --repos DIR [--mount PATH]...`
   and the README section; nothing is written. Writing `default` on the host put atl on
   the user's own tmux server (no `-f`, atl's variables in its global environment) and an
@@ -219,7 +232,7 @@ All workspaces share one Docker daemon, the host's ports and possibly canonical 
   name; `atl workspace list` skips them too.
 - `atl workspace new`: flag paths (`--repos`, `--mount`) are made absolute against the
   current directory (`~/` mounts are kept as written); a repos dir inside the workspace is
-  written relative to it, and omitted when it is the default `repos`. The "how to adopt"
+  written relative to it (since the repos dir lost its default, 2026-12-02, never omitted). The "how to adopt"
   hint names `ATL_WORKSPACES=<parent>` when the selected directory is not under the root.
 - `atl gate` also applies the workspace (so `ATL_WORKSPACE=<name>` works for it); hooks and
   the status line keep their fast path and read the environment atl gave them.
@@ -321,8 +334,7 @@ All workspaces share one Docker daemon, the host's ports and possibly canonical 
   `atelier-task` is shared by every workspace without `[sandbox] image`: `n` and `atl
   workspace new` ask it which agents it has (`app.ImageAgents`), preselect them and build it
   with the choice ∪ them, so a second workspace never drops another's agent. The selector's
-  `n` adds steps after the name: repos dir (resolved, refused when missing outside the
-  workspace), agents, default agent (both only); with the sandbox off it asks which agents
+  `n` adds steps after the name: repos dir (required, checked by `Prepare`), agents, default agent (both only); with the sandbox off it asks which agents
   you will run and offers no build. Once written it offers `atl -w <name> image build` (its
   ctrl+c guarded by `signalGuard`, as in the task TUI), then opens the workspace; a failed
   build stays in the selector with its last stderr line. `atl workspace new` runs `Prepare`

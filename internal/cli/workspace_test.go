@@ -202,15 +202,16 @@ func doctorDetail(out, name string) string {
 // only the user's values.
 func TestWorkspaceSettings(t *testing.T) {
 	root, wsRoot := wsEnv(t)
-	if code, _, errs := atl(t, "workspace", "new", "a"); code != 0 {
+	repos := filepath.Join(root, "repos")
+	if code, _, errs := atl(t, "workspace", "new", "a", "--repos", repos); code != 0 {
 		t.Fatalf("new a: %d %s", code, errs)
 	}
-	if code, _, errs := atl(t, "workspace", "new", "b"); code != 0 {
+	if code, _, errs := atl(t, "workspace", "new", "b", "--repos", repos); code != 0 {
 		t.Fatalf("new b: %d %s", code, errs)
 	}
 	a, b := filepath.Join(wsRoot, "a"), filepath.Join(wsRoot, "b")
-	if toml, _ := os.ReadFile(filepath.Join(a, "atelier.toml")); strings.Contains(string(toml), "repos") {
-		t.Errorf("atelier.toml has repos with none given:\n%s", toml)
+	if toml, _ := os.ReadFile(filepath.Join(a, "atelier.toml")); !strings.Contains(string(toml), `repos = "`+repos+`"`) {
+		t.Errorf("atelier.toml lacks the repos given:\n%s", toml)
 	}
 	writeTOML := func(dir, s string) {
 		t.Helper()
@@ -223,7 +224,7 @@ func TestWorkspaceSettings(t *testing.T) {
 	_, out, _ := atl(t, "-w", "a", "doctor")
 	for name, want := range map[string]string{
 		"tmux_socket": "$ATL_TMUX_SOCKET = atl-a (default)",
-		"repos":       "$ATL_REPOS = " + filepath.Join(a, "repos") + " (default)",
+		"repos":       "$ATL_REPOS = " + repos + " (atelier.toml)",
 		"context":     "$ATL_CONTEXT unset",
 	} {
 		if want != "" && doctorDetail(out, name) != want {
@@ -277,7 +278,7 @@ func TestWorkspaceSettings(t *testing.T) {
 	_, out, _ = atl(t, "-w", "a", "doctor")
 	for name, want := range map[string]string{
 		"tmux_socket":    "$ATL_TMUX_SOCKET = atl-a (default)",
-		"repos":          "$ATL_REPOS = " + filepath.Join(a, "repos") + " (default)",
+		"repos":          "$ATL_REPOS = " + repos + " (atelier.toml)",
 		"context":        "$ATL_CONTEXT unset",
 		"sandbox.mounts": "$ATL_SANDBOX_MOUNTS unset",
 	} {
@@ -285,11 +286,14 @@ func TestWorkspaceSettings(t *testing.T) {
 			t.Errorf("-w a from b: %s = %q, want %q", name, d, want)
 		}
 	}
-	// ... nor are they for atl workspace new.
-	if code, _, errs := atl(t, "workspace", "new", "c"); code != 0 {
+	// ... nor are they for atl workspace new: its repos dir is not set.
+	if code, _, errs := atl(t, "workspace", "new", "c"); code != exitErr || !strings.Contains(errs, "repos dir not set: pass --repos DIR") {
+		t.Fatalf("new c without --repos: %d %s", code, errs)
+	}
+	if code, _, errs := atl(t, "workspace", "new", "c", "--repos", "repos"); code != 0 {
 		t.Fatalf("new c: %d %s", code, errs)
 	}
-	if toml, _ := os.ReadFile(filepath.Join(wsRoot, "c", "atelier.toml")); strings.Contains(string(toml), "repos") ||
+	if toml, _ := os.ReadFile(filepath.Join(wsRoot, "c", "atelier.toml")); !strings.Contains(string(toml), `repos = "`+repos+`"`) ||
 		strings.Contains(string(toml), "ctx-b") || strings.Contains(string(toml), "npmrc") {
 		t.Errorf("new c from b took b's values:\n%s", toml)
 	}
@@ -299,8 +303,8 @@ func TestWorkspaceSettings(t *testing.T) {
 	if d := doctorDetail(out, "context"); d != "$ATL_CONTEXT = 7 bytes (atelier.toml)" {
 		t.Errorf("b after an edit: context %q", d)
 	}
-	if d := doctorDetail(out, "repos"); d != "$ATL_REPOS = "+filepath.Join(b, "repos")+" (default)" {
-		t.Errorf("b after an edit: repos %q", d)
+	if d := doctorDetail(out, "repos"); d != "$ATL_REPOS unset" || !strings.Contains(out, "FAIL  repos dir ") {
+		t.Errorf("b after an edit: repos %q\n%s", d, out)
 	}
 	// A value the user set wins, also when switching.
 	t.Setenv("ATL_TMUX_SOCKET", "mine")
@@ -325,7 +329,7 @@ func TestWorkspaceSettings(t *testing.T) {
 // $ATL_TMUX_SOCKET is unset it keeps the sessions on tmux's default
 // server; on the host it needs the repos and refuses without them.
 func TestWorkspaceAdoptTmux(t *testing.T) {
-	_, wsRoot := wsEnv(t)
+	root, wsRoot := wsEnv(t)
 	mkdb := func(name string) string {
 		dir := filepath.Join(wsRoot, name)
 		if err := os.MkdirAll(filepath.Join(dir, "data"), 0o755); err != nil {
@@ -338,7 +342,7 @@ func TestWorkspaceAdoptTmux(t *testing.T) {
 	}
 	old := mkdb("old")
 	t.Setenv("ATL_WORKSPACE", old)
-	code, _, errs := atl(t, "workspace", "new", "old")
+	code, _, errs := atl(t, "workspace", "new", "old", "--repos", filepath.Join(root, "repos"))
 	if code != 0 || !strings.Contains(errs, `atl: note: tmux_socket = "default"`) {
 		t.Fatalf("new old: %d %q", code, errs)
 	}
@@ -365,6 +369,7 @@ func TestWorkspaceAdoptTmux(t *testing.T) {
 		}
 	}
 	repos := filepath.Join(wsRoot, "..", "box-repos")
+	git(t, root, "init", "-q", filepath.Join(repos, "app"))
 	if code, _, errs := atl(t, "workspace", "new", "host", "--repos", repos, "--mount", "/etc/hosts"); code != 0 ||
 		!strings.HasPrefix(errs, "atl: repos = ~/box-repos (from --repos)\natl: sandbox.mounts = /etc/hosts (from --mount)\n\nNext steps:\n") {
 		t.Fatalf("new host --repos: %d %q", code, errs)
@@ -383,7 +388,7 @@ func TestWorkspaceAdoptTmux(t *testing.T) {
 	t.Setenv("ATL_REPOS", "")
 
 	// A new workspace (no database) gets its own server.
-	if code, _, errs := atl(t, "workspace", "new", "fresh"); code != 0 || !strings.HasPrefix(errs, "\nNext steps:\n") {
+	if code, _, errs := atl(t, "workspace", "new", "fresh", "--repos", repos); code != 0 || !strings.HasPrefix(errs, "atl: repos = ~/box-repos (from --repos)\n\nNext steps:\n") {
 		t.Errorf("new fresh: %d %q", code, errs)
 	}
 	if toml, _ := os.ReadFile(filepath.Join(wsRoot, "fresh", "atelier.toml")); strings.Contains(string(toml), "tmux_socket") {
@@ -414,8 +419,8 @@ func TestNoWorkspaceToken(t *testing.T) {
 // selected still shows the help, and atl workspace open without a name
 // (the selector) says it needs a terminal, whatever $ATL_WORKSPACE says.
 func TestWorkspaceSelectorRouting(t *testing.T) {
-	_, wsRoot := wsEnv(t)
-	if code, _, errs := atl(t, "workspace", "new", "a"); code != 0 {
+	root, wsRoot := wsEnv(t)
+	if code, _, errs := atl(t, "workspace", "new", "a", "--repos", filepath.Join(root, "repos")); code != 0 {
 		t.Fatalf("new a: %d %s", code, errs)
 	}
 	if code, out, errs := atl(t); code != 0 || !strings.Contains(out, "Usage:") || errs != "" {
@@ -446,8 +451,8 @@ func TestWorkspaceSelectorRouting(t *testing.T) {
 // `atl --workspace <name>` in the environment atl started with, not the
 // one a workspace was applied to.
 func TestReexec(t *testing.T) {
-	_, wsRoot := wsEnv(t)
-	if code, _, errs := atl(t, "workspace", "new", "a"); code != 0 {
+	root, wsRoot := wsEnv(t)
+	if code, _, errs := atl(t, "workspace", "new", "a", "--repos", filepath.Join(root, "repos")); code != 0 {
 		t.Fatalf("new a: %d %s", code, errs)
 	}
 	var gotBin string
@@ -502,6 +507,7 @@ func TestReexec(t *testing.T) {
 func TestWorkspaceAdoptDevcontainer(t *testing.T) {
 	_, wsRoot := wsEnv(t)
 	home := os.Getenv("HOME")
+	git(t, home, "init", "-q", filepath.Join(home, "src", "work", "app"))
 	dir := filepath.Join(wsRoot, "work")
 	for _, d := range []string{"data", ".devcontainer"} {
 		if err := os.MkdirAll(filepath.Join(dir, d), 0o755); err != nil {
@@ -679,7 +685,7 @@ func TestWorkspaceNewNextSteps(t *testing.T) {
 // workspace that would be refused is refused before any question.
 func TestWorkspaceNewPrompts(t *testing.T) {
 	setup(t)
-	wsRoot := os.Getenv("ATL_WORKSPACES")
+	wsRoot, repos := os.Getenv("ATL_WORKSPACES"), os.Getenv("ATL_REPOS")
 	t.Setenv("ATL_WORKSPACE", "")
 	t.Setenv("ATL_SANDBOX", "")
 	os.Unsetenv("ATL_SANDBOX")
@@ -763,6 +769,8 @@ func TestWorkspaceNewPrompts(t *testing.T) {
 			}
 		}
 	}
+
+	t.Setenv("ATL_REPOS", repos)
 
 	// The shared image has Antigravity: it is preselected.
 	promptable = func(io.Reader, io.Writer) bool { return true }

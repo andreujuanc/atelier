@@ -19,31 +19,51 @@ const bom = "\ufeff"
 
 // SetHarness sets harness = name (a harness name or alias, written as the
 // harness's name) in dir's atelier.toml, keeping the rest of the file as
-// it is: the value of a top-level harness line is replaced (its comment
-// kept), else a line is added before the first key or table, above the
-// comment lines right before it but below the header line Create writes.
-// Line endings (CRLF) and a byte order mark are kept. The file is replaced
-// whole: written under a temporary name next to it, then renamed.
+// SetKey does.
 func SetHarness(dir, name string) error {
 	h, err := harness.Get(name)
 	if err != nil {
 		return err
 	}
-	value := strconv.Quote(string(h.Name()))
-	return editTOML(dir, string(h.Name()), func(path string, lines []string, has bool, eol string) ([]string, error) {
+	return SetKey(dir, "harness", string(h.Name()))
+}
+
+// topKeys are the top-level string keys of atelier.toml SetKey sets.
+var topKeys = []string{"repos", "git_config", "context", "tmux_socket", "harness"}
+
+// SetKey sets top-level string key (repos, git_config, context,
+// tmux_socket, harness) to value in dir's atelier.toml, keeping the rest
+// of the file as it is: the value of a top-level key line is replaced
+// (its comment kept), else a line is added before the first key or table,
+// above the comment lines right before it but below the header line
+// Create writes. Line endings (CRLF) and a byte order mark are kept. The
+// file is replaced whole: written under a temporary name next to it, then
+// renamed.
+func SetKey(dir, key, value string) error {
+	if !slices.Contains(topKeys, key) {
+		return fmt.Errorf("%s: not a top-level string key of %s", key, File)
+	}
+	if value == "" || strings.ContainsAny(value, "\r\n") {
+		return fmt.Errorf("%s: the value must be one non-empty line", key)
+	}
+	quoted := strconv.Quote(value)
+	return editTOML(dir, key, value, func(path string, lines []string, has bool, eol string) ([]string, error) {
 		if has {
-			i := topLevelKeyLine(lines, "harness")
+			i := topLevelKeyLine(lines, key)
 			if i < 0 {
-				return nil, fmt.Errorf("%s: cannot find the harness line to replace; edit it by hand", path)
+				return nil, fmt.Errorf("%s: cannot find the %s line to replace; edit it by hand", path, key)
 			}
-			lines[i] = replaceValue(lines[i], value)
+			if multiLineOpen(lines[i], "") != "" {
+				return nil, fmt.Errorf("%s: the %s value spans lines; edit it by hand", path, key)
+			}
+			lines[i] = replaceValue(lines[i], quoted)
 			return lines, nil
 		}
 		i := insertLine(lines)
 		if i > 0 && !strings.HasSuffix(lines[i-1], "\n") {
 			lines[i-1] += eol
 		}
-		return slices.Insert(lines, i, "harness = "+value+eol), nil
+		return slices.Insert(lines, i, key+" = "+quoted+eol), nil
 	})
 }
 
@@ -53,7 +73,7 @@ func SetHarness(dir, name string) error {
 // it stay, a comment at the end of its own line goes with it. Without a
 // harness key the file is not touched.
 func UnsetHarness(dir string) error {
-	return editTOML(dir, "", func(path string, lines []string, has bool, _ string) ([]string, error) {
+	return editTOML(dir, "harness", "", func(path string, lines []string, has bool, _ string) ([]string, error) {
 		if !has {
 			return nil, nil
 		}
@@ -70,11 +90,11 @@ func UnsetHarness(dir string) error {
 
 // editTOML replaces dir's atelier.toml (through a symlink, the file it
 // names) with what edit makes of its lines (newlines kept; nil: leave the
-// file as it is), given whether it has a top-level harness key and its
-// line ending. The result must parse and read back harness as want ("":
-// none). A byte order mark and the file's mode are kept; the file is
+// file as it is), given whether it has top-level key key and its line
+// ending. The result must parse and read back key as want ("": none).
+// A byte order mark and the file's mode are kept; the file is
 // written under a temporary name next to it, then renamed.
-func editTOML(dir, want string, edit func(path string, lines []string, has bool, eol string) ([]string, error)) error {
+func editTOML(dir, key, want string, edit func(path string, lines []string, has bool, eol string) ([]string, error)) error {
 	path := filepath.Join(dir, File)
 	if p, err := filepath.EvalSymlinks(path); err == nil {
 		path = p // replace the file, not a link to it
@@ -93,17 +113,17 @@ func editTOML(dir, want string, edit func(path string, lines []string, has bool,
 	if strings.HasSuffix(lines[0], "\r\n") {
 		eol = "\r\n"
 	}
-	_, has := cur["harness"]
+	_, has := cur[key]
 	lines, err = edit(path, lines, has, eol)
 	if err != nil || lines == nil {
 		return err
 	}
 	out := strings.Join(lines, "")
 	var c Config
-	if _, err := toml.Decode(out, &c); err != nil || c.Harness != want {
-		what := "set harness there"
+	if _, err := toml.Decode(out, &c); err != nil || getKey(&c, key) != want {
+		what := "set " + key + " there"
 		if want == "" {
-			what = "remove harness there"
+			what = "remove " + key + " there"
 		}
 		return fmt.Errorf("%s: cannot %s (the result would not read back: %v); edit it by hand", path, what, err)
 	}

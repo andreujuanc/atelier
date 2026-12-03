@@ -430,7 +430,8 @@ func pickToken(screen string, width int) (tok string, ok bool) {
 	return tok, true
 }
 
-// errTokenAgent ends TokenAgent's errors: how to say which agent.
+// errTokenAgent ends TokenAgent's and LearnAgent's errors: how to say
+// which agent.
 const errTokenAgent = "set a default agent (H in the TUI, harness in atelier.toml) or pass --agent claude|antigravity"
 
 // TokenAgent is the agent `atl token` logs in: explicit (--agent) if not
@@ -439,6 +440,19 @@ const errTokenAgent = "set a default agent (H in the TUI, harness in atelier.tom
 // with the sandbox on (ImageStatus), on PATH with it off. Several, none,
 // or an image that cannot tell, are an error that says how to choose.
 func (a *App) TokenAgent(ctx context.Context, explicit string) (harness.Name, error) {
+	return a.chooseAgent(ctx, explicit, "log in")
+}
+
+// LearnAgent is the analysis agent of atl learn, the agent its model
+// calls go to (docs/learning.md, "Analysis agent"): chosen as TokenAgent
+// chooses, explicit from atl learn --agent.
+func (a *App) LearnAgent(ctx context.Context, explicit string) (harness.Name, error) {
+	return a.chooseAgent(ctx, explicit, "run atl learn with")
+}
+
+// chooseAgent is TokenAgent's rule; doing says what the agent is chosen
+// for in an error ("cannot tell which agent to <doing>").
+func (a *App) chooseAgent(ctx context.Context, explicit, doing string) (harness.Name, error) {
 	if explicit != "" {
 		h, err := harness.Get(explicit)
 		if err != nil {
@@ -463,9 +477,9 @@ func (a *App) TokenAgent(ctx context.Context, explicit string) (harness.Name, er
 		where = "the task image " + st.Tag
 		switch {
 		case st.Err != "" && len(st.Harnesses) == 0:
-			return "", fmt.Errorf("cannot tell which agent to log in (%s): %s", cleanLine(st.Err), errTokenAgent)
+			return "", fmt.Errorf("cannot tell which agent to %s (%s): %s", doing, cleanLine(st.Err), errTokenAgent)
 		case !st.Present:
-			return "", fmt.Errorf("cannot tell which agent to log in: %s is not built (%s); or %s", where, sandbox.BuildImage, errTokenAgent)
+			return "", fmt.Errorf("cannot tell which agent to %s: %s is not built (%s); or %s", doing, where, sandbox.BuildImage, errTokenAgent)
 		}
 		found = st.Harnesses
 	} else {

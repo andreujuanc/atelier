@@ -274,7 +274,7 @@ func TestLoadDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	for key, want := range map[string]Setting{
-		"repos":              {Var: "ATL_REPOS", Value: filepath.Join(dir, "repos"), Source: FromDefault},
+		"repos":              {Var: "ATL_REPOS"}, // no default
 		"git_config":         {Var: "GIT_CONFIG_GLOBAL"},
 		"tmux_socket":        {Var: "ATL_TMUX_SOCKET", Value: "atl-beta", Source: FromDefault},
 		"context":            {Var: "ATL_CONTEXT"},
@@ -456,7 +456,7 @@ func TestWindowEnv(t *testing.T) {
 	defer a.Undo()
 	got := WindowEnv()
 	for k, want := range map[string]string{Var: ws.Dir, "ATL_CONTEXT": "c", "ATL_TMUX_SOCKET": "atl-alpha", "ATL_SANDBOX_IMAGE": "",
-		"ATL_REPOS": filepath.Join(ws.Dir, "repos"), VarsVar: os.Getenv(VarsVar)} {
+		"ATL_REPOS": "", VarsVar: os.Getenv(VarsVar)} {
 		if v, ok := got[k]; !ok || v != want {
 			t.Errorf("%s = %q (%v), want %q", k, v, ok, want)
 		}
@@ -525,14 +525,30 @@ func TestDefaultSocket(t *testing.T) {
 func TestCreate(t *testing.T) {
 	root := env(t)
 	home := os.Getenv("HOME")
-	dir, _, err := create(root, "beta", Config{})
+	// The repos dir has no default: refused without one, writing nothing.
+	var re *ReposError
+	if _, _, err := create(root, "beta", Config{}); !errors.As(err, &re) || !re.NotSet || !strings.Contains(err.Error(), "--repos DIR") {
+		t.Errorf("no repos: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "beta")); err == nil {
+		t.Error("refused workspace made")
+	}
+	if _, _, err := create(root, "beta", Config{Repos: filepath.Join(home, "nope")}); !errors.As(err, &re) ||
+		!strings.Contains(err.Error(), "repos (from --repos): "+filepath.Join(home, "nope")+" does not exist") {
+		t.Errorf("missing repos: %v", err)
+	}
+	src := srcRepos(t)
+	dir, _, err := create(root, "beta", Config{Repos: src})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if dir != filepath.Join(root, "beta") {
 		t.Fatalf("dir %s", dir)
 	}
-	for _, d := range []string{"tasks", "data", "config", "state", "repos"} {
+	if _, err := os.Stat(filepath.Join(dir, "repos")); err == nil {
+		t.Error("made a repos dir in the workspace")
+	}
+	for _, d := range []string{"tasks", "data", "config", "state"} {
 		if fi, err := os.Stat(filepath.Join(dir, d)); err != nil || !fi.IsDir() {
 			t.Errorf("%s: %v", d, err)
 		}
@@ -541,7 +557,7 @@ func TestCreate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s := setting(ws.Settings, "repos"); s.Source != FromDefault {
+	if s := setting(ws.Settings, "repos"); s.Source != FromFile || s.Value != src {
 		t.Errorf("repos %+v", s)
 	}
 	// atelier.toml exists: refused, whatever the settings.
@@ -620,11 +636,12 @@ func TestCreate(t *testing.T) {
 	if c.Repos != "" || c.Sandbox.Image != "" || c.Context == "" {
 		t.Errorf("FillFromEnv took atl's values: %+v %+v", c, c.Sandbox)
 	}
+	c.Repos = src
 	if _, notes, err := create(root, "old2", c); err != nil || len(notes) != 0 {
 		t.Errorf("old2: %q %v", notes, err)
 	}
 	t.Setenv("ATL_TMUX_SOCKET", "")
-	if _, notes, err := create(root, "old3", Config{}); err != nil || len(notes) != 0 {
+	if _, notes, err := create(root, "old3", Config{Repos: src}); err != nil || len(notes) != 0 {
 		t.Errorf("old3 (no database): %q %v", notes, err)
 	}
 	t.Setenv(VarsVar, "")
@@ -663,14 +680,16 @@ func TestCreate(t *testing.T) {
 	}
 	t.Setenv(VarsVar, "")
 	t.Setenv(Var, "")
-	if _, notes, err := create(root, "box", Config{Repos: "/srv/box"}); err != nil || len(notes) != 0 {
+	boxRepos := gitRepos(t, filepath.Join(home, "srv", "box"), "app")
+	if _, notes, err := create(root, "box", Config{Repos: boxRepos}); err != nil || len(notes) != 0 {
 		t.Errorf("box with repos: %q %v", notes, err)
 	}
-	if b, _ := os.ReadFile(filepath.Join(box, File)); strings.Contains(string(b), "tmux_socket") || !strings.Contains(string(b), `repos = "/srv/box"`) {
+	if b, _ := os.ReadFile(filepath.Join(box, File)); strings.Contains(string(b), "tmux_socket") || !strings.Contains(string(b), `repos = "`+boxRepos+`"`) {
 		t.Errorf("box atelier.toml:\n%s", b)
 	}
-	// The default repos dir, given explicitly, counts as given.
+	// A repos dir in the box's own directory counts as given.
 	box2 := filepath.Join(root, "box2")
+	gitRepos(t, filepath.Join(box2, "repos"), "app")
 	if err := os.MkdirAll(filepath.Join(box2, "data"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -681,7 +700,8 @@ func TestCreate(t *testing.T) {
 		t.Errorf("box2 with its own repos: %v", err)
 	}
 
-	// A repos dir inside the workspace is written relative to it, and made.
+	// A repos dir inside the workspace is written relative to it.
+	gitRepos(t, filepath.Join(root, "in", "clones"), "app")
 	dir, _, err = create(root, "in", Config{Repos: filepath.Join(root, "in", "clones")})
 	if err != nil {
 		t.Fatal(err)
@@ -689,14 +709,11 @@ func TestCreate(t *testing.T) {
 	if b, _ := os.ReadFile(filepath.Join(dir, File)); !strings.Contains(string(b), `repos = "clones"`) {
 		t.Errorf("atelier.toml:\n%s", b)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "clones")); err != nil {
-		t.Error(err)
-	}
 
 	if _, _, err := create(root, "Bad", Config{}); err == nil {
 		t.Error("invalid name accepted")
 	}
-	if _, _, err := create(root, "m", Config{Sandbox: &SandboxConfig{Mounts: []string{"/a:b"}}}); err == nil {
+	if _, _, err := create(root, "m", Config{Repos: src, Sandbox: &SandboxConfig{Mounts: []string{"/a:b"}}}); err == nil || !strings.Contains(err.Error(), "':'") {
 		t.Error("mount with ':' accepted")
 	}
 	// The gate socket must fit: <ws>/run/<12>/docker.sock ≤ 107 bytes.
@@ -816,14 +833,15 @@ func TestCreateWriteFails(t *testing.T) {
 		n, _ := f.Write(b[:len(b)/2])
 		return n, syscall.ENOSPC
 	}
-	if _, _, err := create(root, "full", Config{}); !errors.Is(err, syscall.ENOSPC) {
+	src := srcRepos(t)
+	if _, _, err := create(root, "full", Config{Repos: src}); !errors.Is(err, syscall.ENOSPC) {
 		t.Fatalf("create on a full disk: %v", err)
 	}
 	if _, err := os.Lstat(filepath.Join(root, "full", File)); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("partial %s left: %v", File, err)
 	}
 	writeFile = write
-	dir, _, err := create(root, "full", Config{})
+	dir, _, err := create(root, "full", Config{Repos: src})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -844,12 +862,13 @@ func TestCreateKilledMidWrite(t *testing.T) {
 			syscall.Kill(os.Getpid(), syscall.SIGKILL)
 			select {}
 		}
-		Create(root, "killed", Config{Repos: "/srv/repos"})
+		Create(root, "killed", Config{Repos: os.Getenv("CRASHTEST_WS_REPOS")})
 		t.Fatal("not killed")
 	}
 	root := env(t)
+	src := srcRepos(t)
 	cmd := exec.Command(os.Args[0], "-test.run=^TestCreateKilledMidWrite$", "-test.count=1")
-	cmd.Env = append(os.Environ(), "CRASHTEST_WS_ROOT="+root)
+	cmd.Env = append(os.Environ(), "CRASHTEST_WS_ROOT="+root, "CRASHTEST_WS_REPOS="+src)
 	out, err := cmd.CombinedOutput()
 	var ee *exec.ExitError
 	if !errors.As(err, &ee) || ee.Sys().(syscall.WaitStatus).Signal() != syscall.SIGKILL {
@@ -858,7 +877,7 @@ func TestCreateKilledMidWrite(t *testing.T) {
 	if _, err := os.Lstat(filepath.Join(root, "killed", File)); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("%s left by the killed write: %v", File, err)
 	}
-	dir, _, err := create(root, "killed", Config{Repos: "/srv/repos"})
+	dir, _, err := create(root, "killed", Config{Repos: src})
 	if err != nil {
 		t.Fatalf("retry: %v", err)
 	}
@@ -866,7 +885,7 @@ func TestCreateKilledMidWrite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ws.Config.Repos != "/srv/repos" {
+	if ws.Config.Repos != src {
 		t.Fatalf("repos %q", ws.Config.Repos)
 	}
 	if left, _ := filepath.Glob(filepath.Join(dir, tmpPrefix+"*")); len(left) > 0 {
@@ -881,11 +900,12 @@ func TestCreateWithoutHardLinks(t *testing.T) {
 	l := link
 	t.Cleanup(func() { link = l })
 	link = func(string, string) error { return &os.LinkError{Op: "link", Err: syscall.EPERM} }
-	dir, _, err := create(root, "nolinks", Config{Repos: "/srv/repos"})
+	src := srcRepos(t)
+	dir, _, err := create(root, "nolinks", Config{Repos: src})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ws, err := Load(dir); err != nil || ws.Config.Repos != "/srv/repos" {
+	if ws, err := Load(dir); err != nil || ws.Config.Repos != src {
 		t.Fatalf("load: %+v, %v", ws, err)
 	}
 	if left, _ := filepath.Glob(filepath.Join(dir, tmpPrefix+"*")); len(left) > 0 {
@@ -900,7 +920,7 @@ func TestCreateWithoutHardLinks(t *testing.T) {
 // unknown one refused before anything is written.
 func TestCreateHarness(t *testing.T) {
 	root := env(t)
-	dir, _, err := create(root, "h", Config{Harness: "agy"})
+	dir, _, err := create(root, "h", Config{Repos: srcRepos(t), Harness: "agy"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -911,7 +931,7 @@ func TestCreateHarness(t *testing.T) {
 	if s := setting(ws.Settings, "harness"); s.Value != "antigravity" || s.Var != "ATL_HARNESS" || s.Source != FromFile {
 		t.Errorf("harness %+v", s)
 	}
-	if _, err := Prepare(root, "bad", Config{Harness: "gemini"}); err == nil || !strings.Contains(err.Error(), `harness (from --harness): unknown agent harness "gemini"`) {
+	if _, err := Prepare(root, "bad", Config{Repos: srcRepos(t), Harness: "gemini"}); err == nil || !strings.Contains(err.Error(), `harness (from --harness): unknown agent harness "gemini"`) {
 		t.Errorf("unknown harness: %v", err)
 	}
 }

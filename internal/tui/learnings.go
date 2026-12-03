@@ -662,14 +662,26 @@ func (m *Model) syncLearnEditSize() {
 
 // --- atl learn ---
 
-// learnSummary says which models atl learn calls, at what effort.
+// learnSummary says which models atl learn calls, at what effort: Claude
+// Code's or Antigravity's, whichever is the analysis agent (chosen by atl
+// learn itself: the workspace's default agent, else the one installed).
 func learnSummary(c learn.Config) string {
-	pm, am := clean(c.PrecleanModel), clean(c.AnalyseModel)
 	pe, ae := clean(c.PrecleanEffort), clean(c.AnalyseEffort)
-	if pm == am {
-		return fmt.Sprintf("%s (pre-clean at %s effort, analyse at %s)", pm, pe, ae)
+	models := func(pm, am string) string {
+		if pm == am {
+			return fmt.Sprintf("%s (pre-clean at %s effort, analyse at %s)", pm, pe, ae)
+		}
+		return fmt.Sprintf("%s (pre-clean, %s effort) and %s (analyse, %s effort)", pm, pe, am, ae)
 	}
-	return fmt.Sprintf("%s (pre-clean, %s effort) and %s (analyse, %s effort)", pm, pe, am, ae)
+	agy := func(m string) string {
+		if m == "" {
+			return "its default model"
+		}
+		return clean(m)
+	}
+	return "Claude Code with " + models(clean(c.PrecleanModel), clean(c.AnalyseModel)) +
+		", or Antigravity with " + models(agy(c.AgyPrecleanModel), agy(c.AgyAnalyseModel)) +
+		", whichever is the analysis agent (the default agent, else the one installed)"
 }
 
 // askLearn asks before running atl learn (l): it calls a model and can
@@ -684,7 +696,7 @@ func (m *Model) askLearn(back mode) tea.Cmd {
 		title: "Run atl learn",
 		text: []string{
 			"Run atl learn? It calls " + learnSummary(c) + " for the tasks with new input. " +
-				fmt.Sprintf("Each call costs money (at most $%.2f) and the run can take minutes.", c.MaxCallUSD),
+				fmt.Sprintf("Each call costs money (Claude Code: at most $%.2f) and the run can take minutes.", c.MaxCallUSD),
 			"It runs here, on the terminal, with each task's progress and cost; press enter at its end to come back. ctrl+c stops it.",
 		},
 		yesKey: "run", cancel: "atl learn not run", back: back,

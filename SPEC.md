@@ -22,7 +22,7 @@ A terminal tool that groups Claude Code sessions by task. Each task has its own 
 - Shells out to: git, tmux, claude, gh
 
 ## Concepts
-- Repo: a canonical clone in $ATL_REPOS (default ~/repos/<name>). Never edited directly.
+- Repo: a canonical clone in $ATL_REPOS/<name> (the workspace's repos dir; no default, it must be set). Never edited directly.
 - Project: named group of repos + optional setup/teardown scripts. Config: ~/.config/atelier/projects/<name>.toml
 - Task: title, slug, status (backlog | active | review | done | cancelled), project, repos each with mode rw|ro, branch name `atl/<slug>`, port offset, created/updated.
 - Session: belongs to a task. claude_session_id, tmux target, state (running | waiting | idle | ended | stopped), last_event_at.

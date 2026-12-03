@@ -274,10 +274,12 @@ func Load(dir string) (*Workspace, error) {
 		}
 		ws.Settings = append(ws.Settings, Setting{Key: key, Var: env, Value: value, Source: src})
 	}
+	// No default: without repos (and $ATL_REPOS) atl asks for it, or
+	// refuses to run (CheckRepos).
 	if c.Repos != "" {
-		add("repos", "ATL_REPOS", path(c.Repos), FromFile)
+		add("repos", ReposVar, path(c.Repos), FromFile)
 	} else {
-		add("repos", "ATL_REPOS", filepath.Join(dir, "repos"), FromDefault)
+		add("repos", ReposVar, "", "")
 	}
 	switch def := filepath.Join(dir, "gitconfig"); {
 	case c.GitConfig != "":

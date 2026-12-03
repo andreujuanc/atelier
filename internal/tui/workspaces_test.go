@@ -42,15 +42,14 @@ type fakeWorkspaces struct {
 	image     string                                                       // the plan's [sandbox] image ("": none)
 	info      *app.ImageInfo                                               // ImageAgents's answer (nil: not set)
 	asked     []string                                                     // ImageAgents calls: the tags
-	dirs      map[string]bool                                              // the directories that exist (nil: all)
+	reposErr  map[string]error                                             // Prepare's refusal of a repos dir, by the path typed
 	hostOnly  bool                                                         // the sandbox is off
-	defRepos  string                                                       // $ATL_REPOS
 	probe     func(ctx context.Context, tag string) (app.ImageInfo, error) // overrides info
 }
 
 func (f *fakeWorkspaces) selector(preselect string) WorkspaceSelector {
 	s := WorkspaceSelector{
-		Root: wsTestRoot, Home: "/home/u", Preselect: preselect, HostOnly: f.hostOnly, DefaultRepos: f.defRepos,
+		Root: wsTestRoot, Home: "/home/u", Preselect: preselect, HostOnly: f.hostOnly,
 		Load: func(context.Context) ([]workspace.Entry, error) {
 			f.loads++
 			return append([]workspace.Entry(nil), f.rows...), nil
@@ -59,6 +58,9 @@ func (f *fakeWorkspaces) selector(preselect string) WorkspaceSelector {
 			f.prepared = append(f.prepared, name)
 			f.cfgs = append(f.cfgs, cfg)
 			if err := f.refuse[name]; err != nil {
+				return nil, err
+			}
+			if err := f.reposErr[cfg.Repos]; err != nil {
 				return nil, err
 			}
 			adopt := false
@@ -100,11 +102,6 @@ func (f *fakeWorkspaces) selector(preselect string) WorkspaceSelector {
 			f.rows = append(f.rows, wsRow(p.Name, true))
 			return nil
 		},
-	}
-	if f.dirs != nil {
-		s.DirExists = func(d string) bool { return f.dirs[d] }
-	} else {
-		s.DirExists = func(string) bool { return true }
 	}
 	if f.info != nil || f.probe != nil {
 		s.ImageAgents = func(ctx context.Context, tag string) (app.ImageInfo, error) {
@@ -165,7 +162,12 @@ func newWSTest(t *testing.T, f *fakeWorkspaces, preselect string) *WorkspacePick
 }
 
 // wsKey sends key k and reports whether the selector quit.
+// wsKey presses k. enter on an empty repos dir types ~/src first: it has
+// no default (TestWorkspacePickerReposDir presses it on an empty one).
 func wsKey(m *WorkspacePicker, k string) bool {
+	if k == "enter" && m.mode == wsRepos && m.reposInput.Value() == "" {
+		m.reposInput.SetValue("~/src")
+	}
 	_, cmd := m.Update(keyMsg(k))
 	return drainWS(m, cmd)
 }
@@ -353,12 +355,14 @@ func TestWorkspacePickerRefused(t *testing.T) {
 	f := &fakeWorkspaces{rows: append(sampleWorkspaces(), wsRow("box", false)), refuse: map[string]error{"box": &workspace.AdoptDBError{Name: "box", Dir: wsTestRoot + "/box"}}}
 	m := newWSTest(t, f, "box")
 	m.Update(tea.WindowSizeMsg{Width: 250, Height: 20})
-	if wsKey(m, "enter") || m.mode != wsNormal || len(f.created) != 0 || !strings.Contains(wsView(m), hint) {
+	// From the list: why, and its repos dir asked (the new workspace's
+	// steps).
+	if wsKey(m, "enter") || m.mode != wsRepos || len(f.created) != 0 || !strings.Contains(wsView(m), hint) || m.newName != "box" {
 		t.Fatalf("enter on box: mode %v, created %v\n%s", m.mode, f.created, wsView(m))
 	}
-	wsKey(m, "y") // no question was asked
-	if len(f.created) != 0 {
-		t.Fatalf("y after the hint created %v", f.created)
+	wsKey(m, "esc")
+	if len(f.created) != 0 || m.mode != wsNormal {
+		t.Fatalf("esc after the hint: mode %v, created %v", m.mode, f.created)
 	}
 	wsKey(m, "n")
 	typeWS(m, "box")
@@ -687,7 +691,7 @@ func TestWorkspacePickerNewSteps(t *testing.T) {
 	wsKey(m, "enter")
 	wsKey(m, "enter")
 	wsKey(m, "2") // Antigravity
-	if m.mode != wsBuild || f.cfgs[len(f.cfgs)-1] != (workspace.Config{}) || fmt.Sprint(f.agents) != "[[antigravity]]" {
+	if m.mode != wsBuild || f.cfgs[len(f.cfgs)-1] != (workspace.Config{Repos: "/home/u/src"}) || fmt.Sprint(f.agents) != "[[antigravity]]" {
 		t.Fatalf("one agent: %v %+v %v", m.mode, f.cfgs, f.agents)
 	}
 	if q := buildText(m); !strings.Contains(q, "with Antigravity now?") {
@@ -763,7 +767,7 @@ func TestWorkspacePickerSharedImage(t *testing.T) {
 	in := strings.Join(m.choice.intro, " ")
 	if m.mode != wsAgents || fmt.Sprint(f.asked) != "[atelier-task]" || m.choice.picked() != "claude,antigravity" ||
 		!strings.Contains(in, "It has Claude Code and Antigravity now. Building it keeps them") ||
-		!strings.Contains(in, "Repos dir: ~/atelier/workspaces/second/repos.") {
+		!strings.Contains(in, "Repos dir: ~/src.") {
 		t.Fatalf("agents step: %v %v %q\n%s", m.mode, f.asked, m.choice.picked(), in)
 	}
 	wsKey(m, "1") // Claude Code only
@@ -819,6 +823,7 @@ func TestWorkspacePickerSharedImage(t *testing.T) {
 	wsKey(m, "n")
 	typeWS(m, "slow")
 	wsKey(m, "enter")
+	m.reposInput.SetValue("~/src")
 	_, cmd := m.Update(keyMsg("enter"))
 	if m.mode != wsProbe || !strings.Contains(wsView(m), "Asking the task image atelier-task") {
 		t.Fatalf("probe: %v\n%s", m.mode, wsView(m))
@@ -842,21 +847,30 @@ func TestWorkspacePickerSharedImage(t *testing.T) {
 	}
 }
 
-// TestWorkspacePickerReposDir: the placeholder shows whole and says what
-// empty means ($ATL_REPOS first); a repos dir that does not exist outside
-// the workspace is refused; the path is resolved and shown.
+// TestWorkspacePickerReposDir: the repos dir has no default: the input
+// starts empty, its placeholder names no default, and enter on it empty
+// is refused (with $ATL_REPOS set too); a path Prepare refuses says why;
+// the path is resolved and shown with the repos found.
 func TestWorkspacePickerReposDir(t *testing.T) {
-	f := &fakeWorkspaces{rows: sampleWorkspaces(), dirs: map[string]bool{"/home/u/src": true}}
+	t.Setenv("ATL_REPOS", "/home/u/code")
+	f := &fakeWorkspaces{rows: sampleWorkspaces(), reposErr: map[string]error{
+		"~/src/missing": &workspace.ReposError{Path: "/home/u/src/missing", Msg: "repos (from --repos): /home/u/src/missing does not exist"}}}
 	m := newWSTest(t, f, "")
 	wsKey(m, "n")
 	typeWS(m, "work")
 	wsKey(m, "enter")
-	if v := wsView(m); !strings.Contains(v, "repos dir> where your canonical clones are (empty: the workspace's repos/)") {
+	if v := wsView(m); !strings.Contains(v, "repos dir> the directory that holds your git repos (required)") || strings.Contains(v, "empty") || m.reposInput.Value() != "" {
 		t.Errorf("placeholder:\n%s", v)
+	}
+	n := len(f.prepared)
+	_, cmd := m.Update(keyMsg("enter")) // empty, not through wsKey
+	drainWS(m, cmd)
+	if m.mode != wsRepos || !m.statusErr || !strings.Contains(m.status, "type the directory that holds your git repos (there is no default)") || len(f.prepared) != n {
+		t.Fatalf("empty: %v %q", m.mode, m.status)
 	}
 	typeWS(m, "~/src/missing")
 	wsKey(m, "enter")
-	if m.mode != wsRepos || !m.statusErr || !strings.Contains(m.status, "repos dir ~/src/missing does not exist") {
+	if m.mode != wsRepos || !m.statusErr || !strings.Contains(m.status, "/home/u/src/missing does not exist") {
 		t.Fatalf("missing dir: %v %q", m.mode, m.status)
 	}
 	m.reposInput.SetValue("~/src")
@@ -867,25 +881,6 @@ func TestWorkspacePickerReposDir(t *testing.T) {
 	wsKey(m, "1")
 	if got := f.cfgs[len(f.cfgs)-1].Repos; got != "/home/u/src" {
 		t.Errorf("repos written %q", got)
-	}
-	// Empty: the workspace's repos/ (made with it), never refused.
-	wsKey(m, "n")
-	typeWS(m, "inside")
-	wsKey(m, "enter")
-	wsKey(m, "enter")
-	if m.mode != wsAgents {
-		t.Errorf("default repos refused: %q", m.status)
-	}
-	wsKey(m, "esc")
-
-	// $ATL_REPOS: the placeholder names it.
-	f = &fakeWorkspaces{rows: sampleWorkspaces(), defRepos: "/home/u/code"}
-	m = newWSTest(t, f, "")
-	wsKey(m, "n")
-	typeWS(m, "w2")
-	wsKey(m, "enter")
-	if v := wsView(m); !strings.Contains(v, "(empty: $ATL_REPOS, ~/code)") {
-		t.Errorf("placeholder with $ATL_REPOS:\n%s", v)
 	}
 }
 

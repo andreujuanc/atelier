@@ -17,16 +17,17 @@ import (
 )
 
 // The setup checklist: what a new user still has to set up before
-// sessions can start (Backend.SetupStatus: Docker, the task image and its
-// agents, the default agent, Claude Code's token, Antigravity's login).
-// While it is not done the details pane starts with it when there are no
-// tasks, else the top bar says so; g ("get started") shows every item.
-// I builds the task image (asking which agents), T runs atl token (for
-// the agent that needs a login, asking which when both do), H sets
-// the workspace's default agent. It is asked in the background at start,
-// every setupEvery, and after each of those keys. When the first answer
-// of the TUI's run says the task image is not built, I's dialog opens by
-// itself, once, if nothing else has the screen as it arrives (offerImage).
+// sessions can start (Backend.SetupStatus: the repos dir, Docker, the task
+// image and its agents, the default agent, Claude Code's token,
+// Antigravity's login). While it is not done the details pane starts with
+// it when there are no tasks, else the top bar says so; g ("get started")
+// shows every item. I builds the task image (asking which agents), T runs
+// atl token (for the agent that needs a login, asking which when both
+// do), H sets the workspace's default agent, R its repos dir (repos.go).
+// It is asked in the background at start, every setupEvery, and after
+// each of those keys. When the first answer of the TUI's run says the
+// task image is not built, I's dialog opens by itself, once, if nothing
+// else has the screen as it arrives (offerImage).
 
 // setupEvery is how often the setup is asked again.
 const setupEvery = 30 * time.Second
@@ -248,7 +249,7 @@ func (m *Model) setupPending() bool { return m.setup != nil && !m.setup.Done }
 
 // --- keys ---
 
-// setupKey handles I, T, H and g in normal mode and in the setup view;
+// setupKey handles I, T, H, R and g in normal mode and in the setup view;
 // back is the mode the dialogs they open return to.
 func (m *Model) setupKey(key string, back mode) tea.Cmd {
 	if m.quitRequested {
@@ -262,6 +263,8 @@ func (m *Model) setupKey(key string, back mode) tea.Cmd {
 		return m.runToken(back)
 	case "H":
 		return m.askDefaultHarness(back)
+	case "R":
+		return m.askRepos(back)
 	case "g":
 		if m.mode == modeSetup {
 			m.mode = modeNormal
@@ -280,7 +283,7 @@ func (m *Model) setupViewKey(key string) tea.Cmd {
 		m.mode = modeNormal
 	case "r":
 		return m.refreshSetup()
-	case "I", "T", "H":
+	case "I", "T", "H", "R":
 		return m.setupKey(key, modeSetup)
 	}
 	return nil
@@ -568,7 +571,7 @@ func (m *Model) stale(it app.SetupItem) bool { return m.setupStale[it.ID] }
 // setupFix is what fixes item it, styled: its key and what it does, else
 // the command.
 func setupFix(it app.SetupItem) string {
-	verb := map[string]string{"I": "build the task image", "T": "store a Claude Code token (atl token --agent claude)", "H": "choose the default agent"}[it.Key]
+	verb := map[string]string{"I": "build the task image", "T": "store a Claude Code token (atl token --agent claude)", "H": "choose the default agent", "R": "set the repos dir (where your git repos are)"}[it.Key]
 	switch {
 	case it.ID == app.SetupAgyAuth && it.Key == "T":
 		verb = "log in to Antigravity (atl token --agent antigravity)"
@@ -704,7 +707,7 @@ func (m *Model) setupDialog(w, h int) *dialog {
 	if m.setup == nil || m.setup.Sandbox {
 		keys = append(keys, helpItem{"I", "build image"})
 	}
-	keys = append(keys, helpItem{"H", "default agent"}, helpItem{"T", "token"}, helpItem{"r", "refresh"}, helpItem{"esc", "close"})
+	keys = append(keys, helpItem{"H", "default agent"}, helpItem{"T", "token"}, helpItem{"R", "repos dir"}, helpItem{"r", "refresh"}, helpItem{"esc", "close"})
 	out = append(out, "", helpStyled(keys, iw))
 	if hh := max(h-2, 1); len(out) > hh {
 		// Keep the keys; cut the items.

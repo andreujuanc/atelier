@@ -103,7 +103,8 @@ func (c *cli) workspaceNewCmd() *cobra.Command {
 		Short: "Create workspace <name> (atelier.toml, tasks/ data/ config/ state/), or adopt the directory if it has no atelier.toml " +
 			"(taking the box's settings from its .devcontainer/devcontainer.json); settings not given are taken from $ATL_REPOS, " +
 			"$ATL_SANDBOX_MOUNTS, $ATL_SANDBOX_IMAGE, $ATL_SANDBOX_CONTEXT, $ATL_SANDBOX_REGISTRIES and $ATL_CONTEXT; then it prints the next steps " +
-			"(build the task image with the agents, the Claude Code token, open it). On a terminal without --agents or --harness it asks which agents and which default",
+			"(build the task image with the agents, the Claude Code token, open it). The repos dir has no default: without --repos (or one of those) " +
+			"it asks for it on a terminal, else refuses. On a terminal without --agents or --harness it asks which agents and which default",
 		Args: args(cobra.ExactArgs(1)),
 		RunE: func(cmd *cobra.Command, a []string) error {
 			name := a[0]
@@ -142,8 +143,20 @@ func (c *cli) workspaceNewCmd() *cobra.Command {
 				}
 			}
 			cfg.Sandbox = &workspace.SandboxConfig{Image: strings.TrimSpace(imageFlag), Mounts: ms}
-			// What refuses the workspace is said before any question.
+			// What refuses the workspace is said before any question, but
+			// for the repos dir, which has no default: on a terminal it is
+			// asked for (first).
+			in := bufio.NewReader(cmd.InOrStdin())
 			p, err := workspace.Prepare(root, name, cfg)
+			if re := (*workspace.ReposError)(nil); errors.As(err, &re) && re.NotSet && promptable(cmd.InOrStdin(), c.stderr) {
+				dir := filepath.Join(root, name)
+				if cfg.Repos, err = askReposDir(cmd.Context(), in, c.stderr, name, func(path string) (string, []string, error) {
+					return workspace.ValidateReposDir(dir, path)
+				}); err != nil {
+					return err
+				}
+				p, err = workspace.Prepare(root, name, cfg)
+			}
 			if err != nil {
 				return err
 			}
@@ -161,7 +174,7 @@ func (c *cli) workspaceNewCmd() *cobra.Command {
 			}
 			if agents == nil && promptable(cmd.InOrStdin(), c.stderr) {
 				var def harness.Name
-				if agents, def, err = askNewWorkspace(cmd.Context(), cmd.InOrStdin(), c.stderr, st); err != nil {
+				if agents, def, err = askNewWorkspace(cmd.Context(), in, c.stderr, st); err != nil {
 					return err
 				}
 				if def != "" {
@@ -185,8 +198,8 @@ func (c *cli) workspaceNewCmd() *cobra.Command {
 		},
 	}
 	f := cmd.Flags()
-	f.StringVar(&cfg.Repos, "repos", "", "the canonical clones (default: ATL_REPOS of the adopted directory's .devcontainer/devcontainer.json, "+
-		"else $ATL_REPOS, else <workspace>/repos; needed to adopt a box's workspace, one with a database, when neither has it)")
+	f.StringVar(&cfg.Repos, "repos", "", "the directory that holds your git repos, which must have at least one (no default: else ATL_REPOS of the adopted directory's .devcontainer/devcontainer.json, "+
+		"else $ATL_REPOS, else asked on a terminal; needed to adopt a box's workspace, one with a database, when neither has it)")
 	f.StringArrayVar(&mounts, "mount", nil, "a host path every task gets read-only (repeatable; default: from .devcontainer/devcontainer.json, else $ATL_SANDBOX_MOUNTS)")
 	f.StringVar(&imageFlag, "image", "", "the task container image (default: from .devcontainer/devcontainer.json, else $ATL_SANDBOX_IMAGE, else atelier-task)")
 	f.StringVar(&agentsFlag, "agents", "", "the agent CLIs of the workspace: claude, antigravity or claude,antigravity (all); recorded for its setup "+
@@ -276,6 +289,13 @@ func (c *cli) reexec(args ...string) error {
 // last one opened (the selector preselects it). When the user leaves it
 // for the selector (w), atl re-executes itself as `atl workspace open`.
 func (c *cli) runTUI(ctx context.Context) error {
+	if err := c.applyWorkspace(); err != nil {
+		return err
+	}
+	// Before the App reads $ATL_REPOS: the repos prompt may set it.
+	if ok, err := c.askRepos(ctx); err != nil || !ok {
+		return err
+	}
 	ap, err := c.openApp()
 	if err != nil {
 		return err
@@ -303,6 +323,45 @@ func (c *cli) runTUI(ctx context.Context) error {
 		args = append(args, "--preselect", current)
 	}
 	return c.reexec(args...)
+}
+
+// runReposPrompt is tui.RunReposPrompt; tests replace it.
+var runReposPrompt = tui.RunReposPrompt
+
+// askRepos makes sure the workspace has a usable repos dir before the TUI
+// starts: while it has none (workspace.CheckRepos) the repos prompt shows
+// alone until one is typed, checked and saved as repos in its atelier.toml
+// (and set for this atl and what it starts). It reports false when the
+// user left the prompt (nothing saved, atl quits).
+func (c *cli) askRepos(ctx context.Context) (bool, error) {
+	ws := c.ws
+	if ws == nil || ws.Workspace == nil {
+		return true, nil
+	}
+	reason := workspace.CheckRepos(ws.Dir)
+	if reason == nil {
+		return true, nil
+	}
+	home, _ := os.UserHomeDir()
+	abs, err := runReposPrompt(ctx, tui.ReposPrompt{
+		Workspace: ws.Name,
+		Home:      home,
+		File:      filepath.Join(ws.Dir, workspace.File),
+		Reason:    reason.Error(),
+		Validate:  func(path string) (string, []string, error) { return workspace.ValidateReposDir(ws.Dir, path) },
+		Save: func(abs string) error {
+			if err := workspace.SetRepos(ws.Dir, abs); err != nil {
+				return err
+			}
+			// As if atelier.toml had it at the start: this atl and the
+			// windows it creates take it.
+			return ws.SetSetting(workspace.ReposVar, abs)
+		},
+	})
+	if err != nil || abs == "" {
+		return false, err
+	}
+	return true, nil
 }
 
 // selectWorkspace shows the workspace selector (on preselect, else the
@@ -336,8 +395,7 @@ func (c *cli) selectWorkspace(ctx context.Context, preselect string) error {
 			c.Env = workspace.OriginalEnv()
 			return c
 		},
-		DefaultRepos: workspace.UserEnv("ATL_REPOS"),
-		ImageAgents:  func(ctx context.Context, tag string) (app.ImageInfo, error) { return app.ImageAgents(ctx, tag) },
+		ImageAgents: func(ctx context.Context, tag string) (app.ImageInfo, error) { return app.ImageAgents(ctx, tag) },
 	}
 	if sb, err := sandbox.FromEnv(); err == nil && sb == nil {
 		// =off: sessions run the agent CLIs on PATH, no task
@@ -464,6 +522,44 @@ func askNewWorkspace(ctx context.Context, in io.Reader, w io.Writer, s stepsFor)
 		def = harness.Antigravity
 	}
 	return agents, def, nil
+}
+
+// askReposDir asks on w for the repos dir of new workspace name (it has
+// no default), reading answers from r, until validate
+// (workspace.ValidateReposDir) takes one: a refusal says why and asks
+// again. It returns the absolute path. Once ctx is done (Ctrl-C) or r
+// ends, it returns an error and nothing is created.
+func askReposDir(ctx context.Context, r *bufio.Reader, w io.Writer, name string, validate func(string) (string, []string, error)) (string, error) {
+	fmt.Fprintf(w, "Workspace %s: where are your git repos? Give the directory that holds them, each repo a subdirectory of it "+
+		"(there is no default; it is saved as repos in the workspace's %s).\n", name, workspace.File)
+	for {
+		fmt.Fprint(w, "Repos dir: ")
+		line, rerr := readLine(ctx, r)
+		if ctx.Err() != nil {
+			fmt.Fprintln(w)
+			return "", ctx.Err()
+		}
+		answer := strings.TrimSpace(line)
+		if answer == "" {
+			if rerr != nil {
+				fmt.Fprintln(w)
+				return "", fmt.Errorf("workspace %s not created: no repos dir given (pass --repos DIR)", name)
+			}
+			fmt.Fprintln(w, "A repos dir is needed (Ctrl-C cancels).")
+			continue
+		}
+		abs, found, err := validate(answer)
+		if err != nil {
+			if rerr != nil {
+				fmt.Fprintln(w)
+				return "", fmt.Errorf("workspace %s not created: %w", name, err)
+			}
+			fmt.Fprintln(w, err.Error())
+			continue
+		}
+		fmt.Fprintf(w, "Found %d git repo(s) in %s: %s\n", len(found), abs, strings.Join(found, ", "))
+		return abs, nil
+	}
 }
 
 // nextSteps is what `atl workspace new` prints after creating workspace

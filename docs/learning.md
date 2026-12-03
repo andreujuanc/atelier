@@ -14,7 +14,7 @@ session's start context.
 | trigger | manual: `atl learn` / a TUI key. No automatic runs for now |
 | scope | per workspace only. Nothing is shared between workspaces |
 | repo-specific learnings | not a concept: tasks are multi-repo. The only rule is spread across tasks |
-| models | cheap models only, effort low or medium (pre-clean: Haiku, low; analyse: Haiku or Sonnet, medium). Configurable in `atelier.toml` |
+| models | cheap models only, effort low or medium (pre-clean: Haiku, low; analyse: Haiku or Sonnet, medium), or Antigravity's (agy's default model unless set) when it is the [analysis agent](#analysis-agent). Configurable in `atelier.toml` |
 | applying | never automatic: a learning is injected only after you accept it |
 | who computes scores | atl (Go, deterministic). Models only extract and group |
 
@@ -113,10 +113,53 @@ images are not seen; a long conversation whose `transcript_full.jsonl` agy split
 conversations); an agent in the task writes the agy dir as it writes the Claude one, so the
 residual under [Safety](#safety) applies the same.
 
+### Analysis agent
+
+Pre-clean and Analyse go to one headless agent CLI, the **analysis agent**: Claude Code
+(`claude -p`, below) or Antigravity (`agy`). It is chosen as `atl token` chooses the agent
+to log in (`App.LearnAgent`, the same rule as `App.TokenAgent`): `atl learn --agent
+claude|antigravity`, else the workspace's default agent (`harness` in `atelier.toml`,
+`$ATL_HARNESS`), else the one agent the task image has (with the sandbox off: on `PATH`);
+several, none, or an image that cannot tell is an error that says how to choose (set a
+default agent, `H` in the TUI, or pass `--agent`). The choice is made at the start of a
+run, before the cache is read (the pre-clean cache is by agent). The TUI's `l` runs `atl
+learn` without `--agent`, so the same rule applies, and its error is shown there.
+
+| `[learn]` key | Claude Code | Antigravity |
+|---|---|---|
+| model, pre-clean | `preclean_model` (`haiku`) | `agy_preclean_model` (`""`: agy's default, no `--model`) |
+| model, Analyse | `analyse_model` (`haiku`) | `agy_analyse_model` (`""`) |
+| effort | `preclean_effort`, `analyse_effort` (both agents: `--effort`) | same |
+| spend cap | `max_call_usd` (`--max-budget-usd`) | none (agy has no such flag; its cost shows as $0) |
+
+Claude model names take letters, digits and `. _ - [ ]`; agy's also `:` and `/`.
+
+Antigravity's call (`learn.Learner`, `internal/learn/agent.go`): `agy --output-format json
+--json-schema <schema> --settings '{"agentMode":"","toolPermission":"strict"}'
+--disable-slash-commands [--model M] --effort E`, in print mode with the prompt on stdin
+(agy reads its prompt there when `-p` has none; a command-line argument would bound the
+input's size). agy has no system-prompt flag: stdin is the pass's prompt, then "the input
+… is the JSON object that follows", then the input. The settings, for that run only, pick
+the Default agent mode (not Auto, which reads files outside the workspace unasked) and
+strict tool permissions, so every tool call needs an approval a headless run cannot give:
+it is skipped. Never `--dangerously-skip-permissions`. Its cache key marks the model as
+agy's (`antigravity/agy-v1:<model>`), so a change of agent, agy model or call form runs
+pre-clean again; Claude Code's keys are unchanged.
+
+**Unverified**: agy's JSON result of a successful run. Seen (agy 1.x, a failed login):
+`{"conversation_id":"","status":"ERROR","response":"","error":"…","duration_seconds":0,
+"num_turns":0,"usage":{…},"finished_reason":"error"}`. The reader (`readAgy`) is tolerant
+and kept apart so it is easy to fix after a real run: it takes the last JSON object of
+stdout that has one of agy's keys; status `ERROR`, `is_error` or a `finished_reason`
+(`print_timeout`, `interrupted`, `error`) is a failed call ("agy: <error>"); the answer is
+its `structured_output` (an object, or JSON in a string), else the text of `response`
+(or `result`, `text`, `output`, `content`), where the JSON object is found as in Claude's
+answer; with no such object at all, all of stdout is taken for the answer's text.
+
 ### 1b. Pre-clean (AI, per task)
 
-One headless `claude -p` per task, with a JSON schema for the output, run in the learner
-container (below), a few at a time (about 3). Output: **occurrences**, not conclusions.
+One headless call of the analysis agent ([above](#analysis-agent); Claude Code's `claude -p`
+below) per task, with a JSON schema for the output, run in the learner container (below), a few at a time (about 3). Output: **occurrences**, not conclusions.
 
 | field | |
 |---|---|
@@ -382,8 +425,9 @@ Optional, later: firmer wording for high scores ("Never …") than for low ones
 ## The learner container
 
 Like the assistant's: one per workspace, from the workspace's task image, never pulled,
-logged in with the workspace token. It does not see task dirs, worktrees, repos or
-`[sandbox] mounts`. It runs `claude -p` and exits; there is no tmux window.
+logged in with the workspace token (Claude Code) or Antigravity login. It does not see task
+dirs, worktrees, repos or `[sandbox] mounts`. It runs `claude -p` (or `agy`, see [Analysis
+agent](#analysis-agent)) and exits; there is no tmux window.
 
 As built:
 
@@ -403,9 +447,21 @@ As built:
 - In the container `claude` runs under `timeout -k 10 <5 min − 10 s>` when the image has
   `timeout`, so a call atl gives up on stops spending; without it, it runs on until the
   container goes at the end of the run. Each call may spend at most `max_call_usd`.
+- With Antigravity as the analysis agent, it mounts instead its own agy config dir,
+  `<workspace>/run/agy/learner/`, at `~/.gemini`, made afresh for each run: none of your
+  `~/.gemini` (settings, rules, MCP servers, plugins), only settings that trust its working
+  dir (and pick the Gemini provider while `GEMINI_API_KEY` is passed), the first-run screens
+  marked done and copies of the project files of the login `atl token --agent antigravity`
+  stored; the token file of that login is mounted read-only on top, as in task containers
+  (`agyContainerEnv`: file token storage, no self-update). It needs that login (or
+  `GEMINI_API_KEY` / `AGY_ADC_AUTH` where atl runs, passed by name): without, `atl learn`
+  says "run `atl token --agent antigravity`". An image without `agy` is an error that
+  says so. agy keeps its conversations in that dir; they go with it.
 - With `ATL_SANDBOX=off`, as the assistant: the host's `claude` with your Claude config
   dir (its settings files are not loaded: `--setting-sources ""`), in a new empty
-  temporary dir.
+  temporary dir. With Antigravity, the host's `agy` with your own `~/.gemini`
+  (and login): your agy settings and hooks apply there, except what `--settings` sets, and
+  its conversations stay in your `~/.gemini`.
 
 ## Safety
 
@@ -501,7 +557,7 @@ Every TUI action also exists in the CLI.
 
 | CLI | |
 |---|---|
-| `atl learn [--task T] [--retry-skipped] [--dry-run [--json]]` | run the pipeline: pre-clean, one row per task (cached, ran with occurrences kept, dropped by reason and cost, failed with why, or empty); then Analyse of the new occurrences (of task T only with `--task`), its calls and cost; then the status changes ("2 new proposal(s): atl learnings"). Exit 1 if a pre-clean or Analyse failed; Analyse runs on the other tasks' digests even when a pre-clean failed. `--retry-skipped` first forgets the skipped occurrences. `--dry-run` prints the extracts only |
+| `atl learn [--task T] [--agent claude\|antigravity] [--retry-skipped] [--dry-run [--json]]` | run the pipeline with the [analysis agent](#analysis-agent) (`--agent`, else the default agent, else the one installed): pre-clean, one row per task (cached, ran with occurrences kept, dropped by reason and cost, failed with why, or empty); then Analyse of the new occurrences (of task T only with `--task`), its calls and cost; then the status changes ("2 new proposal(s): atl learnings"). Exit 1 if a pre-clean or Analyse failed; Analyse runs on the other tasks' digests even when a pre-clean failed. `--retry-skipped` first forgets the skipped occurrences. `--dry-run` prints the extracts only |
 | `atl learnings [ls] [--all] [--json]` | proposed and accepted (`--all`: also candidates and rejected) with score, trend, tasks, last, flags |
 | `atl learnings show <id> [--json]` | the learning and its occurrences, newest first |
 | `atl learnings accept\|reject <id>` | decide (accept: from proposed or candidate; reject: from any but rejected) |
@@ -546,6 +602,7 @@ deny them. Task containers run no `atl learnings` at all.
 | pre-clean parallelism | 3 |
 | call timeout | 5 minutes per pre-clean or Analyse call (not configurable) |
 | Analyse chunk | 200 new occurrences per call (not configurable) |
-| spend per model call | at most $0.25 (`max_call_usd`) |
+| spend per model call | at most $0.25 (`max_call_usd`; Claude Code only) |
+| analysis agent models | Claude Code: haiku (`preclean_model`, `analyse_model`); Antigravity: agy's default (`agy_preclean_model`, `agy_analyse_model` empty) |
 
 All in one Go struct with these defaults, overridable from `[learn]` in `atelier.toml`.

@@ -27,6 +27,7 @@ const (
 
 // The IDs of SetupStatus's items.
 const (
+	SetupRepos   = "repos"        // the repos dir: set, and has git repos
 	SetupSandbox = "sandbox"      // the sandbox mode (off: sessions run here)
 	SetupDocker  = "docker"       // the Docker daemon answers
 	SetupImage   = "image"        // the task image is built (and which agents it has)
@@ -239,7 +240,7 @@ const setupTimeout = 10 * time.Second
 var imageStatus = (*App).ImageStatus
 
 // SetupStatus says what a new user still has to set up for sessions to
-// start: the Docker daemon and the task image (with the sandbox on) or
+// start: the repos dir, the Docker daemon and the task image (with the sandbox on) or
 // the agent CLIs on PATH (off), the workspace's harness and whether it
 // is installed, Claude Code's token (when Claude Code is installed or
 // preferred) and Antigravity's login (when it is). Each item says how to
@@ -271,6 +272,7 @@ func (a *App) SetupStatus(ctx context.Context) SetupStatus {
 	if a.Paths.StateDir != "" {
 		s.Recorded = workspace.Agents(a.Paths.StateDir)
 	}
+	s.Items = append(s.Items, a.setupReposItem())
 	if s.Sandbox {
 		a.setupSandboxed(ctx, &s)
 	} else {
@@ -292,6 +294,22 @@ func (a *App) SetupStatus(ctx context.Context) SetupStatus {
 		}
 	}
 	return s
+}
+
+// setupReposItem is the repos dir item: set (it has no default), and a
+// directory with git repos in it (workspace.CheckReposDir).
+func (a *App) setupReposItem() SetupItem {
+	item := SetupItem{ID: SetupRepos, Name: "Repos dir", Required: true, Key: "R",
+		Fix: "set repos in atelier.toml (R in the TUI), or $" + workspace.ReposVar}
+	switch _, err := workspace.CheckReposDir(a.Paths.Workspace, a.Paths.Repos); {
+	case a.Paths.Repos == "":
+		item.State, item.Text = SetupMissing, "not set: atl needs the directory that holds your git repos"
+	case err != nil:
+		item.State, item.Text = SetupMissing, shortLine(err.Error(), 160)
+	default:
+		item.State, item.Text = SetupOK, a.Paths.Repos
+	}
+	return item
 }
 
 // setupSandboxed adds the Docker and task image items, and what the image

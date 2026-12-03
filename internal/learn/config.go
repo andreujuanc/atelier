@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 )
 
 // Config is the learning module's settings: Defaults, each overridable from
@@ -44,12 +45,19 @@ type Config struct {
 	InjectBudget int `toml:"inject_budget"`
 	Parallelism  int `toml:"parallelism"` // pre-clean runs at a time
 
+	// PrecleanModel and AnalyseModel are Claude Code's models (claude
+	// --model); AgyPrecleanModel and AgyAnalyseModel Antigravity's (agy
+	// --model; "": agy's default, no --model). The efforts go to either
+	// agent (Config.Learner).
 	PrecleanModel  string `toml:"preclean_model"`
 	PrecleanEffort string `toml:"preclean_effort"`
-	// MaxCallUSD caps what one model call may spend (claude --max-budget-usd).
-	MaxCallUSD    float64 `toml:"max_call_usd"`
-	AnalyseModel  string  `toml:"analyse_model"`
-	AnalyseEffort string  `toml:"analyse_effort"`
+	// MaxCallUSD caps what one model call may spend (claude
+	// --max-budget-usd; agy has no such cap).
+	MaxCallUSD       float64 `toml:"max_call_usd"`
+	AnalyseModel     string  `toml:"analyse_model"`
+	AnalyseEffort    string  `toml:"analyse_effort"`
+	AgyPrecleanModel string  `toml:"agy_preclean_model"`
+	AgyAnalyseModel  string  `toml:"agy_analyse_model"`
 }
 
 // Defaults returns the defaults of docs/learning.md ("Defaults (to tune)").
@@ -147,6 +155,14 @@ func (c Config) Validate() error {
 			errs = append(errs, fmt.Errorf("learn.%s: %q: %v", m.key, m.v, err))
 		}
 	}
+	for _, m := range []struct{ key, v string }{{"agy_preclean_model", c.AgyPrecleanModel}, {"agy_analyse_model", c.AgyAnalyseModel}} {
+		if m.v == "" {
+			continue // agy's default model
+		}
+		if err := checkAgyModel(m.v); err != nil {
+			errs = append(errs, fmt.Errorf("learn.%s: %q: %v", m.key, m.v, err))
+		}
+	}
 	for _, e := range []struct{ key, v string }{{"preclean_effort", c.PrecleanEffort}, {"analyse_effort", c.AnalyseEffort}} {
 		if !slices.Contains(Efforts, e.v) {
 			errs = append(errs, fmt.Errorf("learn.%s: %q: must be one of %v", e.key, e.v, Efforts))
@@ -158,13 +174,22 @@ func (c Config) Validate() error {
 // checkModel accepts a model name or alias as `claude --model` takes it
 // ("haiku", "claude-sonnet-4-5", "sonnet[1m]"): letters, digits and
 // . _ - [ ], at most 100 bytes, not starting with '-'.
-func checkModel(m string) error {
+func checkModel(m string) error { return checkModelChars(m, "._-[]") }
+
+// checkAgyModel accepts a model name as `agy --model` may take it
+// ("gemini-3-flash", "models/gemini-3-pro", "vertex:gemini-3"): as
+// checkModel, and : / too.
+func checkAgyModel(m string) error { return checkModelChars(m, "._-[]:/") }
+
+// checkModelChars accepts m of letters, digits and the runes of extra, at
+// most 100 bytes, not starting with '-'.
+func checkModelChars(m, extra string) error {
 	if m == "" || len(m) > 100 || m[0] == '-' {
 		return errors.New("must be a model name")
 	}
 	for _, r := range m {
 		switch {
-		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '.', r == '_', r == '-', r == '[', r == ']':
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', strings.ContainsRune(extra, r):
 		default:
 			return fmt.Errorf("%q is not allowed in a model name", r)
 		}

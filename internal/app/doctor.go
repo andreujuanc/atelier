@@ -507,20 +507,19 @@ func (a *App) checkTasksDir() Check {
 
 func (a *App) checkReposDir() Check {
 	const name = "repos dir"
-	def := "~/repos"
+	where := "repos in the workspace's atelier.toml"
 	if a.Paths.Workspace != "" {
-		def = filepath.Join(a.Paths.Workspace, "repos")
+		where = "repos in " + filepath.Join(a.Paths.Workspace, workspace.File)
 	}
-	fi, err := os.Stat(a.Paths.Repos)
-	switch {
-	case errors.Is(err, os.ErrNotExist):
-		return warn(name, a.Paths.Repos+" does not exist; clone repos there or set $ATL_REPOS (default "+def+")")
-	case err != nil:
-		return warn(name, err.Error())
-	case !fi.IsDir():
-		return warn(name, a.Paths.Repos+" is not a directory; set $ATL_REPOS (default "+def+")")
+	if a.Paths.Repos == "" {
+		return fail(name, "not set (there is no default): set "+where+" (R in the TUI) or $"+workspace.ReposVar+
+			" to the directory that holds your git repos; atl refuses to run without it")
 	}
-	return pass(name, a.Paths.Repos)
+	abs, found, err := workspace.ValidateReposDir(a.Paths.Workspace, a.Paths.Repos)
+	if err != nil {
+		return fail(name, err.Error()+"; fix "+where+" (R in the TUI) or $"+workspace.ReposVar)
+	}
+	return pass(name, fmt.Sprintf("%s (%d git repos)", abs, len(found)))
 }
 
 func (a *App) checkDB(ctx context.Context) Check {

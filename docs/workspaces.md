@@ -42,6 +42,22 @@ atl exports each `atelier.toml` setting as its environment variable (`repos` →
 - `atl doctor` shows each setting, its value and its source (`env`, `atelier.toml`,
   `default`).
 
+`repos` has **no default**: it is the directory that holds your git repos, each a
+subdirectory (`<repos>/<repo>/.git`). It is set when `atelier.toml` has `repos` (written by
+`atl workspace new --repos`, the TUI's prompt or `R`, or a box's `devcontainer.json` adopted)
+or `$ATL_REPOS` is set. Wherever it comes from it must be usable: `~` expanded and made
+absolute, an existing, readable directory with at least one git repo directly in it (as
+`atl repos` finds them), not the workspace dir itself nor inside `tasks/`, `data/`, `config/`,
+`state/`, `run/` or `$ATL_TASKS`. Until it is, atl commands refuse with the reason (`repos dir
+not set: set repos in <workspace>/atelier.toml or $ATL_REPOS`), except `atl workspace …`,
+`atl doctor` (which fails its `repos dir` check instead), `version`, `update`, `help`,
+`completion`, the internal `hook`, `statusline` and `gate`, and `note`, `notes`, `push` and
+`fetch`, which task containers run through their gate. `atl` (the TUI) asks for it instead:
+"Where are your git repos?", an empty input; `enter` checks the path and says why not and asks
+again, or shows the repos found and saves `repos = "<absolute path>"` in `atelier.toml` (the
+rest of the file kept) before the TUI (its setup checklist and image offer) starts; `esc` or
+`ctrl+c` quits.
+
 `git_config`: who commits, `insteadOf` rules, credential helpers. Task containers get only
 `user.name` and `user.email` from it. `atl doctor` warns if the file is missing.
 
@@ -86,9 +102,13 @@ creates `<name>/` with `atelier.toml` and the subdirectories. On an existing dir
 
 - `atelier.toml` already exists;
 - the gate socket path would exceed 107 bytes;
-- the directory has a database (a box's workspace) but no repos are given (`--repos`,
-  `$ATL_REPOS` or the box's `devcontainer.json`): the default `repos/` would leave the box's
-  clones behind.
+- no repos dir is given (`--repos`, `$ATL_REPOS` or, adopting, the box's
+  `devcontainer.json`): there is no default. On a terminal it asks for it first ("Where are your
+  git repos?", asking again after an empty or refused answer; ctrl-c or the end of input
+  creates nothing); elsewhere it refuses, pointing to `--repos`. A directory with a database (a
+  box's workspace) without one is refused in any case, naming `--repos` and `--mount`;
+- the repos dir given is not usable (missing, not a directory, no git repo in it, the
+  workspace dir or inside it `tasks/`, `data/`, `config/`, `state/`, `run/`): it says why.
 
 Each setting comes from the flag, else `.devcontainer/devcontainer.json`, else an `ATL_*`
 variable you set. It prints each setting written with its source, and each value skipped.
@@ -142,9 +162,9 @@ steps are to install the agent CLIs on `PATH` instead.
 `q` quit. `enter` on a "not adopted" directory previews what adopting writes; `y` adopts.
 It starts on the last opened workspace (`$ATL_WORKSPACES/.last`). TUI `w` returns to it.
 
-`n` asks, one step at a time: the name; the repos dir (empty: `$ATL_REPOS`, else the
-workspace's `repos/`; `~` and a relative path are made absolute, and a directory outside the
-workspace must exist); the agents (Claude Code, Antigravity, both: those of its task image,
+`n` asks, one step at a time: the name; the repos dir (required, no default, even with
+`$ATL_REPOS` set; `~` and a relative path are made absolute, and it is checked as `atl workspace
+new` checks it, saying why not; the agents step shows the repos found); the agents (Claude Code, Antigravity, both: those of its task image,
 preselecting what the image has; with `ATL_SANDBOX=off`, those you will run on this machine);
 with both, the default agent (Claude Code, Antigravity, ask each time). `esc` at any step
 cancels; nothing is written before the last. Then it writes `atelier.toml` (with `repos` and
@@ -153,7 +173,8 @@ cancels; nothing is written before the last. Then it writes `atelier.toml` (with
 image build --agents <agents> --yes` on the terminal (`enter` at its end comes back) and opens
 the workspace (a failed build stays in the selector with its last error line), `n` opens it
 without, `esc` stays in the selector. A refusal (a box's workspace without its repos) returns
-to the repos dir.
+to the repos dir; so does `enter` on a "not adopted" directory whose repos dir is not known
+(none in its `devcontainer.json`, no `$ATL_REPOS`).
 
 ## Setting up
 
@@ -163,6 +184,7 @@ a warning, with its fix:
 
 | item | checked | fix |
 |---|---|---|
+| Repos dir | set (no default) and usable: a directory with a git repo in it | `R` (the repos prompt; atl restarts on the new one once nothing runs) |
 | Docker | the daemon answers (sandbox on) | start it, or `ATL_SANDBOX=off` |
 | Task image | built, and which agent CLIs it has (`atl image status`); a custom image (not built by atl) is only reported | `I` |
 | Agent CLIs | with `ATL_SANDBOX=off`: `claude`/`agy` on `PATH`, in place of the image | install them |
@@ -176,7 +198,8 @@ agent) and runs `atl image build --agents`, `T` runs `atl token` (always) for th
 missing, asking which when both are (with neither missing: the default agent's, asking when
 there is none and both are installed; it notes when that agent's sessions would not use the login), `H` sets or removes `harness` in `atelier.toml` (its other lines
 and comments kept; when `$ATL_HARNESS` comes from your environment it wins, so change or unset
-it). After each, the items it changes show "checking…" until the next check. The checklist is
+it), `R` asks for the repos dir as at start and saves `repos` the same way (when `$ATL_REPOS`
+comes from your environment it wins, and atl says so instead of restarting). After each, the items it changes show "checking…" until the next check. The checklist is
 computed in the background (docker calls under 10 s; an image's agents are probed once per
 image ID), every 30 s and after each of those keys. `atl doctor` checks the rest.
 

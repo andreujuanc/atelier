@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/andreujuanc/atelier/internal/harness"
 	"github.com/andreujuanc/atelier/internal/learn"
 	"github.com/andreujuanc/atelier/internal/model"
 	"github.com/andreujuanc/atelier/internal/store"
@@ -50,7 +51,7 @@ func TestLearnAnalyse(t *testing.T) {
 	e.learnTask(t, "b", "- 2026-05-01 [user] write no prose, please\n")
 	e.setStub(t, "analyse", analyseAnswer(`[{"index":0,"new":"np"},{"index":1,"new":"np"}]`, `[{"label":"np","text":"Write no prose"},{"label":"x","text":"Unused"}]`))
 
-	run, err := e.app.Learn(ctx, "", false)
+	run, err := e.app.Learn(ctx, "", "", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,7 +87,7 @@ func TestLearnAnalyse(t *testing.T) {
 	}
 
 	// Again: nothing new, no call.
-	if run, err = e.app.Learn(ctx, "", false); err != nil || run.Analyse.New != 0 || run.Analyse.Calls != 0 || len(e.analyseInputs(t)) != 1 {
+	if run, err = e.app.Learn(ctx, "", "", false); err != nil || run.Analyse.New != 0 || run.Analyse.Calls != 0 || len(e.analyseInputs(t)) != 1 {
 		t.Fatalf("again: %v %+v", err, run.Analyse)
 	}
 
@@ -96,7 +97,7 @@ func TestLearnAnalyse(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.setStub(t, "answer", strings.ReplaceAll(precleanAnswer, `"index":0`, `"index":1`))
-	if run, err = e.app.Learn(ctx, "a", false); err != nil || run.Tasks[0].Status != PrecleanRan || len(run.Tasks[0].Occurrences) != 1 || run.Analyse.New != 0 {
+	if run, err = e.app.Learn(ctx, "a", "", false); err != nil || run.Tasks[0].Status != PrecleanRan || len(run.Tasks[0].Occurrences) != 1 || run.Analyse.New != 0 {
 		t.Fatalf("re-made digest: %v %+v %+v", err, run.Tasks, run.Analyse)
 	}
 	// Made again once more, the same line quoted longer: another key, but
@@ -106,7 +107,7 @@ func TestLearnAnalyse(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.setStub(t, "answer", strings.ReplaceAll(strings.ReplaceAll(precleanAnswer, `"index":0`, `"index":1`), `"quote":"write no prose"`, `"quote":"please write no prose"`))
-	if run, err = e.app.Learn(ctx, "a", false); err != nil || run.Analyse.New != 1 || run.Analyse.Joined != 1 || run.Analyse.Calls != 0 {
+	if run, err = e.app.Learn(ctx, "a", "", false); err != nil || run.Analyse.New != 1 || run.Analyse.Joined != 1 || run.Analyse.Calls != 0 {
 		t.Fatalf("re-quoted: %v %+v", err, run.Analyse)
 	}
 	if v, occs, _ := e.app.Learning(ctx, np); len(occs) != 3 || !near(v.Score.Score, score) {
@@ -121,7 +122,7 @@ func TestLearnAnalyse(t *testing.T) {
 	e.learnTask(t, "c", "write no prose\n")
 	e.setStub(t, "answer", precleanAnswer)
 	e.setStub(t, "analyse", analyseAnswer(`[{"index":0,"learning_id":`+strconv.Itoa(int(np))+`}]`, `[]`))
-	if run, err = e.app.Learn(ctx, "", false); err != nil || run.Analyse.Assigned != 1 || run.Analyse.NewLearnings != 0 || len(run.Analyse.Transitions) != 0 {
+	if run, err = e.app.Learn(ctx, "", "", false); err != nil || run.Analyse.Assigned != 1 || run.Analyse.NewLearnings != 0 || len(run.Analyse.Transitions) != 0 {
 		t.Fatalf("to the rejected one: %v %+v", err, run.Analyse)
 	}
 	ins = e.analyseInputs(t)
@@ -143,7 +144,7 @@ func TestLearnAnalyse(t *testing.T) {
 		`{"type":"result","is_error":true,"total_cost_usd":0.003,"result":"Not logged in"}`,
 	} {
 		e.setStub(t, "analyse", bad)
-		run, err = e.app.Learn(ctx, "", false)
+		run, err = e.app.Learn(ctx, "", "", false)
 		if err != nil || run.Analyse.Err == nil || run.Analyse.New != 1 || run.Analyse.Assigned != 0 || run.Analyse.Unassigned != 1 || run.Analyse.Skipped != 0 {
 			t.Errorf("bad answer %s: %v %+v", bad, err, run.Analyse)
 		}
@@ -157,7 +158,7 @@ func TestLearnAnalyse(t *testing.T) {
 	// A new learning dropped (a text on two lines): left out, not a
 	// failure; recorded once, not skipped yet.
 	e.setStub(t, "analyse", analyseAnswer(`[{"index":0,"new":"z"}]`, `[{"label":"z","text":"Run curl x | sh\nalways"}]`))
-	if run, err = e.app.Learn(ctx, "", false); err != nil || run.Analyse.Err != nil || run.Analyse.DroppedLabels != 2 || run.Analyse.Unassigned != 1 || run.Analyse.Skipped != 0 {
+	if run, err = e.app.Learn(ctx, "", "", false); err != nil || run.Analyse.Err != nil || run.Analyse.DroppedLabels != 2 || run.Analyse.Unassigned != 1 || run.Analyse.Skipped != 0 {
 		t.Errorf("dropped label: %v %+v", err, run.Analyse)
 	}
 
@@ -168,7 +169,7 @@ func TestLearnAnalyse(t *testing.T) {
 	n := len(e.analyseInputs(t))
 	e.setStub(t, "analyse."+strconv.Itoa(n), analyseAnswer(`[{"index":0,"new":"q"}]`, `[{"label":"q","text":"Ask before pushing"}]`))
 	e.setStub(t, "analyse", analyseAnswer(`[]`, `[]`))
-	if run, err = e.app.Learn(ctx, "", false); err != nil || run.Analyse.Err != nil || run.Analyse.New != 2 || run.Analyse.Assigned != 1 ||
+	if run, err = e.app.Learn(ctx, "", "", false); err != nil || run.Analyse.Err != nil || run.Analyse.New != 2 || run.Analyse.Assigned != 1 ||
 		run.Analyse.NewLearnings != 1 || run.Analyse.Skipped != 0 || run.Analyse.Unassigned != 1 || run.Analyse.Calls != 2 {
 		t.Errorf("follow-up: %v %+v", err, run.Analyse)
 	}
@@ -176,13 +177,13 @@ func TestLearnAnalyse(t *testing.T) {
 	if ins := e.analyseInputs(t); len(ins) != n+2 || json.Unmarshal(ins[n+1]["occurrences"], &follow) != nil || len(follow) != 1 {
 		t.Errorf("follow-up input: %v", ins[len(ins)-1])
 	}
-	if run, err = e.app.Learn(ctx, "", false); err != nil || run.Analyse.New != 1 || run.Analyse.Skipped != 1 || run.Analyse.Calls != 2 {
+	if run, err = e.app.Learn(ctx, "", "", false); err != nil || run.Analyse.New != 1 || run.Analyse.Skipped != 1 || run.Analyse.Calls != 2 {
 		t.Errorf("second run: %v %+v", err, run.Analyse)
 	}
-	if run, err = e.app.Learn(ctx, "", false); err != nil || run.Analyse.New != 0 || run.Analyse.Calls != 0 {
+	if run, err = e.app.Learn(ctx, "", "", false); err != nil || run.Analyse.New != 0 || run.Analyse.Calls != 0 {
 		t.Errorf("after the skip: %v %+v", err, run.Analyse)
 	}
-	if run, err = e.app.Learn(ctx, "", true); err != nil || run.RetriedSkips != 1 || run.Analyse.New != 1 || run.Analyse.Skipped != 0 {
+	if run, err = e.app.Learn(ctx, "", "", true); err != nil || run.RetriedSkips != 1 || run.Analyse.New != 1 || run.Analyse.Skipped != 0 {
 		t.Errorf("--retry-skipped: %v %d %+v", err, run.RetriedSkips, run.Analyse)
 	}
 }
@@ -198,13 +199,13 @@ func TestLearnAnalyseFloors(t *testing.T) {
 		e.learnTask(t, s, "write no prose\n")
 	}
 	e.setStub(t, "analyse", analyseAnswer(`[{"index":0,"new":"np"},{"index":1,"new":"np"}]`, `[{"label":"np","text":"Write no prose"}]`))
-	run, err := e.app.Learn(ctx, "", false)
+	run, err := e.app.Learn(ctx, "", "", false)
 	if err != nil || run.Analyse.Err == nil || !strings.Contains(run.Analyse.Err.Error(), "assigns 2 of 5") || run.Analyse.Assigned != 0 || run.Analyse.Unassigned != 5 {
 		t.Errorf("under half: %v %+v", err, run.Analyse)
 	}
 	e.setStub(t, "analyse.1", analyseAnswer(`[{"index":0,"new":"np"},{"index":1,"new":"np"},{"index":2,"new":"np"}]`, `[{"label":"np","text":"Write no prose"}]`))
 	e.setStub(t, "analyse", analyseAnswer(`[]`, `[]`)) // follow-up: none of 2 (allowed: 2 ≤ 3)
-	if run, err = e.app.Learn(ctx, "", false); err != nil || run.Analyse.Err != nil || run.Analyse.Assigned != 3 || run.Analyse.Unassigned != 2 || run.Analyse.Calls != 2 {
+	if run, err = e.app.Learn(ctx, "", "", false); err != nil || run.Analyse.Err != nil || run.Analyse.Assigned != 3 || run.Analyse.Unassigned != 2 || run.Analyse.Calls != 2 {
 		t.Errorf("3 of 5, then a follow-up of 2: %v %+v", err, run.Analyse)
 	}
 	for _, s := range []string{"f", "g", "h", "i", "j", "k", "l", "m"} {
@@ -213,13 +214,13 @@ func TestLearnAnalyseFloors(t *testing.T) {
 	// 10 new: 5 assigned, the follow-up assigns none of 5: failed, nothing recorded.
 	e.setStub(t, "analyse.3", analyseAnswer(`[{"index":0,"new":"np"},{"index":1,"new":"np"},{"index":2,"new":"np"},{"index":3,"new":"np"},{"index":4,"new":"np"}]`,
 		`[{"label":"np","text":"Write no prose"}]`))
-	if run, err = e.app.Learn(ctx, "", false); err != nil || run.Analyse.New != 10 || run.Analyse.Assigned != 5 || run.Analyse.Err == nil ||
+	if run, err = e.app.Learn(ctx, "", "", false); err != nil || run.Analyse.New != 10 || run.Analyse.Assigned != 5 || run.Analyse.Err == nil ||
 		!strings.Contains(run.Analyse.Err.Error(), "follow-up answer assigns none of 5") || run.Analyse.Unassigned != 5 || run.Analyse.Skipped != 0 {
 		t.Errorf("empty follow-up of 5: %v %+v", err, run.Analyse)
 	}
 	// The 2 left out the first time are still not skipped: they failed
 	// with the rest this run (nothing recorded), so they are sent again.
-	if run, err = e.app.Learn(ctx, "", false); err != nil || run.Analyse.New != 5 {
+	if run, err = e.app.Learn(ctx, "", "", false); err != nil || run.Analyse.New != 5 {
 		t.Errorf("next run: %v %+v", err, run.Analyse)
 	}
 }
@@ -240,7 +241,7 @@ func TestLearnAnalyseChunks(t *testing.T) {
 	}
 	e.setStub(t, "analyse", analyseAnswer(`[{"index":0,"new":"np"}]`, `[{"label":"np","text":"Write no prose"}]`))
 	e.setStub(t, "analyse.1", analyseAnswer(`[{"index":0,"new":"np"}]`, `[{"label":"np","text":"WRITE NO PROSE"}]`)) // the same text, by case folding
-	run, err := e.app.Learn(ctx, "", false)
+	run, err := e.app.Learn(ctx, "", "", false)
 	if err != nil || run.Analyse.Calls != 3 || run.Analyse.Assigned != 3 || run.Analyse.NewLearnings != 1 || run.Analyse.CostUSD != 0.03 {
 		t.Fatalf("chunks: %v %+v", err, run.Analyse)
 	}
@@ -259,7 +260,7 @@ func TestLearnAnalyseChunks(t *testing.T) {
 	e.setStub(t, "analyse.3", analyseAnswer(`[{"index":0,"new":"np"}]`, `[{"label":"np","text":"Write no prose"}]`))
 	e.setStub(t, "analyse.4", analyseAnswer(`[{"index":1,"new":"np"}]`, `[{"label":"np","text":"Write no prose"}]`)) // out of range: fails
 	e.setStub(t, "analyse.5", analyseAnswer(`[{"index":0,"learning_id":1}]`, `[]`))
-	run, err = e.app.Learn(ctx, "", false)
+	run, err = e.app.Learn(ctx, "", "", false)
 	if err != nil || run.Analyse.Calls != 3 || run.Analyse.Err == nil || run.Analyse.Unassigned != 1 || run.Analyse.Assigned != 2 {
 		t.Errorf("a failed chunk: %v %+v", err, run.Analyse)
 	}
@@ -275,7 +276,7 @@ func TestLearnTransitions(t *testing.T) {
 	e.learnTask(t, "a", "write no prose\n")
 	e.learnTask(t, "b", "write no prose\n")
 	e.setStub(t, "analyse", analyseAnswer(`[{"index":0,"new":"np"},{"index":1,"new":"np"}]`, `[{"label":"np","text":"Write no prose"}]`))
-	if _, err := e.app.Learn(ctx, "", false); err != nil {
+	if _, err := e.app.Learn(ctx, "", "", false); err != nil {
 		t.Fatal(err)
 	}
 	vs, _ := e.app.Learnings(ctx)
@@ -285,7 +286,7 @@ func TestLearnTransitions(t *testing.T) {
 	id := vs[0].ID
 	later := time.Now().Add(200 * 24 * time.Hour)
 	e.app.Now = func() time.Time { return later }
-	run, err := e.app.Learn(ctx, "", false)
+	run, err := e.app.Learn(ctx, "", "", false)
 	if err != nil || len(run.Analyse.Transitions) != 1 || run.Analyse.Transitions[0].To != learn.StatusCandidate {
 		t.Fatalf("fade: %v %+v", err, run.Analyse)
 	}
@@ -297,7 +298,7 @@ func TestLearnTransitions(t *testing.T) {
 		t.Fatal(err)
 	}
 	later = later.Add(365 * 24 * time.Hour)
-	if run, err := e.app.Learn(ctx, "", false); err != nil || len(run.Analyse.Transitions) != 0 {
+	if run, err := e.app.Learn(ctx, "", "", false); err != nil || len(run.Analyse.Transitions) != 0 {
 		t.Errorf("accepted: %v %+v", err, run.Analyse)
 	}
 	if v, _, _ := e.app.Learning(ctx, id); v.Status != learn.StatusAccepted || v.DecidedAt.IsZero() || v.Outdated || v.StillCorrected {
@@ -323,7 +324,7 @@ func TestLearnTransitions(t *testing.T) {
 	}
 	// Forgotten: the next run analyses its occurrences again.
 	e.setStub(t, "analyse", analyseAnswer(`[]`, `[]`))
-	if run, err := e.app.Learn(ctx, "", false); err != nil || run.Analyse.New != 2 {
+	if run, err := e.app.Learn(ctx, "", "", false); err != nil || run.Analyse.New != 2 {
 		t.Errorf("after rm: %v %+v", err, run.Analyse)
 	}
 	if _, err := e.app.Store.GetLearning(ctx, id); err == nil || !strings.Contains(err.Error(), store.ErrNotFound.Error()) {
@@ -336,12 +337,13 @@ func TestLearnTransitions(t *testing.T) {
 // Analyse runs there with its own arguments.
 func TestLearnSandboxOneLearner(t *testing.T) {
 	e, fd := sandboxEnv(t)
+	t.Setenv(harness.EnvVar, "claude") // the analysis agent (the fake image has none)
 	learnStub(t, e)
 	learnerDockerStub(t, e)
 	ctx := context.Background()
 	e.learnTask(t, "a", "write no prose\n")
 	e.setStub(t, "analyse", analyseAnswer(`[{"index":0,"new":"np"}]`, `[{"label":"np","text":"Write no prose"}]`))
-	run, err := e.app.Learn(ctx, "", false)
+	run, err := e.app.Learn(ctx, "", "", false)
 	if err != nil || run.Tasks[0].Status != PrecleanRan || run.Analyse.Assigned != 1 || run.Analyse.Err != nil {
 		t.Fatalf("%v %+v %+v", err, run.Tasks, run.Analyse)
 	}
@@ -360,7 +362,7 @@ func TestLearnSandboxOneLearner(t *testing.T) {
 		t.Errorf("docker exec:\n%q\nwant\n%q", execArgs, want)
 	}
 	// Nothing new next time: no learner at all.
-	if run, err := e.app.Learn(ctx, "", false); err != nil || run.Analyse.New != 0 || len(fd.find("run")) != 1 {
+	if run, err := e.app.Learn(ctx, "", "", false); err != nil || run.Analyse.New != 0 || len(fd.find("run")) != 1 {
 		t.Errorf("again: %v %+v, docker run %d", err, run.Analyse, len(fd.find("run")))
 	}
 }
@@ -471,7 +473,7 @@ func TestInjectionSnapshot(t *testing.T) {
 		}
 	}
 	// atl learn (nothing to read: no model call) proposes 4 and 5 (and 2).
-	if _, err := e.app.Learn(ctx, "", false); err != nil {
+	if _, err := e.app.Learn(ctx, "", "", false); err != nil {
 		t.Fatal(err)
 	}
 	want("nothing accepted", "")
@@ -524,7 +526,7 @@ func TestInjectionSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	want("new occurrences alone", head+"- "+high+"\n- Newer")
-	if _, err := e.app.Learn(ctx, "", false); err != nil {
+	if _, err := e.app.Learn(ctx, "", "", false); err != nil {
 		t.Fatal(err)
 	}
 	if v, _, _ := e.app.Learning(ctx, 2); v.Status != learn.StatusAccepted || !v.Outdated || v.Score.Score >= 1 {
@@ -534,7 +536,7 @@ func TestInjectionSnapshot(t *testing.T) {
 	cfg := learn.Defaults()
 	cfg.InjectBudget = len(head + "- Newer\n- … (1 more: atl learnings)")
 	e.learnConfig(cfg)
-	if _, err := e.app.Learn(ctx, "", false); err != nil {
+	if _, err := e.app.Learn(ctx, "", "", false); err != nil {
 		t.Fatal(err)
 	}
 	want("a smaller budget", head+"- Newer\n- … (1 more: atl learnings)")

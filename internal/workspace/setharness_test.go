@@ -91,7 +91,7 @@ func TestSetHarnessAdopted(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv(Var, "old") // in old's box
-	if _, _, err := create(root, "old", Config{}); err != nil {
+	if _, _, err := create(root, "old", Config{Repos: srcRepos(t)}); err != nil {
 		t.Fatal(err)
 	}
 	before, _ := os.ReadFile(filepath.Join(dir, File))

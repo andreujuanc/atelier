@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/andreujuanc/atelier/internal/harness"
 	"github.com/andreujuanc/atelier/internal/learn"
 	"github.com/andreujuanc/atelier/internal/model"
 	"github.com/andreujuanc/atelier/internal/sandbox"
@@ -140,7 +141,7 @@ func TestPrecleanHost(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.app.Preclean(ctx, ""); err == nil || !strings.Contains(err.Error(), "another atl learn runs in this workspace") {
+	if _, err := e.app.Preclean(ctx, "", ""); err == nil || !strings.Contains(err.Error(), "another atl learn runs in this workspace") {
 		t.Errorf("while locked: %v", err)
 	}
 	unlock()
@@ -148,7 +149,7 @@ func TestPrecleanHost(t *testing.T) {
 		t.Errorf("%d calls while locked", n)
 	}
 
-	pts, err := e.app.Preclean(ctx, "")
+	pts, err := e.app.Preclean(ctx, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,7 +184,7 @@ func TestPrecleanHost(t *testing.T) {
 	}
 
 	// The same input again: cached, no call.
-	pts, err = e.app.Preclean(ctx, "")
+	pts, err = e.app.Preclean(ctx, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -196,7 +197,7 @@ func TestPrecleanHost(t *testing.T) {
 	// Another model or effort: the key changes, every task runs again.
 	cfg.PrecleanEffort = "medium"
 	e.learnConfig(cfg)
-	if pts, err = e.app.Preclean(ctx, ""); err != nil {
+	if pts, err = e.app.Preclean(ctx, "", ""); err != nil {
 		t.Fatal(err)
 	}
 	if got = bySlug(pts); got["a"].Status != PrecleanRan || got["b"].Status != PrecleanRan || e.stubCount(t, "calls") != 4 {
@@ -210,7 +211,7 @@ func TestPrecleanHost(t *testing.T) {
 	if _, err := e.app.Store.ReplaceNotes(ctx, b.ID, model.AuthorUser, "write no prose\nand no emojis\n"); err != nil {
 		t.Fatal(err)
 	}
-	if pts, err = e.app.Preclean(ctx, "b"); err != nil {
+	if pts, err = e.app.Preclean(ctx, "b", ""); err != nil {
 		t.Fatal(err)
 	}
 	if len(pts) != 1 || pts[0].Status != PrecleanRan || e.stubCount(t, "calls") != 5 {
@@ -223,7 +224,7 @@ func TestPrecleanHost(t *testing.T) {
 	}
 	for _, mode := range []string{"fail", "crash"} {
 		e.setStub(t, "mode", mode)
-		if pts, err = e.app.Preclean(ctx, ""); err != nil {
+		if pts, err = e.app.Preclean(ctx, "", ""); err != nil {
 			t.Fatal(err)
 		}
 		got = bySlug(pts)
@@ -241,13 +242,13 @@ func TestPrecleanHost(t *testing.T) {
 		if d, ok, _ := e.app.Store.GetLearnDigest(ctx, a.ID); ok {
 			t.Errorf("%s: a digest is left: %+v", mode, d)
 		}
-		if ds, err := e.app.LearnDigests(ctx, ""); err != nil || len(ds) != 1 || len(ds[b.ID]) != 1 {
+		if ds, err := e.app.LearnDigests(ctx, "", ""); err != nil || len(ds) != 1 || len(ds[b.ID]) != 1 {
 			t.Errorf("%s: current digests %v %v", mode, ds, err)
 		}
 	}
 	e.setStub(t, "mode", "")
 	calls := e.stubCount(t, "calls")
-	if pts, err = e.app.Preclean(ctx, "a"); err != nil || pts[0].Status != PrecleanRan || e.stubCount(t, "calls") != calls+1 {
+	if pts, err = e.app.Preclean(ctx, "a", ""); err != nil || pts[0].Status != PrecleanRan || e.stubCount(t, "calls") != calls+1 {
 		t.Errorf("after the failures: %v %+v", err, pts)
 	}
 
@@ -255,13 +256,13 @@ func TestPrecleanHost(t *testing.T) {
 	if _, err := e.app.Store.ReplaceNotes(ctx, b.ID, model.AuthorUser, ""); err != nil {
 		t.Fatal(err)
 	}
-	if pts, err = e.app.Preclean(ctx, "b"); err != nil || pts[0].Status != PrecleanEmpty {
+	if pts, err = e.app.Preclean(ctx, "b", ""); err != nil || pts[0].Status != PrecleanEmpty {
 		t.Errorf("b emptied: %v %+v", err, pts)
 	}
 	if _, ok, _ := e.app.Store.GetLearnDigest(ctx, b.ID); ok {
 		t.Error("an empty task kept its digest")
 	}
-	if ds, err := e.app.LearnDigests(ctx, ""); err != nil || len(ds) != 1 || len(ds[a.ID]) != 1 {
+	if ds, err := e.app.LearnDigests(ctx, "", ""); err != nil || len(ds) != 1 || len(ds[a.ID]) != 1 {
 		t.Errorf("current digests: %v %v", ds, err)
 	}
 
@@ -270,7 +271,7 @@ func TestPrecleanHost(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.setStub(t, "answer", "Sure! Here are the occurrences: none.\n")
-	if pts, err = e.app.Preclean(ctx, "a"); err != nil || pts[0].Status != PrecleanFailed || !strings.Contains(pts[0].Err.Error(), "no result") {
+	if pts, err = e.app.Preclean(ctx, "a", ""); err != nil || pts[0].Status != PrecleanFailed || !strings.Contains(pts[0].Err.Error(), "no result") {
 		t.Errorf("malformed: %v %+v", err, pts)
 	}
 	// The input on stdin: the extract's task, prompts and notes.
@@ -294,7 +295,7 @@ func TestPrecleanTimeoutAndParallelism(t *testing.T) {
 	e.learnConfig(cfg)
 	e.setStub(t, "delay", "0.3")
 	start := time.Now()
-	pts, err := e.app.Preclean(ctx, "")
+	pts, err := e.app.Preclean(ctx, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -325,7 +326,7 @@ func TestPrecleanTimeoutAndParallelism(t *testing.T) {
 	e.setStub(t, "mode", "sleep")
 	e.learnTask(t, "slow", "write no prose, slowly\n")
 	start = time.Now()
-	pts, err = e.app.Preclean(ctx, "slow")
+	pts, err = e.app.Preclean(ctx, "slow", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -358,6 +359,7 @@ exec "$@"
 // ends, also when it is interrupted; the token goes by name.
 func TestPrecleanSandbox(t *testing.T) {
 	e, fd := sandboxEnv(t)
+	t.Setenv(harness.EnvVar, "claude") // the analysis agent (the fake image has none)
 	learnStub(t, e)
 	learnerDockerStub(t, e)
 	ctx := context.Background()
@@ -385,7 +387,7 @@ func TestPrecleanSandbox(t *testing.T) {
 		}
 	}
 
-	pts, err := e.app.Preclean(ctx, "")
+	pts, err := e.app.Preclean(ctx, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -461,7 +463,7 @@ func TestPrecleanSandbox(t *testing.T) {
 	rms := len(fd.find("rm"))
 	cctx, cancel := context.WithCancel(ctx)
 	time.AfterFunc(500*time.Millisecond, cancel)
-	pts, err = e.app.Preclean(cctx, "b")
+	pts, err = e.app.Preclean(cctx, "b", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -474,7 +476,7 @@ func TestPrecleanSandbox(t *testing.T) {
 	precleanTimeout = 11500 * time.Millisecond // timeout(1) at 1 s
 	e.learnTask(t, "c", "write no prose, slowly\n")
 	start := time.Now()
-	pts, err = e.app.Preclean(ctx, "c")
+	pts, err = e.app.Preclean(ctx, "c", "")
 	precleanTimeout = oldTimeout
 	if err != nil {
 		t.Fatal(err)
@@ -486,7 +488,7 @@ func TestPrecleanSandbox(t *testing.T) {
 	// The image is never pulled: one missing is an error that says so.
 	fd.missing = map[string]bool{"task-image": true}
 	e.setStub(t, "mode", "")
-	if _, err := e.app.Preclean(ctx, "b"); err == nil || !strings.Contains(err.Error(), "does not pull it for atl learn") {
+	if _, err := e.app.Preclean(ctx, "b", ""); err == nil || !strings.Contains(err.Error(), "does not pull it for atl learn") {
 		t.Errorf("image missing: %v", err)
 	}
 }

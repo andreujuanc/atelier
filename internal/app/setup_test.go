@@ -32,6 +32,7 @@ type setupCase struct {
 	tag      string            // the workspace's [sandbox] image ("": the default)
 	recorded []harness.Name    // the agents chosen for the workspace
 	wsName   string            // a workspace under $ATL_WORKSPACES ("": none)
+	repos    string            // the repos dir: "" one with a git repo, "none" not set, "empty" one without
 	check    func(*testing.T, SetupStatus)
 }
 
@@ -49,6 +50,18 @@ func setupApp(t *testing.T, c setupCase) *App {
 	ws := t.TempDir()
 	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 	a := &App{Paths: config.Paths{Workspace: ws, StateDir: filepath.Join(ws, "state")}, Now: func() time.Time { return now }}
+	switch repos := filepath.Join(t.TempDir(), "repos"); c.repos {
+	case "":
+		if out, err := exec.Command("git", "init", "-q", filepath.Join(repos, "api")).CombinedOutput(); err != nil {
+			t.Fatalf("git init: %v\n%s", err, out)
+		}
+		a.Paths.Repos = repos
+	case "empty":
+		if err := os.MkdirAll(repos, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		a.Paths.Repos = repos
+	}
 	if c.sandbox {
 		a.Sandbox = &sandbox.Config{Image: sandbox.DefaultImage}
 		if c.tag != "" {
@@ -345,6 +358,20 @@ func TestSetupStatus(t *testing.T) {
 				// A workspace without settings: $ATL_HARNESS counts as atelier.toml's.
 				if s.PreferredFrom != "atelier.toml" || strings.Contains(s.Item(SetupHarness).Fix, "unset") {
 					t.Errorf("from %q", s.PreferredFrom)
+				}
+			}},
+		{name: "repos dir not set", onPath: []string{"claude"}, repos: "none",
+			check: func(t *testing.T, s SetupStatus) {
+				it := s.Item(SetupRepos)
+				if s.Done || it == nil || s.Items[0].ID != SetupRepos || it.State != SetupMissing || !it.Required || it.Key != "R" ||
+					!strings.Contains(it.Text, "not set") || !strings.Contains(it.Fix, "R in the TUI") {
+					t.Errorf("repos %+v (done %v)", it, s.Done)
+				}
+			}},
+		{name: "repos dir without repos", onPath: []string{"claude"}, repos: "empty",
+			check: func(t *testing.T, s SetupStatus) {
+				if it := s.Item(SetupRepos); s.Done || it.State != SetupMissing || !strings.Contains(it.Text, "has no git repos in it") {
+					t.Errorf("repos %+v (done %v)", it, s.Done)
 				}
 			}},
 		{name: "sandbox off, claude on PATH", onPath: []string{"claude"},

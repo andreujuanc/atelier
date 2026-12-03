@@ -103,11 +103,12 @@ cat >"$GIT_CONFIG_GLOBAL" <<'EOF'
 	detachedHead = false
 EOF
 
-# The workspace: atelier.toml takes ATL_REPOS from the environment.
-out="$(atl workspace new e2e)" || fail "atl workspace new failed: $out"
-[[ $out == "e2e	$WS" ]] || fail "atl workspace new output: $out"
-grep -qF "repos = \"$ATL_REPOS\"" "$WS/atelier.toml" || fail "atelier.toml lacks repos: $(cat "$WS/atelier.toml")"
-export ATL_WORKSPACE="$WS"
+# The repos dir has no default and must hold a git repo: while $ATL_REPOS
+# has none, atl workspace new refuses (the workspace is made once the fake
+# repos are cloned, below).
+if out="$(atl workspace new e2e 2>&1)"; then fail "atl workspace new took a repos dir without git repos: $out"; fi
+[[ $out == *"repos (from \$ATL_REPOS): $ATL_REPOS has no git repos in it"* ]] || fail "atl workspace new, no repos: $out"
+[[ ! -e $WS ]] || fail "refused atl workspace new made $WS"
 
 # ---- helpers ---------------------------------------------------------------
 
@@ -225,6 +226,18 @@ for r in api docs; do
 done
 expect_eq "api origin URL" "$(git -C "$ATL_REPOS/api" config remote.origin.url)" "$API_URL"
 
+# The workspace: atelier.toml takes ATL_REPOS from the environment.
+out="$(atl workspace new e2e)" || fail "atl workspace new failed: $out"
+[[ $out == "e2e	$WS" ]] || fail "atl workspace new output: $out"
+grep -qF "repos = \"$ATL_REPOS\"" "$WS/atelier.toml" || fail "atelier.toml lacks repos: $(cat "$WS/atelier.toml")"
+export ATL_WORKSPACE="$WS"
+# A repos dir that is not usable: atl refuses to run, saying why and where
+# it comes from; doctor fails it.
+out="$(ATL_REPOS="$W/nope" atl ls 2>&1)" && fail "atl ls ran with a missing repos dir: $out"
+[[ $out == "atl: repos dir (\$ATL_REPOS, which overrides repos in $WS/atelier.toml): $W/nope does not exist"* ]] || fail "atl ls, missing repos dir: $out"
+out="$(ATL_REPOS="$W/nope" atl doctor 2>&1)" && fail "atl doctor passed with a missing repos dir: $out"
+grep -qE "^FAIL +repos dir +$W/nope does not exist" <<<"$out" || fail "doctor lacks the failing repos dir: $out"
+
 # Make the canonical api clone stale and off its default branch: origin's main
 # gains a commit the clone has not fetched, and the clone sits on a local-only
 # branch with a local-only commit. Tasks must still branch from origin's main
@@ -278,6 +291,8 @@ $out"; fi
 grep -qE "^ok +workspace +e2e: $WS \(from [$]ATL_WORKSPACE\)$" <<<"$out" || fail "doctor lacks the workspace:
 $out"
 grep -qE "^ok +repos +[$]ATL_REPOS = $ATL_REPOS \(env\)$" <<<"$out" || fail "doctor lacks repos from env:
+$out"
+grep -qE "^ok +repos dir +$ATL_REPOS \(2 git repos\)$" <<<"$out" || fail "doctor lacks the repos dir's repos:
 $out"
 out="$(atl workspace list)" || fail "atl workspace list failed: $out"
 grep -qE "^\* e2e +$WS$" <<<"$out" || fail "atl workspace list: $out"

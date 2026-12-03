@@ -44,17 +44,12 @@ type WorkspaceSelector struct {
 	// agent CLIs on PATH: n asks which agents the user will run (no task
 	// image, no build).
 	HostOnly bool
-	// DefaultRepos is $ATL_REPOS as the user set it, the repos dir of a new
-	// workspace left empty ("": the workspace's repos/).
-	DefaultRepos string
 	// ImageAgents says whether task image tag is built, which agent CLIs
 	// it has and whether it is custom (app.ImageAgents): n preselects them,
 	// keeps them in the shared image's build and offers no build of a
 	// custom image.
 	// nil: not asked.
 	ImageAgents func(ctx context.Context, tag string) (app.ImageInfo, error)
-	// DirExists reports whether dir is a directory (nil: os.Stat).
-	DirExists func(dir string) bool
 }
 
 // RunWorkspaces shows the workspace selector on the terminal and returns
@@ -145,7 +140,7 @@ type WorkspacePicker struct {
 	creating    bool
 
 	// The new workspace (n): its repos dir (newRepos: as typed, made
-	// absolute; "" the default, reposShown what it resolves to), the agents
+	// absolute and checked; reposShown: shown, with the repos found), the agents
 	// chosen (an `atl image build --agents` list, "" for the old flow:
 	// adopting from the list), its default agent ("": none); choice is the
 	// step shown (wsAgents, wsDefault); created the workspace made, whose
@@ -190,18 +185,9 @@ func NewWorkspacePicker(ctx context.Context, s WorkspaceSelector) *WorkspacePick
 	ri.Prompt = "repos dir> "
 	styleInput(&ri)
 	m := &WorkspacePicker{ctx: ctx, s: s, selName: s.Preselect, filterInput: fi, nameInput: ni, reposInput: ri}
-	m.reposInput.Placeholder = "where your canonical clones are (empty: " + m.defaultReposText() + ")"
+	m.reposInput.Placeholder = "the directory that holds your git repos (required)"
 	m.resize(80, 24)
 	return m
-}
-
-// defaultReposText says what an empty repos dir is: $ATL_REPOS (Prepare
-// takes it first), else the workspace's repos/.
-func (m *WorkspacePicker) defaultReposText() string {
-	if d := strings.TrimSpace(m.s.DefaultRepos); d != "" {
-		return "$ATL_REPOS, " + m.abbrev(d)
-	}
-	return "the workspace's repos/"
 }
 
 // resize sets the screen's size and the inputs' widths (a textinput
@@ -459,6 +445,17 @@ func (m *WorkspacePicker) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 		}
 		if !r.Workspace {
 			m.newAgents = "" // adopting: no agent steps
+			if _, err := m.s.Prepare(r.Name, workspace.Config{}); errors.As(err, new(*workspace.ReposError)) || errors.As(err, new(*workspace.AdoptDBError)) {
+				// Its repos dir is not known (nothing in its
+				// devcontainer.json, no $ATL_REPOS), or not usable: the new
+				// workspace's steps, from the repos dir.
+				m.newName, m.newRepos, m.reposShown, m.choice, m.created = r.Name, "", "", nil, nil
+				m.mode = wsRepos
+				m.reposInput.SetValue("")
+				m.reposInput.Focus()
+				m.setStatus("adopting "+r.Name+": "+firstLine(err.Error()), true)
+				return nil
+			}
 			cmd, _ := m.prepare(r.Name, workspace.Config{}, nil)
 			return cmd
 		}
@@ -508,9 +505,9 @@ func (m *WorkspacePicker) newKey(msg tea.KeyPressMsg) tea.Cmd {
 			return nil
 		}
 		// What refuses the name itself (a path too long for the gate's
-		// socket, ...) is said now; a box's workspace without its repos
-		// is not refused yet: the next step asks them.
-		if _, err := m.s.Prepare(name, workspace.Config{}); err != nil && !errors.As(err, new(*workspace.AdoptDBError)) {
+		// socket, ...) is said now; the repos dir (a box's workspace's too)
+		// is not refused yet: the next step asks it.
+		if _, err := m.s.Prepare(name, workspace.Config{}); err != nil && !errors.As(err, new(*workspace.AdoptDBError)) && !errors.As(err, new(*workspace.ReposError)) {
 			m.setStatus(firstLine(err.Error()), true)
 			return nil
 		}
@@ -536,11 +533,12 @@ func (m *WorkspacePicker) cancelNew() {
 	m.setStatus("new workspace cancelled", false)
 }
 
-// reposKey handles a key while the new workspace's repos dir is typed
-// (empty: the default, $ATL_REPOS or its repos/). enter resolves it ("~"
-// and a relative path made absolute, as Prepare does) and refuses one
-// that does not exist outside the workspace; then the image's agents are
-// asked (ImageAgents) before the agents step.
+// reposKey handles a key while the new workspace's repos dir is typed: it
+// has no default, so one is required. enter resolves it ("~" and a
+// relative path made absolute) and checks it, as Prepare does
+// (workspace.ValidateReposDir: it must exist and hold git repos), saying
+// why not; then the image's agents are asked (ImageAgents) before the
+// agents step.
 func (m *WorkspacePicker) reposKey(msg tea.KeyPressMsg) tea.Cmd {
 	switch msg.String() {
 	case "esc":
@@ -548,18 +546,18 @@ func (m *WorkspacePicker) reposKey(msg tea.KeyPressMsg) tea.Cmd {
 		return nil
 	case "enter":
 		typed := strings.TrimSpace(m.reposInput.Value())
+		if typed == "" {
+			m.setStatus("type the directory that holds your git repos (there is no default)", true)
+			return nil
+		}
 		p, err := m.s.Prepare(m.newName, workspace.Config{Repos: typed})
 		if err != nil {
 			m.setStatus(firstLine(err.Error()), true)
 			return nil
 		}
-		if p.ReposDir != "" && !p.ReposInside() && !m.dirExists(p.ReposDir) {
-			m.setStatus("repos dir "+m.abbrev(p.ReposDir)+" does not exist: create it (your clones go there) or type another", true)
-			return nil
-		}
-		m.newRepos, m.reposShown = "", m.abbrev(p.ReposDir)
-		if typed != "" {
-			m.newRepos = p.ReposDir
+		m.newRepos, m.reposShown = p.ReposDir, m.abbrev(p.ReposDir)
+		if n := len(p.ReposFound); n > 0 {
+			m.reposShown += fmt.Sprintf(" (%d git repo(s): %s)", n, strings.Join(p.ReposFound, ", "))
 		}
 		m.image, m.sharedImage = sandbox.DefaultImage, true
 		if sb := p.Config.Sandbox; sb != nil && sb.Image != "" && sb.Image != sandbox.DefaultImage {
@@ -583,14 +581,6 @@ func (m *WorkspacePicker) reposKey(msg tea.KeyPressMsg) tea.Cmd {
 	var cmd tea.Cmd
 	m.reposInput, cmd = m.reposInput.Update(msg)
 	return cmd
-}
-
-func (m *WorkspacePicker) dirExists(dir string) bool {
-	if m.s.DirExists != nil {
-		return m.s.DirExists(dir)
-	}
-	fi, err := os.Stat(dir)
-	return err == nil && fi.IsDir()
 }
 
 // imageText names the new workspace's task image for a sentence.

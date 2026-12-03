@@ -60,6 +60,8 @@ const (
 	modeSetup
 	// modeChoice: a list to pick one row of (Model.choice: I, H).
 	modeChoice
+	// modeRepos: the repos prompt (R) changes the repos dir (Model.reposAsk).
+	modeRepos
 )
 
 // confirmState is the done/cancel dialog: confirming (space ticks the box,
@@ -270,6 +272,20 @@ type Model struct {
 	// saveHarness makes name the harness of the workspace (atelier.toml);
 	// nil: no workspace is active, and the picker does not offer it.
 	saveHarness func(name string) error
+	// R, the repos prompt (reposAsk, back to reposBack): validateRepos
+	// checks a typed path (workspace.ValidateReposDir), saveRepos saves it
+	// in reposFile (the workspace's atelier.toml), both nil without a
+	// workspace; reposEnv: the user's $ATL_REPOS overrides it; home is
+	// shown as "~". reposChanged: one was saved, atl restarts on it
+	// (restartDue).
+	validateRepos func(path string) (string, []string, error)
+	saveRepos     func(abs string) error
+	reposFile     string
+	reposEnv      bool
+	home          string
+	reposAsk      *reposAsk
+	reposBack     mode
+	reposChanged  bool
 	// notes is the in-place notes editor (`m`), bound to the task it was
 	// opened on; nil when not editing.
 	notes *notesEditor
@@ -864,6 +880,8 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 		return tea.Batch(cmds...)
 	case setupMsg:
 		return m.setupChecked(msg)
+	case reposCheckedMsg:
+		return m.reposChecked(msg)
 	case harnessSetMsg:
 		return m.harnessSet(msg)
 
@@ -1329,6 +1347,8 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 		return m.askKey(key)
 	case modeChoice:
 		return m.choiceKey(key)
+	case modeRepos:
+		return m.reposKey(msg)
 	case modeSetup:
 		return m.setupViewKey(key)
 	case modeHelp:
@@ -1625,7 +1645,7 @@ func (m *Model) normalKey(key string) tea.Cmd {
 		return m.openLearnings()
 	case "l":
 		return m.askLearn(modeNormal)
-	case "I", "T", "H", "g":
+	case "I", "T", "H", "R", "g":
 		return m.setupKey(key, modeNormal)
 	case "U":
 		if m.quitRequested {

@@ -59,7 +59,9 @@ func (d db) guard(ctx context.Context, in Input, env func(string) string) (int, 
 	if task == nil {
 		return 0, "", errors.New("ro guard: cannot resolve task (no ATL_TASK, session or task cwd); allowing")
 	}
-	if len(task.Repos) == 0 {
+	if len(task.Repos) == 0 || p.Repos == "" {
+		// No repos dir set (atl refuses to run without one; the hook
+		// never fails): no canonical clone to keep edits out of.
 		return 0, "", nil
 	}
 

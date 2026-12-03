@@ -21,14 +21,22 @@ var noteAuthors = []string{model.AuthorUser, model.AuthorAgent, model.AuthorAssi
 // sandbox.AssistantCommands).
 func (c *cli) learnCmd() *cobra.Command {
 	var dryRun, asJSON, retrySkipped bool
-	var task string
+	var task, agent string
 	cmd := &cobra.Command{
-		Use:   "learn [--task <task>] [--retry-skipped] [--dry-run [--json]]",
+		Use:   "learn [--task <task>] [--agent claude|antigravity] [--retry-skipped] [--dry-run [--json]]",
 		Short: "Learn your preferences across tasks (--dry-run: print each task's extract, call no model)",
-		Args:  args(cobra.NoArgs),
+		Long: "The model calls go to the analysis agent: --agent, else the workspace's default agent (harness in\n" +
+			"atelier.toml, $ATL_HARNESS), else the one the task image (with the sandbox off: PATH) has, as for\n" +
+			"atl token. Claude Code runs claude -p (model haiku unless [learn] preclean_model/analyse_model say\n" +
+			"otherwise); Antigravity runs agy (its default model unless agy_preclean_model/agy_analyse_model).\n" +
+			"See docs/learning.md.",
+		Args: args(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if asJSON && !dryRun {
 				return usagef("--json goes with --dry-run")
+			}
+			if agent != "" && dryRun {
+				return usagef("--agent does not go with --dry-run")
 			}
 			if retrySkipped && dryRun {
 				return usagef("--retry-skipped does not go with --dry-run")
@@ -38,7 +46,7 @@ func (c *cli) learnCmd() *cobra.Command {
 				return err
 			}
 			if !dryRun {
-				return c.learnRun(cmd, ap, task, retrySkipped)
+				return c.learnRun(cmd, ap, task, agent, retrySkipped)
 			}
 			exs, err := ap.LearnExtracts(cmd.Context(), task)
 			if err != nil {
@@ -73,6 +81,7 @@ func (c *cli) learnCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "build and print the extracts only; no model is called")
 	cmd.Flags().StringVar(&task, "task", "", "only this task (default: every task, open or closed)")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "with --dry-run: print the extracts as JSON")
+	cmd.Flags().StringVar(&agent, "agent", "", "the analysis agent: claude or antigravity (default: the workspace's default agent, else the one installed)")
 	cmd.Flags().BoolVar(&retrySkipped, "retry-skipped", false, "first forget which occurrences Analyse skipped (left out in 2 runs), so they are sent again")
 	return cmd
 }
@@ -91,8 +100,8 @@ func (c *cli) extractWarnings(exs []app.TaskExtract) {
 // reason, cost), failed (why) or empty; then the totals; then what
 // Analyse did and the status changes. A task whose pre-clean failed, or
 // a failed Analyse, makes it exit 1.
-func (c *cli) learnRun(cmd *cobra.Command, ap *app.App, task string, retrySkipped bool) error {
-	run, err := ap.Learn(cmd.Context(), task, retrySkipped)
+func (c *cli) learnRun(cmd *cobra.Command, ap *app.App, task, agent string, retrySkipped bool) error {
+	run, err := ap.Learn(cmd.Context(), task, agent, retrySkipped)
 	if err != nil {
 		return err
 	}

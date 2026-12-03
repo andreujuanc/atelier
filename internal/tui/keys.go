@@ -55,6 +55,10 @@ func (m *Model) handlePaste(msg tea.PasteMsg) tea.Cmd {
 		return cmd
 	case modeLearnEdit:
 		return m.learnEditPaste(msg)
+	case modeRepos:
+		if m.reposAsk != nil {
+			return m.reposAsk.paste(msg)
+		}
 	case modeNotes:
 		e := m.notes
 		switch {
@@ -125,6 +129,9 @@ func (m *WorkspacePicker) paste(msg tea.PasteMsg) tea.Cmd {
 func (m *Model) restyleInputs() {
 	styleInput(&m.filterInput)
 	styleInput(&m.renameInput)
+	if m.reposAsk != nil {
+		styleInput(&m.reposAsk.input)
+	}
 	for _, f := range []*newForm{m.form, m.lastForm} {
 		if f != nil {
 			for i := range f.inputs {

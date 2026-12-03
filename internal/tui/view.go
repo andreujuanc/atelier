@@ -1019,11 +1019,13 @@ func (m *Model) helpLine(w int) string {
 		items = []helpItem{{"", "editing the learning:"}, {"enter/ctrl+s", "save"}, {"esc", "cancel"}, {"", "one line, at most " + strconv.Itoa(learn.MaxLearningText) + " characters"}}
 	case modeChoice:
 		items = []helpItem{{"↑/↓", "move"}, {"enter", "choose"}, {"1-3", "choose by number"}, {"esc", "cancel"}}
+	case modeRepos:
+		items = []helpItem{{"enter", "check and save"}, {"esc", "leave"}}
 	case modeSetup:
 		if m.setup == nil || m.setup.Sandbox {
 			items = append(items, helpItem{"I", "build the task image"})
 		}
-		items = append(items, helpItem{"T", "Claude Code token"}, helpItem{"H", "default agent"}, helpItem{"r", "refresh"}, helpItem{"esc/S", "close"})
+		items = append(items, helpItem{"T", "Claude Code token"}, helpItem{"H", "default agent"}, helpItem{"R", "repos dir"}, helpItem{"r", "refresh"}, helpItem{"esc/S", "close"})
 	case modeAsk:
 		yes := ""
 		if m.ask != nil {
@@ -1074,6 +1076,9 @@ func (m *Model) overlay(w, h int) *dialog {
 		return m.choice.dialog(w, h)
 	case m.mode == modeSetup:
 		return m.setupDialog(w, h)
+	case m.mode == modeRepos && m.reposAsk != nil:
+		iw := dialogWidth(76, w)
+		return box("Repos dir", m.reposAsk.lines(iw, max(h-2, 1), m.reposIntro(), m.spinner()), iw, primary)
 	}
 	return nil
 }
@@ -1176,7 +1181,7 @@ var helpSections = []helpSection{
 	// Last: a short screen cuts the end, and these are for the first run.
 	{"Setup", []helpItem{{"g", "get started: the setup checklist"},
 		{"I", "build the task image (asks agents)"}, {"T", "log in an agent (atl token; asks which when both need it)"},
-		{"H", "the default agent"}}},
+		{"H", "the default agent"}, {"R", "the repos dir (where your git repos are)"}}},
 }
 
 // helpColumn renders sections at width w, a blank line between them.

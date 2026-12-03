@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"sync"
 	"syscall"
 	"time"
@@ -68,7 +69,13 @@ func RunContext(parent context.Context, a *app.App) error {
 			// commands run in the windows it creates.
 			return ws.SetSetting(harness.EnvVar, name)
 		}
+		// R: the repos dir, saved in atelier.toml; atl restarts on it.
+		m.validateRepos = func(path string) (string, []string, error) { return workspace.ValidateReposDir(ws.Dir, path) }
+		m.saveRepos = func(abs string) error { return workspace.SetRepos(ws.Dir, abs) }
+		m.reposFile = filepath.Join(ws.Dir, workspace.File)
+		m.reposEnv = workspace.UserEnv(workspace.ReposVar) != ""
 	}
+	m.home, _ = os.UserHomeDir()
 	m.updater = NewUpdater()
 	bin, err := os.Executable()
 	if err != nil || bin == "" {

@@ -83,7 +83,14 @@ cd ~/atelier/workspaces/work                # or: atl -w work …, or ATL_WORKSP
 ```
 
 `--repos` is the directory that holds your canonical clones (`~/src/work/api`,
-`~/src/work/web`, …). atl never edits them; tasks get worktrees.
+`~/src/work/web`, …). atl never edits them; tasks get worktrees. It has **no default**: it must
+exist and hold at least one git repo, and must not be the workspace dir or inside what atl
+keeps there (`tasks/`, `data/`, `config/`, `state/`, `run/`). Without `--repos` (or
+`$ATL_REPOS`, or a box's `devcontainer.json`) `atl workspace new` asks for it on a terminal and
+refuses elsewhere. Every atl command but `workspace`, `doctor`, `version`, `update`, `help` and
+the internal or in-task ones (`hook`, `statusline`, `gate`, `note`, `notes`, `push`, `fetch`)
+refuses to run until it is set and usable: `repos dir not set: set repos in
+<workspace>/atelier.toml or $ATL_REPOS`; `atl` (the TUI) asks for it instead.
 
 **3. Build the task image** (what task and assistant containers run), and pick the agent CLIs
 it gets:
@@ -194,19 +201,22 @@ The top bar shows the workspace and what the sessions are doing (waiting for you
 running, idle, stopped). Colours follow the terminal's light or dark background.
 
 **First run.** `atl` with no workspace shows the workspace selector: `n` creates one step by
-step: its name; its repos dir, which must exist (empty means `$ATL_REPOS`, else the workspace's
-`repos/`); the agents of its task image (Claude Code, Antigravity or both) and, for both, the
+step: its name; its repos dir (required, no default: it must exist and hold a git repo); the agents of its task image (Claude Code, Antigravity or both) and, for both, the
 default agent. It then offers to build that image on the spot and opens the workspace; a
 failed build stays in the selector with its error. Building the shared `atelier-task` keeps the
 agents it already has. With `ATL_SANDBOX=off`, `n` asks which agents you will use (install them
 on this machine) and offers no build. The chosen agents are recorded in
-`<workspace>/state/agents`. In a workspace, while sessions cannot start yet, the details pane
+`<workspace>/state/agents`. Opening a workspace without a usable repos dir (none set, or one
+that is missing or has no git repo) shows only a prompt, "Where are your git repos?", empty:
+`enter` checks the path and asks again with the reason, or shows the repos found and saves
+`repos = "<absolute path>"` in `atelier.toml`, then the TUI starts; `esc` or `ctrl+c` quits
+atl. In a workspace, while sessions cannot start yet, the details pane
 starts with a **Set up** checklist (with tasks, the top bar says `setup incomplete (g)`
-instead): Docker, the task image and the agents in it, the default agent, Claude Code's token,
+instead): the repos dir, Docker, the task image and the agents in it, the default agent, Claude Code's token,
 Antigravity's login, each with its fix. `I` builds the image (preselecting the agents the image
 has, the recorded ones and the default agent), `T` runs `atl token` (for the agent whose
-login is missing, asking which when both are), `H` sets the default agent, `g` ("get
-started") shows every item. When the task image is not built yet (Docker answering, the
+login is missing, asking which when both are), `H` sets the default agent, `R` changes the repos dir (the same prompt; atl restarts on the
+new one once nothing runs), `g` ("get started") shows every item. When the task image is not built yet (Docker answering, the
 sandbox on), entering the workspace opens `I`'s dialog by itself, once per
 start or switch, if no other dialog or the filter is open when the check ends (`esc` dismisses it; the checklist and `I` stay). A custom image (one atl did
 not build, other than `atelier-task`) gets no `I` or build offer. The checklist is checked in the background, every 30 s and after
@@ -236,6 +246,7 @@ each of those keys. `atl workspace new` prints the same steps as commands
 | `I` | build (or rebuild) the task image: asks which agents (Claude Code, Antigravity, both; preselected: the image's, the recorded ones and the default agent), then runs `atl image build --agents … --yes` on the terminal (not offered for a custom image) |
 | `T` | run `atl token` on the terminal: for the agent whose login is missing (`--agent`), asking which when both are, or when neither is and the workspace has no default agent but both installed |
 | `H` | the workspace's default agent: Claude Code, Antigravity, or ask each time (`harness` in `atelier.toml`) |
+| `R` | the repos dir: where your git repos are (checked, saved as `repos` in `atelier.toml`; atl restarts on it) |
 | `?` | every key, with what it does (any key closes it) |
 | `q` | quit (waits for running operations; `ctrl+c` again forces) |
 
@@ -278,7 +289,7 @@ atl cancel <task> [--force]
 atl note <task> <text...> [--author user|assistant|agent]   # append a dated line to the notes
 atl notes <task> [--set < file | --clear]
 atl transcript <task> [--session ID] [--tail N]       # condensed Claude transcript
-atl learn [--task T] [--retry-skipped]   # pre-clean each task, group what you said into learnings, score them (cheap model, own container; docs/learning.md)
+atl learn [--task T] [--agent claude|antigravity] [--retry-skipped]   # pre-clean each task, group what you said into learnings, score them (cheap model of the analysis agent: --agent, else the default agent, else the one installed; own container; docs/learning.md)
 atl learn --dry-run [--task T] [--json]   # what learning reads per task: your prompts, notes; no model
 atl learnings [ls] [--all] [--json]  # proposed and accepted learnings (--all: candidates, rejected)
 atl learnings show <id> [--json]     # a learning and its occurrences (your quotes)
@@ -401,7 +412,7 @@ What Antigravity sessions get: state tracking (running, idle, stopped, ended: qu
 ends the session, a crash leaves it stopped and resumable), the start context, the read-only
 repo guard (every tool call that writes to a path in a canonical clone is denied; reads are
 not), resume (`agy --resume <conversation id>`), conversation titles (`atl show`, the session
-picker), `atl learn` (it reads agy's conversation logs; see
+picker), `atl learn` (it reads agy's conversation logs, and runs its model calls with agy when Antigravity is the analysis agent; see
 [docs/learning.md](docs/learning.md)). agy asks its own approvals (file creation, commands) in
 its window, as Claude Code does. Not (yet): the `waiting` state (agy has no hook for a
 permission prompt), the status line. The assistant is Claude Code only.
@@ -416,7 +427,7 @@ Strict TOML: every key optional, unknown keys are an error. `~/` expands in `rep
 
 | key | default | meaning |
 |---|---|---|
-| `repos` | `"repos"` | directory of canonical clones |
+| `repos` | none: required (asked by `atl`) | directory of canonical clones; must exist and hold a git repo |
 | `git_config` | `"gitconfig"` if that file exists, else git's own | global git config for atl and everything it runs (`GIT_CONFIG_GLOBAL`) |
 | `context` | none | text added to the start context of the assistant and of unsandboxed sessions (max 1000 bytes) |
 | `tmux_socket` | `"atl-<name>"` | `tmux -L` name of the workspace's tmux server |
@@ -425,7 +436,7 @@ Strict TOML: every key optional, unknown keys are an error. `~/` expands in `rep
 | `[sandbox] mounts` | none | host paths every task gets read-only ([docs/sandbox.md](docs/sandbox.md#host-files-for-every-task)) |
 | `[sandbox] context` | none | text added to sandboxed sessions' start context (max 1000 bytes) |
 | `[sandbox] registries` | none | registries tasks may pull from besides Docker Hub, ghcr.io, quay.io, mcr.microsoft.com, gcr.io, registry.k8s.io, public.ecr.aws (`"localhost:5000"`, `"*.pkg.dev"`; [docs/sandbox.md](docs/sandbox.md#registries-tasks-may-pull-from)) |
-| `[learn] ...` | [docs/learning.md](docs/learning.md#defaults-to-tune) | `prompt_cap` 2048 (bytes), `reply_snippet` 200 (chars), `task_cap` 65536 (bytes; oldest prompts dropped past it), `notes_cap` 16384 (bytes; others' lines dropped before yours), `weight_strong`/`_normal`/`_mild`, `half_life_proposed`/`_accepted` (days), `propose_score`, `propose_tasks`, `fade_ratio` (0.75: a proposal fades below this × `propose_score`), `outdated_score`, `inject_budget` (800 bytes: the accepted learnings in the start context), `parallelism`, `preclean_model`/`_effort`, `analyse_model`/`_effort`, `max_call_usd` (0.25: what one model call may spend) |
+| `[learn] ...` | [docs/learning.md](docs/learning.md#defaults-to-tune) | `prompt_cap` 2048 (bytes), `reply_snippet` 200 (chars), `task_cap` 65536 (bytes; oldest prompts dropped past it), `notes_cap` 16384 (bytes; others' lines dropped before yours), `weight_strong`/`_normal`/`_mild`, `half_life_proposed`/`_accepted` (days), `propose_score`, `propose_tasks`, `fade_ratio` (0.75: a proposal fades below this × `propose_score`), `outdated_score`, `inject_budget` (800 bytes: the accepted learnings in the start context), `parallelism`, `preclean_model`/`_effort`, `analyse_model`/`_effort` (haiku; the efforts also go to agy), `agy_preclean_model`/`agy_analyse_model` (empty: agy's default model; used when Antigravity is the [analysis agent](docs/learning.md#analysis-agent)), `max_call_usd` (0.25: what one Claude Code call may spend) |
 
 ```toml
 repos = "~/src/work"
@@ -463,7 +474,7 @@ A variable set in the environment wins over `atelier.toml`.
 |---|---|---|
 | `ATL_WORKSPACES` | `~/atelier/workspaces` | the workspaces root |
 | `ATL_WORKSPACE` | from the current directory | the workspace: name or absolute path |
-| `ATL_REPOS` | `repos` | canonical clones |
+| `ATL_REPOS` | `repos` (no default) | canonical clones |
 | `ATL_TASKS` | `<workspace>/tasks` | task dirs |
 | `ATL_TMUX_SOCKET` | `tmux_socket` | tmux server name |
 | `ATL_HARNESS` | `harness` | agent CLI of new sessions |

@@ -356,6 +356,7 @@ binary; its agy answer is remembered as `imageHasAgy`'s is).
 
 The assistant (`atl assistant`) and the status line stay Claude Code features. `atl token`
 logs in either (see Authentication); `atl learn` reads agy's conversation logs too (see
-[learning.md](learning.md#antigravity-sessions); its learner still runs Claude Code). An
+[learning.md](learning.md#antigravity-sessions)) and can run its model calls with agy
+(the [analysis agent](learning.md#analysis-agent), chosen as `atl token` chooses). An
 Antigravity session's title is agy's own for the conversation, else its first prompt, else its
 window name.

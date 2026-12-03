@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -157,13 +156,8 @@ func (a *App) mergeRepos(o NewTaskOpts) ([]model.TaskRepo, error) {
 // component, not reserved in the task dir) and mode (empty → rw).
 func validRepoArg(name string, mode model.Mode) (string, model.Mode, error) {
 	name = strings.TrimSpace(name)
-	if name == "" || strings.ContainsAny(name, `/\`) || name == "." || name == ".." {
-		return "", "", fmt.Errorf("invalid repo name %q", name)
-	}
-	// The task dir also holds the generated CLAUDE.md and .claude/ (and,
-	// for Antigravity, AGENTS.md, .agents/ and the links to the ro repos).
-	if slices.ContainsFunc([]string{".claude", "CLAUDE.md", ".agents", gen.AgentsMD, gen.ROLinksDir}, func(r string) bool { return strings.EqualFold(name, r) }) {
-		return "", "", fmt.Errorf("invalid repo name %q (reserved in the task dir)", name)
+	if err := gen.CheckRepoName(name); err != nil {
+		return "", "", err
 	}
 	if mode == "" {
 		mode = model.ModeRW

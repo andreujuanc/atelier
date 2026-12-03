@@ -9,17 +9,18 @@ import (
 	"github.com/andreujuanc/atelier/internal/harness"
 )
 
-// TestPlanAgents: a plan's ReposDir is absolute; Write records its Agents
-// in state/agents, which Agents reads back (in harness order, unknown
-// names dropped); no Agents, no record.
+// TestPlanAgents: a plan's ReposDir is absolute (with the repos found);
+// Write records its Agents in state/agents, which Agents reads back (in
+// harness order, unknown names dropped); no Agents, no record.
 func TestPlanAgents(t *testing.T) {
 	root := env(t)
+	src := gitRepos(t, filepath.Join(os.Getenv("HOME"), "src"), "api", "web")
 	p, err := Prepare(root, "alpha", Config{Repos: "src"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := filepath.Join(os.Getenv("HOME"), "src"); p.ReposDir != want || p.ReposInside() {
-		t.Errorf("repos %q inside %v, want %q", p.ReposDir, p.ReposInside(), want)
+	if p.ReposDir != src || !slices.Equal(p.ReposFound, []string{"api", "web"}) {
+		t.Errorf("repos %q found %v, want %q", p.ReposDir, p.ReposFound, src)
 	}
 	p.Agents = []harness.Name{harness.Antigravity, harness.Claude}
 	if err := p.Write(); err != nil {
@@ -36,12 +37,9 @@ func TestPlanAgents(t *testing.T) {
 		t.Errorf("agents with an unknown name %v", got)
 	}
 
-	p, err = Prepare(root, "beta", Config{})
+	p, err = Prepare(root, "beta", Config{Repos: src})
 	if err != nil {
 		t.Fatal(err)
-	}
-	if !p.ReposInside() || p.ReposDir != filepath.Join(root, "beta", "repos") {
-		t.Errorf("default repos %q", p.ReposDir)
 	}
 	if err := p.Write(); err != nil {
 		t.Fatal(err)

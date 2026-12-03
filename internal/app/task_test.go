@@ -1125,16 +1125,26 @@ func TestPrepareTaskDirSymlinks(t *testing.T) {
 	}
 }
 
-func TestDoctorMissingRepos(t *testing.T) {
+// TestDoctorRepos: the repos dir has no default: missing, not set or
+// without a git repo, doctor fails it, saying where to set it; with one,
+// it passes and counts them.
+func TestDoctorRepos(t *testing.T) {
 	e := newTaskEnv(t)
-	checks := e.app.Doctor(context.Background())
+	repoCheck := func() Check {
+		for _, c := range e.app.Doctor(context.Background()) {
+			if c.Name == "repos dir" {
+				return c
+			}
+		}
+		t.Fatal("no repos dir check")
+		return Check{}
+	}
 	found := map[string]Check{}
-	for _, c := range checks {
+	for _, c := range e.app.Doctor(context.Background()) {
 		found[c.Name] = c
 	}
-	r := found["repos dir"]
-	if !r.OK || !r.Warn || !strings.Contains(r.Detail, "~/repos") {
-		t.Fatalf("repos check = %+v", r)
+	if r := found["repos dir"]; r.OK || !strings.Contains(r.Detail, "does not exist") || !strings.Contains(r.Detail, "$ATL_REPOS") {
+		t.Fatalf("missing repos dir = %+v", r)
 	}
 	if c := found["tasks dir"]; !c.OK || !c.Warn {
 		t.Fatalf("tasks check = %+v", c)
@@ -1148,29 +1158,25 @@ func TestDoctorMissingRepos(t *testing.T) {
 	if err := os.MkdirAll(e.app.Paths.Repos, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	for _, c := range e.app.Doctor(context.Background()) {
-		if c.Name == "repos dir" && (c.Warn || !c.OK) {
-			t.Fatalf("existing repos dir: %+v", c)
-		}
+	if c := repoCheck(); c.OK || !strings.Contains(c.Detail, "has no git repos in it") {
+		t.Fatalf("empty repos dir: %+v", c)
 	}
-}
-
-// In a workspace the repos dir defaults to <workspace>/repos, not ~/repos:
-// the hint for a missing one names that default.
-func TestDoctorMissingReposInWorkspace(t *testing.T) {
-	e := newTaskEnv(t)
+	e.addRepo(t, "api", "main")
+	if c := repoCheck(); !c.OK || c.Warn || c.Detail != e.app.Paths.Repos+" (1 git repos)" {
+		t.Fatalf("repos dir with a repo: %+v", c)
+	}
+	repos := e.app.Paths.Repos
+	e.app.Paths.Repos = ""
+	if c := repoCheck(); c.OK || !strings.Contains(c.Detail, "not set (there is no default)") || !strings.Contains(c.Detail, "repos in the workspace's atelier.toml") {
+		t.Fatalf("not set: %+v", c)
+	}
+	// In a workspace: its atelier.toml is named.
 	ws := filepath.Join(e.root, "ws")
 	e.app.Paths.Workspace = ws
-	for _, c := range e.app.Doctor(context.Background()) {
-		if c.Name != "repos dir" {
-			continue
-		}
-		if !c.Warn || strings.Contains(c.Detail, "~/repos") || !strings.Contains(c.Detail, "(default "+filepath.Join(ws, "repos")+")") {
-			t.Errorf("repos check = %+v", c)
-		}
-		return
+	if c := repoCheck(); c.OK || !strings.Contains(c.Detail, "set repos in "+filepath.Join(ws, "atelier.toml")) {
+		t.Errorf("not set in a workspace: %+v", c)
 	}
-	t.Fatal("no repos dir check")
+	e.app.Paths.Repos = repos
 }
 
 func TestTmuxVersionCheck(t *testing.T) {
