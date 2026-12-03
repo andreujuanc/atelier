@@ -36,7 +36,17 @@ image: no clone needed for either.
 
 **1. Get `atl`** (a static Linux binary; it also runs inside containers).
 
-From the latest release (every merge to `main` is one), checked as `atl update` checks it:
+The quick way, the installer ([`site/install.sh`](site/install.sh), served by the project's
+site). It runs the same checks as the manual steps below, but against the release key
+it fetches from GitHub at that release's tag instead of the one in your clone. It installs
+into `~/.local/bin` (`ATL_INSTALL_DIR` overrides; `ATL_VERSION` picks a release) and stops
+at the first failed check. Needs curl and openssl ≥ 3:
+
+```bash
+curl -fsSL https://andreujuanc.github.io/atelier/install.sh | sh
+```
+
+Or by hand, from the latest release (every merge to `main` is one), checked as `atl update` checks it:
 the signature of `SHA256SUMS` against the release key in your clone, then the checksum.
 Needs curl and openssl ≥ 3.
 
