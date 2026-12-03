@@ -818,6 +818,9 @@ func (c *confirmState) lines(w, h int) []string {
 	case c.rm != nil:
 		head, what = c.rm.removeText()
 		tick = "Remove it"
+		if len(c.rm.repos) > 1 {
+			tick = "Remove them"
+		}
 	case c.verb == "cancel":
 		head = "Cancel " + clean(c.slug) + "?"
 	}
@@ -966,7 +969,11 @@ func (m *Model) helpLine(w int) string {
 			{"enter/space", "on Repos picks"}, {"space/←/→", "on Base toggles"}, {"ctrl+b", "backlog"},
 			{"enter", "on Backlog creates"}, {"esc", "cancel"}}
 	case modePicker:
-		items = []helpItem{{"", "type to filter"}, {"↑/↓", "move"}, {"space", "none/rw/ro"},
+		space := "none/rw/ro"
+		if m.pickTask != nil {
+			space = "none/rw/ro; in task: keep/rw (ro)/remove"
+		}
+		items = []helpItem{{"", "type to filter"}, {"↑/↓", "move"}, {"space", space},
 			{"enter", "confirm"}, {"esc", "clear filter/cancel"}}
 	case modeSessions:
 		items = []helpItem{{"↑/↓", "move"}, {"enter", "open (live: attach, past: resume)"}, {"esc", "cancel"}}
@@ -1162,6 +1169,9 @@ func (c *confirmState) dialog(w, h int) *dialog {
 	switch {
 	case c.rm != nil:
 		title = "Remove repo"
+		if len(c.rm.repos) > 1 {
+			title = "Remove repos"
+		}
 	case c.verb == "cancel":
 		title = "Cancel task"
 	}
@@ -1176,8 +1186,7 @@ type helpSection struct {
 
 var helpSections = []helpSection{
 	{"Tasks", []helpItem{{"n", "new task"}, {"t", "rename (the title)"}, {"1-5", "status: backlog … cancelled"},
-		{"d", "done (closes, asks first)"}, {"c", "cancel (closes, asks first)"}, {"a", "add repos (or ro → rw)"},
-		{"x", "remove a repo (asks first)"},
+		{"d", "done (closes, asks first)"}, {"c", "cancel (closes, asks first)"}, {"a", "add or remove repos (or ro → rw)"},
 		{"m", "edit the notes"}, {"p", "open pull requests"}, {"D", "diff in a pager"}}},
 	{"Learning", []helpItem{{"L", "review learnings"}, {"l", "run atl learn (asks first)"}}},
 	{"Sessions", []helpItem{{"enter", "open (attach or pick)"}, {"s", "new session"}, {"r", "resume stopped sessions"},

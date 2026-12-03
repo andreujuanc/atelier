@@ -23,8 +23,8 @@ const restartPoll = 2 * time.Second
 // AddRepos, which adds the repos and restarts the sessions (and refuses
 // again if something started meanwhile). Ticking the box and enter forces
 // the restart, which ends what runs; esc gives up, with nothing changed.
-// While AddRepos runs, keys wait. An `x` run (removing a repo) opens the
-// same dialog, with app.RemoveRepos and app.RemoveCheck in their places.
+// While AddRepos runs, keys wait. The removals of the picker (rmReq) open
+// the same dialog, with app.RemoveRepos and app.RemoveCheck in their places.
 type restartState struct {
 	id      int64
 	slug    string
@@ -37,19 +37,22 @@ type restartState struct {
 	adding   bool // an AddRepos of this dialog runs
 	force    bool // confirmed: the forced AddRepos runs, or follows the check in flight
 	seq      int  // of the tick or check it waits for (restartSeq)
-	// rm: the removal of an `x` run (app.RemoveRepos, app.RemoveCheck)
-	// rather than an `a` run; discard: its removal discards uncommitted
-	// changes (as confirmed).
+	// rm: a removal (app.RemoveRepos, app.RemoveCheck) rather than an add;
+	// discard: it discards uncommitted changes (as confirmed); then: the
+	// removal that follows the add.
 	rm      *rmReq
 	discard bool
+	then    *rmReq
 }
 
-// addDoneMsg ends an AddRepos call of an `a` run (force: forced).
+// addDoneMsg ends an AddRepos call of an `a` run (force: forced; then:
+// the removal to run after it).
 type addDoneMsg struct {
 	id    int64
 	slug  string
 	repos []app.RepoArg
 	force bool
+	then  *rmReq
 	res   *app.AddResult
 	err   error
 }
@@ -68,8 +71,8 @@ type restartCheckMsg struct {
 	err     error
 }
 
-// addRun runs AddRepos for repos on task id.
-func (m *Model) addRun(id int64, slug string, repos []app.RepoArg, force bool) tea.Cmd {
+// addRun runs AddRepos for repos on task id; removal then follows it.
+func (m *Model) addRun(id int64, slug string, repos []app.RepoArg, force bool, then *rmReq) tea.Cmd {
 	m.busy[id] = "add " + summary(repos) + " to " + slug
 	be, ctx, flush := m.be, m.ctx, m.flushOut
 	return func() tea.Msg {
@@ -77,17 +80,17 @@ func (m *Model) addRun(id int64, slug string, repos []app.RepoArg, force bool) t
 		if flush != nil {
 			flush() // AddRepos' output lines land before this result
 		}
-		return addDoneMsg{id: id, slug: slug, repos: repos, force: force, res: res, err: err}
+		return addDoneMsg{id: id, slug: slug, repos: repos, force: force, then: then, res: res, err: err}
 	}
 }
 
-// dialogAdd runs dialog r's AddRepos (RemoveRepos for an `x` run).
+// dialogAdd runs dialog r's AddRepos (RemoveRepos for a removal).
 func (m *Model) dialogAdd(r *restartState) tea.Cmd {
 	r.adding = true
 	if r.rm != nil {
 		return m.rmRun(*r.rm, r.discard, r.force)
 	}
-	return m.addRun(r.id, r.slug, r.repos, r.force)
+	return m.addRun(r.id, r.slug, r.repos, r.force, r.then)
 }
 
 // restartTick schedules the next check of dialog r.
@@ -132,7 +135,7 @@ func (m *Model) addDone(msg addDoneMsg) tea.Cmd {
 			m.setStatusErr(firstLine("add to "+msg.slug+" not done: "+busy.Error()), true)
 			return nil
 		}
-		m.restart = &restartState{id: msg.id, slug: msg.slug, repos: msg.repos, running: busy.Running}
+		m.restart = &restartState{id: msg.id, slug: msg.slug, repos: msg.repos, running: busy.Running, then: msg.then}
 		m.mode = modeRestart
 		return m.restartTick(m.restart)
 	}
@@ -148,7 +151,18 @@ func (m *Model) addDone(msg addDoneMsg) tea.Cmd {
 			failed = append(failed, firstLine(f.Error()))
 		}
 	}
+	if msg.then != nil && msg.err == nil && len(failed) == 0 {
+		return m.addedThen(*msg.then, added, restarted) // now the removals
+	}
 	text := addSummary(msg.slug, added, failed, restarted)
+	if msg.then != nil {
+		// A failed add stops the removals: they were meant together.
+		if msg.err != nil {
+			text = strings.TrimPrefix(text+"; add: "+msg.err.Error(), "; ")
+		}
+		m.setStatusErr(firstLine(text)+"; nothing removed", true)
+		return m.reload()
+	}
 	switch {
 	case msg.err != nil && text != "":
 		m.setStatusErr(strings.TrimSpace(text+"; "+msg.err.Error()), true)
@@ -238,7 +252,7 @@ func (m *Model) restartKey(key string) tea.Cmd {
 	case "esc", "n", "N":
 		m.closeRestart()
 		if r.rm != nil {
-			m.setStatus("remove from " + r.slug + " cancelled; nothing changed")
+			m.setStatus(r.rm.aborted())
 		} else {
 			m.setStatus("add to " + r.slug + " cancelled; nothing changed")
 		}
