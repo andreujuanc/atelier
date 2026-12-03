@@ -258,14 +258,18 @@ func TestNewTaskRollback(t *testing.T) {
 	e.addRepo(t, "web", "main")
 	opts := NewTaskOpts{Title: "Roll back", Repos: []RepoArg{{"api", model.ModeRW}, {"web", model.ModeRW}}}
 
-	// Second rw repo has no origin: fails before anything is created.
+	// Second rw repo has a pinned origin, taken out of its config since:
+	// fails before anything is created.
 	noOrigin := e.canonical("solo")
 	if err := os.MkdirAll(noOrigin, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	git(t, noOrigin, "init", "-q", "-b", "main")
 	git(t, noOrigin, "commit", "-q", "--allow-empty", "-m", "init")
-	if _, err := e.app.NewTask(ctx, NewTaskOpts{Title: "Roll back",
+	if err := e.app.writePin("solo", originPin{Origin: gitx.Origin{URLs: []string{filepath.Join(e.root, "gone.git")}}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.app.NewTask(ctx, NewTaskOpts{Title: "Roll back", NoFetch: true,
 		Repos: []RepoArg{{"api", model.ModeRW}, {"solo", model.ModeRW}}}); err == nil || !strings.Contains(err.Error(), "origin") {
 		t.Fatalf("no-origin err = %v", err)
 	}

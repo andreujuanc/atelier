@@ -167,10 +167,10 @@ func TestShowNotesTranscript(t *testing.T) {
 		t.Fatalf("top keys %v", got)
 	}
 	repo := raw["repos"].([]any)[0].(map[string]any)
-	if got := keys(repo); !reflect.DeepEqual(got, []string{"ahead", "base_branch", "dirty", "error", "last_commit", "mode", "name", "path", "pushed", "unpushed"}) {
+	if got := keys(repo); !reflect.DeepEqual(got, []string{"ahead", "base_branch", "base_local", "dirty", "error", "last_commit", "mode", "name", "path", "pushed", "unpushed"}) {
 		t.Fatalf("repo keys %v", got)
 	}
-	if raw["base"] != "" || repo["base_branch"] != "main" {
+	if raw["base"] != "" || repo["base_branch"] != "main" || repo["base_local"] != false {
 		t.Fatalf("base %v base_branch %v", raw["base"], repo["base_branch"])
 	}
 	if repo["ahead"].(float64) != 1 || repo["pushed"] != false || repo["unpushed"].(float64) != 1 || repo["dirty"] != false || repo["path"] != wt {

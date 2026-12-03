@@ -753,7 +753,8 @@ func TestDoctorSandboxMounts(t *testing.T) {
 
 // TestSandboxPinsOrigins: the task's repos get their origin pinned before
 // its container starts, in a place none of the container's mounts reaches;
-// a repo without origin gets no pin and does not stop the sandbox.
+// an rw repo without origin is pinned as having none and does not stop the
+// sandbox.
 func TestSandboxPinsOrigins(t *testing.T) {
 	e, fd := sandboxEnv(t)
 	ctx := context.Background()
@@ -789,8 +790,9 @@ func TestSandboxPinsOrigins(t *testing.T) {
 			t.Errorf("%s pin = %+v, want %s", name, o, want)
 		}
 	}
-	if exists(p.OriginPin("local")) {
-		t.Error("a repo without origin was pinned")
+	// An rw repo without origin is pinned as having none.
+	if pin, ok, err := e.app.loadPin("local"); err != nil || !ok || !pin.None {
+		t.Errorf("local pin = %+v, %v, %v; want pinned as having none", pin, ok, err)
 	}
 
 	// No mount of the container reaches the pins, with or without a workspace.

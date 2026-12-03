@@ -115,7 +115,8 @@ what is left of its sandbox is removed: its container and every container, netwo
 the task created (volume data included), its gate, and its Claude dir except transcripts; its
 project's setup or next session starts a new container. Then the task dir, `CLAUDE.md` and settings come back,
 each rw worktree is recreated on `atl/<slug>` (from the kept local branch, else
-`origin/atl/<slug>`, else a new branch from the base, with a warning), and the project's
+`origin/atl/<slug>`, else a new branch from the base, with a warning; a repo with no origin is
+not fetched and starts from a local branch, see [git.md](git.md#repos-with-no-origin)), and the project's
 setup runs. The task gets its old port offset back. Nothing is resumed automatically. If a
 step fails, the task stays closed and what was made is removed (a removed sandbox stays so).
 The assistant can do neither: its gate refuses closing and reopening.

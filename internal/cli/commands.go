@@ -74,9 +74,9 @@ func (c *cli) newCmd() *cobra.Command {
 	f := cmd.Flags()
 	f.StringVarP(&o.Project, "project", "p", "", "project whose repos to use")
 	f.StringArrayVar(&repos, "repo", nil, "repo as name[:rw|ro] (repeatable; overrides the project's mode)")
-	f.StringVar(&base, "base", "auto", "branch rw repos start from: auto (origin/dev, else develop, else default branch), default|production (origin's default branch), or a branch name on origin (auto, default and production are reserved words, so a branch with one of those names cannot be chosen)")
+	f.StringVar(&base, "base", "auto", "branch rw repos start from: auto (origin/dev, else develop, else default branch), default|production (origin's default branch), or a branch name on origin (auto, default and production are reserved words, so a branch with one of those names cannot be chosen); a repo with no origin remote starts from a local branch instead: the one its clone has checked out (auto, default) or the named one")
 	f.BoolVar(&o.Backlog, "backlog", false, "create in backlog instead of active")
-	f.BoolVar(&o.NoFetch, "no-fetch", false, "do not fetch origin before branching")
+	f.BoolVar(&o.NoFetch, "no-fetch", false, "do not fetch origin before branching (a repo with no origin remote is never fetched)")
 	f.StringVarP(&o.Description, "description", "m", "", "task description")
 	return cmd
 }
@@ -165,7 +165,7 @@ func (c *cli) addCmd() *cobra.Command {
 			return errors.Join(append(errs, err)...) // the repos that failed, then the resume's error
 		},
 	}
-	cmd.Flags().BoolVar(&noFetch, "no-fetch", false, "do not fetch origin before branching (rw)")
+	cmd.Flags().BoolVar(&noFetch, "no-fetch", false, "do not fetch origin before branching (rw; a repo with no origin remote is never fetched and starts from a local branch)")
 	cmd.Flags().BoolVar(&forceRestart, "force-restart", false, "restart the task's sessions even while things run in it (ends them)")
 	return cmd
 }
@@ -192,7 +192,7 @@ func (c *cli) reposCmd() *cobra.Command {
 	}
 	cmd.AddCommand(&cobra.Command{
 		Use:   "pin <repo>...",
-		Short: "Pin each repo's origin anew from its config (accept a changed origin URL for atl push/fetch)",
+		Short: "Pin each repo's origin anew from its config (accept a changed origin URL, or a first one, for atl push/fetch)",
 		Args:  args(cobra.MinimumNArgs(1)),
 		RunE: func(cmd *cobra.Command, a []string) error {
 			ap, err := c.App()

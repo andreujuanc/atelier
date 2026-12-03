@@ -21,6 +21,9 @@ type RepoInfo struct {
 	// BaseBranch is the origin branch the rw worktree's branch was created
 	// from (e.g. "dev"); "" if unknown or ro.
 	BaseBranch string
+	// BaseLocal: the repo has no origin; BaseBranch is a local branch of
+	// its canonical clone.
+	BaseLocal bool
 }
 
 // WriteClaudeMD writes <taskDir>/CLAUDE.md describing the task, its repos
@@ -140,7 +143,10 @@ func instructions(t model.Task, repos []RepoInfo, linkDir string) string {
 			w("- **%s** — `%s` — **ro**: canonical repo, READ-ONLY (do not modify)\n", r.Name, r.Path)
 		default:
 			from := ""
-			if r.BaseBranch != "" {
+			switch {
+			case r.BaseBranch != "" && r.BaseLocal:
+				from = fmt.Sprintf(" (branched from local branch `%s`; the repo has no origin remote)", r.BaseBranch)
+			case r.BaseBranch != "":
 				from = fmt.Sprintf(" (branched from `origin/%s`; PRs target `%s`)", r.BaseBranch, r.BaseBranch)
 			}
 			w("- **%s** — `%s` — **rw**: git worktree on branch `%s`%s; make your changes here\n", r.Name, r.Path, branch, from)

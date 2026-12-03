@@ -68,6 +68,7 @@ type jsonRepoDetail struct {
 	Mode       string      `json:"mode"`
 	Path       string      `json:"path"`
 	BaseBranch string      `json:"base_branch"`
+	BaseLocal  bool        `json:"base_local"` // base_branch is a local branch: the repo has no origin
 	Dirty      bool        `json:"dirty"`
 	Ahead      int         `json:"ahead"`
 	Pushed     bool        `json:"pushed"`
@@ -104,7 +105,7 @@ func showJSON(d *app.TaskDetail) jsonShow {
 		Repos: []jsonRepoDetail{}, Sessions: []jsonShowSession{}, Notes: d.Notes,
 	}
 	for _, r := range d.Repos {
-		jr := jsonRepoDetail{Name: r.Name, Mode: string(r.Mode), Path: r.Path, BaseBranch: r.BaseBranch, Dirty: r.Dirty, Ahead: r.Ahead,
+		jr := jsonRepoDetail{Name: r.Name, Mode: string(r.Mode), Path: r.Path, BaseBranch: r.BaseBranch, BaseLocal: r.BaseLocal, Dirty: r.Dirty, Ahead: r.Ahead,
 			Pushed: r.Pushed, Unpushed: r.Unpushed, Error: r.Err}
 		if c := r.LastCommit; c != nil {
 			jr.LastCommit = &jsonCommit{SHA: c.SHA, Subject: c.Subject, Date: rfc3339(c.Date)}
@@ -201,7 +202,10 @@ func writeShow(w io.Writer, d *app.TaskDetail) {
 	}
 	for _, r := range d.Repos {
 		fmt.Fprintf(w, "  %s (%s)  %s\n", r.Name, r.Mode, r.Path)
-		if r.BaseBranch != "" {
+		switch {
+		case r.BaseBranch != "" && r.BaseLocal:
+			fmt.Fprintf(w, "    base %s (local branch; the repo has no origin remote)\n", sanitize(r.BaseBranch))
+		case r.BaseBranch != "":
 			fmt.Fprintf(w, "    base origin/%s\n", sanitize(r.BaseBranch))
 		}
 		if r.Err == "missing" {

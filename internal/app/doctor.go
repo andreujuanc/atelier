@@ -349,11 +349,15 @@ func (a *App) checkRepoConfigs(ctx context.Context) []Check {
 	for _, r := range repos {
 		dir := a.Paths.RepoPath(r)
 		var origin *gitx.Origin
-		if o, ok, err := a.loadPin(r); err != nil {
+		if p, ok, err := a.loadPin(r); err != nil {
 			// Every fetch and push of the repo fails on it.
 			checks = append(checks, warn("repo "+r, err.Error()))
 		} else if ok {
-			origin = &o
+			origin = &p.Origin // the zero Origin when pinned as having none
+			if now, cur, err := gitx.CurrentOrigin(ctx, dir); p.None && err == nil && cur {
+				// Every task base, fetch and push of the repo fails on it.
+				checks = append(checks, warn("repo "+r, (&originAppearedError{Name: r, Now: now}).Error()))
+			}
 		}
 		if origin == nil {
 			if o, ok, err := gitx.CurrentOrigin(ctx, dir); err == nil && ok {

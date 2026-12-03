@@ -74,7 +74,7 @@ func (a *App) Push(ctx context.Context, ref string, o PushOpts, out io.Writer) (
 		// shared by its worktrees): the task can rewrite its worktree's
 		// .git file, or swap the worktree, after the check above.
 		repo := a.Paths.RepoPath(r.Name)
-		origin, err := a.remoteOrigin(ctx, r.Name, repo, out)
+		origin, err := a.remoteOrigin(ctx, r.Name, repo, "push", out)
 		if err == nil {
 			err = a.noteRefusal(r.Name, "git push", gitx.PushBranch(ctx, repo, origin, branch, o.Force, out))
 		}
@@ -111,7 +111,7 @@ func (a *App) Fetch(ctx context.Context, ref string, o FetchOpts, out io.Writer)
 		// In the canonical clone, as for Push: a fetch updates the refs its
 		// worktrees share.
 		dir = a.Paths.RepoPath(r.Name)
-		origin, err := a.remoteOrigin(ctx, r.Name, dir, out)
+		origin, err := a.remoteOrigin(ctx, r.Name, dir, "fetch", out)
 		if err == nil {
 			err = a.noteRefusal(r.Name, "git fetch", gitx.FetchOrigin(ctx, dir, origin, out))
 		}

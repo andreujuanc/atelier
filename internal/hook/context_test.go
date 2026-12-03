@@ -725,3 +725,22 @@ func TestCheckEnvContext(t *testing.T) {
 		t.Errorf("message: %v", err)
 	}
 }
+
+// A repo with no origin branched from a local branch: the context says so,
+// not origin/<branch>.
+func TestContextLocalBase(t *testing.T) {
+	p := config.Paths{Tasks: "/t", Repos: "/r"}
+	task := model.Task{Slug: "x", Title: "X", Repos: []model.TaskRepo{
+		{Name: "api", Mode: model.ModeRW, BaseBranch: "dev"},
+		{Name: "solo", Mode: model.ModeRW, BaseBranch: "main", BaseLocal: true},
+	}}
+	got := renderContext(task, "", p, "", time.Now())
+	for _, want := range []string{
+		"- api (rw, worktree " + p.WorktreePath("x", "api") + ", branched from origin/dev)\n",
+		"- solo (rw, worktree " + p.WorktreePath("x", "solo") + ", branched from local branch main; the repo has no origin remote)\n",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("context lacks %q:\n%s", want, got)
+		}
+	}
+}

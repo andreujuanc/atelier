@@ -98,7 +98,7 @@ func (a *App) repoDir(ctx context.Context, t *model.Task, r model.TaskRepo) (str
 func (a *App) repoInfos(t *model.Task) []gen.RepoInfo {
 	out := make([]gen.RepoInfo, 0, len(t.Repos))
 	for _, r := range t.Repos {
-		out = append(out, gen.RepoInfo{Name: r.Name, Mode: r.Mode, Path: a.RepoPathFor(t, r), BaseBranch: r.BaseBranch})
+		out = append(out, gen.RepoInfo{Name: r.Name, Mode: r.Mode, Path: a.RepoPathFor(t, r), BaseBranch: r.BaseBranch, BaseLocal: r.BaseLocal})
 	}
 	return out
 }
@@ -186,7 +186,8 @@ func checkRepo(ctx context.Context, name, path string) error {
 
 // NewTask creates a task: validates the inputs, fetches every rw repo and
 // records its base branch (see NewTaskOpts.Base and resolveBase) and that
-// branch's commit on origin, inserts the task row (allocating slug and port
+// branch's commit on origin (a repo with no origin: a local branch, not
+// fetched, with a warning; see taskBase), inserts the task row (allocating slug and port
 // offset atomically: the slug also free of task dirs and atl/<slug>
 // branches, see slugTaken; the offset also free of the open tasks of other
 // workspaces, see otherWorkspaceTasks), creates the task dir with a
@@ -229,14 +230,7 @@ func (a *App) NewTask(ctx context.Context, o NewTaskOpts) (*model.Task, error) {
 		if r.Mode != model.ModeRW {
 			continue
 		}
-		path := a.Paths.RepoPath(r.Name)
-		if !o.NoFetch {
-			fmt.Fprintf(a.out(), "fetching %s...\n", r.Name)
-			if err := a.fetchOrigin(ctx, r.Name, path); err != nil {
-				return nil, fmt.Errorf("repo %s: %w", r.Name, err)
-			}
-		}
-		if r.BaseBranch, r.BaseCommit, err = resolveBase(ctx, r.Name, path, base); err != nil {
+		if err := a.taskBase(ctx, r, base, !o.NoFetch, true); err != nil {
 			return nil, err
 		}
 	}
@@ -330,6 +324,80 @@ func resolveBase(ctx context.Context, name, path, base string) (branch, commit s
 		return "", "", fmt.Errorf("repo %s: %w", name, err)
 	}
 	return branch, commit, nil
+}
+
+// resolveLocalBase is resolveBase for a repo with no origin (see
+// originless): the branch is a local one of the canonical clone at path
+// and commit its tip (refs/heads/<branch>). BaseAuto and BaseDefault take
+// the branch the clone has checked out (an error while its HEAD is
+// detached); a named base must exist as refs/heads/<base>.
+//
+// Local branches, and the clone's HEAD, are in the git dir that the
+// containers of the tasks with the repo rw can write: unlike origin's
+// branches, which atl's fetch sets from the pinned origin, nothing here
+// vouches for them.
+func resolveLocalBase(ctx context.Context, name, path, base string) (branch, commit string, err error) {
+	switch base {
+	case model.BaseAuto, model.BaseDefault:
+		if branch, err = gitx.CurrentBranch(ctx, path); err != nil {
+			return "", "", fmt.Errorf("repo %s: %w", name, err)
+		}
+		if branch == "" {
+			return "", "", fmt.Errorf("repo %s has no origin remote and its HEAD is detached (%s): check out the branch to start from there, or give --base <branch>", name, path)
+		}
+		if !gitx.ValidBranchName(branch) {
+			return "", "", fmt.Errorf("repo %s has no origin remote and its checked-out branch %q is not a valid branch name", name, branch)
+		}
+	default:
+		ok, err := gitx.RefExists(ctx, path, "refs/heads/"+base)
+		if err != nil {
+			return "", "", fmt.Errorf("repo %s: %w", name, err)
+		}
+		if !ok {
+			return "", "", fmt.Errorf("repo %s has no origin remote and no local branch %q (no refs/heads/%s)", name, base, base)
+		}
+		branch = base
+	}
+	if commit, err = gitx.RevParse(ctx, path, "refs/heads/"+branch); err != nil {
+		return "", "", fmt.Errorf("repo %s: local branch %s: %w", name, branch, err)
+	}
+	return branch, commit, nil
+}
+
+// taskBase sets the base of rw repo r (BaseBranch, BaseCommit, BaseLocal)
+// under the task base choice base: after a fetch of origin if fetch
+// (fetchOrigin), from origin's branches (resolveBase). A repo with no
+// origin (originless) is not fetched and branches from a local branch
+// (resolveLocalBase); if warn, a warning says which, and at what commit.
+func (a *App) taskBase(ctx context.Context, r *model.TaskRepo, base string, fetch, warn bool) error {
+	path := a.Paths.RepoPath(r.Name)
+	local, err := a.originless(ctx, r.Name, path)
+	if err != nil {
+		return err // names the repo
+	}
+	if local {
+		branch, commit, err := resolveLocalBase(ctx, r.Name, path, base)
+		if err != nil {
+			return err
+		}
+		if warn {
+			a.warnf("repo %s has no origin remote; branching from local %s (%s)", r.Name, branch, shortSHA(commit))
+		}
+		r.BaseBranch, r.BaseCommit, r.BaseLocal = branch, commit, true
+		return nil
+	}
+	if fetch {
+		fmt.Fprintf(a.out(), "fetching %s...\n", r.Name)
+		if err := a.fetchOrigin(ctx, r.Name, path); err != nil {
+			return fmt.Errorf("repo %s: %w", r.Name, err)
+		}
+	}
+	branch, commit, err := resolveBase(ctx, r.Name, path, base)
+	if err != nil {
+		return err
+	}
+	r.BaseBranch, r.BaseCommit, r.BaseLocal = branch, commit, false
+	return nil
 }
 
 // populateTaskDir creates the task dir, worktrees and generated files for a
@@ -687,7 +755,8 @@ func (a *App) SetStatus(ctx context.Context, ref string, st model.Status) error 
 // (buildTaskDir): on the local branch if the canonical clone still has it
 // (done/cancel keep a branch with unpushed commits); else, after a fetch,
 // on a new one from origin/<branch> if origin has it; else on a new one
-// from the task's base (as NewTask and AddRepo do, see resolveBase), with a
+// from the task's base (as NewTask and AddRepo do, see taskBase; a repo with
+// no origin is not fetched and starts from a local branch), with a
 // warning that the task's earlier commits are not on it, and that base is
 // recorded. A worktree that is still there is kept. ro repos need their
 // canonical clone only. It also clears what is left of the task's sandbox
@@ -783,28 +852,40 @@ func (a *App) reopenPlan(ctx context.Context, t *model.Task) (plan []rwCheckout,
 			plan = append(plan, rwCheckout{Repo: *r, Existing: true})
 			continue
 		}
-		fmt.Fprintf(a.out(), "fetching %s...\n", r.Name)
-		if err := a.fetchOrigin(ctx, r.Name, repo); err != nil {
-			a.warnf("repo %s: fetch: %v; going by origin's branches as last fetched", r.Name, err)
-		}
-		remote, err := gitx.RefExists(ctx, repo, "refs/remotes/origin/"+t.Branch)
+		noOrigin, err := a.originless(ctx, r.Name, repo)
 		if err != nil {
-			return nil, nil, fmt.Errorf("repo %s: %w", r.Name, err)
+			return nil, nil, err // names the repo
 		}
-		if remote {
-			tip, err := gitx.RevParse(ctx, repo, "refs/remotes/origin/"+t.Branch)
+		if !noOrigin {
+			fmt.Fprintf(a.out(), "fetching %s...\n", r.Name)
+			if err := a.fetchOrigin(ctx, r.Name, repo); err != nil {
+				a.warnf("repo %s: fetch: %v; going by origin's branches as last fetched", r.Name, err)
+			}
+			remote, err := gitx.RefExists(ctx, repo, "refs/remotes/origin/"+t.Branch)
 			if err != nil {
 				return nil, nil, fmt.Errorf("repo %s: %w", r.Name, err)
 			}
-			fmt.Fprintf(a.out(), "repo %s: branch %s is gone here; made again from origin/%s\n", r.Name, t.Branch, t.Branch)
-			plan = append(plan, rwCheckout{Repo: *r, Start: tip})
-			continue
+			if remote {
+				tip, err := gitx.RevParse(ctx, repo, "refs/remotes/origin/"+t.Branch)
+				if err != nil {
+					return nil, nil, fmt.Errorf("repo %s: %w", r.Name, err)
+				}
+				fmt.Fprintf(a.out(), "repo %s: branch %s is gone here; made again from origin/%s\n", r.Name, t.Branch, t.Branch)
+				plan = append(plan, rwCheckout{Repo: *r, Start: tip})
+				continue
+			}
 		}
-		if r.BaseBranch, r.BaseCommit, err = resolveBase(ctx, r.Name, repo, t.Base); err != nil {
+		// Fetched above; a repo with no origin starts from a local branch.
+		if err := a.taskBase(ctx, r, t.Base, false, false); err != nil {
 			return nil, nil, err
 		}
-		a.warnf("repo %s: branch %s is gone, here and on origin; it starts again from origin/%s, without the task's earlier commits",
-			r.Name, t.Branch, r.BaseBranch)
+		if r.BaseLocal {
+			a.warnf("repo %s: branch %s is gone and the repo has no origin remote; it starts again from local %s (%s), without the task's earlier commits",
+				r.Name, t.Branch, r.BaseBranch, shortSHA(r.BaseCommit))
+		} else {
+			a.warnf("repo %s: branch %s is gone, here and on origin; it starts again from origin/%s, without the task's earlier commits",
+				r.Name, t.Branch, r.BaseBranch)
+		}
 		plan = append(plan, rwCheckout{Repo: *r, Start: r.BaseCommit})
 		rebased = append(rebased, *r)
 	}

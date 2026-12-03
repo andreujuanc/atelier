@@ -19,6 +19,30 @@ its base: `atl pr` targets it, `atl diff` compares against the commit it started
 `atl show` prints it. A branch literally named `auto`, `default` or `production` cannot be
 chosen.
 
+### Repos with no origin
+
+A repo with no `origin` remote is not fetched, and atl [pins](#origin-pin) it as having none
+the first time it is rw in a task. Its rw worktree branches from a local branch of the clone
+instead, with a warning naming the branch and commit:
+
+| value | branch starts from |
+|---|---|
+| `auto`, `default` or `production` | the branch the canonical clone has checked out (a detached `HEAD` is an error) |
+| any other name | the local branch `<name>` (`refs/heads/<name>`); must exist |
+
+The same goes for `atl add` and for a reopen that has to start the task branch again.
+`atl push`, `atl fetch` and `atl pr` fail for such a repo until it gets an origin
+(`git remote add origin <url>`) and you accept it on the host with `atl repos pin <repo>`.
+Until then an origin in its config is refused by `atl new`, `add`, reopen, push, fetch and
+pr alike (a task could have written it), and `atl doctor` warns of it. A repo whose origin
+was pinned and later removed from its config is not one of these: atl keeps going by its pin
+and fails where it needs origin's branches.
+
+Local branches are not vouched for the way origin's are: every task with the repo rw can
+write the clone's git dir, and so move its branches and its `HEAD` (see
+[sandbox.md](sandbox.md#what-the-sandbox-does-not-do-yet)). Check the commit the warning names
+before you trust the new task's starting point.
+
 ## Commits, push and fetch
 
 Commits work in the task container. Your git config is not given to it; only `user.name` and
@@ -59,8 +83,12 @@ container start, first push/fetch). Push and fetch always go to the pin, through
 command-line remote; your own global `insteadOf` rules still apply. `refs/remotes/origin/*`
 and `--force-with-lease` work as usual.
 
+An rw repo with no origin is pinned as having none (`{"none": true}`; see
+[Repos with no origin](#repos-with-no-origin)).
+
 Trust on first use: if the repo's config later names another URL, atl uses the pin and
-warns. To accept the new URL, on the host:
+warns; a repo pinned as having none that gets an origin is refused instead (there is no
+pinned URL to use). To accept the new URL, on the host:
 
 ```bash
 atl repos pin <repo>

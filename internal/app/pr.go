@@ -118,7 +118,7 @@ func (a *App) prRepo(ctx context.Context, t *model.Task, r model.TaskRepo, body 
 	}
 	// The remote check runs in the canonical clone, as push and fetch do.
 	clone := a.Paths.RepoPath(r.Name)
-	origin, err := a.remoteOrigin(ctx, r.Name, clone, a.out())
+	origin, err := a.remoteOrigin(ctx, r.Name, clone, "open a pull request", a.out())
 	if err != nil {
 		return skip(err.Error())
 	}

@@ -120,7 +120,7 @@ func lockFile(ctx context.Context, path string, how int, wait time.Duration, bus
 
 // AddRepo adds repo r (mode rw if empty) to the open task ref. For rw it
 // fetches origin (unless noFetch) and creates a worktree on the task's
-// branch at the base branch chosen by the task's Base (see resolveBase); ro needs nothing on disk. The repo is
+// branch at the base branch chosen by the task's Base (see taskBase: a repo with no origin starts from a local branch); ro needs nothing on disk. The repo is
 // then recorded (a failed insert, e.g. because the task was closed
 // meanwhile, undoes the worktree and, if this call created it, the
 // branch), CLAUDE.md is regenerated and the project's setup script runs in
@@ -192,13 +192,7 @@ func (a *App) addRepoLocked(ctx context.Context, id int64, name string, mode mod
 	wt := a.Paths.WorktreePath(t.Slug, name)
 	createdBranch := false
 	if mode == model.ModeRW {
-		if !noFetch {
-			fmt.Fprintf(a.out(), "fetching %s...\n", name)
-			if err := a.fetchOrigin(ctx, name, repo); err != nil {
-				return nil, fmt.Errorf("repo %s: %w", name, err)
-			}
-		}
-		if tr.BaseBranch, tr.BaseCommit, err = resolveBase(ctx, name, repo, t.Base); err != nil {
+		if err := a.taskBase(ctx, &tr, t.Base, !noFetch, true); err != nil {
 			return nil, err
 		}
 		if err := checkBranchFree(ctx, name, repo, t.Branch); err != nil {
