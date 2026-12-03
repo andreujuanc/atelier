@@ -1533,12 +1533,24 @@ function heroLanes(canvas){
   const lanes=[],flashes=[],marks=[];
   const mouse={x:-1e4,y:-1e4,tx:-1e4,ty:-1e4,nx:0,ny:0,tnx:0,tny:0,on:0,ton:0};
   const slots=()=>mobile?[-1,1,-2]:[-1,-2,-3,1,2];
+  function refs(){
+    // main sits midway between the lowest CTA / command box edge and the next block below
+    const hr=host.getBoundingClientRect();stacked=innerWidth<=1020;
+    const a=Math.max(...[...host.querySelectorAll('.hero-copy .ctas,.hero-copy .cmd')].map(e=>e.getBoundingClientRect().bottom))-hr.top;
+    let b;
+    if(stacked){const d=host.querySelector('#heroDw > g')||host.querySelector('.hero-fig .dwbox');b=d.getBoundingClientRect().top-hr.top}
+    else{const n=document.getElementById('notes');b=n.getBoundingClientRect().top+parseFloat(getComputedStyle(n).paddingTop)-hr.top}
+    return{a,b,hh:hr.height};
+  }
   function resize(){
-    const r=canvas.getBoundingClientRect();HH=host.getBoundingClientRect().height;
+    const ref=refs();HH=ref.hh;
+    mainY=(ref.a+ref.b)/2;
+    canvas.style.height=Math.max(HH,stacked?HH:ref.b-4)+'px';
+    const r=canvas.getBoundingClientRect();
     dpr=Math.min(devicePixelRatio||1,1.75);W=r.width;H=r.height;
     canvas.width=Math.round(W*dpr);canvas.height=Math.round(H*dpr);ctx.setTransform(dpr,0,0,dpr,0,0);
     mobile=W<700;stacked=innerWidth<=1020;
-    mainY=stacked?Math.min(H,innerHeight)*(mobile?.6:.64):H*.73;gap=mobile?30:clamp(H*.068,40,72);
+    gap=mobile?30:clamp(HH*.068,40,72);
     lanes.forEach(l=>{if(!slots().includes(l.slot))l.phase='off'});
     mask=makeMask(canvas,host,SEL,dpr,14,.8);
     const cr=canvas.getBoundingClientRect();const R=el=>{const b=el.getBoundingClientRect();return{x:b.left-cr.left,y:b.top-cr.top,w:b.width,h:b.height}};
@@ -1551,6 +1563,10 @@ function heroLanes(canvas){
     {const c=mask.m.getContext('2d');c.setTransform(dpr,0,0,dpr,0,0);c.filter='blur(6px)';c.fillStyle='rgba(0,0,0,.9)';
      host.querySelectorAll('#heroDw .call .ct,#heroDw .call .cs,#heroDw .call .num').forEach(el=>{const q=R(el);c.fillRect(q.x-8,q.y-5,q.w+16,q.h+10)});c.filter='none'}
     avoid=avoid.filter(q=>q.w>0&&q.h>0);
+    // soft fade-out at the canvas floor
+    {const c=mask.m.getContext('2d');c.setTransform(dpr,0,0,dpr,0,0);const f=Math.min(140,Math.max(40,H-mainY-gap*.6));
+     const g=c.createLinearGradient(0,H-f,0,H);g.addColorStop(0,'rgba(0,0,0,0)');g.addColorStop(1,'rgba(0,0,0,1)');c.fillStyle=g;c.fillRect(0,H-f,W,f)}
+    window.__lanesDbg={mainY,a:ref.a,b:ref.b,H,HH};
   }
   function spawn(initial){
     const used=new Set(lanes.map(l=>l.slot)),free=slots().filter(s=>!used.has(s));
@@ -1684,7 +1700,7 @@ function heroLanes(canvas){
       ctx.fillStyle=`rgba(${WH},.85)`;ctx.fillText(lb,fx,fy);ctx.fillStyle=`rgb(${OK})`;ctx.fillText(' ✓',fx+ctx.measureText(lb).width,fy);
     }
     // datum symbol for main
-    {const dx=W-(mobile?70:96);datum(ctx,dx,mainAt(dx),'A','main',.95)}
+    {const ov=(x,y)=>mask.rects.concat(avoid).some(q=>x-12<q.x+q.w&&x+60>q.x&&y-40<q.y+q.h&&y+4>q.y);const cs=[W-(mobile?70:96),W*.62,W*.45,W*.3,40];let dx=cs[0];for(const c of cs){if(!ov(c,mainY)){dx=c;break}}datum(ctx,dx,mainAt(dx),'A','main',.95)}
     // keep text and the title block clean
     ctx.globalAlpha=1;ctx.globalCompositeOperation='destination-out';ctx.setTransform(1,0,0,1,0,0);ctx.drawImage(mask.m,0,0);
     ctx.setTransform(dpr,0,0,dpr,0,0);ctx.globalCompositeOperation='source-over';
