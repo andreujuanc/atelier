@@ -1,0 +1,41 @@
+# Publishes site/ as it is (static files, no build step; site/.nojekyll
+# keeps Pages from running Jekyll on it) to GitHub Pages whenever a push
+# to main changes it, or by hand. The repo's Settings → Pages → Source
+# must be "GitHub Actions" for the deploy job to have somewhere to deploy.
+name: pages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - site/**
+      - .github/workflows/pages.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# One deploy at a time; a push that lands meanwhile deploys right after,
+# an in-progress deploy is never cut short.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-24.04
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - id: deployment
+        uses: actions/deploy-pages@v4
