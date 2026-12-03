@@ -83,3 +83,51 @@ func TestReposAndAdd(t *testing.T) {
 		t.Fatalf("add to done task: %d %s", code, errs)
 	}
 }
+
+func TestRm(t *testing.T) {
+	root := setup(t)
+	repos := filepath.Join(root, "repos")
+	git(t, repos, "clone", "-q", filepath.Join(root, "origin.git"), "docs")
+	git(t, repos, "clone", "-q", filepath.Join(root, "origin.git"), "web")
+	if code, _, errs := atl(t, "new", "Fix", "--repo", "api", "--repo", "web", "--repo", "docs:ro", "--no-fetch"); code != 0 {
+		t.Fatalf("new: %d %s", code, errs)
+	}
+	dir := filepath.Join(root, "tasks", "fix")
+
+	code, out, errs := atl(t, "rm", "fix", "docs", "web")
+	if code != 0 || out != "fix\tdocs\tro\nfix\tweb\trw\n" {
+		t.Fatalf("rm: %d %q %s", code, out, errs)
+	}
+	if !strings.Contains(errs, "removed docs (ro) from fix") || !strings.Contains(errs, "removed web (rw) from fix") {
+		t.Fatalf("rm notes: %q", errs)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "web")); !os.IsNotExist(err) {
+		t.Fatalf("worktree left: %v", err)
+	}
+	md, err := os.ReadFile(filepath.Join(dir, "CLAUDE.md"))
+	if err != nil || strings.Contains(string(md), "**web**") || strings.Contains(string(md), "docs") {
+		t.Fatalf("CLAUDE.md: %v\n%s", err, md)
+	}
+
+	for _, a := range [][]string{
+		{"rm", "fix"},
+		{"rm", "fix", "web:rw"},
+		{"rm", "fix", "web", "--bogus"},
+	} {
+		if code, _, errs := atl(t, a...); code != 2 {
+			t.Errorf("%v: exit %d %s", a, code, errs)
+		}
+	}
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"rm", "fix", "web"}, "has no repo web"},
+		{[]string{"rm", "fix", "api"}, "would have no repo left"},
+		{[]string{"rm", "nope", "api"}, "not found"},
+	} {
+		if code, _, errs := atl(t, c.args...); code != 1 || !strings.Contains(errs, c.want) {
+			t.Errorf("%v: exit %d %s", c.args, code, errs)
+		}
+	}
+}

@@ -81,6 +81,9 @@ or Antigravity config dir, atelier's database, state dir (logs) or config dir (p
   host; and the background work of a Claude Code too old to report it to its Stop hook.
   Background work Claude ends without starting a turn (one you stop from its task list)
   may still show until its next turn: force it then.
+  Removing a repo (`atl rm`, TUI `x`) restarts live sessions the same way (the container keeps
+  the repo's mount until it is replaced). With no live session, the next session start or
+  project script replaces the container, whose spec no longer has the repo.
 - When a session ends, what it left running in the container (a background dev server) is
   killed. What should outlive a session belongs in a `docker compose` service.
 - atl only touches a container named like the task's if it carries atl's `atelier.agent`

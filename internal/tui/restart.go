@@ -23,7 +23,8 @@ const restartPoll = 2 * time.Second
 // AddRepos, which adds the repos and restarts the sessions (and refuses
 // again if something started meanwhile). Ticking the box and enter forces
 // the restart, which ends what runs; esc gives up, with nothing changed.
-// While AddRepos runs, keys wait.
+// While AddRepos runs, keys wait. An `x` run (removing a repo) opens the
+// same dialog, with app.RemoveRepos and app.RemoveCheck in their places.
 type restartState struct {
 	id      int64
 	slug    string
@@ -36,6 +37,11 @@ type restartState struct {
 	adding   bool // an AddRepos of this dialog runs
 	force    bool // confirmed: the forced AddRepos runs, or follows the check in flight
 	seq      int  // of the tick or check it waits for (restartSeq)
+	// rm: the removal of an `x` run (app.RemoveRepos, app.RemoveCheck)
+	// rather than an `a` run; discard: its removal discards uncommitted
+	// changes (as confirmed).
+	rm      *rmReq
+	discard bool
 }
 
 // addDoneMsg ends an AddRepos call of an `a` run (force: forced).
@@ -75,9 +81,12 @@ func (m *Model) addRun(id int64, slug string, repos []app.RepoArg, force bool) t
 	}
 }
 
-// dialogAdd runs dialog r's AddRepos.
+// dialogAdd runs dialog r's AddRepos (RemoveRepos for an `x` run).
 func (m *Model) dialogAdd(r *restartState) tea.Cmd {
 	r.adding = true
+	if r.rm != nil {
+		return m.rmRun(*r.rm, r.discard, r.force)
+	}
 	return m.addRun(r.id, r.slug, r.repos, r.force)
 }
 
@@ -107,7 +116,7 @@ func (m *Model) dialogFor(id int64) *restartState {
 func (m *Model) addDone(msg addDoneMsg) tea.Cmd {
 	delete(m.busy, msg.id)
 	r := m.dialogFor(msg.id)
-	if r != nil && !r.adding {
+	if r != nil && (!r.adding || r.rm != nil) {
 		r = nil // not this dialog's call
 	}
 	var busy *app.BusyError
@@ -178,9 +187,15 @@ func (m *Model) restartTicked(msg restartTickMsg) tea.Cmd {
 		return nil
 	}
 	r.checking = true
-	be, ctx, id, seq, slug, repos := m.be, m.ctx, r.id, r.seq, r.slug, r.repos
+	be, ctx, id, seq, slug, repos, rm := m.be, m.ctx, r.id, r.seq, r.slug, r.repos, r.rm
 	return func() tea.Msg {
-		running, err := be.AddCheck(ctx, slug, repos)
+		var running []string
+		var err error
+		if rm != nil {
+			running, err = be.RemoveCheck(ctx, slug, repoNames(repos))
+		} else {
+			running, err = be.AddCheck(ctx, slug, repos)
+		}
 		return restartCheckMsg{id: id, seq: seq, running: running, err: err}
 	}
 }
@@ -222,7 +237,11 @@ func (m *Model) restartKey(key string) tea.Cmd {
 	switch key {
 	case "esc", "n", "N":
 		m.closeRestart()
-		m.setStatus("add to " + r.slug + " cancelled; nothing changed")
+		if r.rm != nil {
+			m.setStatus("remove from " + r.slug + " cancelled; nothing changed")
+		} else {
+			m.setStatus("add to " + r.slug + " cancelled; nothing changed")
+		}
 		return nil
 	case "space":
 		r.ticked, r.unticked = !r.ticked, false
@@ -252,8 +271,16 @@ func (r *restartState) lines(w, h int, spin string) []string {
 	}
 	wrap := func(s string, st lipgloss.Style) []string { return wrapText(s, min(w, restartWrap), w, st) }
 	head := wrap("Cannot add "+clean(summary(r.repos))+" to "+clean(r.slug)+" yet", titleStyle)
-	why := wrap("Running sessions cannot see a repo added under them, so adding it restarts them: "+
-		"they are closed and the same conversations resumed. Things are running in the task now:", lipgloss.NewStyle())
+	whyText := "Running sessions cannot see a repo added under them, so adding it restarts them: " +
+		"they are closed and the same conversations resumed. Things are running in the task now:"
+	busyText, waitText := " Restarting the sessions and adding…", " Waiting: added, with the restart, as soon as nothing runs."
+	if r.rm != nil {
+		head = wrap("Cannot remove "+clean(summary(r.repos))+" from "+clean(r.slug)+" yet", titleStyle)
+		whyText = "Running sessions would go on seeing a repo removed under them, so removing it restarts them: " +
+			"they are closed and the same conversations resumed. Things are running in the task now:"
+		busyText, waitText = " Restarting the sessions and removing…", " Waiting: removed, with the restart, as soon as nothing runs."
+	}
+	why := wrap(whyText, lipgloss.NewStyle())
 	items := make([][]string, len(r.running))
 	for i, s := range r.running {
 		items[i] = wrap("• "+clean(s), markStyle)
@@ -271,9 +298,9 @@ func (r *restartState) lines(w, h int, spin string) []string {
 	}
 	var wait, last []string
 	if r.force || r.adding {
-		wait = wrap(spin+" Restarting the sessions and adding…", markStyle)
+		wait = wrap(spin+busyText, markStyle)
 	} else {
-		wait = wrap(spin+" Waiting: added, with the restart, as soon as nothing runs.", dimStyle)
+		wait = wrap(spin+waitText, dimStyle)
 		last = []string{trunc(checkbox(r.ticked, "Force restart (ends what runs)"), w)}
 		if r.unticked {
 			last = append(last, wrap("Tick the box with space to force the restart.", markStyle)...)

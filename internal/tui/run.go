@@ -476,6 +476,22 @@ func (b *trackedBackend) AddCheck(ctx context.Context, ref string, repos []app.R
 	return b.Backend.AddCheck(ctx, ref, repos)
 }
 
+func (b *trackedBackend) RemoveRepos(ctx context.Context, ref string, names []string, o app.RemoveOpts) (*app.RemoveResult, error) {
+	if !b.tr.begin() {
+		return nil, errStopped
+	}
+	defer b.tr.end()
+	return b.Backend.RemoveRepos(ctx, ref, names, o)
+}
+
+func (b *trackedBackend) RemoveCheck(ctx context.Context, ref string, names []string) ([]string, error) {
+	if !b.tr.begin() {
+		return nil, errStopped
+	}
+	defer b.tr.end()
+	return b.Backend.RemoveCheck(ctx, ref, names)
+}
+
 func (b *trackedBackend) Rename(ctx context.Context, ref, title string) (*model.Task, error) {
 	if !b.tr.begin() {
 		return nil, errStopped

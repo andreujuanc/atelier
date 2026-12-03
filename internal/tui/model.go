@@ -44,7 +44,7 @@ const (
 	modeNotesLoading
 	// modeHelp: the key reference (?) is open; any key closes it.
 	modeHelp
-	// modeRestart: an `a` run waits for what runs in the task before it
+	// modeRestart: an `a` (or `x`) run waits for what runs in the task before it
 	// restarts its sessions (restartState).
 	modeRestart
 	// modeLearnings: the learnings view (L) has the keyboard (Model.learn).
@@ -66,11 +66,13 @@ const (
 
 // confirmState is the done/cancel dialog: confirming (space ticks the box,
 // then enter) closes the task, with force exactly when the dialog shows
-// the uncommitted-changes line.
+// the uncommitted-changes line. With rm set it is `x`'s instead: the same,
+// but confirming removes that repo from the task (rmrepo.go).
 type confirmState struct {
-	verb string // "done" or "cancel"
+	verb string // "done", "cancel" or "remove"
 	id   int64
 	slug string
+	rm   *rmReq // the repo to remove (verb "remove")
 	// dirty: a rw worktree has uncommitted changes; the dialog says they
 	// will be deleted and confirming forces the close.
 	dirty  bool
@@ -256,7 +258,7 @@ type Model struct {
 	form        *newForm
 	lastForm    *newForm // kept after a failed create, to retry
 	confirm     *confirmState
-	// restart is the dialog of an `a` run that waits to restart the task's
+	// restart is the dialog of an `a` (or `x`) run that waits to restart the task's
 	// sessions (modeRestart); restartSeq numbers its ticks.
 	restart    *restartState
 	restartSeq int
@@ -922,6 +924,8 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 		return nil
 	case addDoneMsg:
 		return m.addDone(msg)
+	case rmDoneMsg:
+		return m.rmDone(msg)
 	case restartTickMsg:
 		return m.restartTicked(msg)
 	case restartCheckMsg:
@@ -1562,7 +1566,11 @@ func (m *Model) confirmKey(key string) tea.Cmd {
 	switch key {
 	case "esc", "n", "N":
 		m.confirm, m.mode = nil, modeNormal
-		m.setStatus(c.verb + " " + c.slug + " aborted")
+		if c.rm != nil {
+			m.setStatus("remove " + c.rm.repo.Name + " from " + c.slug + " aborted")
+		} else {
+			m.setStatus(c.verb + " " + c.slug + " aborted")
+		}
 		return nil
 	case "space":
 		c.ticked, c.unticked = !c.ticked, false
@@ -1582,6 +1590,9 @@ func (m *Model) confirmKey(key string) tea.Cmd {
 		m.setStatus("busy: " + op)
 		return nil
 	}
+	if c.rm != nil {
+		return m.rmRun(*c.rm, force, false)
+	}
 	m.busy[c.id] = c.verb + " " + c.slug
 	be, ctx := m.be, m.ctx
 	return func() tea.Msg {
@@ -1597,7 +1608,7 @@ func (m *Model) confirmKey(key string) tea.Cmd {
 
 func (m *Model) normalKey(key string) tea.Cmd {
 	switch key {
-	case "n", "t", "a", "d", "c", "/":
+	case "n", "t", "a", "x", "d", "c", "/":
 		// The pending quit fires in any mode: input opened now would be
 		// thrown away.
 		if m.quitRequested {
@@ -1657,14 +1668,14 @@ func (m *Model) normalKey(key string) tea.Cmd {
 
 	t := m.selected()
 	if t == nil {
-		if strings.ContainsAny(key, "srdcpamtD12345") && len(key) == 1 || key == "enter" {
+		if strings.ContainsAny(key, "srdcpamxtD12345") && len(key) == 1 || key == "enter" {
 			m.setStatus("no task selected")
 		}
 		return nil
 	}
 	slug := t.Task.Slug
 	switch key {
-	case "enter", "s", "r", "d", "c", "p", "a", "m", "t", "1", "2", "3", "4", "5":
+	case "enter", "s", "r", "d", "c", "p", "a", "x", "m", "t", "1", "2", "3", "4", "5":
 		if m.refuseBusy(t.Task.ID) {
 			return nil
 		}
@@ -1720,6 +1731,8 @@ func (m *Model) normalKey(key string) tea.Cmd {
 		}
 		tv := *t
 		return m.openPicker(&tv, "Add repos to "+clean(slug), nil, locked)
+	case "x":
+		return m.askRemoveRepo(t)
 	case "m":
 		return m.openNotes(t)
 	case "t":

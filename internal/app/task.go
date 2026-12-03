@@ -560,15 +560,16 @@ func (a *App) runSetup(ctx context.Context, t *model.Task, only func(model.TaskR
 	return nil
 }
 
-// runTeardown runs the project's teardown script in each rw worktree that
-// still exists, in the task's container (scriptContainer: started, or
-// created, before the first; the gate still runs, removeSandbox comes
-// after). Without force the first failure is returned (and the remaining
-// repos are not torn down), a container that cannot be started included;
-// with force failures are warnings, and without a container nothing runs.
-// A project that can no longer be loaded is a warning, never an error, so
-// it cannot block closing the task.
-func (a *App) runTeardown(ctx context.Context, t *model.Task, force bool) error {
+// runTeardown runs the project's teardown script in each rw worktree (of
+// those only accepts, if not nil) that still exists, in the task's
+// container (scriptContainer: started, or created, before the first; the
+// gate still runs, removeSandbox comes after). Without force the first
+// failure is returned (and the remaining repos are not torn down), a
+// container that cannot be started included; with force failures are
+// warnings, and without a container nothing runs. A project that can no
+// longer be loaded is a warning, never an error, so it cannot block
+// closing the task (or removing a repo).
+func (a *App) runTeardown(ctx context.Context, t *model.Task, force bool, only func(model.TaskRepo) bool) error {
 	pr, err := a.taskProject(t)
 	if err != nil {
 		a.warnf("skipping teardown: %v", err)
@@ -579,7 +580,7 @@ func (a *App) runTeardown(ctx context.Context, t *model.Task, force bool) error 
 	}
 	container := sync.OnceValues(func() (string, error) { return a.scriptContainer(ctx, t) })
 	for _, r := range t.Repos {
-		if r.Mode != model.ModeRW {
+		if r.Mode != model.ModeRW || (only != nil && !only(r)) {
 			continue
 		}
 		// Nothing to tear down in a worktree that is gone, or whose
@@ -1017,7 +1018,7 @@ func (a *App) finishTask(ctx context.Context, t *model.Task, force bool, to mode
 	if !t.Status.Open() {
 		return fmt.Errorf("task %s is already %s", t.Slug, t.Status)
 	}
-	wts, err := a.closeWorktrees(ctx, t, force)
+	wts, err := a.closeWorktrees(ctx, t, force, closeScope)
 	if err != nil {
 		return err
 	}
@@ -1058,7 +1059,7 @@ func (a *App) finishTask(ctx context.Context, t *model.Task, force bool, to mode
 		}
 		ended = append(ended, s)
 	}
-	if err := a.runTeardown(ctx, t, force); err != nil {
+	if err := a.runTeardown(ctx, t, force, nil); err != nil {
 		if !force {
 			// The task stays open, and so does its container: what the
 			// sessions just ended (their windows are gone) left running in
@@ -1073,7 +1074,7 @@ func (a *App) finishTask(ctx context.Context, t *model.Task, force bool, to mode
 	}
 	// Before the worktrees go: the task's containers may hold them mounted.
 	a.removeSandbox(ctx, t)
-	removed, err := a.removeWorktrees(ctx, t, wts, force)
+	removed, err := a.removeWorktrees(ctx, t, wts, force, closeScope.op)
 	if err != nil {
 		return err
 	}
@@ -1088,7 +1089,24 @@ func (a *App) finishTask(ctx context.Context, t *model.Task, force bool, to mode
 	return nil
 }
 
-// closeWorktree is an rw worktree of a task being closed.
+// rwScope is what closeWorktrees acts on: the task's rw repos that only
+// accepts (all if nil); op names the operation in the hints of its errors
+// and removeWorktrees' ("use --force to <op> and leave it alone").
+type rwScope struct {
+	only func(model.TaskRepo) bool
+	op   string
+}
+
+// closeScope is closing a task (done, cancel): all its rw repos.
+var closeScope = rwScope{op: "close the task"}
+
+// has reports whether rw repo r is in s.
+func (s rwScope) has(r model.TaskRepo) bool {
+	return r.Mode == model.ModeRW && (s.only == nil || s.only(r))
+}
+
+// closeWorktree is an rw worktree of a task being closed (or of a repo
+// being removed from it).
 type closeWorktree struct {
 	name, repo, path string
 	missing          bool // its dir was deleted by hand: only pruned
@@ -1099,16 +1117,16 @@ type closeWorktree struct {
 	leftover bool
 }
 
-// closeWorktrees returns the rw worktrees closing task t removes, after
-// the checks that must pass before anything of the task is torn down: no
-// commits that only HEAD reaches (even with force) and, unless force, no
-// uncommitted changes. A repo whose path is no longer a worktree of its
-// clone is an error, or with force a warning and left out; a directory
-// with no .git, a leftover (see closeWorktree).
-func (a *App) closeWorktrees(ctx context.Context, t *model.Task, force bool) ([]closeWorktree, error) {
+// closeWorktrees returns the rw worktrees (of scope s) closing task t
+// removes, after the checks that must pass before anything of the task is
+// torn down: no commits that only HEAD reaches (even with force) and,
+// unless force, no uncommitted changes. A repo whose path is no longer a
+// worktree of its clone is an error, or with force a warning and left out;
+// a directory with no .git, a leftover (see closeWorktree).
+func (a *App) closeWorktrees(ctx context.Context, t *model.Task, force bool, s rwScope) ([]closeWorktree, error) {
 	var wts []closeWorktree
 	for _, r := range t.Repos {
-		if r.Mode != model.ModeRW {
+		if !s.has(r) {
 			continue
 		}
 		// What is not a worktree of the repo's clone any more (a symlink
@@ -1122,7 +1140,7 @@ func (a *App) closeWorktrees(ctx context.Context, t *model.Task, force bool) ([]
 		}
 		if cerr != nil && !missing {
 			if !force {
-				return nil, fmt.Errorf("task %s: repo %s: %w (use --force to close the task and leave it alone)", t.Slug, r.Name, cerr)
+				return nil, fmt.Errorf("task %s: repo %s: %w (use --force to %s and leave it alone)", t.Slug, r.Name, cerr, s.op)
 			}
 			a.warnf("repo %s: %v; left alone", r.Name, cerr)
 			continue
@@ -1141,7 +1159,7 @@ func (a *App) closeWorktrees(ctx context.Context, t *model.Task, force bool) ([]
 			if err != nil {
 				if !force {
 					return nil, fmt.Errorf("task %s: repo %s: %s has no .git and its HEAD cannot be checked for commits "+
-						"on no branch: %w (use --force to close the task and leave it alone)", t.Slug, w.name, w.path, err)
+						"on no branch: %w (use --force to %s and leave it alone)", t.Slug, w.name, w.path, err, s.op)
 				}
 				a.warnf("repo %s: %s has no .git and its HEAD cannot be checked: %v; left alone", w.name, w.path, err)
 				continue
@@ -1199,7 +1217,7 @@ func (a *App) closeWorktrees(ctx context.Context, t *model.Task, force bool) ([]
 // removeWorktrees removes the worktrees wts of task t, once nothing of the
 // task runs any more, and returns those it removed. Without force the first
 // failure is returned; with force failures are warnings.
-func (a *App) removeWorktrees(ctx context.Context, t *model.Task, wts []closeWorktree, force bool) ([]closeWorktree, error) {
+func (a *App) removeWorktrees(ctx context.Context, t *model.Task, wts []closeWorktree, force bool, op string) ([]closeWorktree, error) {
 	var removed []closeWorktree
 	for _, w := range wts {
 		if w.leftover {
@@ -1219,7 +1237,7 @@ func (a *App) removeWorktrees(ctx context.Context, t *model.Task, wts []closeWor
 		// there last is what git would remove.
 		if err := gitx.CheckWorktree(ctx, w.path, w.repo); err != nil && !errors.Is(err, os.ErrNotExist) {
 			if !force {
-				return nil, fmt.Errorf("task %s: repo %s: %w (use --force to close the task and leave it alone)", t.Slug, w.name, err)
+				return nil, fmt.Errorf("task %s: repo %s: %w (use --force to %s and leave it alone)", t.Slug, w.name, err, op)
 			}
 			a.warnf("repo %s: %v; left alone", w.name, err)
 			continue
@@ -1228,7 +1246,7 @@ func (a *App) removeWorktrees(ctx context.Context, t *model.Task, wts []closeWor
 			if errors.Is(err, nofollow.ErrNotEmptiable) {
 				// Nothing was removed: the worktree is as it was.
 				if !force {
-					return nil, fmt.Errorf("task %s: repo %s: %w%s, then close the task again", t.Slug, w.name, err, notOursHint(err))
+					return nil, fmt.Errorf("task %s: repo %s: %w%s, then %s again", t.Slug, w.name, err, notOursHint(err), op)
 				}
 				a.warnf("repo %s: left its worktree: %v%s", w.name, err, notOursHint(err))
 				continue

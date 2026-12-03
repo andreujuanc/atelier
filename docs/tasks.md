@@ -106,6 +106,30 @@ refuse, and the dialog comes back saying so.
 The task's Claude dir keeps its transcripts after closing; delete
 `<workspace>/run/claude/<hash>` yourself when no longer needed.
 
+## Removing a repo
+
+`atl rm <task> <repo>... [--force] [--force-restart]` (TUI `x`) is the reverse of `atl add`,
+on open tasks only. An ro repo just leaves the task. An rw repo gets done's checks and
+cleanup, for that repo alone: its teardown runs, its worktree is removed and `atl/<slug>` is
+deleted there. Then `CLAUDE.md` (and, as far as atl wrote them, `AGENTS.md` and the `.atl-ro`
+links) is rewritten without it, and its row goes last.
+
+- Refused even with `--force`: a worktree whose HEAD has commits no ref reaches (as done),
+  and a task branch with commits no other branch or remote-tracking ref has (unlike done,
+  which keeps the branch): push them first. So the branch is always deleted.
+- `--force` discards uncommitted changes and goes on past a failed teardown.
+- A task keeps at least one repo (`atl new` makes none without): removing its last one is
+  refused; close the task instead.
+- Live sessions are restarted around it, as for `atl add` (sandboxed: their container keeps
+  its mounts; ro: the agent got it at launch). The new container is made without the repo.
+- Killed part way, `atl rm` again finishes it: the row stays until the end, a worktree
+  already gone is only pruned, a branch already gone skipped. `atl add` of the repo works
+  again afterwards, unless `origin` has `atl/<slug>` (pushed): add never takes over a branch.
+
+TUI: `x` lists the task's repos; the dialog says whether it is rw and what is deleted. Tick
+`[ ] Remove it` with `space`, then `enter`. A refusal for uncommitted changes asks again,
+saying they will be deleted (confirming forces); any other refusal is only shown.
+
 ## Status and reopening
 
 `atl status <task> done|cancelled` (TUI `4`/`5`) only changes the status; no cleanup.

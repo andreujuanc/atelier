@@ -521,8 +521,8 @@ func nextPortOffset(ctx context.Context, q querier, reserved []int) (int, error)
 // has a repo with that name.
 var ErrDuplicate = errors.New("already exists")
 
-// ErrTaskClosed is returned (wrapped) by AddTaskRepo when the task is no
-// longer open (done or cancelled).
+// ErrTaskClosed is returned (wrapped) by AddTaskRepo, UpgradeTaskRepo and
+// RemoveTaskRepo when the task is no longer open (done or cancelled).
 var ErrTaskClosed = errors.New("task is closed")
 
 // AddTaskRepo appends repo r to task taskID (position = current max + 1)
@@ -587,6 +587,31 @@ func (s *Store) UpgradeTaskRepo(ctx context.Context, taskID int64, r model.TaskR
 		return err
 	} else if n == 0 {
 		return fmt.Errorf("store: ro repo %q of task %d: %w", r.Name, taskID, ErrNotFound)
+	}
+	return tx.Commit()
+}
+
+// RemoveTaskRepo deletes repo name from task taskID; the other repos keep
+// their positions. Like AddTaskRepo it bumps the task's updated_at and
+// requires an open task (ErrTaskClosed); an unknown task, or a repo the
+// task does not have, is ErrNotFound.
+func (s *Store) RemoveTaskRepo(ctx context.Context, taskID int64, name string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := touchOpenTask(ctx, tx, taskID); err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, `DELETE FROM task_repos WHERE task_id = ? AND name = ?`, taskID, name)
+	if err != nil {
+		return fmt.Errorf("store: remove repo %q of task %d: %w", name, taskID, err)
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		return fmt.Errorf("store: repo %q of task %d: %w", name, taskID, ErrNotFound)
 	}
 	return tx.Commit()
 }

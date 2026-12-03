@@ -152,6 +152,69 @@ func TestUpgradeTaskRepo(t *testing.T) {
 	}
 }
 
+func TestRemoveTaskRepo(t *testing.T) {
+	s, _ := openTest(t)
+	ctx := context.Background()
+	task := mkTask(t, s, "fix", model.StatusActive, 0,
+		model.TaskRepo{Name: "zeta", Mode: model.ModeRW, BaseBranch: "main", BaseCommit: "abc"},
+		model.TaskRepo{Name: "alpha", Mode: model.ModeRO},
+		model.TaskRepo{Name: "beta", Mode: model.ModeRW, BaseBranch: "dev", BaseCommit: "def"})
+	other := mkTask(t, s, "other", model.StatusActive, 100, model.TaskRepo{Name: "alpha", Mode: model.ModeRO})
+	before, err := s.GetTask(ctx, task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(5 * time.Millisecond)
+
+	if err := s.RemoveTaskRepo(ctx, task.ID, "alpha"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.GetTask(ctx, task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []model.TaskRepo{before.Repos[0], before.Repos[2]}
+	if !reflect.DeepEqual(got.Repos, want) {
+		t.Fatalf("repos = %+v\nwant %+v", got.Repos, want)
+	}
+	if !got.UpdatedAt.After(before.UpdatedAt) {
+		t.Error("updated_at not bumped")
+	}
+	// Another task's repo of the same name is untouched.
+	if g, _ := s.GetTask(ctx, other.ID); len(g.Repos) != 1 {
+		t.Fatalf("other task's repos: %+v", g.Repos)
+	}
+	// Added again: it goes last.
+	if err := s.AddTaskRepo(ctx, task.ID, model.TaskRepo{Name: "alpha", Mode: model.ModeRW}); err != nil {
+		t.Fatal(err)
+	}
+	if g, _ := s.GetTask(ctx, task.ID); len(g.Repos) != 3 || g.Repos[2].Name != "alpha" || g.Repos[2].Mode != model.ModeRW {
+		t.Fatalf("re-added: %+v", g.Repos)
+	}
+
+	for name, tc := range map[string]struct {
+		id   int64
+		repo string
+	}{
+		"not in task":  {task.ID, "nope"},
+		"unknown task": {9999, "zeta"},
+	} {
+		if err := s.RemoveTaskRepo(ctx, tc.id, tc.repo); !errors.Is(err, ErrNotFound) {
+			t.Errorf("%s: err = %v, want ErrNotFound", name, err)
+		}
+	}
+
+	if err := s.SetTaskStatus(ctx, task.ID, model.StatusDone); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RemoveTaskRepo(ctx, task.ID, "beta"); !errors.Is(err, ErrTaskClosed) || errors.Is(err, ErrNotFound) {
+		t.Errorf("closed task err = %v", err)
+	}
+	if g, _ := s.GetTask(ctx, task.ID); len(g.Repos) != 3 {
+		t.Fatalf("removed from a closed task: %+v", g.Repos)
+	}
+}
+
 func TestReopenTask(t *testing.T) {
 	s, _ := openTest(t)
 	ctx := context.Background()
