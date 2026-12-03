@@ -16,7 +16,7 @@ import (
 
 // inputs are files the script depends on outside atl's imported packages.
 // Reading them makes Go's test cache track their contents.
-var inputs = []string{"e2e.sh", "stubs/claude", "stubs/gh", "../cmd/atl/main.go"}
+var inputs = []string{"e2e.sh", "stubs/claude", "stubs/gh", "stubs/antigravity/agy", "../cmd/atl/main.go"}
 
 // TestE2E runs e2e.sh (skipped under -short or when a tool it needs is
 // missing) and fails with its output if it exits non-zero.

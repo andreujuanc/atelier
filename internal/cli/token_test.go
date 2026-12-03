@@ -24,7 +24,7 @@ func TestTokenPasteAndDoctor(t *testing.T) {
 
 	_, out, errs := atl(t, "doctor")
 	all.WriteString(out + errs)
-	if !strings.Contains(out, "claude token") || !strings.Contains(out, "run `atl token`") {
+	if !strings.Contains(out, "claude token") || !strings.Contains(out, "run `atl token --agent claude`") {
 		t.Errorf("doctor without a token:\n%s", out)
 	}
 
@@ -67,5 +67,31 @@ func TestTokenPasteAndDoctor(t *testing.T) {
 	}
 	if strings.Contains(all.String(), cliTestToken) || strings.Contains(all.String(), cliTestToken[20:50]) {
 		t.Errorf("the token was printed:\n%s", all.String())
+	}
+}
+
+// TestTokenAgentFlag: atl token --agent picks the agent; Antigravity has
+// nothing to store with the sandbox off (agy uses your own login), and no
+// token to paste.
+func TestTokenAgentFlag(t *testing.T) {
+	setup(t)
+	t.Setenv("ATL_SANDBOX_ID", "")
+	t.Setenv("ATL_SANDBOX", "off")
+	code, out, errs := atl(t, "token", "--agent", "antigravity")
+	if code != 0 || !strings.Contains(out, "sandbox is off") || !strings.Contains(out, "~/.gemini") {
+		t.Errorf("antigravity, sandbox off: %d %q %q", code, out, errs)
+	}
+	if code, _, errs := atl(t, "token", "--agent", "gpt"); code != 1 || !strings.Contains(errs, "--agent") {
+		t.Errorf("--agent gpt: %d %q", code, errs)
+	}
+	var o, e bytes.Buffer
+	if code := runIn(context.Background(), []string{"token", "--paste", "--agent", "agy"}, strings.NewReader(cliTestToken+"\n"), &o, &e); code != 1 ||
+		!strings.Contains(e.String(), "--paste stores a Claude Code token") {
+		t.Errorf("--paste --agent agy: %d %q %q", code, o.String(), e.String())
+	}
+	// With the sandbox on, the login needs a terminal.
+	t.Setenv("ATL_SANDBOX", "docker")
+	if code, _, errs := atl(t, "token", "--agent", "antigravity"); code != 1 || !strings.Contains(errs, "agy's login in tmux and needs a terminal") {
+		t.Errorf("antigravity without a terminal: %d %q", code, errs)
 	}
 }

@@ -21,12 +21,14 @@ type Backend interface {
 	// OpenOrChoose returns either the command that attaches to the task
 	// (a new session was started: nothing to choose from) or the sessions
 	// to choose from (live first, then resumable past ones).
-	OpenOrChoose(ctx context.Context, ref string) (*exec.Cmd, []app.SessionChoice, error)
+	OpenOrChoose(ctx context.Context, ref, harness string) (*exec.Cmd, []app.SessionChoice, error)
 	// OpenSession attaches to a live session or resumes a past one, with
 	// its window selected; OpenNew starts a new session and attaches.
+	// harness, for a new session, is the explicit agent harness choice
+	// ("": none); when one is needed the error is a *harness.ChoiceError.
 	OpenSession(ctx context.Context, ref string, sessionID int64) (*exec.Cmd, error)
-	OpenNew(ctx context.Context, ref string) (*exec.Cmd, error)
-	NewSession(ctx context.Context, ref string) (*model.Session, error)
+	OpenNew(ctx context.Context, ref, harness string) (*exec.Cmd, error)
+	NewSession(ctx context.Context, ref, harness string) (*model.Session, error)
 	Resume(ctx context.Context, ref string) (int, error)
 	SetStatus(ctx context.Context, ref string, st model.Status) error
 	Done(ctx context.Context, ref string, force bool) (*model.Task, error)
@@ -79,6 +81,11 @@ type Backend interface {
 	// LearnConfig is the workspace's [learn] settings (the models atl
 	// learn calls); it only reads what is loaded.
 	LearnConfig() learn.Config
+
+	// SetupStatus is what a new user still has to set up before sessions
+	// can start (app.SetupStatus); it only reads, with timeouts. Its error
+	// is only that the TUI stopped.
+	SetupStatus(ctx context.Context) (app.SetupStatus, error)
 }
 
 // appBackend adapts *app.App to Backend.
@@ -94,6 +101,10 @@ func (b appBackend) List(ctx context.Context) ([]app.TaskView, error) { return b
 func (b appBackend) ProjectNames() ([]string, error) { return project.List(b.Paths) }
 
 func (b appBackend) TaskDir(slug string) string { return b.Paths.TaskDir(slug) }
+
+func (b appBackend) SetupStatus(ctx context.Context) (app.SetupStatus, error) {
+	return b.App.SetupStatus(ctx), nil
+}
 
 func (b appBackend) GetNotes(ctx context.Context, ref string) (string, error) {
 	_, text, err := b.App.Notes(ctx, ref)

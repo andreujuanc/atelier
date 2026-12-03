@@ -16,7 +16,7 @@ import (
 // directory (Tasks default, DB, StateDir, ConfigDir) and XDG_* is ignored.
 type Paths struct {
 	Workspace string // $ATL_WORKSPACE        "" when unset
-	Repos     string // $ATL_REPOS            default ~/repos
+	Repos     string // $ATL_REPOS            "" when unset (no default: see workspace.ValidateReposDir)
 	Tasks     string // $ATL_TASKS            default $ATL_WORKSPACE/tasks, else ~/tasks
 	DB        string // $ATL_WORKSPACE/data/atelier.db, else $XDG_DATA_HOME/atelier/atelier.db (~/.local/share/atelier/atelier.db)
 	StateDir  string // $ATL_WORKSPACE/state,           else $XDG_STATE_HOME/atelier (~/.local/state/atelier)
@@ -70,11 +70,17 @@ func ResolveIn(workspace string) (Paths, error) {
 	if p.Workspace != "" {
 		tasksDef = filepath.Join(p.Workspace, "tasks")
 	}
+	// The repos dir has no default: atl refuses to run without one set
+	// (workspace.CheckRepos), so it stays "" when $ATL_REPOS is unset.
+	if v := ExpandHome(os.Getenv("ATL_REPOS"), home); v != "" {
+		if p.Repos, err = filepath.Abs(v); err != nil {
+			return Paths{}, fmt.Errorf("resolve $ATL_REPOS (%q): %w", v, err)
+		}
+	}
 	vars := []struct {
 		dst      *string
 		env, def string
 	}{
-		{&p.Repos, "ATL_REPOS", filepath.Join(home, "repos")},
 		{&p.Tasks, "ATL_TASKS", tasksDef},
 	}
 	var data, state, cfg string
@@ -148,9 +154,27 @@ func (p Paths) ClaudeDir(slug string) string {
 	return filepath.Join(p.runRoot(), "claude", p.taskHash(slug))
 }
 
-// RunRoot returns the directory of the run dirs, the task Claude dirs, the
-// origin pins and the stored Claude token: $ATL_WORKSPACE/run, else
-// <StateDir>-run. No task container sees it, only its own entries in it.
+// AgyDir returns the Antigravity config dir of task slug's container (its
+// ~/.gemini: settings, login, conversations): agy/<hash> next to the run
+// dirs and the task Claude dirs, the hash as in RunDir. As with ClaudeDir,
+// a task container mounts its own only.
+func (p Paths) AgyDir(slug string) string {
+	return filepath.Join(p.runRoot(), "agy", p.taskHash(slug))
+}
+
+// AgyAuthDir returns the directory in which `atl token --agent
+// antigravity` keeps Antigravity's login: agy/auth next to the task
+// Antigravity dirs (named by 12 hex digits, so no task's can be it). No
+// task container mounts it; each gets only its token file, read-only
+// (AgyAuthToken), and copies of the project files.
+func (p Paths) AgyAuthDir() string { return filepath.Join(p.runRoot(), "agy", "auth") }
+
+// AgyAuthToken returns agy's OAuth token file in AgyAuthDir.
+func (p Paths) AgyAuthToken() string { return filepath.Join(p.AgyAuthDir(), "antigravity-oauth-token") }
+
+// RunRoot returns the directory of the run dirs, the task Claude and
+// Antigravity dirs, Antigravity's login, the origin pins and the stored Claude token:
+// $ATL_WORKSPACE/run, else <StateDir>-run. No task container sees it, only its own entries in it.
 func (p Paths) RunRoot() string { return p.runRoot() }
 
 func (p Paths) runRoot() string {
@@ -220,6 +244,12 @@ func (p Paths) AssistantClaudeDir() string { return filepath.Join(p.runRoot(), "
 // container (its $CLAUDE_CONFIG_DIR, the one thing it mounts):
 // "claude/learner" next to the task and assistant Claude dirs.
 func (p Paths) LearnerClaudeDir() string { return filepath.Join(p.runRoot(), "claude", "learner") }
+
+// LearnerAgyDir returns the Antigravity config dir of `atl learn`'s
+// container when Antigravity is its analysis agent (its ~/.gemini, made
+// afresh each run): "agy/learner" next to the task Antigravity dirs
+// (named by 12 hex digits) and AgyAuthDir.
+func (p Paths) LearnerAgyDir() string { return filepath.Join(p.runRoot(), "agy", "learner") }
 
 // ClaudeConfigDir returns Claude Code's config dir: $CLAUDE_CONFIG_DIR,
 // else ~/.claude ("" if neither is known).

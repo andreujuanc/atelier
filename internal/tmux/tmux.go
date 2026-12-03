@@ -51,11 +51,11 @@ type Client struct {
 }
 
 // ServerConfig is the tmux configuration atl starts a server of its own
-// with (see UseConfig, which adds the user's file, ServerConfigWith): what
-// the box image's /etc/tmux.conf has. tmux out of the way: no status bar,
-// mouse scrolling, Ctrl-q detaches (back to atl), and a terminal with 256
-// colours and RGB. The copy relay (Copy) needs nothing here: load-buffer -w
-// sends OSC 52 whatever set-clipboard says (checked with tmux 3.5a).
+// with (see UseConfig, which adds the user's file, ServerConfigWith): tmux
+// out of the way: no status bar, mouse scrolling, Ctrl-q detaches (back to
+// atl), and a terminal with 256 colours and RGB. The copy relay (Copy)
+// needs nothing here: load-buffer -w sends OSC 52 whatever set-clipboard
+// says (checked with tmux 3.5a).
 const ServerConfig = `# Written by atl: tmux reads this file when atl starts this workspace's
 # tmux server. atl rewrites it when it differs; changes here do not last.
 set -g status off

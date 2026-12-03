@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/andreujuanc/atelier/internal/config"
+	"github.com/andreujuanc/atelier/internal/harness"
 	"github.com/andreujuanc/atelier/internal/learn"
 	"github.com/andreujuanc/atelier/internal/model"
 )
@@ -36,8 +37,9 @@ type TaskExtract struct {
 // Prompts come from every transcript file each session has had
 // (session_transcripts, and transcript_path), each read once, opened as
 // openTranscript does, with Claude Code's input history (history.jsonl
-// in the same Claude dir) for prompts with pasted content. A file that
-// cannot be opened or read is a warning, not an error.
+// in the same Claude dir) for prompts with pasted content; an Antigravity
+// session's, from every agy conversation it has had (collectAgy). A file
+// that cannot be opened or read is a warning, not an error.
 func (a *App) LearnExtracts(ctx context.Context, ref string) ([]TaskExtract, error) {
 	var tasks []model.Task
 	if ref != "" {
@@ -100,7 +102,12 @@ func (a *App) taskExtract(ctx context.Context, t *model.Task, sessions []model.S
 	seen := map[string]bool{}
 	claudeIDs := map[string]bool{} // Claude session ids: the files' names
 	roots := map[string]bool{}     // the Claude dirs they are in
+	var agySessions []model.Session
 	for _, s := range sessions {
+		if s.Harness == string(harness.Antigravity) {
+			agySessions = append(agySessions, s)
+			continue
+		}
 		for _, p := range append(paths[s.ID], s.TranscriptPath) {
 			if p == "" || seen[p] {
 				continue
@@ -147,6 +154,7 @@ func (a *App) taskExtract(ctx context.Context, t *model.Task, sessions []model.S
 			warn("session %d: transcript %s: %v", tf.session, tf.path, err)
 		}
 	}
+	a.collectAgy(t, agySessions, paths, c, warn)
 	blame, err := a.Store.NotesBlame(ctx, t.ID)
 	if err != nil {
 		return te, err
@@ -175,4 +183,77 @@ func (a *App) claudeRootOf(t *model.Task, path string) string {
 		}
 	}
 	return ""
+}
+
+// agyConversation is one agy conversation of a task's session and the agy
+// config dir its transcript is in.
+type agyConversation struct {
+	session int64
+	id      string
+	root    string
+}
+
+// collectAgy adds to c the prompts of the Antigravity sessions of t: each
+// conversation a session has had (its conversation id, and the earlier
+// ones session_transcripts holds for it: agy moves a row to a new id on
+// /clear) read once, from its transcript (learn.AgyTranscriptRel) in the
+// task's agy dir or the user's ~/.gemini (where sessions run with the
+// sandbox off keep theirs), opened as openAgyTranscript does, with agy's
+// input history in the same dir. A conversation whose transcript cannot be
+// opened or read is a warning.
+func (a *App) collectAgy(t *model.Task, sessions []model.Session, paths map[int64][]string, c *learn.Collector, warn func(string, ...any)) {
+	var convs []agyConversation
+	seen := map[string]bool{}
+	ids := map[string]bool{}
+	roots := map[string]bool{}
+	for _, s := range sessions {
+		for _, id := range append(paths[s.ID], s.ClaudeSessionID) {
+			if id == "" || seen[id] {
+				continue
+			}
+			seen[id] = true
+			if !learn.AgyIDOK(id) {
+				warn("session %d: conversation id %q: not a conversation id; not read", s.ID, id)
+				continue
+			}
+			f, root, err := a.openAgyTranscript(t, id)
+			if err != nil {
+				warn("session %d: conversation %s: %v", s.ID, id, err)
+				continue
+			}
+			f.Close() // opened again below, after the input history
+			convs = append(convs, agyConversation{s.ID, id, root})
+			ids[id], roots[root] = true, true
+		}
+	}
+	hists := map[string]*learn.AgyHistory{}
+	for root := range roots {
+		h := &learn.AgyHistory{}
+		hists[root] = h
+		f, err := a.openAgyFile(root, learn.AgyHistoryRel)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			warn("agy input history: %v", err)
+			continue
+		}
+		err = learn.ReadAgyHistory(f, ids, a.Paths.TaskDir(t.Slug), h)
+		f.Close()
+		if err != nil {
+			warn("agy input history: %v", err)
+		}
+	}
+	for _, cv := range convs {
+		f, err := a.openAgyFile(cv.root, learn.AgyTranscriptRel(cv.id))
+		if err != nil {
+			warn("session %d: conversation %s: %v", cv.session, cv.id, err)
+			continue
+		}
+		err = c.ParseAgy(f, cv.session, cv.id, hists[cv.root])
+		f.Close()
+		if err != nil {
+			warn("session %d: conversation %s: %v", cv.session, cv.id, err)
+		}
+	}
 }

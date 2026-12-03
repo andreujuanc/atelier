@@ -3,6 +3,7 @@ package tui
 import (
 	"fmt"
 	"image/color"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -11,6 +12,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/andreujuanc/atelier/internal/app"
+	"github.com/andreujuanc/atelier/internal/harness"
 	"github.com/andreujuanc/atelier/internal/learn"
 	"github.com/andreujuanc/atelier/internal/model"
 	"github.com/andreujuanc/atelier/internal/palette"
@@ -349,6 +351,9 @@ func (m *Model) headerLine(w int) string {
 		left += "  " + markStyle.Render(fmt.Sprintf("%d %s to review", m.proposed, noun)) + " " +
 			dimStyle.Render("(") + keyStyle.Render("L") + dimStyle.Render(")")
 	}
+	if hint := m.setupHint(w >= minSplitWidth); hint != "" {
+		left += "  " + hint
+	}
 	counts := map[model.SessionState]int{}
 	open := 0
 	for _, t := range m.tasks {
@@ -514,7 +519,12 @@ func (m *Model) detailLines(w, h int) []string {
 	if t == nil {
 		if len(m.rows) == 0 {
 			if m.loaded && m.filter == "" && len(m.tasks) == 0 {
-				return welcomeLines(w)
+				if m.setupPending() {
+					// What is missing first: sessions cannot start yet.
+					out := append(m.setupLines(w), "")
+					return append(out, welcomeLines(w, "")...)
+				}
+				return welcomeLines(w, m.agentsLine())
 			}
 			return nil
 		}
@@ -641,6 +651,9 @@ func (m *Model) sessionLines(sessions []model.Session, w int) []string {
 		st := stateStyle(s.State)
 		name := padRight(sessionName(s), sessW)
 		state := fmt.Sprintf("%-7s", clean(string(s.State)))
+		if h := harnessTag(s); h != "" {
+			age += "  " + h
+		}
 		var line string
 		switch s.State {
 		case model.StateWaiting:
@@ -660,7 +673,17 @@ func sessionName(s model.Session) string {
 	if n := clean(s.Name); n != "" {
 		return n
 	}
-	return "claude-" + strconv.FormatInt(s.ID, 10)
+	return harness.WindowName(s.Harness, s.ID)
+}
+
+// harnessTag names the agent harness s runs in when it is not Claude Code
+// (the default, left unsaid), e.g. "antigravity".
+func harnessTag(s model.Session) string {
+	h, err := harness.Get(s.Harness)
+	if err != nil || h.Name() == harness.Claude {
+		return ""
+	}
+	return string(h.Name())
 }
 
 // sessionGlyph is the dot of a session in the session lists ("·" for a
@@ -944,6 +967,12 @@ func (m *Model) helpLine(w int) string {
 			{"enter", "confirm"}, {"esc", "clear filter/cancel"}}
 	case modeSessions:
 		items = []helpItem{{"↑/↓", "move"}, {"enter", "open (live: attach, past: resume)"}, {"esc", "cancel"}}
+	case modeHarness:
+		items = []helpItem{{"↑/↓", "move"}, {"enter", "start with it"}}
+		if m.harnPick != nil && m.harnPick.remember {
+			items = append(items, helpItem{"w", "start, and make it the workspace's harness"})
+		}
+		items = append(items, helpItem{"esc", "cancel"})
 	case modeFilter:
 		items = []helpItem{{"", "type to filter"}, {"enter", "apply"}, {"esc", "clear"}, {"↑/↓", "move"}}
 	case modeHelp:
@@ -988,6 +1017,15 @@ func (m *Model) helpLine(w int) string {
 			break
 		}
 		items = []helpItem{{"", "editing the learning:"}, {"enter/ctrl+s", "save"}, {"esc", "cancel"}, {"", "one line, at most " + strconv.Itoa(learn.MaxLearningText) + " characters"}}
+	case modeChoice:
+		items = []helpItem{{"↑/↓", "move"}, {"enter", "choose"}, {"1-3", "choose by number"}, {"esc", "cancel"}}
+	case modeRepos:
+		items = []helpItem{{"enter", "check and save"}, {"esc", "leave"}}
+	case modeSetup:
+		if m.setup == nil || m.setup.Sandbox {
+			items = append(items, helpItem{"I", "build the task image"})
+		}
+		items = append(items, helpItem{"T", "Claude Code token"}, helpItem{"H", "default agent"}, helpItem{"R", "repos dir"}, helpItem{"r", "refresh"}, helpItem{"esc/S", "close"})
 	case modeAsk:
 		yes := ""
 		if m.ask != nil {
@@ -1021,6 +1059,8 @@ func (m *Model) overlay(w, h int) *dialog {
 		return m.picker.dialog(w, h)
 	case m.mode == modeSessions && m.sessPick != nil:
 		return m.sessPick.dialog(w, h, m.now())
+	case m.mode == modeHarness && m.harnPick != nil:
+		return m.harnPick.dialog(w, h)
 	case m.mode == modeConfirm && m.confirm != nil:
 		return m.confirm.dialog(w, h)
 	case m.mode == modeRestart && m.restart != nil:
@@ -1032,6 +1072,13 @@ func (m *Model) overlay(w, h int) *dialog {
 		return helpDialog(helpSections, true, w, h)
 	case m.mode == modeAsk && m.ask != nil:
 		return m.ask.dialog(w, h)
+	case m.mode == modeChoice && m.choice != nil:
+		return m.choice.dialog(w, h)
+	case m.mode == modeSetup:
+		return m.setupDialog(w, h)
+	case m.mode == modeRepos && m.reposAsk != nil:
+		iw := dialogWidth(76, w)
+		return box("Repos dir", m.reposAsk.lines(iw, max(h-2, 1), m.reposIntro(), m.spinner()), iw, primary)
 	}
 	return nil
 }
@@ -1131,6 +1178,10 @@ var helpSections = []helpSection{
 	{"Moving", []helpItem{{"↑/↓ j/k", "move"}, {"pgup/pgdn", "page"}, {"/", "filter by slug or title"},
 		{"esc", "clear the filter"}, {"w", "switch workspace"}, {"U", "update atl (when the top bar offers it)"},
 		{"q", "quit"}}},
+	// Last: a short screen cuts the end, and these are for the first run.
+	{"Setup", []helpItem{{"g", "get started: the setup checklist"},
+		{"I", "build the task image (asks agents)"}, {"T", "log in an agent (atl token; asks which when both need it)"},
+		{"H", "the default agent"}, {"R", "the repos dir (where your git repos are)"}}},
 }
 
 // helpColumn renders sections at width w, a blank line between them.
@@ -1163,8 +1214,8 @@ func helpDialog(secs []helpSection, legend bool, w, h int) *dialog {
 	if len(out)+4 > h-2 && w >= 80 {
 		iw = dialogWidth(96, w)
 		cw := (iw - 3) / 2
-		half := (len(secs) + 1) / 2
-		left, right := helpColumn(secs[:half], cw), helpColumn(secs[half:], cw)
+		ls, rs := balancedSplit(secs, cw)
+		left, right := helpColumn(ls, cw), helpColumn(rs, cw)
 		out = nil
 		for i := 0; i < max(len(left), len(right)); i++ {
 			out = append(out, fit(at(left, i), cw)+"   "+at(right, i))
@@ -1333,20 +1384,26 @@ func (m *Model) scrollHint(h int) string {
 	return dimStyle.Render(strings.Join(parts, "  ") + " more")
 }
 
-// welcomeLines fill the details pane while there are no tasks at all.
-func welcomeLines(w int) []string {
+// welcomeLines fill the details pane while there are no tasks at all;
+// agents, if not "", says which agents sessions can run.
+func welcomeLines(w int, agents string) []string {
 	item := func(k, d string) string {
 		return trunc(" "+keyStyle.Render(fmt.Sprintf("%-6s", k))+" "+d, w)
 	}
-	return []string{
+	out := []string{
 		trunc(titleStyle.Render("Welcome to atelier"), w),
-		trunc(dimStyle.Render("A task studio for parallel Claude Code work."), w),
-		"",
-		item("n", "create a task: its own worktrees, on branch atl/<slug>"),
-		item("enter", "open it: Claude Code in tmux, one window per session"),
-		item("A", "ask the atelier assistant"),
-		item("?", "every key"),
+		trunc(dimStyle.Render("A task studio for parallel coding-agent work (Claude Code, Antigravity)."), w),
 	}
+	if agents != "" {
+		out = append(out, trunc(okStyle.Render("✓ ")+agents, w))
+	}
+	return append(out, "",
+		item("n", "create a task: its own worktrees, on branch atl/<slug>"),
+		item("enter", "open it: its agent in tmux, one window per session"),
+		item("A", "ask the atelier assistant"),
+		item("g", "get started: Docker, task image, agents, token"),
+		item("?", "every key"),
+	)
 }
 
 // scrollOffset is the first of n rows to show in h lines, moved from
@@ -1359,4 +1416,28 @@ func scrollOffset(cursor, offset, n, h int) int {
 		offset = cursor - h + 1
 	}
 	return max(min(offset, n-h), 0)
+}
+
+// balancedSplit is how to share secs between the key reference's two
+// columns (width w each): cut in order, or with the last section (Setup,
+// last so that one column cut short loses it first) at the end of the
+// left one; the arrangement whose taller column is the shortest.
+func balancedSplit(secs []helpSection, w int) (left, right []helpSection) {
+	half := (len(secs) + 1) / 2
+	left, right = secs[:half], secs[half:]
+	bestH := -1
+	try := func(l, r []helpSection) {
+		if h := max(len(helpColumn(l, w)), len(helpColumn(r, w))); bestH < 0 || h < bestH {
+			left, right, bestH = l, r, h
+		}
+	}
+	for k := 1; k < len(secs); k++ {
+		try(secs[:k], secs[k:])
+	}
+	if n := len(secs); n > 2 {
+		for k := 1; k < n-1; k++ {
+			try(append(slices.Clone(secs[:k]), secs[n-1]), secs[k:n-1])
+		}
+	}
+	return left, right
 }

@@ -14,12 +14,12 @@ import (
 
 	"github.com/BurntSushi/toml"
 
-	"github.com/andreujuanc/atelier/internal/config"
+	"github.com/andreujuanc/atelier/internal/harness"
 	"github.com/andreujuanc/atelier/internal/sandbox"
 )
 
 // settingKeys are atelier.toml's keys, in the order of the design's table.
-var settingKeys = []string{"repos", "git_config", "context", "tmux_socket", "sandbox.image", "sandbox.mounts", "sandbox.context", "sandbox.registries"}
+var settingKeys = []string{"repos", "git_config", "context", "tmux_socket", "harness", "sandbox.image", "sandbox.mounts", "sandbox.context", "sandbox.registries"}
 
 // getKey returns setting key of c; sandbox.mounts joined with ':' (a
 // mount never contains one).
@@ -45,6 +45,8 @@ func getKey(c *Config, key string) string {
 		return sb.Context
 	case "sandbox.registries":
 		return strings.Join(sb.Registries, ",")
+	case "harness":
+		return c.Harness
 	}
 	return ""
 }
@@ -78,6 +80,8 @@ func setKey(c *Config, key, v string) {
 		c.Sandbox.Context = v
 	case "sandbox.registries":
 		c.Sandbox.Registries = strings.FieldsFunc(v, func(r rune) bool { return r == ',' || unicode.IsSpace(r) })
+	case "harness":
+		c.Harness = v
 	}
 }
 
@@ -146,8 +150,15 @@ type Plan struct {
 	Warnings []string
 	Notes    []string // on what Prepare decided
 
+	// ReposDir is the repos directory, absolute (ValidateReposDir checked
+	// it); ReposFound are the git repos found in it.
+	ReposDir   string
+	ReposFound []string
+	// Agents, when not nil, are the agent CLIs chosen for the workspace:
+	// Write records them in its state directory (SaveAgents).
+	Agents []harness.Name
+
 	keepTmux bool
-	repos    string // the repos directory (made when inside the workspace)
 }
 
 // PlannedSetting is one setting a Plan writes.
@@ -168,6 +179,8 @@ func flagSource(key string) string {
 		return "--mount"
 	case "sandbox.image":
 		return "--image"
+	case "harness":
+		return "--harness"
 	}
 	return "the command line"
 }
@@ -190,11 +203,12 @@ func Create(root, name string, flags Config) (*Plan, error) {
 // Each setting comes from, in order: flags (the command line); when
 // adopting, the box's .devcontainer/devcontainer.json in the directory
 // (see readDevcontainer); the user's environment (see envConfig); else
-// the default (not written). Relative and "~" paths in repos and
-// sandbox.mounts are made absolute (relative to the current directory; a
-// mount starting with "~/" is kept as written); a repos directory inside
-// the workspace is written relative to it, and left out when it is the
-// default.
+// the default (not written). The repos dir has none: without one it
+// refuses with a *ReposError, as it does when ValidateReposDir refuses
+// the one given. Relative and "~" paths in repos and sandbox.mounts are
+// made absolute (relative to the current directory; a mount starting with
+// "~/" is kept as written); a repos directory inside the workspace is
+// written relative to it.
 //
 // A directory that has a database (data/atelier.db) was a devcontainer
 // box's workspace. Adopted inside that box (the user's $ATL_WORKSPACE is
@@ -255,21 +269,23 @@ func Prepare(root, name string, flags Config) (*Plan, error) {
 		}
 	}
 	home, _ := os.UserHomeDir()
-	p.repos = filepath.Join(dir, "repos")
-	if c.Repos != "" {
-		r, err := filepath.Abs(config.ExpandHome(c.Repos, home))
-		if err != nil {
-			return nil, fmt.Errorf("repos %q: %w", c.Repos, err)
+	// The repos dir has no default: it must be given, and be usable.
+	if strings.TrimSpace(c.Repos) == "" {
+		return nil, &ReposError{NotSet: true, Msg: "repos dir not set: pass --repos DIR, the directory that holds your git repos (or set $" + ReposVar + ")"}
+	}
+	r, found, err := ValidateReposDir(dir, c.Repos)
+	if err != nil {
+		var re *ReposError
+		if errors.As(err, &re) {
+			return nil, &ReposError{Path: re.Path, Msg: "repos (from " + from["repos"] + "): " + re.Msg}
 		}
-		p.repos = r
-		switch rel, err := filepath.Rel(dir, r); {
-		case err == nil && rel == "repos":
-			c.Repos = ""
-		case err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)):
-			c.Repos = rel
-		default:
-			c.Repos = r
-		}
+		return nil, err
+	}
+	p.ReposDir, p.ReposFound = r, found
+	if rel, err := filepath.Rel(dir, r); err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		c.Repos = rel // inside the workspace: moves with it
+	} else {
+		c.Repos = r
 	}
 	if c.Sandbox != nil {
 		for _, r := range c.Sandbox.Registries {
@@ -296,6 +312,13 @@ func Prepare(root, name string, flags Config) (*Plan, error) {
 	}
 	if strings.Contains(c.TmuxSocket, "/") {
 		return nil, fmt.Errorf("tmux_socket %q (from %s): a socket name, not a path", c.TmuxSocket, from["tmux_socket"])
+	}
+	if c.Harness != "" {
+		h, err := harness.Get(c.Harness)
+		if err != nil {
+			return nil, fmt.Errorf("harness (from %s): %v", from["harness"], err)
+		}
+		c.Harness = string(h.Name())
 	}
 	if p.keepTmux {
 		c.TmuxSocket = "default"
@@ -348,8 +371,8 @@ func abbrevHome(p, home string) string {
 }
 
 // Write makes the workspace p plans: atelier.toml (refused if one exists
-// by now), tasks/, data/, config/, state/ and the repos directory when it
-// is inside the workspace.
+// by now), tasks/, data/, config/, state/ and, with Agents, the record of
+// them (SaveAgents).
 func (p *Plan) Write() error {
 	var buf bytes.Buffer
 	buf.WriteString("# atelier workspace " + p.Name + " (see `atl workspace` in atelier's README)\n")
@@ -363,11 +386,6 @@ func (p *Plan) Write() error {
 	}
 	for _, d := range []string{"tasks", "data", "config", "state"} {
 		if err := os.MkdirAll(filepath.Join(p.Dir, d), 0o755); err != nil {
-			return err
-		}
-	}
-	if rel, err := filepath.Rel(p.Dir, p.repos); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		if err := os.MkdirAll(p.repos, 0o755); err != nil {
 			return err
 		}
 	}
@@ -415,6 +433,9 @@ func (p *Plan) Write() error {
 		for _, f := range old {
 			os.Remove(f)
 		}
+	}
+	if p.Agents != nil {
+		return SaveAgents(filepath.Join(p.Dir, "state"), p.Agents)
 	}
 	return nil
 }

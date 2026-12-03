@@ -172,8 +172,8 @@ func TestSandboxStoredToken(t *testing.T) {
 	e.task(t, "boxed", model.StatusActive, true)
 	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "")
 
-	_, err := e.app.NewSession(ctx, "boxed")
-	if err == nil || !strings.Contains(err.Error(), "run `atl token`") || strings.Contains(err.Error(), "\n") {
+	_, err := e.app.NewSession(ctx, "boxed", "")
+	if err == nil || !strings.Contains(err.Error(), "run `atl token --agent claude`") || strings.Contains(err.Error(), "\n") {
 		t.Fatalf("NewSession without any token: %v", err)
 	}
 	if len(fd.changes()) != 0 {
@@ -183,7 +183,7 @@ func TestSandboxStoredToken(t *testing.T) {
 	if err := e.app.StoreToken(storedTestToken); err != nil {
 		t.Fatal(err)
 	}
-	s, err := e.app.NewSession(ctx, "boxed")
+	s, err := e.app.NewSession(ctx, "boxed", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,7 +198,7 @@ func TestSandboxStoredToken(t *testing.T) {
 
 	// The environment wins.
 	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", testToken)
-	s2, err := e.app.NewSession(ctx, "boxed")
+	s2, err := e.app.NewSession(ctx, "boxed", "")
 	if err != nil {
 		t.Fatal(err)
 	}

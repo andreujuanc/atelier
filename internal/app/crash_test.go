@@ -101,7 +101,7 @@ func TestCrashHelper(t *testing.T) {
 	op := strings.Split(opv, "\n")
 	switch op[0] {
 	case "new-session":
-		_, err = a.NewSession(ctx, op[1])
+		_, err = a.NewSession(ctx, op[1], "")
 	case "resume":
 		_, err = a.Resume(ctx, op[1])
 	case "new": // title repo...
@@ -133,7 +133,7 @@ func TestRecoverAfterKilledResume(t *testing.T) {
 			e := newEnv(t)
 			ctx := context.Background()
 			e.task(t, "t", model.StatusActive, true)
-			s, err := e.app.NewSession(ctx, "t")
+			s, err := e.app.NewSession(ctx, "t", "")
 			if err != nil {
 				t.Fatal(err)
 			}

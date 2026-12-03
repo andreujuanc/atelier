@@ -662,14 +662,26 @@ func (m *Model) syncLearnEditSize() {
 
 // --- atl learn ---
 
-// learnSummary says which models atl learn calls, at what effort.
+// learnSummary says which models atl learn calls, at what effort: Claude
+// Code's or Antigravity's, whichever is the analysis agent (chosen by atl
+// learn itself: the workspace's default agent, else the one installed).
 func learnSummary(c learn.Config) string {
-	pm, am := clean(c.PrecleanModel), clean(c.AnalyseModel)
 	pe, ae := clean(c.PrecleanEffort), clean(c.AnalyseEffort)
-	if pm == am {
-		return fmt.Sprintf("%s (pre-clean at %s effort, analyse at %s)", pm, pe, ae)
+	models := func(pm, am string) string {
+		if pm == am {
+			return fmt.Sprintf("%s (pre-clean at %s effort, analyse at %s)", pm, pe, ae)
+		}
+		return fmt.Sprintf("%s (pre-clean, %s effort) and %s (analyse, %s effort)", pm, pe, am, ae)
 	}
-	return fmt.Sprintf("%s (pre-clean, %s effort) and %s (analyse, %s effort)", pm, pe, am, ae)
+	agy := func(m string) string {
+		if m == "" {
+			return "its default model"
+		}
+		return clean(m)
+	}
+	return "Claude Code with " + models(clean(c.PrecleanModel), clean(c.AnalyseModel)) +
+		", or Antigravity with " + models(agy(c.AgyPrecleanModel), agy(c.AgyAnalyseModel)) +
+		", whichever is the analysis agent (the default agent, else the one installed)"
 }
 
 // askLearn asks before running atl learn (l): it calls a model and can
@@ -684,7 +696,7 @@ func (m *Model) askLearn(back mode) tea.Cmd {
 		title: "Run atl learn",
 		text: []string{
 			"Run atl learn? It calls " + learnSummary(c) + " for the tasks with new input. " +
-				fmt.Sprintf("Each call costs money (at most $%.2f) and the run can take minutes.", c.MaxCallUSD),
+				fmt.Sprintf("Each call costs money (Claude Code: at most $%.2f) and the run can take minutes.", c.MaxCallUSD),
 			"It runs here, on the terminal, with each task's progress and cost; press enter at its end to come back. ctrl+c stops it.",
 		},
 		yesKey: "run", cancel: "atl learn not run", back: back,
@@ -748,9 +760,12 @@ func (m *Model) learnDone(msg execDoneMsg) tea.Cmd {
 // learnExec is a tea.ExecCommand: atl learn on the terminal, then a
 // prompt that waits for enter, so that its output (each task's row, the
 // cost, the new proposals) can be read before the TUI comes back. What it
-// writes to stderr is also kept (its tail) for the status line.
+// writes to stderr is also kept (its tail) for the status line. The setup
+// keys (I, T) run atl image build and atl token the same way (what names
+// the command; "": atl learn).
 type learnExec struct {
 	cmd    *exec.Cmd
+	what   string
 	stderr io.Writer
 	in     io.Reader
 	out    io.Writer
@@ -770,8 +785,18 @@ func (c *learnExec) SetStdout(w io.Writer) {
 	}
 }
 
+// SetStderr sends the command's stderr to the terminal and, when set, to
+// c.stderr (its tail for the status line).
 func (c *learnExec) SetStderr(w io.Writer) {
-	if c.cmd.Stderr == nil {
+	if c.cmd.Stderr != nil {
+		return
+	}
+	switch {
+	case c.stderr == nil:
+		c.cmd.Stderr = w
+	case w == nil:
+		c.cmd.Stderr = c.stderr
+	default:
 		c.cmd.Stderr = io.MultiWriter(w, c.stderr)
 	}
 }
@@ -780,9 +805,13 @@ func (c *learnExec) SetStderr(w io.Writer) {
 func (c *learnExec) Run() error {
 	err := c.cmd.Run()
 	if c.out != nil && c.in != nil {
-		what := "atl learn finished"
+		name := c.what
+		if name == "" {
+			name = "atl learn"
+		}
+		what := name + " finished"
 		if err != nil {
-			what = "atl learn failed (" + err.Error() + ")"
+			what = name + " failed (" + err.Error() + ")"
 		}
 		fmt.Fprintf(c.out, "\n%s. Press enter to go back to atelier. ", what)
 		readLine(c.in)

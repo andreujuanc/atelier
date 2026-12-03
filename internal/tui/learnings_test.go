@@ -380,7 +380,7 @@ func TestLearnKey(t *testing.T) {
 		t.Fatalf("l: mode %v", m.mode)
 	}
 	v := checkView(t, m, 120, 40)
-	for _, want := range []string{"Run atl learn", "It calls haiku", "costs money"} {
+	for _, want := range []string{"Run atl learn", "It calls Claude Code with haiku", "Antigravity with its default model", "costs money"} {
 		if !strings.Contains(v, want) {
 			t.Errorf("question lacks %q:\n%s", want, v)
 		}

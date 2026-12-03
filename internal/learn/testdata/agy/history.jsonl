@@ -1,0 +1,14 @@
+{"display":"say hi in one word","timestamp":1796222472760,"workspace":"/work/ws"}
+{"display":"count the lines in this: line one of paste\nline two of paste\nline three of paste reply with only the number","timestamp":1796222494851,"workspace":"/work/ws","conversationId":"11111111-1111-4111-8111-111111111111"}
+{"display":"how many rows: pasted row 1\npasted row 2\npasted row 3\npasted row 4\npasted row 5\npasted row 6\npasted row 7\npasted row 8\npasted row 9\npasted row 10\npasted row 11\npasted row 12\npasted row 13\npasted row 14\npasted row 15\npasted row 16\npasted row 17\npasted row 18\npasted row 19\npasted row 20\npasted row 21\npasted row 22\npasted row 23\npasted row 24\npasted row 25\npasted row 26\npasted row 27\npasted row 28\npasted row 29\npasted row 30 number only","timestamp":1796222509675,"workspace":"/work/ws","conversationId":"11111111-1111-4111-8111-111111111111"}
+{"display":"/model","timestamp":1796222670490,"workspace":"/work/ws","conversationId":"11111111-1111-4111-8111-111111111111","type":"slash_command"}
+{"display":"create file b.txt containing the word yes","timestamp":1796222705754,"workspace":"/work/ws","conversationId":"11111111-1111-4111-8111-111111111111"}
+{"display":"run the shell command: touch d.txt","timestamp":1796222765159,"workspace":"/work/ws","conversationId":"11111111-1111-4111-8111-111111111111"}
+{"display":"invoke a subagent that replies with the word pong, then tell me its answer","timestamp":1796222789215,"workspace":"/work/ws","conversationId":"11111111-1111-4111-8111-111111111111"}
+{"display":"list three colors, one per line","timestamp":1796222808772,"workspace":"/work/ws","conversationId":"11111111-1111-4111-8111-111111111111"}
+{"display":"also add a fourth color","timestamp":1796222809771,"workspace":"/work/ws","conversationId":"11111111-1111-4111-8111-111111111111"}
+{"display":"/clear","timestamp":1796223013935,"workspace":"/work/ws","conversationId":"11111111-1111-4111-8111-111111111111","type":"slash_command"}
+{"display":"after clear: reply ok","timestamp":1796223015954,"workspace":"/work/ws","conversationId":"22222222-2222-4222-8222-222222222222"}
+{"display":"what does @a.txt contain? one word","timestamp":1796223024993,"workspace":"/work/ws","conversationId":"22222222-2222-4222-8222-222222222222"}
+{"display":"write the numbers 1 to 40 each on its own line with a short word","timestamp":1796223041006,"workspace":"/work/ws","conversationId":"22222222-2222-4222-8222-222222222222"}
+{"display":"/quit","timestamp":1796223059108,"workspace":"/work/ws","conversationId":"22222222-2222-4222-8222-222222222222","type":"slash_command"}

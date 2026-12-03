@@ -28,10 +28,26 @@ const maxSymlinks = 40
 // can only add blocks.
 func (d db) guard(ctx context.Context, in Input, env func(string) string) (int, string, error) {
 	p := d.p
-	targets, decodeErr := guardTargets(in.ToolInput)
+	if in.agy && agyReadOnlyTools[in.ToolName] {
+		// agy's hook runs for every tool: one that only reads may read
+		// anywhere.
+		return 0, "", nil
+	}
+	if in.agy && len(in.badPaths) > 0 {
+		// A path argument atl cannot read as a local path (a URI): no
+		// telling where the tool writes.
+		return 2, fmt.Sprintf("atelier: %s; refusing the %s tool call: the read-only repo guard cannot check where it writes (give a plain file path)",
+			in.badPaths[0], orDash(in.ToolName)), nil
+	}
+	targets, decodeErr := inputTargets(in)
 	if len(targets) == 0 {
 		if decodeErr != nil {
 			return 0, "", decodeErr
+		}
+		if in.agy {
+			// Most of agy's tools (run_command, ...) have no Path: nothing
+			// to check, nothing to log.
+			return 0, "", nil
 		}
 		return 0, "", fmt.Errorf("ro guard: no file_path or notebook_path in %s tool_input", orDash(in.ToolName))
 	}
@@ -43,7 +59,9 @@ func (d db) guard(ctx context.Context, in Input, env func(string) string) (int, 
 	if task == nil {
 		return 0, "", errors.New("ro guard: cannot resolve task (no ATL_TASK, session or task cwd); allowing")
 	}
-	if len(task.Repos) == 0 {
+	if len(task.Repos) == 0 || p.Repos == "" {
+		// No repos dir set (atl refuses to run without one; the hook
+		// never fails): no canonical clone to keep edits out of.
 		return 0, "", nil
 	}
 
@@ -94,6 +112,13 @@ func (d db) guard(ctx context.Context, in Input, env func(string) string) (int, 
 		}
 	}
 	return 0, "", resolveErr
+}
+
+// inputTargets returns the tool targets of in: tool_input's (guardTargets)
+// and an Antigravity tool call's paths.
+func inputTargets(in Input) ([]string, error) {
+	targets, err := guardTargets(in.ToolInput)
+	return append(targets, in.paths...), err
 }
 
 // guardTargets returns the non-empty string values of the exact keys

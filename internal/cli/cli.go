@@ -89,10 +89,15 @@ func (c *cli) openApp() (*app.App, error) {
 			return nil, err
 		}
 		a.Workspace = c.ws
+		a.LookPath = lookPath
 		c.app = a
 	}
 	return c.app, nil
 }
+
+// lookPath, if set (tests), finds harness binaries on PATH with the
+// sandbox off instead of exec.LookPath (see app.App.LookPath).
+var lookPath func(file string) (string, error)
 
 // recoverOnce runs App.Recover the first time it is called: sessions whose
 // tmux window is gone become stopped on every atl start (spec "Crash
@@ -271,16 +276,51 @@ func insideContainer(cmd *cobra.Command) error {
 	return fmt.Errorf("%s does not work inside a task container (in here atl only does hooks, the status line, note, notes, push and fetch, through the task's gate); run it where atelier runs", what)
 }
 
+// reposExempt are the commands that run without a usable repos dir: the
+// internal ones that must never fail or block (hook, statusline, gate),
+// those that work without the workspace's settings (workspace, doctor,
+// which reports it as a failing check instead, version, update, help,
+// completion) and those a task container runs through its gate (note,
+// notes, push, fetch). `atl` alone (the TUI) asks for it itself.
+var reposExempt = map[string]bool{
+	"hook": true, "statusline": true, "gate": true,
+	"workspace": true, "doctor": true, "version": true, "update": true, "help": true, "completion": true,
+	"note": true, "notes": true, "push": true, "fetch": true,
+}
+
+// requireRepos refuses cmd, unless it is exempt (reposExempt), when the
+// selected workspace has no usable repos dir (workspace.CheckRepos): the
+// one check of it for every command. In a task container, or when no
+// workspace can be applied (the command says why itself), it does not
+// check.
+func (c *cli) requireRepos(cmd *cobra.Command) error {
+	if sandbox.Inside() || !cmd.HasParent() {
+		return nil
+	}
+	for x := cmd; x.HasParent(); x = x.Parent() {
+		if reposExempt[x.Name()] {
+			return nil
+		}
+	}
+	if err := c.applyWorkspace(); err != nil || c.ws == nil {
+		return nil
+	}
+	return workspace.CheckRepos(c.ws.Dir)
+}
+
 func (c *cli) rootCmd() *cobra.Command {
 	root := &cobra.Command{
 		Use:   "atl",
-		Short: "atelier: task studio for parallel Claude Code work",
+		Short: "atelier: task studio for parallel coding-agent work (Claude Code, Antigravity)",
 		Long: "atelier groups Claude Code sessions by task. Each task has its own git worktrees\n" +
 			"across one or more repos; Claude runs inside tmux.",
 		SilenceErrors: true,
 		SilenceUsage:  true,
 		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
-			return insideContainer(cmd)
+			if err := insideContainer(cmd); err != nil {
+				return err
+			}
+			return c.requireRepos(cmd)
 		},
 		// With no subcommand: the TUI on a terminal (the workspace
 		// selector when no workspace is selected), else the help.
@@ -308,7 +348,7 @@ func (c *cli) rootCmd() *cobra.Command {
 		c.diffCmd(), c.prCmd(), c.finishCmd("done"), c.finishCmd("cancel"), c.doctorCmd(), c.hookCmd(), c.statuslineCmd(), c.gateCmd(),
 		c.remoteCmd(true), c.remoteCmd(false), c.tokenCmd(),
 		c.showCmd(), c.transcriptCmd(), c.noteCmd(), c.notesCmd(), c.learnCmd(), c.learningsCmd(), c.assistantCmd(), c.workspaceCmd(),
-		c.versionCmd(), c.updateCmd(),
+		c.imageCmd(), c.versionCmd(), c.updateCmd(),
 	)
 	return root
 }

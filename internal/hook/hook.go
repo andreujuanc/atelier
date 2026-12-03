@@ -7,6 +7,9 @@
 // carrying fresh task context (see context.go), and the assistant's
 // AssistantStart (its SessionStart) prints one carrying the "User
 // preferences" section, if any (see assistant.go). Errors go to hook.log.
+// `atl hook --harness antigravity <event>` is the same handler for
+// Antigravity's hooks, in its formats: its PreToolUse always prints one
+// decision, its SessionStart the context as injectSteps (see agy.go).
 //
 // This path must stay fast (<50ms): no cobra, one DB open, no tmux calls.
 // In a sandboxed task's container it opens nothing: the input goes to the
@@ -30,6 +33,7 @@ import (
 	"unicode"
 
 	"github.com/andreujuanc/atelier/internal/config"
+	"github.com/andreujuanc/atelier/internal/harness"
 	"github.com/andreujuanc/atelier/internal/model"
 	"github.com/andreujuanc/atelier/internal/sandbox"
 	"github.com/andreujuanc/atelier/internal/store"
@@ -55,6 +59,23 @@ type Input struct {
 	// resolves them (PreToolUse through a sandboxed task's gate): the ro
 	// guard checks them besides its own resolution.
 	landings []candidate
+
+	// agy marks the input of an Antigravity hook (see agy.go); paths are
+	// its tool call's target paths (toolCall.args.Path and the like, see
+	// agyTargets), which the ro guard checks besides tool_input's, and
+	// badPaths why some path argument cannot be checked (the guard then
+	// refuses a tool that may write).
+	agy      bool
+	paths    []string
+	badPaths []string
+	// nested (Antigravity) marks an event from an agy other than the one
+	// the session's window runs (one a tool of it started: see agyNested).
+	// It changes no session row.
+	nested bool
+	// hasPrompt says an Antigravity event has a lastUserInput, and noPrompt
+	// that it is "": so it is in a subagent's conversation, which the
+	// agent and not the user drives (see agyTransition).
+	hasPrompt, noPrompt bool
 }
 
 // db is the database a hook works on, and how much of it it may touch.
@@ -128,13 +149,70 @@ func Main(args []string) int {
 	return run(args, os.Stdin, os.Stdout, os.Stderr, os.Getenv)
 }
 
-func run(args []string, stdin io.Reader, stdout, stderr io.Writer, env func(string) string) (code int) {
-	event := ""
-	if len(args) > 0 {
-		event = args[0]
+func run(args []string, stdin io.Reader, stdout, stderr io.Writer, env func(string) string) int {
+	h, args, err := harnessArg(args)
+	if err != nil {
+		// No harness to answer in the format of: log, and print nothing,
+		// but for a PreToolUse: only Antigravity's hooks name a harness,
+		// and agy blocks the tool call of a PreToolUse that prints no
+		// decision, so it gets agy's allow.
+		var p config.Paths
+		if env(sandbox.InEnv) == "" {
+			p, _ = workspace.Paths()
+		}
+		logError(p, stderr, firstArg(args), "", err)
+		if firstArg(args) == EventPreToolUse {
+			writeAgyDecision(stdout, false, "")
+		}
+		return 0
 	}
+	if h == harness.Antigravity {
+		return runAgy(args, stdin, stdout, stderr, env)
+	}
+	return runEvent(h, args, stdin, stdout, stderr, env)
+}
+
+func firstArg(args []string) string {
+	if len(args) > 0 {
+		return args[0]
+	}
+	return ""
+}
+
+// harnessArg takes a leading "--harness <name>" (or "--harness=<name>")
+// off args: the agent harness whose hook this is (docs/harness.md); Claude
+// Code without one.
+func harnessArg(args []string) (harness.Name, []string, error) {
+	var name string
+	switch {
+	case len(args) > 0 && args[0] == "--harness":
+		if len(args) < 2 {
+			return "", nil, errors.New("--harness needs a value (usage: atl hook [--harness <name>] <event>)")
+		}
+		name, args = args[1], args[2:]
+	case len(args) > 0 && strings.HasPrefix(args[0], "--harness="):
+		name, args = strings.TrimPrefix(args[0], "--harness="), args[1:]
+	default:
+		return harness.Claude, args, nil
+	}
+	h, err := harness.Get(name)
+	if err != nil {
+		return "", args, err
+	}
+	return h.Name(), args, nil
+}
+
+// runEvent is run for a hook of harness h, its flag taken off args.
+func runEvent(h harness.Name, args []string, stdin io.Reader, stdout, stderr io.Writer, env func(string) string) (code int) {
+	event := firstArg(args)
+	if h == harness.Antigravity && agyPanic != nil {
+		agyPanic()
+	}
+	// Not for PreToolUse (the guard checks every agy) nor for atl's own
+	// SessionEnd (the window's wrapper runs it).
+	nested := h == harness.Antigravity && event != EventPreToolUse && event != EventSessionEnd && agyNested(env)
 	if env(sandbox.InEnv) != "" {
-		return viaGate(event, stdin, stdout, stderr, env)
+		return viaGate(h, event, nested, stdin, stdout, stderr, env)
 	}
 	var p config.Paths
 	defer func() {
@@ -165,7 +243,16 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, env func(stri
 		return db{p: p}.serve(event, nil, nil, nil, stdout, stderr, env)
 	}
 	data, err := io.ReadAll(io.LimitReader(stdin, int64(maxInput)+1))
-	return db{p: p}.serve(event, data, err, nil, stdout, stderr, env)
+	return db{p: p}.serveHarness(h, event, data, err, nil, nested, stdout, stderr, env)
+}
+
+// serveHarness is serve for a hook of harness h: Antigravity's go to
+// serveAgy (nested: see Input.nested).
+func (d db) serveHarness(h harness.Name, event string, data []byte, readErr error, landings []candidate, nested bool, stdout, stderr io.Writer, env func(string) string) int {
+	if h == harness.Antigravity {
+		return d.serveAgy(event, data, readErr, landings, nested, stdout, stderr, env)
+	}
+	return d.serve(event, data, readErr, landings, stdout, stderr, env)
 }
 
 // serve handles one hook event whose input is data; readErr says reading it
@@ -251,7 +338,11 @@ func (d db) handleMain(stdout, stderr io.Writer, env func(string) string, event 
 	}
 	if event == EventSessionStart && taskID != 0 && stdout != nil {
 		sandboxed := d.scope != 0 || env(sandbox.InEnv) != ""
-		if err := writeSessionContext(ctx, stdout, d.st, d.p, taskID, env(envContextVar), sandboxed, d.roMounts, now); err != nil {
+		write := writeStartOutput
+		if in.agy {
+			write = writeAgyStartOutput
+		}
+		if err := writeSessionContext(ctx, stdout, write, d.st, d.p, taskID, env(envContextVar), sandboxed, d.roMounts, now); err != nil {
 			logError(d.p, stderr, event, in.SessionID, fmt.Errorf("session context: %w", err))
 		}
 	}
@@ -269,7 +360,13 @@ func (d db) handleMain(stdout, stderr io.Writer, env func(string) string, event 
 // input is refused (exit 2: the guard cannot see where the write goes) and
 // any other undecodable input fails open.
 func (d db) guardPartial(stderr io.Writer, env func(string) string, event string, data []byte, oversized bool, landings []candidate) int {
-	in, ok := partialInput(data)
+	return d.guardPartialWith(partialInput, stderr, env, event, data, oversized, landings)
+}
+
+// guardPartialWith is guardPartial with partial recovering the input's
+// fields (partialInput; partialAgyInput for Antigravity's).
+func (d db) guardPartialWith(partial func([]byte) (Input, bool), stderr io.Writer, env func(string) string, event string, data []byte, oversized bool, landings []candidate) int {
+	in, ok := partial(data)
 	if ok {
 		in.landings = landings
 		code := d.handleMain(nil, stderr, env, event, in)
@@ -481,6 +578,9 @@ func (d db) handle(ctx context.Context, event string, in Input, env func(string)
 // transition applies event to its session's row and returns the session's
 // task id (0 if the event matched no session or task).
 func (d db) transition(ctx context.Context, event string, in Input, env func(string) string, now time.Time) (int64, error) {
+	if in.agy {
+		return d.agyTransition(ctx, event, in, env, now)
+	}
 	st := d.st
 	if !claudeIDOK(in.SessionID) {
 		logError(d.p, io.Discard, event, in.SessionID,
@@ -518,7 +618,7 @@ func (d db) transition(ctx context.Context, event string, in Input, env func(str
 			return 0, err
 		}
 		return task.ID, st.CreateSession(ctx, &model.Session{TaskID: task.ID, ClaudeSessionID: in.SessionID,
-			State: model.StateIdle, CreatedAt: now, LastEventAt: now, TranscriptPath: in.TranscriptPath})
+			State: model.StateIdle, CreatedAt: now, LastEventAt: now, TranscriptPath: in.TranscriptPath, Harness: string(harness.Claude)})
 	}
 	if err := transitionState(ctx, event, in, sess.ID, envLaunch(env, sess.ID), st, now); err != nil {
 		return sess.TaskID, err
@@ -589,7 +689,9 @@ func transcriptIn(dir, path string) error {
 func transitionState(ctx context.Context, event string, in Input, id, launch int64, st *store.Store, now time.Time) error {
 	switch event {
 	case EventSessionStart:
-		if in.Source == "compact" {
+		if in.Source == "compact" || in.agy {
+			// Antigravity's comes at the first prompt of a new
+			// conversation, next to its first PreInvocation: only the id.
 			// Auto-compaction can happen mid-turn: the session keeps
 			// running, only its id may change.
 			if in.SessionID == "" {
@@ -637,28 +739,38 @@ func isPermissionPrompt(in Input) bool {
 	return strings.Contains(strings.ToLower(in.Message), "permission")
 }
 
-// findSession resolves the session row for a hook event. It returns nil,
-// nil if nothing matches.
+// findSession resolves the session row for a Claude Code hook event (an
+// Antigravity one goes to agyTransition; the ro guard only takes the
+// task of what this returns). It returns nil, nil if nothing matches.
 //
-// ATL_SESSION (the row atl launched this Claude process for; it must exist
-// and belong to the ATL_TASK task if that is set) is used when its
-// claude_session_id is empty, equals the event's session id, or the event
-// carries none. Because the variable is inherited, a nested `claude` run
-// from inside the session also sees it, so on an id mismatch it is trusted
-// only for a SessionStart that legitimately changes the id: source compact
-// (which can happen mid-turn), or clear/resume while the row is not
-// mid-turn (a real /clear or /resume ends the session first; a nested
-// `claude --resume` runs during the parent's turn). Otherwise — a nested process's startup, or any other
-// event from it — the row is looked up by claude session id instead, and
-// the parent row is never touched (a nested SessionStart then creates its
-// own row). The ATL_SESSION row with an empty claude id is also only a
-// fallback for non-SessionStart events when no row has the event's id.
+// ATL_SESSION (the row atl launched this Claude process for; it must exist,
+// be a Claude Code row, and belong to the ATL_TASK task if that is set) is
+// used when its claude_session_id is empty, equals the event's session id,
+// or the event carries none. Because the variable is inherited, a nested
+// `claude` run from inside the session also sees it (and a `claude` run
+// from an Antigravity session's shell, whose row it never touches), so on
+// an id mismatch it is trusted only for a SessionStart that legitimately
+// changes the id: source compact (which can happen mid-turn), or
+// clear/resume while the row is not mid-turn (a real /clear or /resume
+// ends the session first; a nested `claude --resume` runs during the
+// parent's turn). Otherwise — a nested process's startup, or any other
+// event from it — the row is looked up by claude session id instead (a
+// Claude Code row only), and the parent row is never touched (a nested
+// SessionStart then creates its own row). The ATL_SESSION row with an
+// empty claude id is also only a fallback for non-SessionStart events when
+// no row has the event's id.
 //
 // With a scope, both lookups only ever return a row of the scope's task.
 func (d db) findSession(ctx context.Context, event string, in Input, env func(string) string) (*model.Session, error) {
 	envSess, err := d.envSession(ctx, env)
 	if err != nil {
 		return nil, err
+	}
+	if in.agy {
+		return envSess, nil // the guard's task
+	}
+	if envSess != nil && envSess.Harness == string(harness.Antigravity) {
+		envSess = nil // a claude run from an agy session's shell
 	}
 	if envSess != nil {
 		switch {
@@ -677,6 +789,9 @@ func (d db) findSession(ctx context.Context, event string, in Input, env func(st
 	}
 	sess, err := d.sessionByClaudeID(ctx, in.SessionID)
 	if errors.Is(err, store.ErrNotFound) {
+		return envSess, nil
+	}
+	if err == nil && sess.Harness == string(harness.Antigravity) {
 		return envSess, nil
 	}
 	return sess, err

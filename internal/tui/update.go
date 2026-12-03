@@ -16,8 +16,8 @@ import (
 const updateEvery = time.Hour
 
 // ErrRestart is returned by RunContext when atl was updated from the TUI
-// (U) and the TUI quit to start again on the new binary, every operation
-// having ended.
+// (U), or its repos dir changed (R), and the TUI quit to start again (on
+// the new binary, with the new repos dir), every operation having ended.
 var ErrRestart = errors.New("restart atl")
 
 // Updater finds and installs newer atl releases (internal/update).
@@ -42,7 +42,7 @@ type (
 )
 
 // RestartRequested reports whether the TUI quit to restart on an updated
-// atl. A forced quit is never a restart.
+// atl, or with the repos dir R saved. A forced quit is never a restart.
 func (m *Model) RestartRequested() bool { return m.restarting && !m.forceQuit }
 
 // updateCheckCmd asks the Updater whether a newer release exists.
@@ -105,10 +105,10 @@ func (m *Model) updateDone(msg updateDoneMsg) tea.Cmd {
 }
 
 // restartDue reports whether the TUI should quit now to restart on the
-// updated binary: never over a form, dialog or editor, or while anything
-// runs.
+// updated binary, or with the repos dir R saved: never over a form,
+// dialog or editor, or while anything runs.
 func (m *Model) restartDue() bool {
-	return m.updated != "" && !m.restarting && m.mode == modeNormal && !m.quitRequested && m.opsRunning() == 0
+	return (m.updated != "" || m.reposChanged) && !m.restarting && m.mode == modeNormal && !m.quitRequested && m.opsRunning() == 0
 }
 
 // releases is the Updater over GitHub's releases (internal/update).

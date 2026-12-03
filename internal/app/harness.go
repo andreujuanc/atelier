@@ -1,0 +1,334 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/andreujuanc/atelier/internal/harness"
+	"github.com/andreujuanc/atelier/internal/model"
+	"github.com/andreujuanc/atelier/internal/sandbox"
+	"github.com/andreujuanc/atelier/internal/workspace"
+)
+
+// harnessProbe is the $0 of the script that lists, in a task container,
+// the harness binaries found on PATH (harnessProbeArgs).
+const harnessProbe = "atl-harnesses"
+
+// harnessProbeArgs is the docker command (for App.Docker) that prints, one
+// per line, which harness binaries are on PATH in container. The PATH is
+// a session's (sandbox.ExecArgv): the project's (path, if not "") or the
+// container's, after the run dir's bin. The binaries are the script's
+// arguments, never part of the script.
+func harnessProbeArgs(container, path string) []string {
+	args := []string{"exec"}
+	if path != "" {
+		args = append(args, "-e", "PATH="+path)
+	}
+	args = append(args, container, "sh", "-c",
+		`PATH=`+filepath.Dir(sandbox.InBin)+`:$PATH; for b; do command -v "$b" >/dev/null 2>&1 && printf '%s\n' "$b"; done; exit 0`, harnessProbe)
+	for _, h := range harness.All() {
+		args = append(args, h.Binary())
+	}
+	return args
+}
+
+// parseHarnessProbe returns the harnesses whose binary the output of
+// harnessProbeArgs names, in harness.All's order; other lines are ignored.
+func parseHarnessProbe(out string) []harness.Name {
+	found := map[string]bool{}
+	for _, l := range strings.Split(out, "\n") {
+		found[strings.TrimSpace(l)] = true
+	}
+	var names []harness.Name
+	for _, h := range harness.All() {
+		if found[h.Binary()] {
+			names = append(names, h.Name())
+		}
+	}
+	return names
+}
+
+func (a *App) lookPath(file string) (string, error) {
+	if a.LookPath != nil {
+		return a.LookPath(file)
+	}
+	return exec.LookPath(file)
+}
+
+// projectPath is the PATH t's project sets for its sessions ("" for none,
+// or a project that does not load: launchEnv warns about that).
+func (a *App) projectPath(t *model.Task) string {
+	pr, err := a.taskProject(t)
+	if err != nil || pr == nil {
+		return ""
+	}
+	return pr.Env["PATH"]
+}
+
+// lookPathIn is exec.LookPath in the directories of path (a PATH value)
+// only: an executable regular file named file in one of them.
+func lookPathIn(file, path string) (string, error) {
+	for _, dir := range filepath.SplitList(path) {
+		if dir == "" || !filepath.IsAbs(dir) {
+			continue
+		}
+		p := filepath.Join(dir, file)
+		if fi, err := os.Stat(p); err == nil && fi.Mode().IsRegular() && fi.Mode().Perm()&0o111 != 0 {
+			return p, nil
+		}
+	}
+	return "", exec.ErrNotFound
+}
+
+// harnessProbeTimeout bounds the harness probe (harnessProbeArgs): a
+// docker exec that hangs must not hang a launch.
+const harnessProbeTimeout = 20 * time.Second
+
+// availableHarnesses returns the harnesses whose binary is available where
+// t's sessions run: in the task's container (its full ID; one docker exec,
+// with a session's PATH, at most harnessProbeTimeout) with the sandbox on,
+// else here, on the PATH the project sets for its sessions (if any) or
+// atl's own (a window atl creates gets the PATH of the tmux client that
+// creates it, atl's, not the tmux server's). What the container printed
+// reaches an error only on one line, without control characters.
+func (a *App) availableHarnesses(ctx context.Context, t *model.Task, container string) ([]harness.Name, error) {
+	path := a.projectPath(t)
+	if a.Sandbox == nil {
+		var names []harness.Name
+		for _, h := range harness.All() {
+			_, err := lookPathIn(h.Binary(), path)
+			if err != nil {
+				_, err = a.lookPath(h.Binary())
+			}
+			if err == nil {
+				names = append(names, h.Name())
+			}
+		}
+		return names, nil
+	}
+	pctx, cancel := context.WithTimeout(ctx, harnessProbeTimeout)
+	defer cancel()
+	out, err := a.docker()(pctx, harnessProbeArgs(container, path)...)
+	if err != nil {
+		return nil, fmt.Errorf("look for agent harnesses in the task's container: %s", cleanLine(err.Error()))
+	}
+	return parseHarnessProbe(out), nil
+}
+
+// selection is what selectHarness found for a new session: its harness
+// and, with the sandbox on, the full ID of the task's container, which it
+// ensured (launch then uses it as it is).
+type selection struct {
+	harness   harness.Harness
+	container string
+}
+
+// preferredHarness returns the workspace's preference ($ATL_HARNESS) and
+// how to name where it comes from in an error: atelier.toml's harness, or
+// the variable when the user set it (a workspace setting from the
+// environment, or no workspace).
+func (a *App) preferredHarness() (name, what string) {
+	name = os.Getenv(harness.EnvVar)
+	fromEnv := a.Workspace == nil
+	if a.Workspace != nil {
+		for _, s := range a.Workspace.Settings {
+			if s.Var == harness.EnvVar {
+				fromEnv = s.Source == workspace.FromEnv
+			}
+		}
+	}
+	if fromEnv {
+		return name, "$" + harness.EnvVar
+	}
+	return name, "workspace harness (harness in atelier.toml)"
+}
+
+// selectHarness picks the harness of a new session of t (harness.Select):
+// explicit (a --harness flag, a picker's answer) if not "", else the
+// workspace's preference ($ATL_HARNESS), else the one available where the
+// session will run. With the sandbox on that is the task's container,
+// which this starts (ensureSandbox) if needed; an unknown choice or
+// preference is refused before that. Several available and no choice is a
+// *harness.ChoiceError; none, or a choice or preference not available, an
+// error that says where atl looked and what to do. With the sandbox on,
+// the Docker daemon (and an atl binary for the container) is checked
+// first, then Claude Code's token (claudeAuth) before the container starts
+// when Claude is chosen or preferred, or is the only candidate (the task
+// image has no agy: imageHasAgy, which needs no container), else once it
+// is the one selected.
+func (a *App) selectHarness(ctx context.Context, t *model.Task, explicit string) (*selection, error) {
+	sel := &selection{}
+	preferred, preferredWhat := a.preferredHarness()
+	asked, what := explicit, "requested harness"
+	if asked == "" {
+		asked, what = preferred, preferredWhat
+	}
+	var askedH harness.Harness
+	if asked != "" {
+		h, err := harness.Get(asked)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", what, err)
+		}
+		askedH = h
+	}
+	image, imageFrom := "", ""
+	if a.Sandbox != nil {
+		if err := a.checkContainerNeeds(ctx); err != nil {
+			return nil, fmt.Errorf("sandbox: %w", err)
+		}
+		image, imageFrom = a.taskImage(t)
+		claudeOnly := askedH != nil && askedH.Name() == harness.Claude
+		if askedH == nil {
+			// An image whose answer docker cannot give is left to
+			// ensureContainer to report.
+			if has, err := a.imageHasAgy(ctx, image, a.projectPath(t)); err == nil && !has {
+				claudeOnly = true
+			}
+		}
+		if claudeOnly {
+			if _, err := a.claudeAuth(); err != nil {
+				return nil, fmt.Errorf("sandbox: %w", err)
+			}
+		}
+		c, err := a.ensureContainer(ctx, t)
+		if err != nil {
+			return nil, fmt.Errorf("sandbox: %w", err)
+		}
+		sel.container = c
+	}
+	avail, err := a.availableHarnesses(ctx, t, sel.container)
+	if err != nil {
+		return nil, err
+	}
+	sel.harness, err = harness.Select(explicit, preferred, preferredWhat, avail)
+	var ce *harness.ChoiceError
+	switch {
+	case errors.As(err, &ce):
+		ce.Workspace = a.Workspace != nil && a.Workspace.Workspace != nil
+		return nil, err
+	case errors.Is(err, harness.ErrNone), errors.Is(err, harness.ErrNotAvailable):
+		where, install := "on PATH", "install it there"
+		if a.Sandbox != nil {
+			where, install = "in the task's container (image "+image+")", "install it in that image"
+			// A project's image is the project's to build; the workspace's
+			// is atl's: rebuild it with what it has plus what was asked.
+			if !strings.HasPrefix(imageFrom, "project ") {
+				install = "add it to that image: `" + a.AtlCommand() + " image build --agents " + HarnessList(rebuildAgents(avail, askedH)) +
+					"` (a task container made before keeps its image: docs/sandbox.md, Lifecycle)"
+			}
+		}
+		if errors.Is(err, harness.ErrNotAvailable) {
+			install += ", or choose another with --harness"
+		}
+		return nil, fmt.Errorf("%w; looked %s: %s", err, where, install)
+	case err != nil:
+		return nil, err
+	}
+	if a.Sandbox != nil && sel.harness.Name() == harness.Claude {
+		if _, err := a.claudeAuth(); err != nil {
+			return nil, fmt.Errorf("sandbox: %w", err)
+		}
+	}
+	return sel, nil
+}
+
+// rebuildAgents is what a task image that has avail needs to also run
+// asked (nil: none asked; Claude Code when that leaves nothing), in
+// harness.All's order.
+func rebuildAgents(avail []harness.Name, asked harness.Harness) []harness.Name {
+	want := map[harness.Name]bool{}
+	for _, n := range avail {
+		want[n] = true
+	}
+	if asked != nil {
+		want[asked.Name()] = true
+	}
+	var out []harness.Name
+	for _, h := range harness.All() {
+		if want[h.Name()] {
+			out = append(out, h.Name())
+		}
+	}
+	if len(out) == 0 {
+		out = []harness.Name{harness.Claude}
+	}
+	return out
+}
+
+// sessionHarness is the harness s was started in (harness.Of).
+func sessionHarness(s *model.Session) (harness.Harness, error) {
+	h, err := harness.Of(s.Harness)
+	if err != nil {
+		return nil, fmt.Errorf("session %d: %w", s.ID, err)
+	}
+	return h, nil
+}
+
+// checkHarnessAvailable returns an error unless h's binary is available in
+// t's container (its full ID), where a session of t is resumed: a session
+// is resumed only in the harness it was started in. Only a clean answer
+// that it is not there refuses: when the probe itself fails (docker
+// hiccups, a timeout) the resume goes ahead, and its window shows what
+// fails. With the sandbox off a resume does not ask: atl's PATH need not
+// be the window's (launch).
+func (a *App) checkHarnessAvailable(ctx context.Context, t *model.Task, h harness.Harness, container string) error {
+	avail, err := a.availableHarnesses(ctx, t, container)
+	if err != nil {
+		return nil
+	}
+	for _, n := range avail {
+		if n == h.Name() {
+			return nil
+		}
+	}
+	return fmt.Errorf("the session ran in agent harness %s, whose binary %s is no longer found in the task's container (its image); install it to resume the session",
+		h.Name(), h.Binary())
+}
+
+// agyMountMissing returns an error when t's container (its full ID) lacks
+// the task's Antigravity config dir at ~/.gemini: a container that predates
+// agy in the task image, kept for the sessions that run in it (sandbox.Ensure
+// replaces a stale container only once none runs). agy there would use the
+// container's own ~/.gemini (not the task's login, trust and conversations,
+// which a later container would not have either). When docker cannot say,
+// the launch goes ahead.
+func (a *App) agyMountMissing(ctx context.Context, t *model.Task, container string) error {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil
+	}
+	image, _ := a.taskImage(t)
+	if has, err := a.imageHasAgy(ctx, image, a.projectPath(t)); err == nil && !has {
+		return nil // no agy in the image: nothing to mount (its window fails)
+	}
+	ctx, cancel := context.WithTimeout(ctx, harnessProbeTimeout)
+	defer cancel()
+	out, err := a.docker()(ctx, "inspect", "--type", "container", "--format", "{{json .Mounts}}", container)
+	if err != nil {
+		return nil
+	}
+	var mounts []struct{ Source, Destination string }
+	if err := json.Unmarshal([]byte(strings.TrimSpace(out)), &mounts); err != nil {
+		return nil
+	}
+	dst, src := filepath.Join(home, ".gemini"), a.Paths.AgyDir(t.Slug)
+	for _, m := range mounts {
+		if filepath.Clean(m.Destination) == dst && filepath.Clean(m.Source) == src {
+			return nil
+		}
+	}
+	return fmt.Errorf("task %s: its container predates Antigravity in the task image and is kept while sessions run in it, so agy would not get the task's own config dir (~/.gemini); "+
+		"quit the task's running sessions (the container is replaced once none runs), then start or resume this one", t.Slug)
+}
+
+// windowNamer names the windows of h's sessions: <prefix>-<session id>.
+func windowNamer(h harness.Harness) func(int64) string {
+	return func(id int64) string { return harness.WindowName(string(h.Name()), id) }
+}

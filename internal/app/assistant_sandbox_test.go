@@ -176,7 +176,7 @@ func TestSandboxAssistantFails(t *testing.T) {
 	e.app.Sandbox.Image = sandbox.DefaultImage
 	fd.missing = map[string]bool{sandbox.DefaultImage: true}
 	if _, _, err := e.app.Assistant(ctx, ""); err == nil || !strings.Contains(err.Error(), "is not on the Docker daemon") ||
-		!strings.Contains(err.Error(), sandbox.BuildDefaultImage) {
+		!strings.Contains(err.Error(), sandbox.BuildImage) {
 		t.Errorf("image missing: %v", err)
 	}
 	fd.missing = nil

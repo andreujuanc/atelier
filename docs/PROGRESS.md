@@ -28,7 +28,7 @@ Resume point for the orchestrator. Spec: `SPEC.md`. Plan: `docs/PLAN.md`.
 - (user) New tasks: `git fetch origin` per rw repo (`--no-fetch` skips); branch from origin/<default>; that sha = base_commit.
 - (user) atelier never pushes; `atl pr` skips unpushed branches with "push atl/<slug> first".
 - (user) Notification → waiting only for permission prompts; idle notifications leave state.
-- (user) doctor warns (not fails) if $ATL_REPOS missing. CLAUDE.md forbids modifying ro repos by any means incl. Bash.
+- (user) doctor warns (not fails) if $ATL_REPOS missing (superseded 2026-12-02: the repos dir has no default and doctor fails it, see "Repos dir"). CLAUDE.md forbids modifying ro repos by any means incl. Bash.
 - (M1) modernc.org/sqlite pinned v1.46.1 (last version supporting go 1.24). DSN `_pragma=` + `_txlock=immediate`.
 - (M1) Extra API: AllSessionStates, ParseSessionState, Valid() on enums. UniqueSlug keeps ≤40 chars. Relative XDG_* ignored.
 - (M1, open) NextPortOffset is not race-safe across concurrent `atl new`; M5 should allocate offset + insert in one store tx (e.g. retry, or CreateTask assigning offset).
@@ -106,6 +106,7 @@ Resume point for the orchestrator. Spec: `SPEC.md`. Plan: `docs/PLAN.md`.
 | L3 analyse, scoring, `learnings` tables, `atl learnings` | done (reviewed, 2 fix rounds) |
 | L4 delivery in SessionStart (tasks + assistant) | done (reviewed, 1 fix round) |
 | L5 TUI run key + review list | done (reviewed, 2 fix rounds) |
+| L6 Antigravity as the analysis agent (`atl learn --agent`, same rule as `atl token`; agy runner in the learner, `agy_preclean_model`/`agy_analyse_model`) | done (unit + stub tests; agy's JSON result of a successful run unverified: no real login here) |
 
 Decisions:
 - (user, 2026-11-27) Manual trigger only; per workspace only; no repo-specific learnings (tasks are multi-repo); cheap models at low/medium effort; nothing injected without the user accepting it; scores weighted by strength, repetition and time decay.
@@ -117,7 +118,53 @@ Decisions:
 - (L5) TUI: `l` runs `atl learn` (asks first; on the terminal like `D`, "press enter" wrapper, failure's last stderr line in the status line); `L` opens the learnings view (a accept, x reject, e edit, d delete, h hidden statuses, r refresh, ? keys); top bar `N learning(s) to review (L)`. Ctrl+C during any terminal exec (learn, D, open, assistant) now only stops the child: `signalGuard` + `execState` in internal/tui/run.go (fixes a latent bug in `D`); after PR review: a SIGINT (or atl's cancelled signal context) atl reads after the child exited is still the child's: `end` drains the waiting signals and a 500 ms quiet window (`execQuiet`) follows, in which the terminal is raw again so ctrl+c is a key. Known, pre-existing: an external `kill -INT` outside an exec sometimes hangs the TUI (Bubble Tea's own signal handler, ~1 in 3).
 - (Pre-PR adversarial review) Fixed: with the sandbox off, `atl note` / `atl notes --set` from a task session or script (`ATL_SESSION`/`ATL_TASK`) are recorded as `agent`, from the assistant (`ATL_ASSISTANT`) as `assistant`, whatever `--author` says (`hostWriter`); closing a task keeps `history.jsonl` (`pruneClaudeDir`), so closed tasks' pastes stay `[pasted]` and their input_hash does not change; history reading bounded in total (`maxDisplays` 32 MiB of displays, `maxFitWork` 256 MiB of fallback scanning per task); quotes of capBytes' cut mark don't count as words; stderr cut on a rune boundary. Documented, accepted (no host-side record exists to check against): transcripts and history.jsonl are in the task's Claude dir, which its container mounts rw, so an agent can forge "your prompts"; only the user's review stops a forged rule (docs/learning.md, Safety).
 
+- (L6) The analysis agent is chosen by `App.LearnAgent`, which shares `TokenAgent`'s rule (`chooseAgent`: `--agent` > workspace default harness > the one in the task image / on PATH > error), once per run before the cache is read; the TUI runs `atl learn` without a flag. agy: `agy --output-format json --json-schema <schema> --settings {"agentMode":"","toolPermission":"strict"} --disable-slash-commands [--model] --effort`, the prompt (system prompt + input) on stdin, never `--dangerously-skip-permissions`; learner mounts `run/agy/learner` (fresh each run) at `~/.gemini` + the stored token read-only; no login → "run `atl token --agent antigravity`". Config: claude keeps `preclean_model`/`analyse_model` (haiku), agy gets `agy_preclean_model`/`agy_analyse_model` (empty: no `--model`), efforts shared, `max_call_usd` claude only. agy cache keys `antigravity/agy-v1:<model>`; claude keys unchanged. `readAgy` is a tolerant, isolated reader (status/error/finished_reason; structured_output, else response/result/text; else all of stdout).
 ## Learning module: next
+- First real `atl learn --agent antigravity` run: check agy's JSON result shape (`readAgy`), that `--json-schema`, `--settings` strict and `--effort` behave in print mode, and that a stdin prompt is taken.
 - First real run on the host (`atl learn --task <slug>`): prompt quality, `structured_output` with `--json-schema`, haiku with `--effort`, cost per task. Not possible inside a task container (claude not logged in there).
 - Open question for the user: wire `context`/`ATL_CONTEXT` into the assistant's start context (README claims it; never wired).
 - Future: incremental pre-clean (only items without a digest).
+
+## Harnesses (`docs/harness.md`)
+
+| Phase | State |
+|---|---|
+| H1 `internal/harness`, selection (flag > `harness` in atelier.toml / `$ATL_HARNESS` > detection: none → error, one → use, several → ask), `sessions.harness` (migration v12), resume reuses it | done |
+| H2 Antigravity (`agy`): `.agents/hooks.json`, hook adapter, ro guard, per-task `~/.gemini`, `.atl-ro` links, auth by name, `atl image build --agents antigravity` | done (verified against real agy 1.5.21 with the sandbox off; the sandboxed path in a built image, but not yet in a full sandboxed atl run) |
+| H3 TUI picker (`w` saves the workspace default), CLI TTY prompt, harness in `ls`/`show --json` | done |
+| Reviews | 3 rounds, all findings fixed or documented (harness.md "Known limitations") |
+
+Decisions:
+- (user, 2026-12-01) Support more agent CLIs than Claude Code; first other one: Antigravity CLI `agy` (Google replaced Gemini CLI with it). Assistant, `atl learn`, `atl token`, status line and transcript titles stay Claude-only (since then `atl token` and `atl learn` support agy too).
+- agy has no Notification/SessionEnd hooks: no `waiting` state; a synthetic SessionEnd runs when agy exits 0 (crash → stopped, resumable).
+- `~/.gemini` is mounted only for images that contain agy (probed per image ID and session PATH), so Claude-only containers keep their exact spec.
+
+Next: a full sandboxed `atl session --harness antigravity` run against real agy; an Antigravity assistant.
+
+## Repos dir
+
+| Piece | State |
+|---|---|
+| No default (was `~/repos`, then `<workspace>/repos`): set by `repos` in `atelier.toml` or `$ATL_REPOS` (a box's `devcontainer.json` adopted writes it) | done |
+| `workspace.ValidateReposDir` (`~` expanded, absolute, an existing readable directory with a git repo by `gitx.ReposIn`, the scan `atl repos` uses; not the workspace dir nor in its `tasks/ data/ config/ state/ run/` or `$ATL_TASKS`), `CheckReposDir` (stops at the first repo), `CheckRepos` (the startup check, naming where to fix it) | done |
+| CLI: one check in the root's `PersistentPreRunE` (`requireRepos`) with an explicit exempt list; `atl workspace new` asks on a terminal, refuses elsewhere; doctor fails it | done |
+| TUI: the repos prompt alone before the TUI (`tui.RunReposPrompt`), `R` in the setup checklist (atl restarts on the new one, as after `U`); the selector's `n` requires it | done |
+
+Decisions:
+- (user, 2026-12-02) The repos dir must be configured explicitly; no defaults, no placeholder or prefilled value in the prompts, not even `$ATL_REPOS` in the selector's `n`.
+- Exempt from the check: `hook`, `statusline`, `gate` (internal, must never fail or block), `workspace`, `doctor`, `version`, `update`, `help`, `completion`, and `note`, `notes`, `push`, `fetch` (task containers run them through the gate; on the host `push`/`fetch` refuse a repos dir that is not set rather than use a relative path). No check inside a task container, nor when no workspace can be applied (the command says why).
+- `R` restarts atl (`tui.ErrRestart`) rather than change `App.Paths.Repos` under the goroutines reading it; with `$ATL_REPOS` from the user's environment (which wins) it says so instead.
+- `workspace.SetKey` generalises `SetHarness`'s line editing to the top-level string keys; `SetRepos` writes the absolute path.
+
+## Task image and onboarding
+
+| Piece | State |
+|---|---|
+| Published base `ghcr.io/andreujuanc/atelier-base` (Dockerfile `base` stage, amd64 + arm64): `release.yml` job `base-image` (no signing key), rebuilt only when the stage's content key changes (`.github/base-key.sh`, tag `key-<sha>`), must pull anonymously; `tag-base` adds `:<tag>`/`:latest` after the release is published | done |
+| `atl image build` / `atl image status`: the embedded task layer (`internal/image/task.Dockerfile`) on the release's base by digest, `--agents`, label `dev.atelier.task-layer`, `--force`, default agents = image's ∪ workspace harness | done |
+| Onboarding: `atl workspace new` next steps, TUI workspace creation with agents, setup checklist (`g`/`I`/`T`/`H`), build offer when the image is missing | done (docs/workspaces.md) |
+
+Decisions:
+- The release job holds the signing key and runs no third-party action; docker's actions are pinned by commit, QEMU and BuildKit images by digest.
+- The base is reused while its stage is unchanged: a release does not make every user pull ~600 MB and rebuild. Upstream updates (Debian, Node.js) need a change to the stage.
+- Task containers keep the image they were made from (the spec names the image, not its ID); a rebuild reaches a task once its container is replaced (docs/sandbox.md, Lifecycle).

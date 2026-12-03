@@ -181,8 +181,8 @@ func TestShowNotesTranscript(t *testing.T) {
 		t.Fatalf("last_commit %v", lc)
 	}
 	s := raw["sessions"].([]any)[0].(map[string]any)
-	if got := keys(s); !reflect.DeepEqual(got, []string{"claude_session_id", "created_at", "id", "last_event_at", "name",
-		"state", "title", "tmux_target", "transcript_path"}) || s["transcript_path"] != transcript || s["title"] != "Fix it [31m please" {
+	if got := keys(s); !reflect.DeepEqual(got, []string{"claude_session_id", "created_at", "harness", "id", "last_event_at", "name",
+		"state", "title", "tmux_target", "transcript_path"}) || s["harness"] != "claude" || s["transcript_path"] != transcript || s["title"] != "Fix it [31m please" {
 		t.Fatalf("session %v", s)
 	}
 	if notes, ok := raw["notes"].(string); !ok || notes+"\n" != wantNotes {

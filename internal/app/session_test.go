@@ -47,6 +47,12 @@ func newEnv(t *testing.T) *env {
 	t.Setenv("SHELL", "/bin/sh")
 	t.Setenv("CLAUDE_CONFIG_DIR", "") // Claude's config dir is $HOME/.claude
 	t.Setenv("ATL_SANDBOX_ID", "")    // the tests may themselves run in a task container
+	// Nor do the harness preference or agy credentials of the machine the
+	// tests run on reach them.
+	for _, k := range []string{"ATL_HARNESS", "GEMINI_API_KEY", "AGY_ADC_AUTH", "GOOGLE_APPLICATION_CREDENTIALS"} {
+		t.Setenv(k, "") // restored after the test
+		os.Unsetenv(k)
+	}
 
 	bin := filepath.Join(root, "bin")
 	out := filepath.Join(root, "out")
@@ -96,6 +102,15 @@ exec sleep 300
 			Now: time.Now, AtlBin: "/usr/bin/atl", CheckBin: anyBin},
 		out:  out,
 		sock: sock,
+	}
+	// Harness binaries are looked for in the test's bin only (a test adds
+	// bin/agy), never in the PATH of the machine the tests run on.
+	e.app.LookPath = func(file string) (string, error) {
+		p := filepath.Join(bin, file)
+		if fi, err := os.Stat(p); err == nil && !fi.IsDir() {
+			return p, nil
+		}
+		return "", exec.ErrNotFound
 	}
 	e.startServer(t)
 	return e
@@ -205,26 +220,6 @@ func (e *env) tmux(t *testing.T, args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
-func TestClaudeArgv(t *testing.T) {
-	for _, c := range []struct {
-		ro     []string
-		resume string
-		want   []string
-	}{
-		{nil, "", []string{"claude"}},
-		{[]string{"/r/a", "/r/b"}, "", []string{"claude", "--add-dir", "/r/a", "--add-dir", "/r/b"}},
-		{[]string{"/r/a"}, "cid", []string{"claude", "--resume=cid", "--add-dir", "/r/a"}},
-		{nil, "cid", []string{"claude", "--resume=cid"}},
-		// A stored id that looks like an option stays the value of --resume.
-		{nil, "--settings=x", []string{"claude", "--resume=--settings=x"}},
-		{[]string{"/r/a"}, "--dangerously-skip-permissions", []string{"claude", "--resume=--dangerously-skip-permissions", "--add-dir", "/r/a"}},
-	} {
-		if got := ClaudeArgv(c.ro, c.resume); !reflect.DeepEqual(got, c.want) {
-			t.Errorf("ClaudeArgv(%v, %q) = %v, want %v", c.ro, c.resume, got, c.want)
-		}
-	}
-}
-
 func TestNewSession(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
@@ -233,7 +228,7 @@ func TestNewSession(t *testing.T) {
 		model.TaskRepo{Name: "docs", Mode: model.ModeRO},
 		model.TaskRepo{Name: "lib", Mode: model.ModeRO})
 
-	s, err := e.app.NewSession(ctx, "fix")
+	s, err := e.app.NewSession(ctx, "fix", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -278,7 +273,7 @@ func TestNewSession(t *testing.T) {
 	}
 
 	// A second session goes into the same tmux session.
-	s2, err := e.app.NewSession(ctx, "fix-login")
+	s2, err := e.app.NewSession(ctx, "fix-login", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -297,7 +292,7 @@ func TestNewSessionRefusals(t *testing.T) {
 	e.task(t, "dropped", model.StatusCancelled, true)
 	e.task(t, "nodir", model.StatusActive, false)
 	for _, ref := range []string{"finished", "dropped", "nodir", "missing"} {
-		if _, err := e.app.NewSession(ctx, ref); err == nil {
+		if _, err := e.app.NewSession(ctx, ref, ""); err == nil {
 			t.Errorf("NewSession(%s) succeeded", ref)
 		}
 	}
@@ -319,7 +314,7 @@ func TestNewSessionLaunchFailure(t *testing.T) {
 	e.task(t, "t", model.StatusActive, true)
 	e.app.Tmux = &tmux.Client{Socket: e.sock}
 	t.Setenv("PATH", t.TempDir()) // no tmux at all
-	if _, err := e.app.NewSession(ctx, "t"); err == nil {
+	if _, err := e.app.NewSession(ctx, "t", ""); err == nil {
 		t.Fatal("NewSession succeeded without tmux")
 	}
 	all, _ := e.app.Store.ListSessionsByState(ctx)
@@ -344,11 +339,11 @@ func TestRecover(t *testing.T) {
 	if n, err := e.app.Recover(ctx); err != nil || n != 0 {
 		t.Fatalf("Recover on empty DB = %d, %v", n, err)
 	}
-	s1, err := e.app.NewSession(ctx, "t")
+	s1, err := e.app.NewSession(ctx, "t", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	s2, err := e.app.NewSession(ctx, "t")
+	s2, err := e.app.NewSession(ctx, "t", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -443,7 +438,7 @@ func TestResume(t *testing.T) {
 	ctx := context.Background()
 	task := e.task(t, "t", model.StatusActive, true, model.TaskRepo{Name: "docs", Mode: model.ModeRO})
 
-	s1, err := e.app.NewSession(ctx, "t")
+	s1, err := e.app.NewSession(ctx, "t", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -453,7 +448,7 @@ func TestResume(t *testing.T) {
 		t.Fatal(err)
 	}
 	s1 = e.session(t, s1.ID)
-	s2, err := e.app.NewSession(ctx, "t") // never got a claude id
+	s2, err := e.app.NewSession(ctx, "t", "") // never got a claude id
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -527,7 +522,7 @@ func TestOpen(t *testing.T) {
 	wantArgs := []string{"tmux", "-L", e.sock, "attach-session", "-t", "=atl-t"}
 
 	// No tmux session, no sessions: a new Claude session is started.
-	cmd, err := e.app.Open(ctx, "t")
+	cmd, err := e.app.Open(ctx, "t", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -544,13 +539,18 @@ func TestOpen(t *testing.T) {
 	s := all[0]
 	e.argv(t, s.ID)
 
-	// Session exists: just attach.
-	if _, err := e.app.Open(ctx, "t"); err != nil {
+	// Session exists: just attach; a harness choice is ignored, saying so.
+	out := e.app.Out.(*bytes.Buffer)
+	if _, err := e.app.Open(ctx, "t", "claude"); err != nil {
 		t.Fatal(err)
 	}
 	if all, _ := e.app.Store.ListSessionsByState(ctx); len(all) != 1 {
 		t.Fatalf("second Open created sessions: %+v", all)
 	}
+	if want := "warning: --harness ignored: task t has a live session (--new starts a new session)\n"; !strings.Contains(out.String(), want) {
+		t.Errorf("output %q lacks %q", out.String(), want)
+	}
+	out.Reset()
 
 	// After a crash, a session with a claude id is resumed instead.
 	s.ClaudeSessionID = "cid-9"
@@ -559,9 +559,13 @@ func TestOpen(t *testing.T) {
 	}
 	e.crash(t)
 	os.Remove(filepath.Join(e.out, fmt.Sprintf("argv-%d", s.ID)))
-	if _, err := e.app.Open(ctx, "t"); err != nil {
+	if _, err := e.app.Open(ctx, "t", "claude"); err != nil {
 		t.Fatal(err)
 	}
+	if want := "warning: --harness ignored: task t had stopped sessions, resumed in the harness each ran in"; !strings.Contains(out.String(), want) {
+		t.Errorf("output %q lacks %q", out.String(), want)
+	}
+	out.Reset()
 	all, _ = e.app.Store.ListSessionsByState(ctx)
 	if len(all) != 1 || all[0].State != model.StateIdle {
 		t.Fatalf("sessions after resuming Open = %+v", all)
@@ -575,8 +579,11 @@ func TestOpen(t *testing.T) {
 	if err := e.app.Store.SetSessionState(ctx, s.ID, model.StateEnded, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.app.Open(ctx, "t"); err != nil {
+	if _, err := e.app.Open(ctx, "t", "claude"); err != nil {
 		t.Fatal(err)
+	}
+	if strings.Contains(out.String(), "ignored") {
+		t.Errorf("a new session's harness said ignored: %q", out.String())
 	}
 	live, _ := e.app.Store.ListSessionsByState(ctx, model.StateIdle)
 	if len(live) != 1 || live[0].ID == s.ID {
@@ -586,7 +593,7 @@ func TestOpen(t *testing.T) {
 	// Inside a client of atl's tmux server the attach command switches
 	// clients.
 	t.Setenv("TMUX", e.app.Tmux.SocketPath()+",1,0")
-	cmd, err = e.app.Open(ctx, "t")
+	cmd, err = e.app.Open(ctx, "t", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -596,7 +603,7 @@ func TestOpen(t *testing.T) {
 
 	// Done tasks without a tmux session cannot be opened.
 	e.task(t, "old", model.StatusDone, true)
-	if _, err := e.app.Open(ctx, "old"); err == nil {
+	if _, err := e.app.Open(ctx, "old", ""); err == nil {
 		t.Error("Open of done task succeeded")
 	}
 }
@@ -616,11 +623,11 @@ func TestUserTmuxOptions(t *testing.T) {
 	}
 	e.task(t, "t", model.StatusActive, true)
 
-	s1, err := e.app.NewSession(ctx, "t")
+	s1, err := e.app.NewSession(ctx, "t", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	s2, err := e.app.NewSession(ctx, "t")
+	s2, err := e.app.NewSession(ctx, "t", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -686,7 +693,7 @@ func TestResumeOnlyWindowDead(t *testing.T) {
 	ctx := context.Background()
 	e.tmux(t, "set-option", "-g", "remain-on-exit", "on")
 	e.task(t, "t", model.StatusActive, true)
-	s, err := e.app.NewSession(ctx, "t")
+	s, err := e.app.NewSession(ctx, "t", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -724,7 +731,7 @@ func TestOpenDeadWindow(t *testing.T) {
 	ctx := context.Background()
 	e.tmux(t, "set-option", "-g", "remain-on-exit", "on")
 	e.task(t, "t", model.StatusActive, true)
-	if _, err := e.app.Open(ctx, "t"); err != nil {
+	if _, err := e.app.Open(ctx, "t", ""); err != nil {
 		t.Fatal(err)
 	}
 	all, _ := e.app.Store.ListSessionsByState(ctx)
@@ -741,7 +748,7 @@ func TestOpenDeadWindow(t *testing.T) {
 	// Crashed with a claude id: resumed.
 	e.crashClaude(t, s.TmuxTarget)
 	os.Remove(filepath.Join(e.out, fmt.Sprintf("argv-%d", s.ID)))
-	if _, err := e.app.Open(ctx, "t"); err != nil {
+	if _, err := e.app.Open(ctx, "t", ""); err != nil {
 		t.Fatal(err)
 	}
 	if argv := e.argv(t, s.ID); !reflect.DeepEqual(argv, []string{"--resume=cid-1"}) {
@@ -761,7 +768,7 @@ func TestOpenDeadWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.crashClaude(t, got.TmuxTarget)
-	if _, err := e.app.Open(ctx, "t"); err != nil {
+	if _, err := e.app.Open(ctx, "t", ""); err != nil {
 		t.Fatal(err)
 	}
 	live, _ := e.app.Store.ListSessionsByState(ctx, model.StateIdle)
@@ -786,7 +793,7 @@ func TestRecoverStaleSnapshot(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
 	e.task(t, "t", model.StatusActive, true)
-	s, err := e.app.NewSession(ctx, "t")
+	s, err := e.app.NewSession(ctx, "t", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -833,7 +840,7 @@ func TestResumeConcurrent(t *testing.T) {
 	e.task(t, "t", model.StatusActive, true)
 	var ids []int64
 	for i := 0; i < 3; i++ {
-		s, err := e.app.NewSession(ctx, "t")
+		s, err := e.app.NewSession(ctx, "t", "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -888,7 +895,7 @@ func TestResumeLaunchFailure(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
 	e.task(t, "t", model.StatusActive, true)
-	s, err := e.app.NewSession(ctx, "t")
+	s, err := e.app.NewSession(ctx, "t", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -932,7 +939,7 @@ func TestResumeLaunchFailure(t *testing.T) {
 func TestLaunchWaitsForClose(t *testing.T) {
 	launches := map[string]func(e *env, ctx context.Context, task *model.Task) error{
 		"NewSession": func(e *env, ctx context.Context, task *model.Task) error {
-			_, err := e.app.NewSession(ctx, task.Slug)
+			_, err := e.app.NewSession(ctx, task.Slug, "")
 			return err
 		},
 		"Resume": func(e *env, ctx context.Context, task *model.Task) error {
@@ -1009,7 +1016,7 @@ func TestSlowLaunchBlocksOnlyClose(t *testing.T) {
 	}
 	errc := make(chan error, 1)
 	go func() {
-		_, err := e.app.NewSession(ctx, task.Slug)
+		_, err := e.app.NewSession(ctx, task.Slug, "")
 		errc <- err
 	}()
 	released := false
@@ -1085,7 +1092,7 @@ func TestAddRepoWaitsForLaunch(t *testing.T) {
 			}
 			launched := make(chan struct{})
 			go func() {
-				_, err := e.app.NewSession(ctx, task.Slug)
+				_, err := e.app.NewSession(ctx, task.Slug, "")
 				if err != nil {
 					t.Error(err)
 				}

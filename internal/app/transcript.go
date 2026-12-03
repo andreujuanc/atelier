@@ -11,12 +11,15 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
 	"unicode/utf8"
 
 	"github.com/andreujuanc/atelier/internal/config"
+	"github.com/andreujuanc/atelier/internal/harness"
+	"github.com/andreujuanc/atelier/internal/learn"
 	"github.com/andreujuanc/atelier/internal/model"
 	"github.com/andreujuanc/atelier/internal/nofollow"
 )
@@ -438,37 +441,104 @@ type transcriptFile interface {
 // tail), so a title or prompt in the middle of a huge file may be missed.
 func readTranscriptInfo(f transcriptFile) (transcriptInfo, error) {
 	var info transcriptInfo
-	fi, err := f.Stat()
+	chunks, err := transcriptChunks(f)
 	if err != nil {
 		return info, err
 	}
-	var chunks [][]byte
-	if size := fi.Size(); size <= 2*transcriptWindow {
+	var custom, generated string
+	eachLine(chunks, func(line []byte) {
+		var e struct {
+			Type        string `json:"type"`
+			CustomTitle string `json:"customTitle"`
+			AITitle     string `json:"aiTitle"`
+			Summary     string `json:"summary"`
+		}
+		if json.Unmarshal(line, &e) != nil {
+			return
+		}
+		switch e.Type {
+		case "custom-title":
+			if t := cleanLine(e.CustomTitle); t != "" {
+				custom = t
+			}
+		case "ai-title":
+			if t := cleanLine(e.AITitle); t != "" {
+				generated = t
+			}
+		case "summary":
+			if t := cleanLine(e.Summary); t != "" {
+				generated = t
+			}
+		case "user":
+			if role, text, _, ok := parseEntry(line); ok && role == "user" {
+				info.addPrompt(userPrompt(text))
+			}
+		}
+	})
+	info.Title = custom
+	if info.Title == "" {
+		info.Title = generated
+	}
+	info.cap()
+	return info, nil
+}
+
+// addPrompt records p, a user prompt on one line ("" none), as the first
+// prompt if there is none yet, and as the last.
+func (info *transcriptInfo) addPrompt(p string) {
+	if p == "" {
+		return
+	}
+	if info.FirstPrompt == "" {
+		info.FirstPrompt = p
+	}
+	info.LastPrompt = p
+}
+
+// cap cuts the title and prompts to their display caps.
+func (info *transcriptInfo) cap() {
+	info.Title = firstChars(info.Title, maxTitleRunes)
+	info.FirstPrompt = firstChars(info.FirstPrompt, maxPromptRunes)
+	info.LastPrompt = firstChars(info.LastPrompt, maxPromptRunes)
+}
+
+// transcriptChunks reads f whole if it is at most twice transcriptWindow,
+// else only its first and last transcriptWindow bytes, each cut to whole
+// lines.
+func transcriptChunks(f transcriptFile) ([][]byte, error) {
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	size := fi.Size()
+	if size <= 2*transcriptWindow {
 		b, err := io.ReadAll(io.LimitReader(f, 2*transcriptWindow))
 		if err != nil {
-			return info, err
+			return nil, err
 		}
-		chunks = append(chunks, b)
-	} else {
-		head := make([]byte, transcriptWindow)
-		if _, err := io.ReadFull(f, head); err != nil {
-			return info, err
-		}
-		if i := bytes.LastIndexByte(head, '\n'); i >= 0 {
-			head = head[:i+1] // drop the partial last line
-		}
-		tail := make([]byte, transcriptWindow)
-		n, err := f.ReadAt(tail, size-transcriptWindow) // short if the file shrank since
-		if err != nil && !errors.Is(err, io.EOF) {
-			return info, err
-		}
-		tail = tail[:n]
-		if i := bytes.IndexByte(tail, '\n'); i >= 0 {
-			tail = tail[i+1:] // drop the partial first line
-		}
-		chunks = append(chunks, head, tail)
+		return [][]byte{b}, nil
 	}
-	var custom, generated string
+	head := make([]byte, transcriptWindow)
+	if _, err := io.ReadFull(f, head); err != nil {
+		return nil, err
+	}
+	if i := bytes.LastIndexByte(head, '\n'); i >= 0 {
+		head = head[:i+1] // drop the partial last line
+	}
+	tail := make([]byte, transcriptWindow)
+	n, err := f.ReadAt(tail, size-transcriptWindow) // short if the file shrank since
+	if err != nil && !errors.Is(err, io.EOF) {
+		return nil, err
+	}
+	tail = tail[:n]
+	if i := bytes.IndexByte(tail, '\n'); i >= 0 {
+		tail = tail[i+1:] // drop the partial first line
+	}
+	return [][]byte{head, tail}, nil
+}
+
+// eachLine calls fn with each non-blank line of chunks, in order.
+func eachLine(chunks [][]byte, fn func(line []byte)) {
 	for _, c := range chunks {
 		for len(c) > 0 {
 			line := c
@@ -477,51 +547,11 @@ func readTranscriptInfo(f transcriptFile) (transcriptInfo, error) {
 			} else {
 				c = nil
 			}
-			if len(bytes.TrimSpace(line)) == 0 {
-				continue
-			}
-			var e struct {
-				Type        string `json:"type"`
-				CustomTitle string `json:"customTitle"`
-				AITitle     string `json:"aiTitle"`
-				Summary     string `json:"summary"`
-			}
-			if json.Unmarshal(line, &e) != nil {
-				continue
-			}
-			switch e.Type {
-			case "custom-title":
-				if t := cleanLine(e.CustomTitle); t != "" {
-					custom = t
-				}
-			case "ai-title":
-				if t := cleanLine(e.AITitle); t != "" {
-					generated = t
-				}
-			case "summary":
-				if t := cleanLine(e.Summary); t != "" {
-					generated = t
-				}
-			case "user":
-				if role, text, _, ok := parseEntry(line); ok && role == "user" {
-					if p := userPrompt(text); p != "" {
-						if info.FirstPrompt == "" {
-							info.FirstPrompt = p
-						}
-						info.LastPrompt = p
-					}
-				}
+			if len(bytes.TrimSpace(line)) > 0 {
+				fn(line)
 			}
 		}
 	}
-	info.Title = custom
-	if info.Title == "" {
-		info.Title = generated
-	}
-	info.Title = firstChars(info.Title, maxTitleRunes)
-	info.FirstPrompt = firstChars(info.FirstPrompt, maxPromptRunes)
-	info.LastPrompt = firstChars(info.LastPrompt, maxPromptRunes)
-	return info, nil
 }
 
 // userPrompt returns the text the human typed in a condensed user turn, on
@@ -537,4 +567,168 @@ func userPrompt(text string) string {
 		keep = append(keep, l)
 	}
 	return cleanLine(strings.Join(keep, " "))
+}
+
+// sessionTranscriptInfo is the transcriptInfo of session s of t: of its
+// recorded transcript, or for an Antigravity session of its conversation's
+// (agyTranscriptInfo); empty if it has none recorded.
+func (a *App) sessionTranscriptInfo(t *model.Task, s model.Session) (transcriptInfo, error) {
+	if s.Harness == string(harness.Antigravity) {
+		if s.ClaudeSessionID == "" {
+			return transcriptInfo{}, nil
+		}
+		return a.agyTranscriptInfo(t, s.ClaudeSessionID)
+	}
+	if s.TranscriptPath == "" {
+		return transcriptInfo{}, nil
+	}
+	return a.transcriptInfo(t, s.TranscriptPath)
+}
+
+// agyRoots are the agy config dirs an Antigravity session's files may be
+// in: the task's own (Paths.AgyDir) and the user's ~/.gemini (sessions
+// run with the sandbox off), as openTranscript's Claude dirs.
+func (a *App) agyRoots(t *model.Task) []string {
+	return []string{a.Paths.AgyDir(t.Slug), userAgyDir()}
+}
+
+// openAgyTranscript opens the transcript of agy conversation id
+// (learn.AgyTranscriptRel) of a session of t, in the first of agyRoots
+// that has one, and returns that root. The id came from a hook, so from
+// the task, and the task writes its agy dir: an id that is not
+// learn.AgyIDOK (a path, "..") is refused, and the file is opened through
+// package nofollow (openAgyFile).
+func (a *App) openAgyTranscript(t *model.Task, id string) (*os.File, string, error) {
+	rel := learn.AgyTranscriptRel(id)
+	if rel == "" {
+		return nil, "", fmt.Errorf("%q is not a conversation id; not read", id)
+	}
+	for _, root := range a.agyRoots(t) {
+		if root == "" {
+			continue
+		}
+		f, err := a.openAgyFile(root, rel)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		return f, root, err
+	}
+	return nil, "", fmt.Errorf("no transcript of conversation %s in the task's agy dir or yours: %w", id, fs.ErrNotExist)
+}
+
+// openAgyFile opens rel (slash-separated) in agy config dir root through
+// package nofollow: no symlink below root is followed, only a regular
+// file is read, and nothing blocks. Root itself is resolved first (it is
+// not the task's to swap).
+func (a *App) openAgyFile(root, rel string) (*os.File, error) {
+	real, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		real = root
+	}
+	d, err := nofollow.Open(real)
+	if err != nil {
+		return nil, err
+	}
+	defer d.Close()
+	return d.OpenFile(rel)
+}
+
+// agyTranscriptInfo is the transcriptInfo of agy conversation id of a
+// session of t: its prompts from its transcript (readAgyTranscriptInfo),
+// its title from agy's annotations (agyTitle) in the same dir.
+func (a *App) agyTranscriptInfo(t *model.Task, id string) (transcriptInfo, error) {
+	f, root, err := a.openAgyTranscript(t, id)
+	if err != nil {
+		return transcriptInfo{}, err
+	}
+	defer f.Close()
+	info, err := readAgyTranscriptInfo(f)
+	if err != nil {
+		return info, err
+	}
+	info.Title = firstChars(a.agyTitle(root, id), maxTitleRunes)
+	return info, nil
+}
+
+// readAgyTranscriptInfo reads the first and last user prompts of an agy
+// transcript (USER_EXPLICIT USER_INPUT steps, their typed text: see
+// learn.AgyUserText), scanned as readTranscriptInfo scans a Claude Code
+// transcript. agy writes no title in it.
+func readAgyTranscriptInfo(f transcriptFile) (transcriptInfo, error) {
+	var info transcriptInfo
+	chunks, err := transcriptChunks(f)
+	if err != nil {
+		return info, err
+	}
+	eachLine(chunks, func(line []byte) {
+		var s struct {
+			Source  string `json:"source"`
+			Type    string `json:"type"`
+			Content string `json:"content"`
+		}
+		if json.Unmarshal(line, &s) == nil && s.Source == "USER_EXPLICIT" && s.Type == "USER_INPUT" {
+			info.addPrompt(userPrompt(learn.AgyUserText(s.Content)))
+		}
+	})
+	info.cap()
+	return info, nil
+}
+
+// maxAgyAnnotation bounds the annotations file agyTitle reads.
+const maxAgyAnnotation = 64 << 10
+
+// agyTitle returns the title agy gave conversation id: the title field of
+// its annotations (antigravity-cli/annotations/<id>.pbtxt, protobuf text,
+// `title:"..."`) in agy config dir root, read through package nofollow, on
+// one line; "" if there is none or it cannot be read. agy writes it some
+// time into a conversation; closing a task removes it.
+func (a *App) agyTitle(root, id string) string {
+	if !learn.AgyIDOK(id) {
+		return ""
+	}
+	f, err := a.openAgyFile(root, "antigravity-cli/annotations/"+id+".pbtxt")
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, maxAgyAnnotation))
+	if err != nil {
+		return ""
+	}
+	return pbtxtTitle(string(b))
+}
+
+// pbtxtTitle returns the first top-level `title: "..."` string field of
+// protobuf text s, unescaped (C escapes, as Go's), on one line; "" if none.
+func pbtxtTitle(s string) string {
+	for _, l := range strings.Split(s, "\n") {
+		l = strings.TrimSpace(l)
+		rest, ok := strings.CutPrefix(l, "title:")
+		if !ok {
+			continue
+		}
+		rest = strings.TrimSpace(rest)
+		if !strings.HasPrefix(rest, `"`) {
+			continue
+		}
+		// The quoted string ends at the first unescaped quote.
+		end := -1
+		for i := 1; i < len(rest); i++ {
+			if rest[i] == '\\' {
+				i++
+				continue
+			}
+			if rest[i] == '"' {
+				end = i
+				break
+			}
+		}
+		if end < 0 {
+			continue
+		}
+		if t, err := strconv.Unquote(rest[:end+1]); err == nil {
+			return cleanLine(t)
+		}
+	}
+	return ""
 }

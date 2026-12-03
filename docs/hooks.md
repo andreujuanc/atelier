@@ -11,6 +11,13 @@ already there (yours are kept). It adds:
 
 Your global `~/.claude/settings.json` is only read, never written.
 
+Before every Antigravity launch, atl writes its own hook definition (`"atelier"`) into
+`<task dir>/.agents/hooks.json`, keeping the others there: hooks running
+`atl hook --harness antigravity <event>` for SessionStart, PreInvocation, PreToolUse,
+PostToolUse and Stop. How agy's events map onto the ones below, and what differs (no
+`waiting` state, no status line, the end of a session):
+[harness.md](harness.md#hooks).
+
 What the hooks do:
 
 - keep session state: `running`, `waiting` (permission prompt), `idle`, `ended`

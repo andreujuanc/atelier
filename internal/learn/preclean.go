@@ -18,7 +18,8 @@ import (
 	"github.com/andreujuanc/atelier/internal/model"
 )
 
-// Pre-clean (docs/learning.md, "1b. Pre-clean"): one headless `claude -p`
+// Pre-clean (docs/learning.md, "1b. Pre-clean"): one headless call of the
+// analysis agent (Learner: `claude -p`, or agy)
 // per task reads the task's extract and returns occurrences, places where
 // the user states a preference about how agents should work. atl checks
 // each against the extract (Check) and fills in where and when it was.
@@ -333,15 +334,19 @@ type PrecleanResult struct {
 const maxErrorText = 300
 
 // ParsePreclean reads the stdout of `claude -p --output-format json`
-// (PrecleanArgs, see parseAnswer). The occurrences are its
+// (PrecleanArgs, see readClaude and decodeAnswer). The occurrences are its
 // structured_output (--json-schema) or else the JSON object in its result
 // text, prose around it skipped. A result that is an error (is_error) is
 // an error, with its text.
-func ParsePreclean(stdout []byte) (PrecleanResult, error) {
+func ParsePreclean(stdout []byte) (PrecleanResult, error) { return parsePreclean(readClaude, stdout) }
+
+// parsePreclean reads a pre-clean's stdout with read (readClaude,
+// readAgy).
+func parsePreclean(read envelopeReader, stdout []byte) (PrecleanResult, error) {
 	var ans struct {
 		Occurrences *[]RawOccurrence `json:"occurrences"`
 	}
-	cost, usage, err := parseAnswer(stdout, "occurrences", &ans, func() bool { return ans.Occurrences != nil })
+	cost, usage, err := parseAnswer(read, stdout, "occurrences", &ans, func() bool { return ans.Occurrences != nil })
 	res := PrecleanResult{CostUSD: cost, Usage: usage}
 	if err != nil {
 		return res, err
@@ -350,15 +355,62 @@ func ParsePreclean(stdout []byte) (PrecleanResult, error) {
 	return res, nil
 }
 
-// parseAnswer reads the result object of `claude -p --output-format json`
+// envelope is what a learner call's stdout says, as an envelopeReader
+// reads it: the answer, structured (--json-schema) or in a text, prose
+// around it, and the call's cost and usage.
+type envelope struct {
+	structured json.RawMessage // "" or null: none
+	text       string
+	cost       float64
+	usage      json.RawMessage
+}
+
+// envelopeReader reads a learner call's stdout. Its error, if any, comes
+// with the cost and usage it could read; a *ResultError when the call's
+// result says it failed.
+type envelopeReader func(stdout []byte) (envelope, error)
+
+// ResultError is a learner call whose result says it failed: the agent
+// that said it ("claude", "agy") and what it said.
+type ResultError struct {
+	Agent string
+	Text  string
+}
+
+func (e *ResultError) Error() string { return e.Agent + ": " + e.Text }
+
+// parseAnswer reads stdout with read and decodes its answer into v
+// (decodeAnswer). The cost and usage come back also with an error.
+func parseAnswer(read envelopeReader, stdout []byte, key string, v any, filled func() bool) (cost float64, usage json.RawMessage, err error) {
+	env, err := read(stdout)
+	if err != nil {
+		return env.cost, env.usage, err
+	}
+	return env.cost, env.usage, decodeAnswer(env, key, v, filled)
+}
+
+// decodeAnswer decodes env's answer into v: its structured output, or
+// else the first JSON object with key in its text, prose around it
+// skipped. filled reports whether v holds what it must.
+func decodeAnswer(env envelope, key string, v any, filled func() bool) error {
+	if len(env.structured) > 0 && string(env.structured) != "null" {
+		if err := json.Unmarshal(env.structured, v); err != nil || !filled() {
+			return fmt.Errorf("structured output is not {%q: [...]}: %s", key, clip(string(env.structured), maxErrorText))
+		}
+		return nil
+	}
+	if !findObject(env.text, key, v) || !filled() {
+		return fmt.Errorf("no {%q: [...]} in the answer: %s", key, clip(env.text, maxErrorText))
+	}
+	return nil
+}
+
+// readClaude reads the result object of `claude -p --output-format json`
 // in stdout, the last line that is one (lines before it, warnings say,
-// are skipped), and decodes its answer into v: its structured_output
-// (--json-schema), or else the first JSON object with key in its result
-// text, prose around it skipped. filled reports whether v holds what it
-// must. The result's total_cost_usd and usage come back also with an
-// error. A result that is an error (is_error) is an error starting
-// "claude: ", with its text.
-func parseAnswer(stdout []byte, key string, v any, filled func() bool) (cost float64, usage json.RawMessage, err error) {
+// are skipped): its structured_output, result text, total_cost_usd and
+// usage. A result that is an error (is_error) is a *ResultError of
+// "claude", with its text.
+func readClaude(stdout []byte) (envelope, error) {
 	var env struct {
 		Type             string          `json:"type"`
 		IsError          bool            `json:"is_error"`
@@ -381,22 +433,13 @@ func parseAnswer(stdout []byte, key string, v any, filled func() bool) (cost flo
 		}
 	}
 	if !found {
-		return 0, nil, errors.New("no result in claude's output")
+		return envelope{}, errors.New("no result in claude's output")
 	}
-	cost, usage = env.TotalCostUSD, env.Usage
+	out := envelope{structured: env.StructuredOutput, text: env.Result, cost: env.TotalCostUSD, usage: env.Usage}
 	if env.IsError {
-		return cost, usage, fmt.Errorf("claude: %s", clip(firstNonEmpty(env.Result, env.Subtype, "an error"), maxErrorText))
+		return out, &ResultError{"claude", clip(firstNonEmpty(env.Result, env.Subtype, "an error"), maxErrorText)}
 	}
-	if len(env.StructuredOutput) > 0 && string(env.StructuredOutput) != "null" {
-		if err := json.Unmarshal(env.StructuredOutput, v); err != nil || !filled() {
-			return cost, usage, fmt.Errorf("structured output is not {%q: [...]}: %s", key, clip(string(env.StructuredOutput), maxErrorText))
-		}
-		return cost, usage, nil
-	}
-	if !findObject(env.Result, key, v) || !filled() {
-		return cost, usage, fmt.Errorf("no {%q: [...]} in the answer: %s", key, clip(env.Result, maxErrorText))
-	}
-	return cost, usage, nil
+	return out, nil
 }
 
 // findObject decodes into v the first JSON object in s that has key,

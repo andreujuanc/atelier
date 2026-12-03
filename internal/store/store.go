@@ -201,6 +201,10 @@ CREATE INDEX learning_skips_task ON learning_skips(task_id);`,
   text TEXT NOT NULL,
   updated_at INTEGER NOT NULL
 );`,
+	// v12: the agent CLI (a harness.Name) a session runs in; every session
+	// from before ran Claude Code. claude_session_id holds that harness's
+	// conversation id.
+	`ALTER TABLE sessions ADD COLUMN harness TEXT NOT NULL DEFAULT 'claude';`,
 }
 
 // maxSessionTranscripts caps the session_transcripts rows of one session

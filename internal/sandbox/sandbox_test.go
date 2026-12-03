@@ -244,36 +244,14 @@ func TestFromEnv(t *testing.T) {
 	}
 }
 
-// TestDefaultImage: the default task image is the Dockerfile's task target,
-// not the box image, and its build commands build that target for the user.
+// TestDefaultImage: the default task image is the task layer's image (atl
+// image build), and BuildImage is the command that builds it.
 func TestDefaultImage(t *testing.T) {
 	if DefaultImage != "atelier-task" {
 		t.Errorf("DefaultImage = %q", DefaultImage)
 	}
-	for _, want := range []string{"docker build --target task -t atelier-task ", "--build-arg USERNAME=$(whoami)",
-		"--build-arg UID=$(id -u)", "--build-arg GID=$(id -g)"} {
-		if !strings.Contains(BuildDefaultImage, want) {
-			t.Errorf("BuildDefaultImage lacks %q: %s", want, BuildDefaultImage)
-		}
-	}
-	// Both work from any directory: they name the checkout, not ".".
-	if !strings.HasSuffix(BuildDefaultImage, " <atelier checkout>") || strings.Contains(BuildDefaultImage, "\n") {
-		t.Errorf("BuildDefaultImage: %q", BuildDefaultImage)
-	}
-	if BuildImages != "<atelier checkout>/build-images" {
-		t.Errorf("BuildImages: %q", BuildImages)
-	}
-	// The script is there, executable, and builds that image by default.
-	path := filepath.Join("..", "..", "build-images")
-	script, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if fi, err := os.Stat(path); err != nil || fi.Mode()&0o111 != 0o111 {
-		t.Errorf("build-images is not executable: %v, %v", fi, err)
-	}
-	if !strings.Contains(string(script), "task=${ATL_SANDBOX_IMAGE:-"+DefaultImage+"}") {
-		t.Errorf("build-images does not build %s by default", DefaultImage)
+	if BuildImage != "atl image build" {
+		t.Errorf("BuildImage = %q", BuildImage)
 	}
 	run := func(_ context.Context, args ...string) (string, error) {
 		if args[len(args)-1] == "gone" {
@@ -1082,13 +1060,17 @@ func TestInstallBinConcurrent(t *testing.T) {
 	}
 }
 
-// TestBuildImagesScript: build-images builds the box, then the task image,
-// with its arguments passed on; ATL_BUILD_BOX=0 builds only the task image,
-// and another value is refused. A fake docker records the calls.
+// TestBuildImagesScript: build-images, executable, builds the base image
+// only (the Dockerfile's base stage, from the checkout), with its arguments
+// passed on, and names the next step, atl image build (with --base for
+// another name than atelier-base). A fake docker records the calls.
 func TestBuildImagesScript(t *testing.T) {
 	script, err := filepath.Abs(filepath.Join("..", "..", "build-images"))
 	if err != nil {
 		t.Fatal(err)
+	}
+	if fi, err := os.Stat(script); err != nil || fi.Mode()&0o111 != 0o111 {
+		t.Errorf("build-images is not executable: %v, %v", fi, err)
 	}
 	bin := t.TempDir()
 	log := filepath.Join(bin, "log")
@@ -1096,10 +1078,14 @@ func TestBuildImagesScript(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(fake), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	run := func(box string) ([]string, string, error) {
+	root, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(base string, args ...string) ([]string, string, error) {
 		os.Remove(log)
-		cmd := exec.Command("sh", script, "--no-cache")
-		cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "ATL_BOX_IMAGE=", "ATL_SANDBOX_IMAGE=", "ATL_BUILD_BOX="+box)
+		cmd := exec.Command("sh", append([]string{script}, args...)...)
+		cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "ATL_BASE_IMAGE="+base)
 		out, err := cmd.CombinedOutput()
 		b, _ := os.ReadFile(log)
 		var calls []string
@@ -1110,18 +1096,14 @@ func TestBuildImagesScript(t *testing.T) {
 		}
 		return calls, string(out), err
 	}
-	calls, out, err := run("")
-	if err != nil || len(calls) != 2 || !strings.HasPrefix(calls[0], "build -t atelier ") || !strings.HasPrefix(calls[1], "build --target task -t atelier-task ") ||
-		!strings.Contains(calls[0], " --no-cache ") || !strings.Contains(calls[1], " --no-cache ") || !strings.Contains(out, "built atelier (box) and atelier-task (task image)") {
+	calls, out, err := run("", "--no-cache", "--pull")
+	if err != nil || len(calls) != 1 || calls[0] != "build --target base -t "+BaseImage+" --no-cache --pull "+root ||
+		!strings.Contains(out, "built "+BaseImage+" (base)") || !strings.Contains(out, "next: "+BuildImage+" --agents <list>") || strings.Contains(out, "--base") {
 		t.Errorf("default: %q %q %v", calls, out, err)
 	}
-	calls, out, err = run("0")
-	if err != nil || len(calls) != 1 || !strings.HasPrefix(calls[0], "build --target task -t atelier-task ") ||
-		strings.TrimSpace(out) != "built atelier-task (task image)" {
-		t.Errorf("ATL_BUILD_BOX=0: %q %q %v", calls, out, err)
-	}
-	calls, out, err = run("no")
-	if err == nil || len(calls) != 0 || !strings.Contains(out, "ATL_BUILD_BOX must be 0 or 1") {
-		t.Errorf("ATL_BUILD_BOX=no: %q %q %v", calls, out, err)
+	calls, out, err = run("mybase")
+	if err != nil || len(calls) != 1 || calls[0] != "build --target base -t mybase "+root ||
+		!strings.Contains(out, "next: "+BuildImage+" --agents <list> --base mybase") {
+		t.Errorf("ATL_BASE_IMAGE=mybase: %q %q %v", calls, out, err)
 	}
 }

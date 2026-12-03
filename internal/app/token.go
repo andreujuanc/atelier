@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/andreujuanc/atelier/internal/harness"
 	"github.com/andreujuanc/atelier/internal/sandbox"
 	"github.com/andreujuanc/atelier/internal/tmux"
 )
@@ -30,7 +31,7 @@ import (
 var claudeAuthVars = []string{"CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"}
 
 // errNoClaudeAuth is what starting a sandboxed session without a token says.
-var errNoClaudeAuth = errors.New("task sessions run in the task's own container and need a Claude Code token there: run `atl token` " +
+var errNoClaudeAuth = errors.New("task sessions run in the task's own container and need a Claude Code token there: run `atl token --agent claude` " +
 	"(or set CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY where atl runs)")
 
 // A token from `claude setup-token` lasts a year; doctor warns a month
@@ -75,7 +76,7 @@ func (a *App) loadToken() (st storedToken, ok bool, err error) {
 		return st, false, fmt.Errorf("stored Claude Code token %s: %w", path, err)
 	}
 	if json.Unmarshal(data, &st) != nil || !tokenRE().MatchString(st.Token) {
-		return storedToken{}, false, fmt.Errorf("stored Claude Code token %s is not one atl wrote; run `atl token` again", path)
+		return storedToken{}, false, fmt.Errorf("stored Claude Code token %s is not one atl wrote; run `atl token --agent claude` again", path)
 	}
 	return st, true, nil
 }
@@ -156,7 +157,7 @@ func (a *App) sandboxAuth() (map[string]string, error) {
 		return nil, err
 	}
 	if auth.stored && a.now().Sub(auth.storedAt) >= tokenLifetime {
-		a.warnf("the Claude Code token stored on %s is over a year old and has probably expired: run `atl token`",
+		a.warnf("the Claude Code token stored on %s is over a year old and has probably expired: run `atl token --agent claude`",
 			auth.storedAt.Local().Format(time.DateOnly))
 	}
 	return auth.vars, nil
@@ -217,11 +218,12 @@ func (a *App) tokenArgv(name string) []string {
 }
 
 // checkTokenImage refuses, with the sandbox on, to run claude setup-token
+// (or agy's login; maker says what the image makes, for the error)
 // without a Docker daemon or the task image (one line each, as a session's
 // launch says it). The image is never pulled for it (`--pull=never`): the
 // token is minted by the image's own claude, so it must be one you built or
 // pulled yourself, not whatever a registry has under that name.
-func (a *App) checkTokenImage(ctx context.Context) error {
+func (a *App) checkTokenImage(ctx context.Context, maker string) error {
 	if a.Sandbox == nil {
 		return nil
 	}
@@ -234,7 +236,7 @@ func (a *App) checkTokenImage(ctx context.Context) error {
 			return missingImage(image, "default")
 		}
 		return errors.New("task image " + image + " (from $ATL_SANDBOX_IMAGE) is not on the Docker daemon, and atl token does not pull it " +
-			"(its claude makes the token): build or pull it yourself")
+			"(" + maker + "): build it with " + sandbox.BuildImage + ", or pull it yourself")
 	}
 	return nil
 }
@@ -253,10 +255,15 @@ func (a *App) SetupToken(ctx context.Context, attach func(*exec.Cmd) error, ask 
 	if err := outsideSandbox("get a Claude Code token"); err != nil {
 		return false, err
 	}
-	if err := a.checkTokenImage(ctx); err != nil {
+	if err := a.checkTokenImage(ctx, "its claude makes the token"); err != nil {
 		return false, err
 	}
-	screen, width, err := a.runTokenWindow(ctx, attach)
+	lock, err := a.lockTokenLogin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer lock.release()
+	screen, width, err := a.runTokenWindow(ctx, lock, attach, tokenWindow, a.tokenArgv)
 	if err != nil {
 		return false, err
 	}
@@ -283,12 +290,14 @@ func (a *App) PasteToken(ask func(prompt string) (string, error), prompt string)
 	return a.StoreToken(tok)
 }
 
-// runTokenWindow runs tokenScript (with the sandbox on,
-// tokenContainerScript, see tokenArgv) in window tokenWindow of
+// runTokenWindow runs argv(container): tokenScript (with the sandbox on,
+// tokenContainerScript, see tokenArgv) or agy's login (agyLoginArgv), in
+// window window of
 // TokenSession, attaches the user to it and returns the window's text and
 // width once it ended (or the user detached), then removes the session, and
-// the token's container should it still run (the user left early).
-func (a *App) runTokenWindow(ctx context.Context, attach func(*exec.Cmd) error) (string, int, error) {
+// the token's container should it still run (the user left early). lock
+// is the login's (lockTokenLogin): the container's name goes in it.
+func (a *App) runTokenWindow(ctx context.Context, lock *tokenLock, attach func(*exec.Cmd) error, window string, argv func(container string) []string) (string, int, error) {
 	if a.Tmux.HasSession(ctx, TokenSession) {
 		if err := a.Tmux.KillSession(ctx, TokenSession); err != nil {
 			return "", 0, err
@@ -297,13 +306,14 @@ func (a *App) runTokenWindow(ctx context.Context, attach func(*exec.Cmd) error) 
 	var rnd [3]byte
 	rand.Read(rnd[:])
 	container := "atl-token-" + hex.EncodeToString(rnd[:])
+	lock.setContainer(container)
 	dir, _ := os.UserHomeDir()
 	win, err := a.Tmux.NewWindow(ctx, tmux.WindowSpec{
 		Session: TokenSession,
-		Name:    tokenWindow,
+		Name:    window,
 		Dir:     dir,
 		Env:     a.windowEnv(nil),
-		Argv:    a.tokenArgv(container),
+		Argv:    argv(container),
 	})
 	kill := func() {
 		if err := a.Tmux.KillSession(context.WithoutCancel(ctx), TokenSession); err != nil {
@@ -355,7 +365,7 @@ wait:
 		case <-ctx.Done():
 			break wait
 		case <-tick.C:
-			if alive, err := a.Tmux.WindowAlive(ctx, TokenSession, tokenWindow); err == nil && !alive {
+			if alive, err := a.Tmux.WindowAlive(ctx, TokenSession, window); err == nil && !alive {
 				break wait
 			}
 		}
@@ -418,4 +428,72 @@ func pickToken(screen string, width int) (tok string, ok bool) {
 		tok = t
 	}
 	return tok, true
+}
+
+// errTokenAgent ends TokenAgent's and LearnAgent's errors: how to say
+// which agent.
+const errTokenAgent = "set a default agent (H in the TUI, harness in atelier.toml) or pass --agent claude|antigravity"
+
+// TokenAgent is the agent `atl token` logs in: explicit (--agent) if not
+// "", else the workspace's default harness (harness in atelier.toml,
+// $ATL_HARNESS), else the one agent sessions can run: in the task image
+// with the sandbox on (ImageStatus), on PATH with it off. Several, none,
+// or an image that cannot tell, are an error that says how to choose.
+func (a *App) TokenAgent(ctx context.Context, explicit string) (harness.Name, error) {
+	return a.chooseAgent(ctx, explicit, "log in")
+}
+
+// LearnAgent is the analysis agent of atl learn, the agent its model
+// calls go to (docs/learning.md, "Analysis agent"): chosen as TokenAgent
+// chooses, explicit from atl learn --agent.
+func (a *App) LearnAgent(ctx context.Context, explicit string) (harness.Name, error) {
+	return a.chooseAgent(ctx, explicit, "run atl learn with")
+}
+
+// chooseAgent is TokenAgent's rule; doing says what the agent is chosen
+// for in an error ("cannot tell which agent to <doing>").
+func (a *App) chooseAgent(ctx context.Context, explicit, doing string) (harness.Name, error) {
+	if explicit != "" {
+		h, err := harness.Get(explicit)
+		if err != nil {
+			return "", fmt.Errorf("--agent: %w", err)
+		}
+		return h.Name(), nil
+	}
+	if pref, what := a.preferredHarness(); strings.TrimSpace(pref) != "" {
+		h, err := harness.Get(pref)
+		if err != nil {
+			return "", fmt.Errorf("%s: %w", what, err)
+		}
+		return h.Name(), nil
+	}
+	var found []harness.Name
+	where := "PATH"
+	if a.Sandbox != nil {
+		st, err := imageStatus(a, ctx)
+		if err != nil {
+			return "", err
+		}
+		where = "the task image " + st.Tag
+		switch {
+		case st.Err != "" && len(st.Harnesses) == 0:
+			return "", fmt.Errorf("cannot tell which agent to %s (%s): %s", doing, cleanLine(st.Err), errTokenAgent)
+		case !st.Present:
+			return "", fmt.Errorf("cannot tell which agent to %s: %s is not built (%s); or %s", doing, where, sandbox.BuildImage, errTokenAgent)
+		}
+		found = st.Harnesses
+	} else {
+		for _, h := range harness.All() {
+			if _, err := a.lookPath(h.Binary()); err == nil {
+				found = append(found, h.Name())
+			}
+		}
+	}
+	switch len(found) {
+	case 1:
+		return found[0], nil
+	case 0:
+		return "", fmt.Errorf("neither claude nor agy is in %s: %s", where, errTokenAgent)
+	}
+	return "", fmt.Errorf("%s has %s: %s", where, harnessLabels(found), errTokenAgent)
 }

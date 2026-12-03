@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -16,7 +17,10 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/andreujuanc/atelier/internal/gen"
+	"github.com/andreujuanc/atelier/internal/harness"
 	"github.com/andreujuanc/atelier/internal/learn"
+	"github.com/andreujuanc/atelier/internal/nofollow"
 	"github.com/andreujuanc/atelier/internal/sandbox"
 	"github.com/andreujuanc/atelier/internal/store"
 )
@@ -55,24 +59,49 @@ const (
 
 // Preclean runs the pre-clean (docs/learning.md, "1b. Pre-clean") of task
 // ref, or of every task when ref is "": each task's extract
-// (LearnExtracts) goes to one `claude -p` (learn.PrecleanArgs), unless the
-// stored digest is for the same learn.CacheKey (cached) or the extract has
-// nothing to read (empty). The calls run in the learner (startLearner), at
-// most Config.Parallelism at a time, each within precleanTimeout; their
-// occurrences are checked (learn.Check) and stored with the cost. A call
-// that fails stores nothing, and the digest a task had goes when its call
-// fails or it has nothing to read any more. The learner is started only when a task needs
-// a call, and removed before Preclean returns, also when ctx is cancelled.
-// Runs in a workspace are serialised (state/learn.lock).
-func (a *App) Preclean(ctx context.Context, ref string) ([]PrecleanTask, error) {
+// (LearnExtracts) goes to one call of the analysis agent (agent, else as
+// LearnAgent chooses; learn.Learner.PrecleanCall), unless the stored
+// digest is for the same cache key (learn.Learner.CacheKey: cached) or
+// the extract has nothing to read (empty). The calls run in the learner
+// (startLearner), at most Config.Parallelism at a time, each within
+// precleanTimeout; their occurrences are checked (learn.Check) and stored
+// with the cost. A call that fails stores nothing, and the digest a task
+// had goes when its call fails or it has nothing to read any more. The
+// learner is started only when a task needs a call, and removed before
+// Preclean returns, also when ctx is cancelled. Runs in a workspace are
+// serialised (state/learn.lock).
+func (a *App) Preclean(ctx context.Context, ref, agent string) ([]PrecleanTask, error) {
 	unlock, err := a.lockLearn(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer unlock()
-	ls := &learnerSession{a: a, ctx: ctx}
+	ls, err := a.newLearnerSession(ctx, agent)
+	if err != nil {
+		return nil, err
+	}
 	defer ls.close()
 	return a.preclean(ctx, ref, ls)
+}
+
+// learnLearner is the analysis agent of a run (LearnAgent, explicit from
+// atl learn --agent) with the workspace's [learn] settings for it.
+func (a *App) learnLearner(ctx context.Context, explicit string) (learn.Learner, error) {
+	agent, err := a.LearnAgent(ctx, explicit)
+	if err != nil {
+		return learn.Learner{}, fmt.Errorf("learn: %w", err)
+	}
+	return a.LearnConfig().Learner(agent), nil
+}
+
+// newLearnerSession readies the learner of a run with the analysis agent
+// explicit chooses (learnLearner); nothing starts yet.
+func (a *App) newLearnerSession(ctx context.Context, explicit string) (*learnerSession, error) {
+	l, err := a.learnLearner(ctx, explicit)
+	if err != nil {
+		return nil, err
+	}
+	return &learnerSession{a: a, ctx: ctx, learner: l}, nil
 }
 
 // lockLearn takes the workspace's learn lock (state/learn.lock), waiting
@@ -89,10 +118,11 @@ func (a *App) lockLearn(ctx context.Context) (func(), error) {
 
 // learnerSession starts the learner (startLearner) when a call first
 // needs it and keeps it for the rest of the run: pre-clean and Analyse
-// share it. close removes it.
+// share it, and its analysis agent (learner). close removes it.
 type learnerSession struct {
 	a       *App
 	ctx     context.Context
+	learner learn.Learner
 	started bool
 	run     learnerRun
 	stop    func()
@@ -104,7 +134,7 @@ type learnerSession struct {
 func (s *learnerSession) get() (learnerRun, error) {
 	if !s.started {
 		s.started = true
-		s.run, s.stop, s.err = s.a.startLearner(s.ctx)
+		s.run, s.stop, s.err = s.a.startLearner(s.ctx, s.learner.Agent)
 		if s.err != nil {
 			s.err = fmt.Errorf("learn: %w", s.err)
 		}
@@ -125,7 +155,7 @@ func (a *App) preclean(ctx context.Context, ref string, ls *learnerSession) ([]P
 	if err != nil {
 		return nil, err
 	}
-	cfg := a.LearnConfig()
+	cfg, l := a.LearnConfig(), ls.learner
 	out := make([]PrecleanTask, len(exs))
 	var todo []int
 	for i, ex := range exs {
@@ -138,7 +168,7 @@ func (a *App) preclean(ctx context.Context, ref string, ls *learnerSession) ([]P
 			}
 			continue
 		}
-		occ, ok, err := a.currentDigest(ctx, ex, cfg)
+		occ, ok, err := a.currentDigest(ctx, ex, l)
 		if err != nil {
 			return nil, err
 		}
@@ -152,12 +182,12 @@ func (a *App) preclean(ctx context.Context, ref string, ls *learnerSession) ([]P
 		return out, nil
 	}
 	fmt.Fprintf(a.out(), "learn: pre-clean of %d task(s) with %s (effort %s), %d at a time\n",
-		len(todo), cfg.PrecleanModel, cfg.PrecleanEffort, cfg.Parallelism)
+		len(todo), l.ModelName(l.PrecleanModel), l.PrecleanEffort, cfg.Parallelism)
 	run, err := ls.get()
 	if err != nil {
 		return nil, err
 	}
-	argv := learn.PrecleanArgs(cfg.PrecleanModel, cfg.PrecleanEffort, cfg.MaxCallUSD)
+	call := l.PrecleanCall()
 	sem := make(chan struct{}, max(cfg.Parallelism, 1))
 	var wg sync.WaitGroup
 	for _, i := range todo {
@@ -166,7 +196,7 @@ func (a *App) preclean(ctx context.Context, ref string, ls *learnerSession) ([]P
 		go func(pt *PrecleanTask) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			a.precleanTask(ctx, run, argv, cfg, pt)
+			a.precleanTask(ctx, run, call, l, pt)
 		}(&out[i])
 	}
 	wg.Wait()
@@ -174,7 +204,7 @@ func (a *App) preclean(ctx context.Context, ref string, ls *learnerSession) ([]P
 }
 
 // precleanTask runs pt's pre-clean call and stores its result.
-func (a *App) precleanTask(ctx context.Context, run learnerRun, argv []string, cfg learn.Config, pt *PrecleanTask) {
+func (a *App) precleanTask(ctx context.Context, run learnerRun, call learn.Call, l learn.Learner, pt *PrecleanTask) {
 	fail := func(err error) {
 		pt.Status, pt.Err = PrecleanFailed, err
 		// What it had is for another input, prompt, model or effort.
@@ -183,8 +213,8 @@ func (a *App) precleanTask(ctx context.Context, run learnerRun, argv []string, c
 		}
 	}
 	var res learn.PrecleanResult
-	if err := learnerCall(ctx, run, argv, learn.PrecleanInput(pt.Extract), func(stdout []byte) (err error) {
-		res, err = learn.ParsePreclean(stdout)
+	if err := learnerCall(ctx, run, call.Argv, call.Stdin(learn.PrecleanInput(pt.Extract)), func(stdout []byte) (err error) {
+		res, err = call.ParsePreclean(stdout)
 		pt.CostUSD = res.CostUSD
 		return err
 	}); err != nil {
@@ -198,7 +228,7 @@ func (a *App) precleanTask(ctx context.Context, run learnerRun, argv []string, c
 		return
 	}
 	if err := a.Store.PutLearnDigest(ctx, store.LearnDigest{
-		TaskID: pt.TaskID, InputHash: pt.InputHash, CacheKey: learn.CacheKey(pt.InputHash, cfg.PrecleanModel, cfg.PrecleanEffort),
+		TaskID: pt.TaskID, InputHash: pt.InputHash, CacheKey: l.CacheKey(pt.InputHash),
 		OccurrencesJSON: string(occ), CreatedAt: a.now(), CostUSD: res.CostUSD,
 	}); err != nil {
 		fail(fmt.Errorf("store the result: %w", err))
@@ -209,9 +239,10 @@ func (a *App) precleanTask(ctx context.Context, run learnerRun, argv []string, c
 
 // learnerCall runs the learner call argv (run) with stdin within
 // precleanTimeout and reads its stdout with parse, which keeps what it
-// needs. The error is ctx's when ctx ended; a timeout; parse's error
-// starting "claude: " (the result said it was an error); else the
-// call's failure with the end of its stderr, or parse's error.
+// needs. The error is ctx's when ctx ended; a timeout; parse's
+// *learn.ResultError (the result said it was an error, "claude: …",
+// "agy: …"); else the call's failure with the end of its stderr, or
+// parse's error.
 func learnerCall(ctx context.Context, run learnerRun, argv []string, stdin []byte, parse func(stdout []byte) error) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
@@ -227,7 +258,7 @@ func learnerCall(ctx context.Context, run learnerRun, argv []string, stdin []byt
 		return fmt.Errorf("timed out after %s", precleanTimeout)
 	}
 	if err := parse(stdout); err != nil {
-		if runErr != nil && !strings.HasPrefix(err.Error(), "claude: ") {
+		if runErr != nil && !errors.As(err, new(*learn.ResultError)) {
 			err = runFailure(runErr, stderr)
 		}
 		return err
@@ -240,10 +271,11 @@ func learnerCall(ctx context.Context, run learnerRun, argv []string, stdin []byt
 
 // currentDigest returns the occurrences of ex's task's stored pre-clean
 // if it is current: made from this extract with this prompt, model and
-// effort (learn.CacheKey). ok is false when there is none such.
-func (a *App) currentDigest(ctx context.Context, ex TaskExtract, cfg learn.Config) (occ []learn.Occurrence, ok bool, err error) {
+// effort of the analysis agent l (learn.Learner.CacheKey). ok is false
+// when there is none such.
+func (a *App) currentDigest(ctx context.Context, ex TaskExtract, l learn.Learner) (occ []learn.Occurrence, ok bool, err error) {
 	d, ok, err := a.Store.GetLearnDigest(ctx, ex.TaskID)
-	if err != nil || !ok || d.CacheKey != learn.CacheKey(ex.InputHash, cfg.PrecleanModel, cfg.PrecleanEffort) {
+	if err != nil || !ok || d.CacheKey != l.CacheKey(ex.InputHash) {
 		return nil, false, err
 	}
 	if err := json.Unmarshal([]byte(d.OccurrencesJSON), &occ); err != nil {
@@ -258,20 +290,24 @@ func (a *App) currentDigest(ctx context.Context, ex TaskExtract, cfg learn.Confi
 // LearnDigests returns, by task id, the occurrences of the current
 // pre-cleans (currentDigest) of task ref, or of every task when ref is "":
 // what Analyse reads. A task whose pre-clean is missing or stale (its
-// input, the prompt, model or effort changed since) is left out; Preclean
-// makes it current.
-func (a *App) LearnDigests(ctx context.Context, ref string) (map[int64][]learn.Occurrence, error) {
+// input, the prompt, the agent, model or effort changed since) is left
+// out; Preclean makes it current. The analysis agent is agent if not "",
+// else LearnAgent's.
+func (a *App) LearnDigests(ctx context.Context, ref, agent string) (map[int64][]learn.Occurrence, error) {
 	exs, err := a.LearnExtracts(ctx, ref)
 	if err != nil {
 		return nil, err
 	}
-	cfg := a.LearnConfig()
+	l, err := a.learnLearner(ctx, agent)
+	if err != nil {
+		return nil, err
+	}
 	out := map[int64][]learn.Occurrence{}
 	for _, ex := range exs {
 		if !learn.HasInput(ex.Extract) {
 			continue
 		}
-		occ, ok, err := a.currentDigest(ctx, ex, cfg)
+		occ, ok, err := a.currentDigest(ctx, ex, l)
 		if err != nil {
 			return nil, err
 		}
@@ -298,27 +334,55 @@ func runFailure(err error, stderr []byte) error {
 // which no container sees.
 func (a *App) learnLock() string { return filepath.Join(a.Paths.StateDir, "learn.lock") }
 
-// learnerRun runs the claude command argv in the learner with stdin and
-// returns its stdout (at most maxPrecleanOutput) and the end of its stderr.
+// learnerRun runs the learner command argv (claude, agy) in the learner
+// with stdin and returns its stdout (at most maxPrecleanOutput) and the
+// end of its stderr.
 type learnerRun func(ctx context.Context, argv []string, stdin []byte) (stdout, stderr []byte, err error)
 
-// startLearner readies where pre-clean calls run and returns how to run
-// one there and how to tear it down (stop, which ignores ctx's end).
+// errNoAgyLearnAuth is what starting a sandboxed learner of Antigravity
+// without a login says.
+var errNoAgyLearnAuth = errors.New("atl learn's analysis agent is Antigravity, which runs in atl learn's container and needs " +
+	"an Antigravity login there: run `atl token --agent antigravity` (or set GEMINI_API_KEY or AGY_ADC_AUTH where atl runs)")
+
+// learnerAuth returns the variables that authenticate agent's calls in the
+// learner's container, which each call gets by name: Claude Code's token
+// (sandboxAuth), or agy's agyAuthVars set, which may be none when `atl
+// token --agent antigravity` stored a login (mounted read-only, see
+// learnerSpec); with neither, errNoAgyLearnAuth.
+func (a *App) learnerAuth(agent harness.Name) (map[string]string, error) {
+	if agent != harness.Antigravity {
+		return a.sandboxAuth()
+	}
+	vars := agyAuth()
+	if a.agyAuthToken() == "" && vars["GEMINI_API_KEY"] == "" && vars["AGY_ADC_AUTH"] == "" {
+		return nil, errNoAgyLearnAuth
+	}
+	return vars, nil
+}
+
+// startLearner readies where agent's learner calls run (agent, the
+// analysis agent: Claude Code or Antigravity) and returns how to run one
+// there and how to tear it down (stop, which ignores ctx's end).
 //
 // With the sandbox on, that is the learner's container (learnerSpec),
 // made for this run (one left by a run that died is removed first), its
-// Claude dir with none of the user's setup (seedLearnerClaudeDir), and
-// removed by stop (looked for once more after an interrupt); each call
-// runs there under timeout(1) (learnerTimeoutArgv). It needs Docker, the
-// task image (never pulled) and a Claude Code token, which each call gets
-// by name (docker exec -e). With
-// the sandbox off ($ATL_SANDBOX=off), as the assistant there: claude from
-// the host, with the user's Claude config, in a new empty dir that stop
-// removes.
-func (a *App) startLearner(ctx context.Context) (learnerRun, func(), error) {
+// agent's config dir with none of the user's setup (seedLearnerClaudeDir,
+// seedLearnerAgyDir), and removed by stop (looked for once more after an
+// interrupt); each call runs there under timeout(1)
+// (learnerTimeoutArgv). It needs Docker, the task image (never pulled;
+// with agy in it for Antigravity) and the agent's login (learnerAuth),
+// whose variables each call gets by name (docker exec -e). With the
+// sandbox off ($ATL_SANDBOX=off), as the assistant there: the agent from
+// the host, with the user's config (Claude's, ~/.gemini), in a new empty
+// dir that stop removes.
+func (a *App) startLearner(ctx context.Context, agent harness.Name) (learnerRun, func(), error) {
+	bin := "claude"
+	if agent == harness.Antigravity {
+		bin = "agy"
+	}
 	if a.Sandbox == nil {
-		if _, err := exec.LookPath("claude"); err != nil {
-			return nil, nil, errors.New("claude is not on PATH")
+		if _, err := exec.LookPath(bin); err != nil {
+			return nil, nil, fmt.Errorf("%s is not on PATH", bin)
 		}
 		dir, err := os.MkdirTemp("", "atl-learn-")
 		if err != nil {
@@ -332,7 +396,7 @@ func (a *App) startLearner(ctx context.Context) (learnerRun, func(), error) {
 	if _, err := a.checkDocker(ctx); err != nil {
 		return nil, nil, err
 	}
-	auth, err := a.sandboxAuth()
+	auth, err := a.learnerAuth(agent)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -351,13 +415,16 @@ func (a *App) startLearner(ctx context.Context) (learnerRun, func(), error) {
 			a.warnf("learn: remove the learner's container %s: %v", sandbox.ContainerName(a.learnerID()), err)
 		}
 	}
-	spec, err := a.learnerSpec()
+	spec, err := a.learnerSpec(agent)
 	if err != nil {
 		return nil, nil, err
 	}
 	fresh := func() error {
 		if missing, err := sandbox.ImageMissing(ctx, a.docker(), spec.Image); err == nil && missing {
 			return unpulledImageMissing(spec.Image, "atl learn")
+		}
+		if agent == harness.Antigravity {
+			return a.seedLearnerAgyDir(a.Paths.LearnerAgyDir())
 		}
 		return a.seedLearnerClaudeDir(a.Paths.LearnerClaudeDir(), spec.Workdir)
 	}
@@ -371,6 +438,18 @@ func (a *App) startLearner(ctx context.Context) (learnerRun, func(), error) {
 			return nil, nil, unpulledImageMissing(spec.Image, "atl learn")
 		}
 		return nil, nil, fmt.Errorf("the learner's container (image %s): %w", spec.Image, err)
+	}
+	if agent == harness.Antigravity {
+		// The image is there (the container is): asking it pulls nothing.
+		has, err := a.imageHasAgy(ctx, spec.Image, "")
+		if err == nil && !has {
+			err = fmt.Errorf("the task image %s has no agy: add it (`%s image build --agents %s`) or choose Claude Code with --agent claude",
+				spec.Image, a.AtlCommand(), HarnessList([]harness.Name{harness.Claude, harness.Antigravity}))
+		}
+		if err != nil {
+			stop()
+			return nil, nil, err
+		}
 	}
 	keys := make([]string, 0, len(auth))
 	env := os.Environ()
@@ -433,20 +512,21 @@ const learnerWorkdir = "/tmp/atl-learner"
 // learnerID names the learner's sandbox (sandbox.LearnerID).
 func (a *App) learnerID() string { return sandbox.LearnerID(a.Paths.LearnerClaudeDir()) }
 
-// learnerSpec describes the learner's container: from the workspace's task
-// image ($ATL_SANDBOX_IMAGE, else the default; never a project's), never
-// pulled. It mounts its own Claude config dir (Paths.LearnerClaudeDir, as
-// $CLAUDE_CONFIG_DIR) and nothing else: no task dir, repo, run dir (no
-// gate, no atl binary, no Docker), other part of the workspace, nor
-// $ATL_SANDBOX_MOUNTS. It works in learnerWorkdir, an empty dir. What it
-// reads comes on stdin, what it says goes to stdout.
-func (a *App) learnerSpec() (sandbox.Spec, error) {
+// learnerSpec describes the learner's container for agent: from the
+// workspace's task image ($ATL_SANDBOX_IMAGE, else the default; never a
+// project's), never pulled. It mounts its agent's own config dir and
+// nothing else: for Claude Code Paths.LearnerClaudeDir, as
+// $CLAUDE_CONFIG_DIR; for Antigravity Paths.LearnerAgyDir at ~/.gemini,
+// with the token file of the login `atl token --agent antigravity` stored,
+// if any, read-only on top (as a task container has it, see
+// sandboxSpecFor), and agy's settings for a container (agyContainerEnv).
+// No task dir, repo, run dir (no gate, no atl binary, no Docker), other
+// part of the workspace, nor $ATL_SANDBOX_MOUNTS. It works in
+// learnerWorkdir, an empty dir. What it reads comes on stdin, what it says
+// goes to stdout.
+func (a *App) learnerSpec(agent harness.Name) (sandbox.Spec, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return sandbox.Spec{}, err
-	}
-	claude := a.Paths.LearnerClaudeDir()
-	if err := os.MkdirAll(claude, 0o700); err != nil {
 		return sandbox.Spec{}, err
 	}
 	id := a.learnerID()
@@ -457,11 +537,31 @@ func (a *App) learnerSpec() (sandbox.Spec, error) {
 		Workdir: learnerWorkdir,
 		NoPull:  true,
 		Env: map[string]string{
-			"HOME":              home,
-			sandbox.InEnv:       id,
-			"CLAUDE_CONFIG_DIR": claude,
+			"HOME":        home,
+			sandbox.InEnv: id,
 		},
-		Mounts: []sandbox.Mount{{Src: claude, Dst: claude}},
+	}
+	if agent == harness.Antigravity {
+		agy := a.Paths.LearnerAgyDir()
+		if err := os.MkdirAll(agy, 0o700); err != nil {
+			return sandbox.Spec{}, err
+		}
+		gemini := filepath.Join(home, ".gemini")
+		spec.Mounts = []sandbox.Mount{{Src: agy, Dst: gemini}}
+		// seedLearnerAgyDir makes the file it is mounted on.
+		if tok := a.agyAuthToken(); tok != "" {
+			spec.Mounts = append(spec.Mounts, sandbox.Mount{Src: tok, Dst: filepath.Join(gemini, filepath.FromSlash(agyTokenRel)), RO: true})
+		}
+		for k, v := range agyContainerEnv {
+			spec.Env[k] = v
+		}
+	} else {
+		claude := a.Paths.LearnerClaudeDir()
+		if err := os.MkdirAll(claude, 0o700); err != nil {
+			return sandbox.Spec{}, err
+		}
+		spec.Env["CLAUDE_CONFIG_DIR"] = claude
+		spec.Mounts = []sandbox.Mount{{Src: claude, Dst: claude}}
 	}
 	for _, k := range []string{"LANG", "LC_ALL", "TZ"} {
 		if v := os.Getenv(k); v != "" {
@@ -469,6 +569,55 @@ func (a *App) learnerSpec() (sandbox.Spec, error) {
 		}
 	}
 	return spec, nil
+}
+
+// seedLearnerAgyDir prepares the agy config dir dir of atl learn's
+// container (see startLearner) afresh: none of the user's setup (their
+// settings, rules, MCP servers, plugins would act on the learner's
+// calls) and nothing of an earlier run. Only settings that trust the
+// learner's working dir (and pick the Gemini provider while
+// $GEMINI_API_KEY is passed), the first-run screens marked done, copies
+// of the project files of the login `atl token` stored (seedAgyProject)
+// and, with that login, the empty file its token is mounted on
+// (prepareAgyTokenMount).
+func (a *App) seedLearnerAgyDir(dir string) error {
+	if err := os.RemoveAll(dir); err != nil {
+		return fmt.Errorf("the learner: %w", err)
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	d, err := nofollow.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	settings := map[string]any{"trustedWorkspaces": []any{learnerWorkdir}}
+	if os.Getenv("GEMINI_API_KEY") != "" {
+		settings["modelProvider"] = "gemini"
+	}
+	data, err := gen.EncodeJSON(settings)
+	if err != nil {
+		return err
+	}
+	if err := d.MkdirAll(path.Dir(agyOnboardRel), 0o700); err != nil {
+		return fmt.Errorf("the learner: Antigravity config dir: %w", err)
+	}
+	if err := d.WriteFile(agySettingsRel, data, 0o600); err != nil {
+		return fmt.Errorf("the learner: Antigravity settings: %w", err)
+	}
+	if err := d.WriteFile(agyOnboardRel, []byte(agyOnboarding), 0o600); err != nil {
+		return fmt.Errorf("the learner: Antigravity onboarding: %w", err)
+	}
+	if err := a.seedAgyProject(d); err != nil {
+		return fmt.Errorf("the learner: copy the project files of Antigravity's login: %w", err)
+	}
+	if a.agyAuthToken() != "" {
+		if err := prepareAgyTokenMount(dir); err != nil {
+			return fmt.Errorf("the learner: Antigravity config dir: %w", err)
+		}
+	}
+	return nil
 }
 
 // removeLearnerContainer removes the learner's container (only atl's own,

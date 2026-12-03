@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/andreujuanc/atelier/internal/config"
 	"github.com/andreujuanc/atelier/internal/gitx"
+	"github.com/andreujuanc/atelier/internal/harness"
 	"github.com/andreujuanc/atelier/internal/hook"
 	"github.com/andreujuanc/atelier/internal/sandbox"
 	"github.com/andreujuanc/atelier/internal/store"
@@ -49,6 +51,7 @@ func (a *App) Doctor(ctx context.Context) []Check {
 		{"git", []string{"--version"}, nil},
 		{"tmux", []string{"-V"}, checkTmuxVersion},
 		{"claude", []string{"--version"}, nil},
+		{"agy", []string{"--version"}, nil},
 		{"gh", []string{"--version"}, nil},
 	}
 	checks := make([]Check, len(tools))
@@ -61,14 +64,29 @@ func (a *App) Doctor(ctx context.Context) []Check {
 		}()
 	}
 	wg.Wait()
-	// With the sandbox on, Claude Code runs in containers only (task
-	// sessions, the assistant, atl token): not needed where atl runs.
-	if sb, err := sandbox.FromEnv(); err == nil && sb != nil {
-		for i, tl := range tools {
-			if tl.name == "claude" {
-				checks[i] = claudeNotNeeded(checks[i])
-			}
+	claude, agy := -1, -1
+	for i, tl := range tools {
+		switch tl.name {
+		case "claude":
+			claude = i
+		case "agy":
+			agy = i
 		}
+	}
+	// Antigravity rows only for those who may use it (agyRelevant): a
+	// Claude-only setup hears nothing of it.
+	showAgy := a.agyRelevant(checks[agy].OK && !checks[agy].Warn)
+	// With the sandbox on, the agent harnesses run in containers only
+	// (task sessions, the assistant, atl token): not needed where atl
+	// runs; which are in the task image is checked when a session starts.
+	if sb, err := sandbox.FromEnv(); err == nil && sb != nil {
+		checks[claude] = claudeNotNeeded(checks[claude])
+		checks[agy] = agyNotNeeded(checks[agy])
+	} else {
+		checks[claude], checks[agy] = hostHarnessChecks(checks[claude], checks[agy])
+	}
+	if !showAgy {
+		checks = slices.Delete(checks, agy, agy+1)
 	}
 	if a.WorkspaceErr != nil {
 		return append(checks, fail("workspace", a.WorkspaceErr.Error()))
@@ -91,12 +109,16 @@ func (a *App) Doctor(ctx context.Context) []Check {
 		checks = append(checks, checkEnvContext())
 	}
 	checks = append(checks, a.checkSandbox(ctx)...)
+	if !showAgy {
+		checks = slices.DeleteFunc(checks, func(c Check) bool { return c.Name == agyAuthCheck })
+	}
 	return checks
 }
 
 // checkSandbox reports the sandbox mode (on unless $ATL_SANDBOX=off) and,
 // when it is on, whether the Docker daemon and the default task image are
-// usable and Claude Code has a token for task sessions.
+// usable, Claude Code has a token for task sessions and how Antigravity
+// sessions authenticate (checkAgyAuth).
 func (a *App) checkSandbox(ctx context.Context) []Check {
 	const name = "sandbox"
 	if sandbox.Inside() {
@@ -130,12 +152,19 @@ func (a *App) checkSandbox(ctx context.Context) []Check {
 		case missing && sb.Image == sandbox.DefaultImage:
 			checks = append(checks, fail("task image", missingImageDetail(sb.Image, "default")))
 		case missing:
-			checks = append(checks, warn("task image", sb.Image+" (from $ATL_SANDBOX_IMAGE) is not on the Docker daemon (docker will try to pull it); build or pull it"))
+			checks = append(checks, warn("task image", sb.Image+" (from $ATL_SANDBOX_IMAGE) is not on the Docker daemon (docker will try to pull it); build it with "+sandbox.BuildImage+", or pull it"))
 		default:
 			checks = append(checks, pass("task image", sb.Image))
 		}
 	}
-	checks = append(checks, a.checkClaudeToken())
+	tok := a.checkClaudeToken()
+	if !tok.OK && agyPreferred() {
+		// Sessions run Antigravity: only Claude Code sessions, the
+		// assistant and atl learn need the token.
+		tok = warn(tok.Name, tok.Detail+" (only Claude Code sessions, the assistant and atl learn need it)")
+	}
+	mounts, _ := sandbox.CheckROMounts(a.Paths)
+	checks = append(checks, tok, checkAgyAuth(mounts, a.agyAuthToken()))
 	detail := "each task has its own, in " + filepath.Dir(a.Paths.ClaudeDir("x"))
 	if user := config.ClaudeConfigDir(); user != "" {
 		detail += "; your setup is copied from " + user
@@ -171,6 +200,101 @@ func (a *App) checkSandboxMounts() Check {
 	return pass(mountsCheck, strings.Join(paths, ", ")+": read-only in every task (they must be at the same paths on the host)")
 }
 
+// agyPreferred reports whether sessions are set to run Antigravity: the
+// workspace's harness ($ATL_HARNESS) is it. Credentials for agy in the
+// environment say nothing about which harness runs.
+func agyPreferred() bool {
+	h, err := harness.Get(os.Getenv(harness.EnvVar))
+	return err == nil && h.Name() == harness.Antigravity
+}
+
+// agyRelevant reports whether doctor has anything to say about
+// Antigravity: sessions are set to run it ($ATL_HARNESS), credentials for
+// agy are set or stored (atl token), agy is found where atl runs (found), or the task image is
+// known to have it (imageHasAgy's remembered answer: no docker call).
+func (a *App) agyRelevant(found bool) bool {
+	if found || agyPreferred() || os.Getenv("GEMINI_API_KEY") != "" || os.Getenv("AGY_ADC_AUTH") != "" || a.agyAuthToken() != "" {
+		return true
+	}
+	sb, err := sandbox.FromEnv()
+	if err != nil || sb == nil {
+		return false
+	}
+	ref := "ref:" + sb.Image
+	for k, v := range a.readAgyImages() {
+		if v && (k == ref || strings.HasPrefix(k, ref+"|")) {
+			return true
+		}
+	}
+	return false
+}
+
+// agyAuthCheck is the name of checkAgyAuth's check.
+const agyAuthCheck = "antigravity auth"
+
+// checkAgyAuth says how Antigravity sessions authenticate in task
+// containers: the agyAuthVars set where atl runs (passed by name), else the
+// login `atl token --agent antigravity` stored (stored, its token file: ""
+// none), else none (a warning: agy asks for a Google login in each task's
+// window). It never shows a value.
+// Only $GEMINI_API_KEY and $AGY_ADC_AUTH authenticate agy: the variables
+// that go with ADC (its project, location and credentials file,
+// $GOOGLE_APPLICATION_CREDENTIALS) are passed too, but count only with
+// $AGY_ADC_AUTH. With it (Application Default Credentials) it warns: the
+// credentials file must be in one of mounts (the read-only [sandbox]
+// mounts every task container has), where the task's agent can read it,
+// so it should be a dedicated least-privilege service account's key, never
+// the user's own ADC (a refresh token for all their Google Cloud access).
+func checkAgyAuth(mounts []string, stored string) Check {
+	const name = agyAuthCheck
+	vars := agyAuth()
+	var names []string
+	for _, k := range agyAuthVars {
+		if _, ok := vars[k]; ok {
+			names = append(names, "$"+k)
+		}
+	}
+	if vars["GEMINI_API_KEY"] == "" && vars["AGY_ADC_AUTH"] == "" {
+		var detail string
+		if stored != "" {
+			detail = "from " + stored + ": stored by `atl token --agent antigravity`"
+			if fi, err := os.Stat(stored); err == nil {
+				detail += " on " + fi.ModTime().Local().Format(time.DateOnly)
+			}
+			detail += ", mounted read-only into task containers (their agent can read it and act as your Google account within its scope)"
+		} else {
+			detail = "not logged in: run `atl token --agent antigravity` (or set $GEMINI_API_KEY); without it agy asks for a Google login " +
+				"in each task's window"
+		}
+		if len(names) > 0 {
+			detail += "; " + strings.Join(names, ", ") + " set, which without $AGY_ADC_AUTH do not authenticate agy (passed by name all the same)"
+		}
+		if stored == "" {
+			return warn(name, detail)
+		}
+		return pass(name, detail)
+	}
+	detail := "from the environment: " + strings.Join(names, ", ") + " set (passed to Antigravity sessions by name; the task's agent can read them)"
+	if vars["AGY_ADC_AUTH"] == "" {
+		return pass(name, detail)
+	}
+	const exposure = "the task's agent can read the credentials file: use a dedicated least-privilege service account's key, " +
+		"never your own gcloud ADC (a refresh token for all your Google Cloud access), or $GEMINI_API_KEY instead"
+	if creds := vars["GOOGLE_APPLICATION_CREDENTIALS"]; creds != "" && filepath.IsAbs(creds) {
+		real := creds
+		if r, err := filepath.EvalSymlinks(creds); err == nil {
+			real = r
+		}
+		for _, m := range mounts {
+			if real == m || strings.HasPrefix(real, strings.TrimSuffix(m, "/")+"/") {
+				return warn(name, detail+"; the ADC file is in the [sandbox] mount "+m+": "+exposure)
+			}
+		}
+	}
+	return warn(name, detail+"; ADC needs a credentials file in the task container, which sees none of yours: "+
+		"$GOOGLE_APPLICATION_CREDENTIALS must name a file in a [sandbox] mount; "+exposure)
+}
+
 // checkClaudeToken says where the token of sandboxed sessions comes from:
 // atl's environment, or the file `atl token` stored it in, with its age. A
 // stored token warns within tokenWarnBefore of a year old and fails after.
@@ -199,9 +323,9 @@ func (a *App) checkClaudeToken() Check {
 	on := auth.storedAt.Local().Format(time.DateOnly)
 	switch {
 	case age >= tokenLifetime:
-		return fail(name, fmt.Sprintf("the token stored by `atl token` on %s is %d days old and has expired (they last a year): run `atl token` again", on, days))
+		return fail(name, fmt.Sprintf("the token stored by `atl token` on %s is %d days old and has expired (they last a year): run `atl token --agent claude` again", on, days))
 	case age >= tokenLifetime-tokenWarnBefore:
-		return warn(name, fmt.Sprintf("the token stored by `atl token` on %s is %d days old and expires by %s (they last a year): run `atl token` again",
+		return warn(name, fmt.Sprintf("the token stored by `atl token` on %s is %d days old and expires by %s (they last a year): run `atl token --agent claude` again",
 			on, days, auth.storedAt.Add(tokenLifetime).Local().Format(time.DateOnly)))
 	}
 	return pass(name, fmt.Sprintf("from %s: stored by `atl token` on %s, %d days old (passed to task sessions by name)",
@@ -323,6 +447,33 @@ func claudeNotNeeded(c Check) Check {
 	return pass(c.Name, claudeNoteOnHost)
 }
 
+// agyNoteOnHost is what doctor's agy check says with the sandbox on.
+const agyNoteOnHost = "not needed on the host: Antigravity sessions run agy in task containers (looked for in the task's container when a session starts)"
+
+// agyNotNeeded is claudeNotNeeded for the agy check c.
+func agyNotNeeded(c Check) Check {
+	if c.OK && !c.Warn && c.Detail != "" {
+		return pass(c.Name, agyNoteOnHost+" (found: "+c.Detail+")")
+	}
+	return pass(c.Name, agyNoteOnHost)
+}
+
+// hostHarnessChecks are the claude and agy tool checks with the sandbox
+// off, where sessions run the harnesses found on PATH: one of them is
+// enough. A missing agy is no failure; a missing claude is one only
+// when agy is missing too (else a warning: the assistant and atl learn
+// still need Claude Code).
+func hostHarnessChecks(claude, agy Check) (Check, Check) {
+	if !agy.OK && agy.Detail == "not found on PATH" {
+		agy = pass(agy.Name, "not found on PATH (only Antigravity sessions need it)")
+		return claude, agy
+	}
+	if agy.OK && !claude.OK && claude.Detail == "not found on PATH" {
+		claude = warn(claude.Name, "not found on PATH: sessions run Antigravity (agy); the assistant and atl learn need Claude Code")
+	}
+	return claude, agy
+}
+
 var tmuxVersionRE = regexp.MustCompile(`(\d+)\.(\d+)`)
 
 // checkTmuxVersion requires tmux ≥ 3.2 (`tmux -V` prints e.g. "tmux 3.4" or
@@ -356,20 +507,19 @@ func (a *App) checkTasksDir() Check {
 
 func (a *App) checkReposDir() Check {
 	const name = "repos dir"
-	def := "~/repos"
+	where := "repos in the workspace's atelier.toml"
 	if a.Paths.Workspace != "" {
-		def = filepath.Join(a.Paths.Workspace, "repos")
+		where = "repos in " + filepath.Join(a.Paths.Workspace, workspace.File)
 	}
-	fi, err := os.Stat(a.Paths.Repos)
-	switch {
-	case errors.Is(err, os.ErrNotExist):
-		return warn(name, a.Paths.Repos+" does not exist; clone repos there or set $ATL_REPOS (default "+def+")")
-	case err != nil:
-		return warn(name, err.Error())
-	case !fi.IsDir():
-		return warn(name, a.Paths.Repos+" is not a directory; set $ATL_REPOS (default "+def+")")
+	if a.Paths.Repos == "" {
+		return fail(name, "not set (there is no default): set "+where+" (R in the TUI) or $"+workspace.ReposVar+
+			" to the directory that holds your git repos; atl refuses to run without it")
 	}
-	return pass(name, a.Paths.Repos)
+	abs, found, err := workspace.ValidateReposDir(a.Paths.Workspace, a.Paths.Repos)
+	if err != nil {
+		return fail(name, err.Error()+"; fix "+where+" (R in the TUI) or $"+workspace.ReposVar)
+	}
+	return pass(name, fmt.Sprintf("%s (%d git repos)", abs, len(found)))
 }
 
 func (a *App) checkDB(ctx context.Context) Check {

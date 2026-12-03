@@ -1,5 +1,17 @@
-# Builds the task image when a pull request changes it (slow: it downloads
-# Claude Code and Node.js, so only then).
+# Builds the images when a pull request changes them or the atl code that
+# builds or runs them (slow: it downloads Node.js, Claude Code and the
+# Antigravity CLI, so only then), pushed nowhere (release.yml builds and
+# pushes the base for both platforms):
+#
+# - the base (linux/amd64): build-images builds the Dockerfile's "base"
+#   stage, what releases publish, as atelier-base;
+# - the task image (linux/amd64): the atl of this commit builds it
+#   with both agent CLIs on that base (`atl image build`: the task
+#   layer on stdin, no context, with Docker's legacy builder as task
+#   containers have it) and says what it has (`atl image status`);
+# - the base for linux/arm64, under QEMU, only when the Dockerfile changed
+#   (the base stage downloads and unpacks, it compiles nothing, so
+#   emulation costs minutes): what release.yml would fail on otherwise.
 name: image
 
 on:
@@ -7,9 +19,22 @@ on:
     paths:
       - Dockerfile
       - build-images
+      - internal/image/**
+      - internal/cli/image.go
+      - internal/app/imagestatus.go
+      - internal/sandbox/**
+      - internal/harness/**
+      - cmd/atl/**
+      - go.mod
+      - go.sum
+      - .github/workflows/image.yml
 
 permissions:
   contents: read
+
+defaults:
+  run:
+    shell: bash # -eo pipefail
 
 jobs:
   task-image:
@@ -18,4 +43,42 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - run: ATL_BUILD_BOX=0 ./build-images
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: ./build-images
+      - name: atl image build
+        env:
+          DOCKER_BUILDKIT: "0"
+          ATL_SANDBOX_IMAGE: atelier-task-ci
+        run: |
+          CGO_ENABLED=0 go build -buildmode=exe -o "$RUNNER_TEMP/atl" ./cmd/atl
+          "$RUNNER_TEMP/atl" image build --agents all --yes
+          "$RUNNER_TEMP/atl" image status --json | tee "$RUNNER_TEMP/status.json"
+          jq -e '.present and .atl_built and (.harnesses | index("claude")) and (.harnesses | index("antigravity")) and .base_ref == "atelier-base" and ((.error // "") == "")' "$RUNNER_TEMP/status.json"
+          docker run --rm atelier-task-ci claude --version
+          docker run --rm atelier-task-ci agy --version
+
+  base-arm64:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2 # the merge commit and its parents
+          persist-credentials: false
+      - name: Did the Dockerfile change?
+        id: changed
+        run: |
+          if git diff --quiet HEAD^1 HEAD -- Dockerfile; then
+            echo "the Dockerfile did not change: no arm64 build"
+            echo "changed=0" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=1" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.changed.outputs.changed == '1'
+        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
+        with:
+          image: docker.io/tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0 # qemu-v10.2.3
+          platforms: arm64
+      - if: steps.changed.outputs.changed == '1'
+        run: docker build --platform linux/arm64 --target base -t atelier-base-arm64 .

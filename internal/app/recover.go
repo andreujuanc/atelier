@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"syscall"
 
+	"github.com/andreujuanc/atelier/internal/harness"
 	"github.com/andreujuanc/atelier/internal/sandbox"
 	"github.com/andreujuanc/atelier/internal/store"
 	"github.com/andreujuanc/atelier/internal/tmux"
@@ -18,7 +19,9 @@ import (
 // returns 0 and an error the caller may treat as a warning.
 //
 // Live sessions with an empty tmux target are either Claude processes atl
-// did not launch (rows created by hooks), which are skipped entirely, or
+// did not launch (rows created by hooks), which are skipped entirely (but
+// Antigravity rows of that kind, which only an earlier atl's hooks made,
+// are ended: Store.EndHookAgySessions), or
 // sessions atl launched without recording the window yet: a launch under
 // way (NewSession, Resume), or one whose atl was killed before it recorded
 // it. Those are left alone while their task's launch lock is held (every
@@ -35,6 +38,12 @@ func (a *App) Recover(ctx context.Context) (int, error) {
 	if sandbox.Inside() {
 		// No tmux server in a task container: every window would look gone.
 		return 0, nil
+	}
+	// What an `atl token` that died left (cheap when nothing).
+	a.recoverTokenLogin(ctx)
+	// Rows an earlier atl's agy hooks made, which nothing would end.
+	if _, err := a.Store.EndHookAgySessions(ctx, a.now()); err != nil {
+		return 0, fmt.Errorf("recover: %w", err)
 	}
 	live, err := a.Store.ListLaunchedLive(ctx)
 	if err != nil {
@@ -126,7 +135,7 @@ func (a *App) recoverUnrecordedIn(ctx context.Context, id int64, us []store.Unre
 		}
 		name := u.Name
 		if name == "" {
-			name = windowName(u.ID)
+			name = harness.WindowName("", u.ID) // a row the hooks made: Claude Code's
 		}
 		if alive, err := a.Tmux.WindowAlive(ctx, tmux.SessionName(u.Slug), name); err != nil || alive {
 			continue

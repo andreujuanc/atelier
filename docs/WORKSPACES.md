@@ -22,16 +22,30 @@ on the host.
   the one `ATL_WORKSPACE` already defines (`tasks/ data/ config/ state/ run/`).
 - **Name**: `^[a-z0-9][a-z0-9_-]{0,31}$`.
 
+## The repos dir (2026-12-02)
+
+The repos dir has no default (it was `~/repos`, then `<workspace>/repos`). It is set by
+`repos` in `atelier.toml` or `$ATL_REPOS`; `workspace.ValidateReposDir(wsDir, path)` checks it
+everywhere (`~` expanded, absolute; an existing readable directory with at least one git repo,
+found by `gitx.ReposIn` as `atl repos` finds them; not the workspace dir nor in its `tasks/`,
+`data/`, `config/`, `state/`, `run/` or `$ATL_TASKS`). The CLI checks it once, in the root's
+`PersistentPreRunE` (`workspace.CheckRepos`), exempting `hook`, `statusline`, `gate`,
+`workspace`, `doctor` (a failing check), `version`, `update`, `help`, `completion`, `note`,
+`notes`, `push` and `fetch`. `atl` shows only the repos prompt until one is saved
+(`workspace.SetRepos`, through the same line editing as `SetHarness`); `R` in the TUI's setup
+changes it and restarts atl.
+
 ## `atelier.toml`
 
 Strict TOML (unknown keys are an error, as in project files). Every key is optional.
 
 ```toml
-repos = "~/src/work"     # canonical clones (was ATL_REPOS); relative = to the workspace dir; default "repos"
+repos = "~/src/work"     # canonical clones (was ATL_REPOS); relative = to the workspace dir; no default (required, see below)
 git_config = "gitconfig"          # global git config for atl and all it runs (GIT_CONFIG_GLOBAL); relative = to the workspace dir;
                                   # default: "gitconfig" if that file exists in the workspace, else unset (git's own default)
 context = "..."                   # ATL_CONTEXT (what runs next to atl: the assistant)
 tmux_socket = "atl-work"            # tmux -L name of atl's tmux server (was ATL_TMUX_SOCKET); default "atl-<name>"
+harness = "claude"                # ATL_HARNESS: agent CLI of new sessions (claude, antigravity); default: the one installed
 
 [sandbox]
 image = "atelier-task"            # ATL_SANDBOX_IMAGE
@@ -56,6 +70,7 @@ process before anything else reads them.**
 | git_config | `GIT_CONFIG_GLOBAL` |
 | context | `ATL_CONTEXT` |
 | tmux_socket | `ATL_TMUX_SOCKET` |
+| harness | `ATL_HARNESS` |
 | sandbox.image | `ATL_SANDBOX_IMAGE` |
 | sandbox.mounts | `ATL_SANDBOX_MOUNTS` (joined with `:`) |
 | sandbox.context | `ATL_SANDBOX_CONTEXT` |
@@ -100,19 +115,24 @@ cleanup.)
   without `atelier.toml` is marked "not adopted" so it can be adopted. Marks the current
   one (if any) with `*`. `--json`: `name`, `path`, `adopted`, `current`. No counts (see
   Decisions, the plain selector).
-- `atl workspace new <name> [--repos DIR] [--mount PATH]... [--image IMAGE]` — creates
-  `$ATL_WORKSPACES/<name>/` with `atelier.toml`, `tasks/ data/ config/ state/`, and the
-  repos dir if it is inside the workspace. If the directory exists without `atelier.toml`
+- `atl workspace new <name> [--repos DIR] [--mount PATH]... [--image IMAGE] [--agents LIST] [--harness NAME]` — creates
+  `$ATL_WORKSPACES/<name>/` with `atelier.toml` and `tasks/ data/ config/ state/`; the repos
+  dir (required, no default) must exist and hold a git repo (`ValidateReposDir`). If the directory exists without `atelier.toml`
   it is adopted (existing contents are kept), and its box's
   `.devcontainer/devcontainer.json`, when there is one, is imported (see Decisions,
   devcontainer import). Refuses when `atelier.toml` exists. Precedence per setting: flags,
   then the devcontainer.json, then the user's environment (`ATL_REPOS`,
   `ATL_SANDBOX_MOUNTS`, `ATL_SANDBOX_IMAGE`, `ATL_SANDBOX_CONTEXT`, `ATL_CONTEXT`, so
-  running it inside an old box writes that box's settings), then the defaults. Prints
+  running it inside an old box writes that box's settings), then the defaults (none for
+  `repos`: on a terminal it is asked, else refused with `*ReposError` pointing to `--repos`). Prints
   each setting written with its source and each skipped value with the reason. A
   directory with `data/atelier.db` (a box's workspace) is adopted outside its box only
   with the repos known (see Decisions, adoption). Refuses a name whose gate socket path
   (`<ws>/run/<12 chars>/docker.sock`) would exceed 107 bytes.
+  Then it prints the next steps on stderr (`atl -w <name> image build --agents <agents>`,
+  `atl -w <name> token` with Claude Code (`--agent claude` when both agents are picked), `atl -w
+  <name> token --agent antigravity` with Antigravity, `atl -w <name>`: g shows what is left); `--agents` shapes them and is recorded (`state/agents`). On a terminal with neither `--agents` nor `--harness`
+  it asks which agents and, for both, the default (see Decisions, onboarding).
 - `atl workspace open <name>` — the TUI in that workspace (same as `atl -w <name>`). Without
   a name: the workspace selector, ignoring `$ATL_WORKSPACE` and the current directory.
 
@@ -148,7 +168,8 @@ All workspaces share one Docker daemon, the host's ports and possibly canonical 
 - Host requirements: tmux ≥ 3.2, git, gh, the Docker CLI with access to the
   daemon (the `docker` group, as the box had via `--group-add`). Since W5 not claude: with
   the sandbox on, task sessions, the assistant and `atl token` run it in containers.
-- The box image stays buildable and works (its env wins), but is no longer the way in.
+- The box image is no longer built; atl still adopts a box's workspace (its
+  `devcontainer.json`).
 
 ## Milestones
 
@@ -187,8 +208,7 @@ All workspaces share one Docker daemon, the host's ports and possibly canonical 
   the default server, and on `atl-<name>` Recover would stop them and atl would end Claude
   in their containers). Anywhere else (on the host, from an atl child, in another box) it
   needs the repos, `--repos`, `ATL_REPOS` of its devcontainer.json (since the change
-  request after review) or a user-set `ATL_REPOS` (checked before a repos dir equal
-  to the default is dropped from the file), and without them refuses with one line
+  request after review) or a user-set `ATL_REPOS`, and without them refuses with one line
   (`workspace.AdoptDBError`) naming `atl workspace new <name> --repos DIR [--mount PATH]...`
   and the README section; nothing is written. Writing `default` on the host put atl on
   the user's own tmux server (no `-f`, atl's variables in its global environment) and an
@@ -203,7 +223,8 @@ All workspaces share one Docker daemon, the host's ports and possibly canonical 
 - `atl token` needs a workspace like every other command; only doctor uses an App
   without paths. Doctor warns when `git_config` names a missing file. Sandbox mounts may
   not be, contain or lie in `$GIT_CONFIG_GLOBAL`, `~/.gitconfig`, `~/.config/git` (or
-  `$XDG_CONFIG_HOME/git`).
+  `$XDG_CONFIG_HOME/git`), nor the Google login dirs `~/.gemini`, `~/.config/antigravity`,
+  `~/.config/gcloud` (`sandbox.GoogleLoginDirs`).
 - A `--workspace`/`$ATL_WORKSPACE` value with a `/` (or a leading `~`, or `.`/`..`) is a
   path, anything else a name; a path's workspace name is its base name. A relative path
   in the flag is relative to the current directory.
@@ -211,7 +232,7 @@ All workspaces share one Docker daemon, the host's ports and possibly canonical 
   name; `atl workspace list` skips them too.
 - `atl workspace new`: flag paths (`--repos`, `--mount`) are made absolute against the
   current directory (`~/` mounts are kept as written); a repos dir inside the workspace is
-  written relative to it, and omitted when it is the default `repos`. The "how to adopt"
+  written relative to it (since the repos dir lost its default, 2026-12-02, never omitted). The "how to adopt"
   hint names `ATL_WORKSPACES=<parent>` when the selected directory is not under the root.
 - `atl gate` also applies the workspace (so `ATL_WORKSPACE=<name>` works for it); hooks and
   the status line keep their fast path and read the environment atl gave them.
@@ -283,6 +304,41 @@ All workspaces share one Docker daemon, the host's ports and possibly canonical 
   `selectorAdoptable` and `WorkspaceInfo.HasDB` are gone: a box's workspace whose
   devcontainer.json names the repos is adopted from the selector like anywhere else (in
   its own box, with `tmux_socket = "default"` as on the CLI).
+- Onboarding (first-run feedback: nothing said which agent was installed, that the image
+  or the token was missing). `app.SetupStatus` aggregates, cheaply (a docker version and
+  `App.ImageStatus`, whose agents and `AtlBuilt` are kept per image ID in `setupImages`, all
+  under 10 s), what sessions need: Docker, the task image and its harnesses (sandbox on) or
+  the binaries on `PATH` (off), the workspace harness and whether it is installed, Claude
+  Code's token (only when claude is in the image or preferred; required unless antigravity is
+  preferred) and Antigravity's login (only when agy is in the image or preferred: the login
+  `atl token --agent antigravity` stored, `GEMINI_API_KEY` or `AGY_ADC_AUTH`; required when
+  antigravity is preferred, or none is and Claude Code is not installed, else a warning). Each item
+  is ok/missing/warn with one line and its fix (a command with `atl -w <ws>`, a TUI key);
+  `Done` is no required item missing. A custom image (not `sandbox.DefaultImage`, not
+  `AtlBuilt`) gets no `I`. The TUI asks it at start, every 30 s (its own tick chain, not the
+  1 s list tick) and after `I`/`T`/`H`; a result asked before such a change is dropped, and
+  the items it changes show "checking…" until a fresh one; while not done the details pane
+  starts with the checklist (no tasks) or the top bar says `setup incomplete (g)`, and `g`
+  shows the setup view. When the run's first result has `ImageMissing` (Docker answered, the
+  image is not on it) and no `CustomImage`, `I`'s dialog opens by itself only if, as that result arrives, the mode is
+  normal with no quit pending (`canTakeOver`); never later (not on a keystroke after a dialog
+  or the filter closed); once per Model (a workspace switch makes a new one), and not after `I` was pressed. `I` (a
+  choice of agents, preselecting `BuildHarnesses`: the image's ∪ recorded ∪ preferred, else
+  claude) and `T` (always; for the agent whose login is missing, asking which when both are
+  or when it cannot tell: `runToken`) run `atl image build --agents … --yes` and `atl token` on the
+  terminal through `learnExec` (its "press enter" pause, its stderr's tail for the status
+  line); `H` writes or removes `harness` (`workspace.SetHarness`/`UnsetHarness`, the same
+  in-place editing) and the process's `$ATL_HARNESS` (`Applied.SetSetting`), and shows it at
+  once. The agents chosen for a workspace (selector `n`, `atl workspace new --agents` or its
+  question) are recorded in `state/agents` (`Plan.Agents`, `workspace.Agents`).
+  `atelier-task` is shared by every workspace without `[sandbox] image`: `n` and `atl
+  workspace new` ask it which agents it has (`app.ImageAgents`), preselect them and build it
+  with the choice ∪ them, so a second workspace never drops another's agent. The selector's
+  `n` adds steps after the name: repos dir (required, checked by `Prepare`), agents, default agent (both only); with the sandbox off it asks which agents
+  you will run and offers no build. Once written it offers `atl -w <name> image build` (its
+  ctrl+c guarded by `signalGuard`, as in the task TUI), then opens the workspace; a failed
+  build stays in the selector with its last stderr line. `atl workspace new` runs `Prepare`
+  before asking anything.
 - Devcontainer import (change request after review): `workspace.Prepare` computes a
   `Plan` (the `Config` to write, `Settings` with their sources, `Skipped`, `Warnings`,
   `Notes`) and `Plan.Write` writes it; `Create` is both. When adopting (the directory
@@ -341,13 +397,13 @@ All workspaces share one Docker daemon, the host's ports and possibly canonical 
   `source-file -q '<ws>/tmux.conf'` (single-quoted, glob characters escaped with `\`, a
   `'` as `'"'"'`), so the user's own file is read last and wins; `-q` with a missing file
   is silent (checked with tmux 3.2a, 3.3a and 3.5a, also through a glob-escaped path). No
-  workspace (XDG paths): no hook. The Dockerfile comparison skips that line. The App's
+  workspace (XDG paths): no hook. The App's
   client comes from `app.NewTmux(paths, out)` (in `app.New` and the CLI's paths-only App);
   a write error is a warning and the client goes without `-f`. Not for tmux's own choice of
   server (no socket name) nor `tmux_socket = "default"` (`Client.OwnServer`): if atl started
   the user's default server, `-f` would replace their config (the box's `/etc/tmux.conf`
   keeps applying there). The gate's copy-relay client gets no `-f` (it never starts a
-  server). A test checks `ServerConfig` against the Dockerfile's printf lines.
+  server).
 - The copy relay needs nothing in the config: `load-buffer -w` sent OSC 52 to an attached
   `xterm-256color` client with `set-clipboard` external (the default) and also with it
   off (tmux 3.5a).
@@ -390,9 +446,6 @@ All workspaces share one Docker daemon, the host's ports and possibly canonical 
   when it fits. Only the list (`modeNormal`) wraps; other modes keep one truncated line.
   `listHeight` and `View` take the help's lines from `helpLines`, and `listLines` keeps
   the selection visible when the help grew since the offset was set.
-- Fix round, `build-images`: `ATL_BUILD_BOX=0` builds only the task image (the script is
-  configured by variables, its arguments go to `docker build`); a value other than 0 or 1
-  is refused.
 - Fix round, tests: `workspace.ResetOriginalEnv` (tests only) forgets the snapshot, so
   `TestReexec` compares the exec environment with the one before its own Apply exactly.
 - Change request after review, fixtures: tests name their workspaces `alpha` and `beta`,

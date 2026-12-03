@@ -30,22 +30,15 @@ import (
 )
 
 // DefaultImage is the task image when neither the project nor
-// $ATL_SANDBOX_IMAGE names one: the target "task" of atelier's Dockerfile.
+// $ATL_SANDBOX_IMAGE names one: atelier's task image, which `atl image
+// build` (BuildImage) builds for the user (internal/image).
 const DefaultImage = "atelier-task"
 
-// checkout stands for the path of a checkout of atelier in BuildImages and
-// BuildDefaultImage.
-const checkout = "<atelier checkout>"
-
-// BuildImages is the command that builds the box image and then
-// DefaultImage for the user running it, from any directory: atelier's
-// build-images script.
-const BuildImages = checkout + "/build-images"
-
-// BuildDefaultImage is the command that builds only DefaultImage for the
-// user running it, from any directory.
-const BuildDefaultImage = "docker build --target task -t " + DefaultImage +
-	" --build-arg USERNAME=$(whoami) --build-arg UID=$(id -u) --build-arg GID=$(id -g) " + checkout
+// BuildImage is the command that builds the workspace's task image
+// (DefaultImage unless $ATL_SANDBOX_IMAGE names another) for the user
+// running it, on atelier's published base image, with the agent CLIs they
+// pick: no checkout needed.
+const BuildImage = "atl image build"
 
 // ImageMissing reports whether image is not on the Docker daemon.
 func ImageMissing(ctx context.Context, run Runner, image string) (bool, error) {

@@ -1,38 +1,24 @@
 #!/bin/sh
-# Builds atelier's two images for the user running it, from the checkout this
-# script is in (from any directory): the box, then the task image (the
-# Dockerfile's "task" target). Arguments are passed on to both docker build
-# calls (e.g. --no-cache).
+# Builds atelier's base image (the Dockerfile's "base" stage; what releases
+# publish as ghcr.io/andreujuanc/atelier-base, and what a development build
+# of atl builds the task image on) from the checkout this script is in, from
+# any directory. The task image is atl's to build: `atl image build` (the
+# task layer, internal/image/task.Dockerfile, is built into atl).
 #
-#   ATL_BOX_IMAGE      name of the box image  (default atelier)
-#   ATL_SANDBOX_IMAGE  name of the task image (default atelier-task; atl reads
-#                      the same variable for the image of task containers)
-#   ATL_BUILD_BOX      0: build only the task image (atl on the host needs
-#                      nothing else); default 1
+# Arguments are passed on to docker build (e.g. --no-cache, --pull).
+#
+#   ATL_BASE_IMAGE  name of the base image (default atelier-base). atl does
+#                   not read it: a development build of atl builds on
+#                   atelier-base, so after building another name use
+#                   atl image build --base <name>
 set -eu
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-box=${ATL_BOX_IMAGE:-atelier}
-task=${ATL_SANDBOX_IMAGE:-atelier-task}
-build_box=${ATL_BUILD_BOX:-1}
-user=$(id -un)
-uid=$(id -u)
-gid=$(id -g)
+base=${ATL_BASE_IMAGE:-atelier-base}
 
-case $build_box in
-0 | 1) ;;
-*)
-	echo "build-images: ATL_BUILD_BOX must be 0 or 1, not '$build_box'" >&2
-	exit 2
-	;;
-esac
-
-if [ "$build_box" = 1 ]; then
-	docker build -t "$box" --build-arg USERNAME="$user" --build-arg UID="$uid" --build-arg GID="$gid" "$@" "$here"
-fi
-docker build --target task -t "$task" --build-arg USERNAME="$user" --build-arg UID="$uid" --build-arg GID="$gid" "$@" "$here"
-
-if [ "$build_box" = 1 ]; then
-	echo "built $box (box) and $task (task image)"
+docker build --target base -t "$base" "$@" "$here"
+echo "built $base (base)"
+if [ "$base" = atelier-base ]; then
+	echo "next: atl image build --agents <list> (claude, antigravity or all; a development build of atl builds on atelier-base)"
 else
-	echo "built $task (task image)"
+	echo "next: atl image build --agents <list> --base $base (claude, antigravity or all)"
 fi

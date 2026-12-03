@@ -421,16 +421,17 @@ type TaskView struct { Task model.Task; Sessions []model.Session; RepoStatus []R
 type RepoStatus struct { Name string; Mode model.Mode; Path string; Dirty bool; Err string }
 
 // M3 session.go
-func ClaudeArgv(roPaths []string, resumeID string) []string   // ["claude", ("--resume", id)?, "--add-dir", p...]
-func (a *App) NewSession(ctx, ref string) (*model.Session, error) // row (state idle) → tmux window → save target
-func (a *App) Resume(ctx, ref string) (int, error)  // Recover, then relaunch every stopped session with a claude id; stopped w/o id → ended
-func (a *App) Open(ctx, ref string) (*exec.Cmd, error) // ensure tmux session (resume stopped, else NewSession), return AttachCmd (plain `atl open`)
+// the session's harness builds its command line: harness.Harness.Argv(roPaths, resumeID),
+// ["claude", ("--resume="+id)?, "--add-dir", p...] or ["agy", ("--resume", id)?, "--add-dir", p...] (docs/harness.md)
+func (a *App) NewSession(ctx, ref, harness string) (*model.Session, error) // select harness → row (state idle) → tmux window → save target
+func (a *App) Resume(ctx, ref string) (int, error)  // Recover, then relaunch every stopped session with a conversation id, in its harness; stopped w/o id → ended
+func (a *App) Open(ctx, ref, harness string) (*exec.Cmd, error) // ensure tmux session (resume stopped, else NewSession with harness; ignored with a warning otherwise), return AttachCmd (plain `atl open`)
 // open.go: choosing a session (TUI enter, `atl open --session/--new`)
 type SessionChoice struct { Session model.Session; Live bool; Window string; Title, LastPrompt string }
 func (a *App) OpenChoices(ctx, ref string) ([]SessionChoice, error) // Recover; "openable" sessions: live = a live (not dead) tagged window, whatever the DB state (an ended row keeps one across /clear); then (open tasks only) resumable = ended/stopped, no live window, a claude id, and `claude --resume` in the task dir can find it: recorded transcript exists and sits directly in ${CLAUDE_CONFIG_DIR:-~/.claude}/projects/<task dir, non-[A-Za-z0-9] → '-'> (no path recorded: only if atl launched it, i.e. name set); each group last_event_at desc
-func (a *App) OpenOrChoose(ctx, ref string) (*exec.Cmd, []SessionChoice, error) // choices if any (nothing launched), else OpenNew's attach cmd
+func (a *App) OpenOrChoose(ctx, ref, harness string) (*exec.Cmd, []SessionChoice, error) // choices if any (nothing launched), else OpenNew's attach cmd
 func (a *App) OpenSession(ctx, ref string, sessionID int64) (*exec.Cmd, error) // live tagged window (any DB state) → select it, never resume over it; past → refuse unless resumable (as OpenChoices), else ClaimFrom + claude --resume (failed launch restores the state); then AttachCmd. resumeClaimed (also Resume) adopts a still-live tagged window instead of launching
-func (a *App) OpenNew(ctx, ref string) (*exec.Cmd, error)                      // NewSession, select its window, AttachCmd
+func (a *App) OpenNew(ctx, ref, harness string) (*exec.Cmd, error)             // NewSession, select its window, AttachCmd
 // M5 task.go
 func (a *App) NewTask(ctx, o NewTaskOpts) (*model.Task, error)
 func (a *App) List(ctx, statuses ...model.Status) ([]TaskView, error) // RepoStatus filled (dirty check) only by Get
@@ -450,10 +451,11 @@ func (a *App) PR(ctx, ref string) ([]PRResult, error) // type PRResult struct{ R
 func (a *App) Recover(ctx) (int, error) // live sessions whose tagged window is gone → stopped; returns count
 ```
 
-Tmux window launch details (NewSession/Resume): session `atl-<slug>`, window name `claude-<sessions.id>`,
-dir = task dir, tag = sessions.id, env = project env + `ATL_TASK=<slug>`, `ATL_SESSION=<id>`,
-`ATL_PORT_OFFSET=<n>`, `ATL_TASK_DIR=<dir>`; argv = `ClaudeArgv(ro canonical paths, resumeID)`. Before launching,
-`gen.WriteSettings` is re-run (keeps the atl path current); `CLAUDE.md` is written only if missing.
+Tmux window launch details (NewSession/Resume): session `atl-<slug>`, window name `<harness prefix>-<sessions.id>`
+(`claude-3`, `agy-4`), dir = task dir, tag = sessions.id, env = project env + `ATL_TASK=<slug>`, `ATL_SESSION=<id>`,
+`ATL_PORT_OFFSET=<n>`, `ATL_TASK_DIR=<dir>`; argv = the harness's `Argv(roPaths, resumeID)` (roPaths: the ro canonical paths; agy: their `.atl-ro` links). Before launching,
+the harness's hooks file is re-written (`gen.WriteSettings`, `gen.WriteAgyHooks`: keeps the atl path current); its
+instructions file (`CLAUDE.md`, `AGENTS.md`) is written only if missing.
 
 NewTask flow: validate title (collapse whitespace; non-empty; ≤ model.MaxTitleLen runes, same cap as rename); load project (if given) and merge repos (`--repo` overrides mode of a project repo or adds
 one); ≥1 repo required; every repo must be `gitx.IsRepo(Paths.RepoPath(name))`; slug = `UniqueSlug(Slugify(title))`
@@ -480,6 +482,21 @@ Recover only considers rows with a non-empty tmux_target (rows created by hooks 
 
 Recover runs at the start of every `atl` invocation except `hook` and `statusline`, and every 5s inside the TUI.
 
+### `internal/image` (the task image, without a checkout)
+
+```go
+var TaskDockerfile string // embedded task.Dockerfile: the user first, then agy (root), then Claude Code (as the user); LABEL dev.atelier.task-layer=1
+var BaseRef = ""         // set by release builds (-ldflags): ghcr.io/andreujuanc/atelier-base@sha256:…; "" → LocalBase (atelier-base)
+func ParseAgents(s string) ([]harness.Name, error)  // names/aliases/all, commas or blanks, harness.All order
+func AskAgents(ctx, in, out, preselect []harness.Name) ([]harness.Name, error) // 1/2/3, Enter = preselect, ctx-cancellable
+func ResolveBase(ctx, run, override string) (Base, error) // --base > BaseRef > local atelier-base > NoBaseError
+func (b *Builder) Build(ctx, o Options) error // user check → label check (no --force) → pull → agy version → docker build - → image present
+```
+
+`App.ImageStatus` (present, ID, `AtlBuilt`, agent CLIs by probe, base) and `App.BuildImage`
+(workspace image, user from `App.ImageUser`); `App.DefaultImageAgents` is the `--agents` default
+(what the image has ∪ the workspace's harness, else Claude Code).
+
 ## 4. CLI surface (`internal/cli`, cobra)
 
 Task reference `<task>` = slug, numeric id, or unique slug prefix. Exit codes: 0 ok, 1 error, 2 usage.
@@ -491,8 +508,8 @@ Task reference `<task>` = slug, numeric id, or unique slug prefix. Exit codes: 0
 | `atl ls [--status S[,S...]\|all] [--json]` | default: open statuses. Text columns: `ID SLUG STATUS PROJECT SESSIONS TITLE` (sessions like `2 (1 waiting)`) |
 | `atl add <task> <name>[:rw\|ro]... [--no-fetch] [--force-restart]` | add repos to an open task (`App.AddRepos`); `:rw` on a repo the task has as ro upgrades it (worktree, same row via `Store.UpgradeTaskRepo`); any other repeat is refused; prints `slug\trepo\tmode\tpath` per repo added. Live sessions that would not see a repo (sandboxed, or ro) are restarted around the adds; refused (`BusyError`, nothing changed) while things run unless `--force-restart`; `App.AddRepo` alone refuses under such sessions (`ErrRestartNeeded`) |
 | `atl repos` | list repos available under `$ATL_REPOS` |
-| `atl open <task> [--session ID \| --new]` | `App.Open` (no flags; unchanged), `App.OpenSession` (`--session`) or `App.OpenNew` (`--new`), then run attach cmd with stdio attached. The flags are mutually exclusive (usage error) |
-| `atl session <task>` | new Claude session (does not attach; prints window) |
+| `atl open <task> [--session ID \| --new] [--harness NAME]` | `App.Open` (no flags), `App.OpenSession` (`--session`) or `App.OpenNew` (`--new`), then run attach cmd with stdio attached. `--session` excludes `--new` and `--harness` (the harness of a new session) (usage error) |
+| `atl session <task> [--harness NAME]` | new session (does not attach; prints window) |
 | `atl resume <task>` | `App.Resume`; prints count |
 | `atl status <task> <status>` | `App.SetStatus` |
 | `atl rename <task> <new title...>` | `App.Rename` (words joined with spaces, like `atl note`); prints the new title. Empty/whitespace-only, control characters or over 200 runes → usage error (exit 2; `atl new` rejects an over-long title the same way) |
@@ -505,6 +522,9 @@ Task reference `<task>` = slug, numeric id, or unique slug prefix. Exit codes: 0
 | `atl hook <event>` | internal; handled before cobra in main.go |
 | `atl statusline` | internal (hidden): Claude Code status line for task sessions, see §3 `internal/hook`; handled before cobra |
 | `atl doctor` | checks: git, tmux, claude, gh on PATH (+version), Tasks dir, DB opens + migrated, hook log dir writable, `ATL_CONTEXT` (when set) ≤1000 bytes after sanitising. `$ATL_REPOS` (default ~/repos) missing → **warning** (not a failure). Exit 1 if any check fails (warnings don't) |
+| `atl image build [--agents LIST] [--base REF] [--update] [--force] [--yes]` | `App.BuildImage`: the workspace's task image (`[sandbox] image`, else the shared `atelier-task`) on the published base; asks on a terminal (preselecting `App.DefaultImageAgents`), else builds that default; refuses an image without the task-layer label unless `--force` (but `atelier-task`) |
+| `atl image status [--json]` | `App.ImageStatus`; exit 1 when missing or on error |
+| `atl workspace new <name> [--repos DIR] [--mount PATH]... [--image IMAGE] [--agents LIST] [--harness NAME]` | creates the workspace, prints the next steps (build the image, token); the TUI's selector does the same step by step, then a setup checklist (docs/workspaces.md) |
 
 `atl ls --json` → array of:
 ```json
@@ -522,7 +542,7 @@ Task reference `<task>` = slug, numeric id, or unique slug prefix. Exit codes: 0
   the right pane; blank title → slug), truncated to the pane width, then `*` if an open task has uncommitted changes
   (kept when the title is truncated).
 - Right pane: title, slug, project, branch, port offset, task dir; repos (`rw`/`ro`, dirty `*`); sessions
-  (`claude-<id>  <state>  <age since last_event_at>`), waiting rendered highlighted (bold + accent colour); then the
+  (`<window name>  <state>  <age since last_event_at>`, the harness named when not Claude Code), waiting rendered highlighted (bold + accent colour); then the
   notes area filling the remaining height (≥3 lines; details are cut first on short terminals): `TaskView.Notes` from
   `App.Get`, sanitised, wrapped, from the top, "… N more line(s)" when cut, "(no notes — press m to write)" when empty.
 - Notes editor (`m`, refused while the task is busy): `GetNotes` then a bubbles/textarea in the notes area, prefilled,
@@ -616,7 +636,7 @@ Part A — data the assistant reads:
   from stdin (empty → error unless `--clear`); `atl notes <task> --clear` clears. TUI: notes area under the details, `m` edits in place (§5).
 
 Part B — the assistant:
-- Dir `$XDG_DATA_HOME/atelier/assistant/` (persists in the box data mount) with generated `CLAUDE.md` (role, atl command
+- Dir `$XDG_DATA_HOME/atelier/assistant/` with generated `CLAUDE.md` (role, atl command
   reference, how to answer status questions: `atl show --json`, `atl transcript`, notes, read-only git in worktrees; always
   confirm before mutating; suggest saving a note after status discussions) and `.claude/settings.json`:
   `permissions.defaultMode = "default"`, allow read-only `atl ls/show/transcript/repos`, ask for

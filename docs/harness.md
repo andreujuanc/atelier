@@ -1,0 +1,362 @@
+# Harnesses (agent CLIs)
+
+A *harness* is the agent CLI a task session runs in its tmux window: Claude Code or Google's
+Antigravity CLI (`agy`). Each session runs one, recorded with it; the rest of atl (tasks,
+worktrees, the sandbox, the gate, crash recovery) is the same for both.
+
+| name          | binary   | instructions file | hooks file                        | config dir in the container           |
+|---------------|----------|-------------------|-----------------------------------|---------------------------------------|
+| `claude`      | `claude` | `CLAUDE.md`       | `<taskdir>/.claude/settings.json` | `run/claude/<hash>` (`CLAUDE_CONFIG_DIR`) |
+| `antigravity` | `agy`    | `AGENTS.md`       | `<taskdir>/.agents/hooks.json`    | `run/agy/<hash>` at `~/.gemini` (login: `run/agy/auth`, read-only) |
+
+Aliases accepted on input: `claude-code` → `claude`; `agy` → `antigravity`. Window names are
+`<prefix>-<session id>`: `claude-12`, `agy-13`.
+
+## Package `internal/harness`
+
+```go
+type Name string // "claude", "antigravity"
+
+type Harness interface {
+    Name() Name
+    Binary() string                                  // "claude", "agy"
+    Argv(roPaths []string, resumeID string) []string
+    InstructionsFile() string                        // "CLAUDE.md", "AGENTS.md"
+    WindowPrefix() string                            // "claude", "agy"
+}
+
+func Get(name string) (Harness, error) // aliases, any case; unknown: an error listing the known names
+func Of(name string) (Harness, error)  // a session row's harness: "" (rows from before the choice) is claude
+func All() []Harness                   // claude, antigravity
+func Select(explicit, preferred, preferredWhat string, available []Name) (Harness, error)
+```
+
+What differs per harness beyond that (generated files, config dirs, hook input) lives in
+`internal/gen`, `internal/app` and `internal/hook`, switched on the name.
+
+## Selection
+
+A resumed session always runs in the harness it ran in. A new one runs in:
+
+1. the explicit choice: `--harness` (`atl session`, `atl open`), the TUI picker's or the CLI
+   prompt's answer;
+2. else the workspace's preference: `harness` in `atelier.toml` (`ATL_HARNESS`; the variable
+   alone without a workspace, or when the user set it);
+3. else the harness available where the session runs:
+   - sandbox on: one `docker exec` in the task's container (started first if needed) running
+     `command -v` for each binary, with a session's PATH (the project's `PATH` if it sets one,
+     else the image's, after `/run/atl/bin`), bounded by a timeout;
+   - sandbox off: the project's `PATH`, then atl's own. A window atl creates gets the PATH of
+     the tmux client that creates it (atl's), not the tmux server's, so atl's PATH is the
+     window's.
+
+None available is `harness.ErrNone`; one is used; several are a `*harness.ChoiceError`: the
+TUI opens a picker, the CLI asks by number on a terminal and fails otherwise, listing them and
+how to choose (`--harness`, and `harness` in `atelier.toml` with a workspace active, else
+`ATL_HARNESS`). A choice or preference that is not available is an error (no fallback); an
+unknown name is refused before any container starts, naming `$ATL_HARNESS` when the value is
+the user's variable rather than `atelier.toml`'s. Both "not found" errors say where atl looked
+(the task's container and its image, or PATH) and what to do (install it; for the workspace's
+task image, `atl -w <workspace> image build --agents <what it has plus the one asked>`, not
+offered for a project's image; another `--harness`).
+
+With the sandbox on, atl checks the Docker daemon and its own binary for the container first.
+Claude Code's token is required only for a Claude session: before the container starts when
+Claude is asked for or the task image has no agy (`imageHasAgy`, no container needed), else
+once the probe picked Claude. An agy-only setup needs no Claude token.
+
+A resume, sandboxed, checks that its harness is still in the container; it is refused only on
+a clean "not there" (a probe that fails or times out lets the resume go ahead). With the
+sandbox off it does not look: the window runs the binary, or fails and is then stopped.
+
+`atl open <task> --harness X` that attaches to a live session or resumes stopped ones starts
+nothing new: it warns that `--harness` was ignored.
+
+### Remembering the choice
+
+The TUI picker's `w` (offered with a workspace active) and the CLI's
+`Use <x> for new sessions in workspace <w> from now on (harness in atelier.toml)? [y/N]`
+write `harness = "<x>"` into `atelier.toml` (`workspace.SetHarness`). The rest of the file is
+kept: a top-level `harness` line has its value replaced (its comment kept), else one is added
+before the first key or table, above the comment lines right before it but below the header
+line `atl workspace new` writes. Line endings (CRLF) and a byte order mark are kept, `"""` and
+`'''` strings are skipped, the result must read back, and the file is replaced atomically. A
+failed write is a warning; the session starts. The TUI also sets `ATL_HARNESS` in its own
+process, recorded in `ATL_WORKSPACE_VARS` (`workspace.Applied.SetSetting`), so its next
+sessions use it and an atl run in a window it creates still takes the value as the
+workspace's, following later edits of `atelier.toml`.
+
+## Storage
+
+`sessions.harness TEXT NOT NULL DEFAULT 'claude'` (`model.Session.Harness`). `ClaudeSessionID`
+keeps its column name but holds the harness's conversation id (Antigravity's
+`conversationId`). `atl ls --json` and `atl show --json` give each session's `harness`
+(`claude` for old rows); `atl show` and the TUI details pane name it when it is not `claude`.
+
+## Antigravity
+
+Verified against agy 1.5.21 (the login and its read-only mount: 1.5.22).
+
+### Launch
+
+`agy [--resume <conversationId>] [--add-dir <path>]...`, wrapped (see Session end). In a task
+container `AGY_CLI_DISABLE_AUTO_UPDATE=true` and `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true`. A
+resume id starting with `-` is refused (it would be an option). `AGENTS.md` has CLAUDE.md's
+content, with neutral tool wording and the links below.
+
+The ro repos are given as links: `<taskdir>/.atl-ro/<repo>` → the canonical clone, made before
+each agy launch (anything in their way replaced, nothing in the task dir followed), kept
+current when repos are added, removed when the task closes. agy uses the first of its
+workspace dirs in sorted order as its cwd (for commands and hooks), and repos commonly sort
+before tasks (`<workspace>/repos`), so `--add-dir <clone>` would run its commands in a
+canonical clone; the links sort after the task dir. The container mounts each ro repo at its
+own path, so the links resolve there too, and the ro guard resolves them.
+
+### Hooks
+
+atl owns the `"atelier"` definition in `.agents/hooks.json` (others are kept; a file that is
+not a JSON object is backed up to `hooks.json.bak` and replaced; reached through
+`internal/nofollow`). Handler:
+`{"type":"command","command":"'<atl>' hook --harness antigravity <Event>","timeout":30}`.
+Tool events take matcher groups (`PreToolUse` and `PostToolUse`, matcher `*`), the others a
+plain handler list (agy ignores their matcher). Input is camelCase JSON, keys matched in any
+case; agy's `transcriptPath` is not recorded: atl finds a conversation's log by its id
+(`antigravity-cli/brain/<id>/.system_generated/logs/transcript_full.jsonl`), for `atl learn`,
+conversation titles and the session picker; the ids a row leaves (`/clear`) are recorded in
+`session_transcripts` ([learning.md](learning.md#antigravity-sessions)).
+
+| agy event       | atl event        | effect |
+|-----------------|------------------|--------|
+| `SessionStart`  | SessionStart     | records the conversation id; prints the start context as `{"injectSteps":[{"systemMessage":{"systemMessage":"..."}}]}` (agy parses it strictly). Fires for a new conversation at its first prompt (also after `/clear`), not at launch nor on `--resume` |
+| `PreInvocation` | UserPromptSubmit | running; records the conversation id if the row has none (a resume reports no SessionStart) |
+| `Stop`          | Stop             | idle; `fullyIdle: false` is kept as background work |
+| `PostToolUse`   | PostToolUse      | |
+| `PreToolUse`    | PreToolUse       | the ro guard (below) |
+| none            | SessionEnd       | atl's own, from the window's wrapper |
+
+There is no Notification hook (no `waiting` state) and no SessionEnd. agy asks its own
+approvals in its window; atl's guard decides first.
+
+### Which row an event changes (`agyTransition`)
+
+agy runs its hooks per conversation, and several conversations report through the same hooks:
+the window's agy moving to another one, its subagents (`invoke_subagent`), and any agy a tool
+of it starts (which inherits the window's `ATL_SESSION`). So:
+
+- an agy event never creates a row and only ever touches the window's own row
+  (`ATL_SESSION`, which must be an antigravity row); without one it changes nothing (a
+  SessionStart still gets the context). Claude Code's events leave antigravity rows alone;
+- a nested agy's events change nothing. The wrapper exports `ATL_AGY_WRAPPER_PID` (its pid);
+  the hook walks `/proc` up to the wrapper's child, the window's agy, and is nested when it is
+  not under it or another agy runs in between. It fails open (the window's agy) without the
+  variable or `/proc`. Through the gate the hook sends this as `ControlRequest.Nested`;
+- an event with the row's conversation id, or none, applies to the row; so does any event
+  while the row has no id yet, recording it;
+- an event with another id is a subagent's when its `lastUserInput` is empty (the agent drives
+  that conversation): it changes nothing. (agy ends the parent's turn before the subagent's
+  first event, so the row's state cannot tell; without the field, it is a subagent's while the
+  row is mid-turn or its last Stop reported background work.) Otherwise it is the window's agy
+  in another conversation of the user's (`/clear`, a conversation resumed inside agy): the row
+  takes the id, with the protections Claude's `clear`/`resume` have: an id with a control
+  character or a leading `-` is not recorded, another task's id is refused, and another row
+  of the task's id is moved from it if that row is over (stopped, ended) and refused while it
+  is live, so two rows never share an id.
+
+Recover ends the live antigravity rows no window ever ran (made by an earlier atl's hooks:
+`store.EndHookAgySessions`).
+
+### Session end
+
+The window runs `/bin/sh -c '<script>' atl-agy <atl> agy ...` (sandboxed, inside
+`sandbox.ExecArgv`'s wrapper, `<atl>` being `/run/atl/bin/atl`). agy runs as the script's
+child; when it exits 0 (`/quit`, ctrl-c twice) the script pipes
+`{"hookEventName":"SessionEnd"}` into `<atl> hook --harness antigravity SessionEnd`: the
+session ends and is not resumed. The window's `ATL_SESSION` picks the row, and `ATL_LAUNCH`
+keeps an old launch's end from ending a resumed session. A killed or crashed agy (non-zero, a
+signal) or a closed window leaves the session to crash recovery (stopped, resumable). Through
+the gate the end also stops what the session left running in the container.
+
+### Read-only guard
+
+`PreToolUse` runs for every tool (matcher `*`), so a tool atl does not know is guarded too.
+agy blocks the tool call unless stdout is exactly `{"decision":"allow"}` or
+`{"decision":"deny","reason":"..."}` and the exit 0, so the hook always prints one decision
+and exits 0: allow on internal errors (no database, no gate, a panic, an unreadable
+`--harness`), as Claude Code's guard does, but deny for an input too large to check. Checked
+are the args `Path`, `TargetFile`, `File`, `FilePath` and `AbsolutePath` (any case), each with
+its percent-decoded form too. A `file:` URI is taken as its local path; another scheme, or a
+`file:` URI that is not a local absolute path, is denied (atl cannot tell where it writes).
+Tools that only read (`read_file`, `list_dir`, ...: `agyReadOnlyTools`) and those with no path
+argument (`run_command`, ...) are let through without a word. In a task container the request
+to the gate carries the harness (`ControlRequest.Harness`) and the gate answers in agy's format.
+
+### Config dir
+
+agy keeps settings, login and conversations in `~/.gemini`, which only `$HOME` moves.
+
+- Sandbox on: each task has `run/agy/<hash>`, mounted at the container user's `~/.gemini`
+  only when the task image has agy. Whether it has is asked once per image ID and session
+  PATH (`docker run --rm --pull=never --network=none --entrypoint sh <image ID> -c ...`,
+  printing `yes` or `no`) and remembered in memory and in `<state dir>/agy-images`, by image
+  ID and by image name. An image not on the daemon is pulled first (not the default image:
+  the usual "build it" error). When docker cannot answer, the answer last remembered for the
+  image's name is used, else the launch fails: the spec is never guessed, so a container is
+  never created without the mount and replaced later (losing its conversations). Containers
+  of an image without agy keep the spec they had. A container that predates agy in its image
+  and is kept for sessions still running in it lacks the mount: an agy session there is
+  refused until those sessions quit and the container is replaced. When the task closes the
+  dir is emptied but for its conversation logs (see Kept after close below).
+- Before each launch the dir is seeded through `internal/nofollow` (the container writes it):
+  some of the user's settings copied from their own `~/.gemini/antigravity-cli/settings.json`
+  over what agy wrote there: only an allow-list of keys (`agyUserSettingKeys`) for how agy
+  looks and behaves, each only with a plain value (string, number, bool): `colorScheme`,
+  `altScreenMode`, `artifactReviewPolicy`, `notifications`, `showTips`, `showFeedbackSurvey`,
+  `editorMode`, `vimInsertFirst`, `useG1Credits`, `verbosity`, `runningLightSpeed`,
+  `copyOnSelect`, `hideActiveItems`, `pickerGrouping`, `queuedMessages`,
+  `clearScrollbackOnResize`, `disableSlashCommands`, `historySize`, `model`,
+  `useTerminalCursor`. Never copied: what decides what the agent may do unasked
+  (`permissions`, whose rules can also hold command lines with secrets, `agentMode`,
+  `toolPermission`, `allowNonWorkspaceAccess`, `enableTerminalSandbox`: a task starts from
+  agy's defaults, and keeps what is set inside it), what atl sets (`trustedWorkspaces`,
+  `modelProvider`), host commands and paths (`editor`, `statusLine`, `title`), what can hold
+  credentials or endpoints (`sandboxProxy`, `customModelsConfig`, `gcp`), and any key not
+  listed. The keys copied are listed in `.atl-user-settings`, so one the user removes goes
+  from the task's too. Then the task
+  dir in `trustedWorkspaces`, the first-run screens
+  marked done in `antigravity-cli/cache/onboarding.json` (unless agy recorded them), and
+  `"modelProvider":"gemini"` while `GEMINI_API_KEY` is set and the settings name no provider
+  (a marker file, `.atl-model-provider`, records that atl set it, so it is taken out again
+  once the key is gone; a provider agy or the task chose is never touched). Copied too, each
+  replaced or removed with its source: `config/rules/*.md`, `AGENTS.md` and `GEMINI.md`
+  (symlinks in the user's dir followed, but never into agy's login, `brain/`,
+  `conversations/` or `cache/`, nor `~/.config/antigravity` or `~/.config/gcloud`; at most
+  1 MiB a file, 256 rules). Never copied: `config/mcp_config.json` (an MCP server's `env` or
+  `headers` often hold a token: a task's MCP servers go in its repo's `.agents/`, e.g.
+  `.agents/mcp_config.json` or a plugin's `mcp_config.json`, or are added inside the task,
+  where they stay), `hooks.json`, skills, plugins (which may bundle MCP servers and hooks),
+  the login, conversations, caches. With a stored login (see Authentication), its project
+  files go to `antigravity-cli/cache/default_project_id.txt` and
+  `config/projects/default-cli-project.json`.
+- Sandbox off: agy uses the user's own `~/.gemini`, which atl does not touch. agy asks there
+  whether to trust the task dir, so hooks a task wrote into its `.agents/hooks.json` while
+  sandboxed never run on the host unasked.
+
+A past session is resumable when `<config dir>/antigravity-cli/conversations/<id>.db` is a
+regular file (walked without following symlinks). Its `brain/<id>` alone is not enough: a
+closed task keeps transcripts there (see below) but not its conversations.
+
+### Kept after close
+
+When the task closes (`removeSandbox`, after its containers are gone) `pruneAgyDir` empties
+`Paths.AgyDir(slug)` (`<workspace>/run/agy/<hash>`) but for exactly these plain files, which
+`atl learn` reads for closed tasks (as `pruneClaudeDir` keeps Claude Code's `projects/` and
+`history.jsonl`):
+
+- `antigravity-cli/brain/<conversationId>/.system_generated/logs/transcript_full.jsonl`, only
+  for the conversation ids atl recorded for the task's Antigravity sessions (each session's
+  current id and its earlier ones in `session_transcripts`) that look like agy's (letters,
+  digits, `-`, `_`)
+- `antigravity-cli/history.jsonl`
+
+Everything else goes: settings, caches, the copies of the login's project files, the token's
+mount point, `conversations/` (so a closed task's sessions are not offered for resume),
+other files in `brain/` and the brain dirs of conversations atl does not know, any kept file
+over 64 MiB, and anything in a kept place that is not a plain file (a symlink, a FIFO, a
+directory); directories left empty go too, and the dir itself when
+nothing is kept. The walk goes through `internal/nofollow`. atl has no command that deletes
+a closed task; like the task Claude dirs, these stay until the workspace's run dir is removed.
+
+### Authentication
+
+Three ways, which can be combined (the variables win in agy over the stored login):
+
+- **`atl token --agent antigravity`** (the default `atl token` when the workspace's agent is
+  Antigravity, or the task image has only agy). With the sandbox on it runs, in the tmux
+  window `agy-login` of `atl_token`, agy in a throwaway container of the task image (`docker
+  run --rm -it --pull=never`, as the user, `HOME` a scratch dir
+  `<workspace>/run/agy-login-*` mounted at its own path and nothing else,
+  `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true`, `AGY_CLI_DISABLE_AUTO_UPDATE=true`, only `TERM` and
+  `LANG` besides). The window says what to do first: sign in with Google, open the URL, paste
+  the code back, `/quit`. atl then copies, through `internal/nofollow` (no symlink followed,
+  regular files only, at most 64 KiB each), `.gemini/antigravity-cli/antigravity-oauth-token`
+  (must be a JSON object with `token.refresh_token`; checked without logging any value),
+  `.gemini/antigravity-cli/cache/default_project_id.txt` and
+  `.gemini/config/projects/default-cli-project.json` (without these two agy answers "Model
+  unavailable") into `<workspace>/run/agy/auth/` (`Paths.AgyAuthDir`, mode 0700, files 0600,
+  the token written last); nothing is stored unless all three pass. The scratch home is
+  removed afterwards, whatever happened (and those an earlier run left, first). Closing the
+  terminal (SIGHUP) cancels the login as ctrl-c does; should atl die anyway, the next
+  recovery (any atl command that recovers sessions, the TUI) removes the `atl_token` session,
+  the container (named in the lock `<run root>/token-login.lock`, which a login holds while
+  it runs; a second `atl token` meanwhile is refused) and the scratch homes. With the
+  sandbox off, agy uses your own `~/.gemini`: log in there; `atl token --agent antigravity`
+  says so and exits 0.
+  Each task container whose image has agy then gets the token file bind-mounted **read-only**
+  at `~/.gemini/antigravity-cli/antigravity-oauth-token` (over the task's own config dir; the
+  mount is in the spec only while the file exists, so the container is replaced, once idle,
+  when it appears or goes). Before that, whatever the task left at that path (a symlink, a
+  directory, a FIFO, `antigravity-cli` itself as a symlink) is removed without following it
+  and an empty file made for the mount; a regular file is left (hidden under the mount, never
+  read). agy refreshes an expired access token in memory and only logs that it cannot save
+  it (read-only file system). atl never reads the task's copy back. The project files are
+  copied into the task's dir at each launch.
+- `GEMINI_API_KEY` from atl's environment, passed to sessions by name (never on a command line):
+  a key you can restrict to the Gemini API.
+- `AGY_ADC_AUTH` (Application Default Credentials) with `GOOGLE_CLOUD_QUOTA_PROJECT`,
+  `GOOGLE_CLOUD_LOCATION` and `GOOGLE_APPLICATION_CREDENTIALS`, which must name a file in a
+  `[sandbox] mounts` path. The ADC companions are passed whenever set but count only with
+  `AGY_ADC_AUTH`.
+
+With none of them, agy shows its Google login in the window, once per task, and keeps the token
+in that task's config dir.
+
+Whatever agy logs in with is readable by the task's agent (same container), as Claude Code's
+token is: the stored OAuth token is mounted into every task container whose image has agy and
+can act as your Google account within its scope (it includes `cloud-platform`); an ADC file in
+a mount is readable by every task. For ADC use a dedicated least-privilege service account's
+key, never your own gcloud ADC (a refresh token for all your Google Cloud access). The setup
+checklist's Antigravity item is OK with a stored login or either variable, else "not logged
+in — press T" (required when the workspace's agent is Antigravity, or it has none and Claude
+Code is not installed). `atl doctor` shows Antigravity rows only when relevant (`ATL_HARNESS`
+is antigravity, agy credentials are set or stored, agy is on PATH, or the task image is known
+to have it), says where the stored login is (warns without any login), warns whenever
+`AGY_ADC_AUTH` is set, and downgrades a missing Claude token to a warning only when
+`ATL_HARNESS` is antigravity.
+
+### Image
+
+The agent CLIs of the task image are the task layer's (`internal/image/task.Dockerfile`, built
+into atl; see [sandbox.md](sandbox.md#image-and-tools)), picked when it is built: `atl image
+build --agents claude|antigravity|claude,antigravity|all` (build args `INSTALL_CLAUDE`,
+default 1, and `INSTALL_ANTIGRAVITY`, default 0; without `--agents` atl asks on a terminal,
+preselecting what the image has plus the workspace's `harness`, which is also what it builds
+without a terminal or with `--yes`: a rebuild never drops agy by itself). agy is about
+265 MB. atl looks up the manifest's current version first (for the daemon's architecture) and
+passes it as `ANTIGRAVITY_VERSION`, the install layer's cache key: a new release rebuilds the
+layer, the same one keeps the cache. The manifest offers only its latest release; the build
+fails if it no longer names that version. atl reads the version as the task layer does, by
+a Go port of its pipeline (`image.AgyVersion`; `test/build_test.go` checks
+the two agree). The SHA-512 comes from the same server as the download: integrity in transit
+only. Claude Code's layer is about 400 MB: its one binary (the installer deletes its download,
+no second copy is left); `atl image build --update` fetches it again. `atl image status
+[--json]` lists the agent CLIs an image has (a throwaway container of it looks for each
+binary; its agy answer is remembered as `imageHasAgy`'s is).
+
+## Known limitations
+
+- Every agy tool call spawns a hook process, read-only tools included (matcher `*`).
+- A hook input over 64 MiB is not decoded and its tool call is denied, even for a tool that
+  only reads.
+- Nested detection reads `/proc`; without it (or for a session launched before atl exported
+  `ATL_AGY_WRAPPER_PID`) a nested agy's events can move the window's row.
+- Without `lastUserInput` (another agy version), a subagent's event after the parent's Stop
+  with no background work reported is taken for the user's own conversation.
+
+## Out of scope
+
+The assistant (`atl assistant`) and the status line stay Claude Code features. `atl token`
+logs in either (see Authentication); `atl learn` reads agy's conversation logs too (see
+[learning.md](learning.md#antigravity-sessions)) and can run its model calls with agy
+(the [analysis agent](learning.md#analysis-agent), chosen as `atl token` chooses). An
+Antigravity session's title is agy's own for the conversation, else its first prompt, else its
+window name.

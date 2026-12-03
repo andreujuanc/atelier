@@ -100,7 +100,7 @@ func socketArgs(sock string) []string {
 }
 
 // TestServerConfigTakesEffect: a server a Client with UseConfig starts
-// (new-session, through NewWindow) has the box's settings, and says it was
+// (new-session, through NewWindow) has ServerConfig's settings, and says it was
 // started with the file. Without the user's file it starts all the same;
 // with it (in a directory whose name needs quoting) its settings apply.
 func TestServerConfigTakesEffect(t *testing.T) {
@@ -179,36 +179,5 @@ func TestConfigListed(t *testing.T) {
 		if got := ConfigListed(c.list, c.path); got != c.want {
 			t.Errorf("ConfigListed(%q, %q) = %v", c.list, c.path, got)
 		}
-	}
-}
-
-// TestServerConfigMatchesBox: ServerConfig has exactly the settings of the
-// box image's /etc/tmux.conf (the Dockerfile's printf lines); the line
-// that sources the user's file is atl's only.
-func TestServerConfigMatchesBox(t *testing.T) {
-	b, err := os.ReadFile(filepath.Join("..", "..", "Dockerfile"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, rest, ok := strings.Cut(string(b), "RUN printf '%s\\n' \\\n")
-	box, _, ok2 := strings.Cut(rest, "> /etc/tmux.conf")
-	if !ok || !ok2 {
-		t.Fatal("no /etc/tmux.conf printf in the Dockerfile")
-	}
-	var want []string
-	for _, l := range strings.Split(box, "\n") {
-		l = strings.TrimSuffix(strings.TrimSpace(l), "\\")
-		if l = strings.TrimSpace(l); l != "" {
-			want = append(want, strings.Trim(l, "'"))
-		}
-	}
-	var got []string
-	for _, l := range strings.Split(ServerConfigWith("/ws/tmux.conf"), "\n") {
-		if l != "" && !strings.HasPrefix(l, "#") && !strings.HasPrefix(l, "source-file -q ") {
-			got = append(got, l)
-		}
-	}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("ServerConfig settings %q, box %q", got, want)
 	}
 }

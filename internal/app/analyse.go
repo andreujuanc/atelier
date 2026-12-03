@@ -71,11 +71,13 @@ var analyseChunk = learn.AnalyseChunk
 // of the current digests that no learning has yet (by
 // learn.OccurrenceKey); then each learning's status moves as its score
 // says (learn.Transition). One learner serves the whole run, started only
-// when a call needs it. A failed Analyse is AnalyseResult.Err, not an
+// when a call needs it, with the analysis agent agent if not "", else
+// LearnAgent's (chosen before anything else: the pre-clean cache is by
+// agent too). A failed Analyse is AnalyseResult.Err, not an
 // error: the pre-cleans stay cached, the transitions still apply. With
 // retrySkipped, the skipped occurrences (store.LearningSkipKeys) are
 // forgotten first, so Analyse sees them again.
-func (a *App) Learn(ctx context.Context, ref string, retrySkipped bool) (LearnRun, error) {
+func (a *App) Learn(ctx context.Context, ref, agent string, retrySkipped bool) (LearnRun, error) {
 	unlock, err := a.lockLearn(ctx)
 	if err != nil {
 		return LearnRun{}, err
@@ -87,7 +89,10 @@ func (a *App) Learn(ctx context.Context, ref string, retrySkipped bool) (LearnRu
 			return run, err
 		}
 	}
-	ls := &learnerSession{a: a, ctx: ctx}
+	ls, err := a.newLearnerSession(ctx, agent)
+	if err != nil {
+		return run, err
+	}
 	defer ls.close()
 	if run.Tasks, err = a.preclean(ctx, ref, ls); err != nil {
 		return run, err
@@ -190,14 +195,14 @@ func (a *App) analyse(ctx context.Context, pts []PrecleanTask, ls *learnerSessio
 	if len(todo) == 0 {
 		return res
 	}
-	cfg := a.LearnConfig()
-	fmt.Fprintf(a.out(), "learn: analyse of %d new occurrence(s) with %s (effort %s)\n", len(todo), cfg.AnalyseModel, cfg.AnalyseEffort)
+	l := ls.learner
+	fmt.Fprintf(a.out(), "learn: analyse of %d new occurrence(s) with %s (effort %s)\n", len(todo), l.ModelName(l.AnalyseModel), l.AnalyseEffort)
 	run, err := ls.get()
 	if err != nil {
 		res.Err, res.Unassigned = err, len(todo)
 		return res
 	}
-	argv := learn.AnalyseArgs(cfg.AnalyseModel, cfg.AnalyseEffort, cfg.MaxCallUSD)
+	call := l.AnalyseCall()
 	var errs []error
 	pass := func(items []pendingOccurrence, followUp bool) (left []pendingOccurrence) {
 		size := max(analyseChunk, 1)
@@ -208,7 +213,7 @@ func (a *App) analyse(ctx context.Context, pts []PrecleanTask, ls *learnerSessio
 				res.Unassigned += len(items) - start
 				return left
 			}
-			l, err := a.analyseChunk(ctx, run, argv, chunk, followUp, &res)
+			l, err := a.analyseChunk(ctx, run, call, chunk, followUp, &res)
 			if err != nil {
 				errs = append(errs, err)
 				res.Unassigned += len(chunk)
@@ -333,7 +338,7 @@ func sampleQuotes(occs []store.LearningOccurrence) map[int64][]string {
 // For a chunk of more than 3, an answer that assigns under half of it
 // (none, in a follow-up) is an error: nothing of it is stored. (A smaller
 // one is left out, and skipped only after another run.)
-func (a *App) analyseChunk(ctx context.Context, run learnerRun, argv []string, chunk []pendingOccurrence, followUp bool, res *AnalyseResult) ([]pendingOccurrence, error) {
+func (a *App) analyseChunk(ctx context.Context, run learnerRun, call learn.Call, chunk []pendingOccurrence, followUp bool, res *AnalyseResult) ([]pendingOccurrence, error) {
 	learnings, err := a.Store.ListLearnings(ctx)
 	if err != nil {
 		return nil, err
@@ -355,10 +360,10 @@ func (a *App) analyseChunk(ctx context.Context, run learnerRun, argv []string, c
 	}
 	var ans learn.AnalyseAnswer
 	res.Calls++
-	err = learnerCall(ctx, run, argv, learn.AnalyseInput(in, items), func(stdout []byte) error {
+	err = learnerCall(ctx, run, call.Argv, call.Stdin(learn.AnalyseInput(in, items)), func(stdout []byte) error {
 		var cost float64
 		var err error
-		ans, cost, err = learn.ParseAnalyse(stdout)
+		ans, cost, err = call.ParseAnalyse(stdout)
 		res.CostUSD += cost
 		return err
 	})

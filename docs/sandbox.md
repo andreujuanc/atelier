@@ -1,6 +1,6 @@
 # Sandbox
 
-Each task gets its own Docker container (`atl-<slug>-<hash>`); its Claude sessions run there.
+Each task gets its own Docker container (`atl-<slug>-<hash>`); its sessions run there.
 The assistant gets one per workspace ([assistant.md](assistant.md)). atl stays on the host
 and is the only thing that talks to the Docker daemon. Claude Code runs from the image, so
 the host needs no `claude`. On by default. `ATL_SANDBOX=off` runs sessions (and the
@@ -30,8 +30,10 @@ With `ATL_SANDBOX=off`, Claude on the host reads what containers could write:
   warning naming what moved: a `.git` with `core.fsmonitor` would run on any git there.
   Nothing is deleted; move back what you trust. Once per container run: your own files there
   stay on later host launches.
-- Task dirs: no such step. A task's `CLAUDE.md`, `.claude/`, `.mcp.json` and worktrees were
-  writable by its container; read them before you run a task's sessions on the host.
+- Task dirs: no such step. A task's `CLAUDE.md`, `.claude/`, `.mcp.json`, `AGENTS.md`, `.agents/`
+  (Antigravity's hooks, `.agents/hooks.json`, run commands) and worktrees were writable by its
+  container; read them before you run a task's sessions on the host. atl does not pre-trust a
+  task dir in your own `~/.gemini`: agy asks, as Claude Code does.
 
 ## What the container sees
 
@@ -41,17 +43,29 @@ At the same paths as on the host:
 - the `.git` of each rw repo's canonical clone (shared with every task that has that repo rw);
 - each ro repo, read-only;
 - the task's own Claude config dir (`<workspace>/run/claude/<hash>`, as `CLAUDE_CONFIG_DIR`);
+- the task's own Antigravity config dir (`<workspace>/run/agy/<hash>`) at the container user's
+  `~/.gemini`, only when the task image has agy ([harness.md](harness.md)), and on top of it,
+  read-only, the token file of the Antigravity login `atl token --agent antigravity` stored
+  (`<workspace>/run/agy/auth/antigravity-oauth-token` at
+  `~/.gemini/antigravity-cli/antigravity-oauth-token`), only while there is one;
 - the paths in `[sandbox] mounts`, read-only.
 
 It does not see: the Docker socket, your SSH agent, other repos, other tasks, your Claude
-config dir, atelier's database, state dir (logs) or config dir (projects).
+or Antigravity config dir, atelier's database, state dir (logs) or config dir (projects).
 
 ## Lifecycle
 
 - Created on the task's first session, or for the project's setup; reused by later ones
   (installed tools persist); restarted after a reboot; removed by `atl done`/`atl cancel`.
-- Replaced when the task's repos, image, mounts or environment change, at the next session
-  start (or project script) while no other session runs in it. A running container cannot get a new mount, so adding a repo
+- Replaced when the task's repos, image name, mounts or environment change, at the next session
+  start (or project script) while no other session runs in it. The container's spec names the
+  image, not its ID: rebuilding the image under the same name (`atl image build`, with or
+  without `--update`) leaves existing containers on the old image. Only a rebuild that adds or
+  drops agy replaces them by itself (the Antigravity config dir is mounted only when the image
+  has agy). To move a task onto the new image, end its sessions, remove its container
+  (`docker ps --filter label=atelier.agent` lists them, `docker rm -f <name>`) and start a
+  session: a new container is made from the image. What was installed in the old container
+  is lost. A running container cannot get a new mount, so adding a repo
   (`atl add`, TUI `a`) to a task with live sessions restarts them: their windows close, the
   container is removed and the same conversations are resumed (`claude --resume`) in a new
   one that has the repo. While things run in the task (Claude mid-turn, background work an
@@ -91,17 +105,53 @@ they run on the host, with atl's environment.
 ## Image and tools
 
 Image: the project's `image`, else `ATL_SANDBOX_IMAGE` / `[sandbox] image`, else
-`atelier-task`. A missing `atelier-task` fails with the build command; another missing image
-is pulled for a task, never for the assistant or `atl token` (`--pull=never`: they run the
-image's `claude` with your token).
+`atelier-task`. A missing `atelier-task` fails with the build command (`atl image build`);
+another missing image is pulled for a task, never for the assistant or `atl token`
+(`--pull=never`: they run the image's `claude` with your token).
 
-`atelier-task` has Claude Code, git, the Docker CLI with compose, Node.js LTS with npm and
-corepack, and curl, jq, ripgrep, zip/unzip, xz, procps, ssh client. No other language, no
-compiler, no `atl` (mounted in), no tmux, no `gh`. `--build-arg NODE_MAJOR=<n>` picks another
-Node.js line.
+The task image is two layers:
 
-A custom image needs `claude` and `sh`, and should have your user (same name, UID, home) so
-files the task writes stay yours. An image built `FROM atelier-task` has both.
+- the **base**, `ghcr.io/andreujuanc/atelier-base` (linux/amd64 and linux/arm64, the
+  `Dockerfile`'s `base` stage, rebuilt by a release only when that stage changes): git, the Docker CLI with compose,
+  Node.js LTS with npm and corepack, curl, jq, ripgrep, zip/unzip, xz, procps, ssh client,
+  `LANG=C.UTF-8`. No user, no agent CLI. No other language, no compiler, no `atl` (mounted
+  in), no tmux, no `gh`.
+- the **task layer**, `internal/image/task.Dockerfile`, built into atl: your user (name, UID,
+  GID from the host, so that paths and file owners match) and the agent CLIs you pick (Claude
+  Code with Anthropic's installer, as your user, in `~/.local`; the Antigravity CLI from
+  Google's release manifest, checked by SHA-512, in `/usr/local/bin`). `~/.local/bin` is on
+  `PATH`, `npm install -g` goes there, corepack fetches pnpm and yarn without asking.
+
+`atl image build [--agents claude,antigravity|all] [--base REF] [--update] [--force] [--yes]`
+builds the workspace's task image: its `[sandbox] image` (`$ATL_SANDBOX_IMAGE`), else
+`atelier-task`, which is shared: every workspace without `[sandbox] image` runs it, and a build
+in any of them rebuilds it for all. It refuses an image of that name that it did not build (no
+`dev.atelier.task-layer` label: a custom image) unless `--force`; an `atelier-task` from before
+the label is replaced. It refuses to build for root (UID 0) or for a user name the image's
+`useradd` would not take; a name or UID the base already has for someone else (a host user
+named `daemon`) fails in the first layer, before the downloads. It pulls the base (a release of
+atl names the one built with it by digest; a local build uses `atelier-base` from
+`./build-images`, or `--base`; never a floating tag no one asked for), then runs `docker build`
+of the task layer from stdin with no context (Docker's legacy builder works too), its output
+shown as it comes, and checks that the image is on the daemon afterwards (a buildx
+`docker-container` builder keeps it to itself: `docker buildx use default`). Without
+`--agents` it asks on a terminal (1 Claude Code, 2 Antigravity, 3 both), its default (and the
+choice without a terminal or with `--yes`) the agent CLIs the image has plus the workspace's
+`harness`, Claude Code when neither says anything. Docker caches each layer: `--update` passes
+`CLAUDE_REFRESH` so that Claude Code is fetched again (the Antigravity CLI's layer is keyed by
+its current version, looked up on every build). Existing task containers keep the image they
+were made from ([Lifecycle](#lifecycle)). `atl image status [--json]` shows the image's name,
+whether it is there, its ID, whether atl built it (`atl_built`), the agent CLIs on a session's
+PATH in it (a throwaway container of it, no network) and the base atl would use.
+
+From a clone, `./build-images` builds the base `atelier-base` from source (the Dockerfile's
+`base` stage; docker build arguments are passed on), the path for changing the base; then
+`atl image build` builds the task layer on it. `--build-arg NODE_MAJOR=<n>` picks another
+Node.js line. `ATL_BASE_IMAGE=<name>` names the base otherwise; atl does not read it (build
+on it with `atl image build --base <name>`).
+
+A custom image needs `claude` (or `agy`) and `sh`, and should have your user (same name, UID,
+home) so files the task writes stay yours. An image built `FROM atelier-task` has both.
 
 Where tools come from, in order:
 
@@ -128,7 +178,7 @@ The session's start context tells Claude all of this.
 | a mount of `/var/run/docker.sock` becomes the gate's socket | testcontainers/localstack stay under the same rules |
 | refused: privileged, host network/PID/IPC, added capabilities, devices, security options, other runtimes, volume driver options, log drivers other than `json-file`/`local`/`none`, unknown container settings | each is a way out of the container |
 | images: pull and build allowed, remove refused; build from a remote URL refused; a pull (also `/distribution`) only from an [allowed registry](#registries-tasks-may-pull-from) | images are shared; the daemon fetches from the host's network, with host credentials |
-| a pull or build may not name a tag atl's own containers run from (`atelier-task`, `atelier`, the workspace's and every project's image, in any spelling); a build may only tag in the task's namespace (`atl_4a2f21`, `atl_4a2f21-api`, `atl_4a2f21_x`, `atl_4a2f21/x`, with any `:tag`; no registry, no digest: compose's `<project>-<service>` names are in it), nor pull (`--pull`, `--platform`: pull the base image first); builds get the task's label; pulling all tags, tag, import, load, commit refused | a task could swap what later tasks, the assistant and `atl token` run, or what a host-side `docker run` or compose project runs (`shop-api`, an unpulled `postgres:16`), or another task's images |
+| a pull or build may not name a tag atl's own containers run from (`atelier-task`, `atelier`, `atelier-base`, the workspace's and every project's image, in any spelling); a build may only tag in the task's namespace (`atl_4a2f21`, `atl_4a2f21-api`, `atl_4a2f21_x`, `atl_4a2f21/x`, with any `:tag`; no registry, no digest: compose's `<project>-<service>` names are in it), nor pull (`--pull`, `--platform`: pull the base image first); builds get the task's label; pulling all tags, tag, import, load, commit refused | a task could swap what later tasks, the assistant and `atl token` run, or what a host-side `docker run` or compose project runs (`shop-api`, an unpulled `postgres:16`), or another task's images |
 | BuildKit refused (`DOCKER_BUILDKIT=0` is set) | the gate cannot inspect BuildKit sessions |
 | a build's Dockerfile may not have `ONBUILD`, nor `ADD` from a URL or with a variable in a source (use `COPY`, or download in a `RUN` step); it must be a regular file in the context, sent uncompressed or gzipped | the daemon fetches an `ADD` URL from the host's network (its loopback services, a cloud's metadata address) |
 | a build's base images (each `FROM` image, each `COPY --from` that is no earlier stage) must be here already (`docker pull` them first), from an allowed registry, without `ONBUILD` triggers; the daemon gets the Dockerfile naming each by its ID | the builder would pull a missing one from any registry; triggers run in the build, unchecked (an `ADD` URL in one is fetched from the host's network); a tag moved during the build changes nothing |
@@ -163,8 +213,8 @@ container). List only what you would hand to any task.
 atl refuses to start when a path is not absolute, does not exist, is not a file or
 directory, contains a comma or quote, is `/`, or overlaps what the sandbox keeps from tasks:
 the workspace, its run dir, the repos dir, the tasks dir, your Claude config dir, your git
-config (`GIT_CONFIG_GLOBAL`, `~/.gitconfig`, `~/.config/git`), the Docker socket, the SSH
-agent socket, `/proc`, `/sys`, `/dev`. `atl doctor` lists each path and why it is refused.
+config (`GIT_CONFIG_GLOBAL`, `~/.gitconfig`, `~/.config/git`), your Google logins (`~/.gemini`,
+`~/.config/antigravity`, `~/.config/gcloud`), the Docker socket, the SSH agent socket, `/proc`, `/sys`, `/dev`. `atl doctor` lists each path and why it is refused.
 
 ## Registries tasks may pull from
 
@@ -204,11 +254,12 @@ Your Claude login, if any, stays on the host. Task sessions and the assistant lo
 token:
 
 ```bash
-atl token            # claude setup-token in a tmux window; open the URL, approve, press Enter
+atl token            # the default agent's login; Claude Code: claude setup-token in a tmux window
+atl token --agent antigravity   # agy's Google login in a throwaway container; /quit when signed in
 atl token --paste    # store a token you already have (no echo, or from stdin)
 ```
 
-`atl token` runs `claude setup-token` in a throwaway container of the task image
+`atl token --agent claude` runs `claude setup-token` in a throwaway container of the task image
 (`docker run --rm -it --pull=never`, as your user, no mounts, only `TERM`, `LANG` and
 `HOME=/tmp`); with `ATL_SANDBOX=off`, on the host. The token is minted by that image's own
 `claude`, so the image is never pulled for it: a missing image (also a custom
@@ -217,10 +268,26 @@ atl token --paste    # store a token you already have (no echo, or from stdin)
 It is stored in `<workspace>/run/claude-token.json` (mode 0600), which no container sees.
 `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY` in atl's environment win over the stored token.
 
-- It lasts a year: `atl doctor` warns 30 days before, fails after. Run `atl token` again.
+- It lasts a year: `atl doctor` warns 30 days before, fails after. Run `atl token --agent claude` again.
 - Passed to each session by name (`docker exec -e`): never on a command line or in the
   container's config. A new token reaches the next session without a new container.
 - Token sessions can only make model requests: no claude.ai connectors, no Remote Control.
+
+Antigravity sessions need no Claude token. They log in with your Google login, kept by
+`atl token --agent antigravity` (agy in a throwaway container of the task image with a scratch
+home: sign in, paste the code back, `/quit`; atl keeps agy's OAuth token and default project in
+`<workspace>/run/agy/auth/`, which no container sees, and mounts the token file read-only into
+each task container); or with `GEMINI_API_KEY`, or `AGY_ADC_AUTH` with
+`GOOGLE_CLOUD_QUOTA_PROJECT`, `GOOGLE_CLOUD_LOCATION` and `GOOGLE_APPLICATION_CREDENTIALS` (a
+file in a `[sandbox] mounts` path), from atl's environment and passed by name the same way.
+With none, agy's own Google login in its window, stored in the task's Antigravity config dir.
+Whatever agy logs in with is readable by the task's agent: the stored token can act as your
+Google account within its scope in every task ([harness.md](harness.md#authentication)).
+Your agy look-and-behaviour settings (an allow-list: no permissions, modes, proxies or scripts),
+rules and `AGENTS.md`/`GEMINI.md` are copied from your `~/.gemini` at each launch, never your MCP
+servers (put a task's in its repo's `.agents/`, or add them inside the task;
+[harness.md](harness.md#config-dir)); when the task closes only agy's
+conversation logs are kept.
 
 ## The task's Claude config dir
 

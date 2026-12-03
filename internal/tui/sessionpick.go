@@ -101,7 +101,7 @@ func (p *sessionPicker) lines(w, h int, now time.Time) []string {
 			}
 		}
 		head = append(head, trunc(okStyle.Render(strconv.Itoa(live))+dimStyle.Render(" live (attach)  ")+
-			labelStyle.Render(strconv.Itoa(len(p.choices)-live))+dimStyle.Render(" past (resume with claude --resume)"), w), "")
+			labelStyle.Render(strconv.Itoa(len(p.choices)-live))+dimStyle.Render(" past (resume)"), w), "")
 	}
 	listH := h - len(head)
 	out := append([]string(nil), head...)
@@ -120,7 +120,7 @@ func (p *sessionPicker) lines(w, h int, now time.Time) []string {
 }
 
 func (p *sessionPicker) newRow(cur bool, w int) string {
-	return rowText(cur, w, seg{"+ New session", keyStyle}, seg{"  starts Claude in a new window", dimStyle})
+	return rowText(cur, w, seg{"+ New session", keyStyle}, seg{"  starts the agent in a new window", dimStyle})
 }
 
 // stateStyle colours a session state like the list's dots.

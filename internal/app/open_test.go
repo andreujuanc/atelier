@@ -202,7 +202,7 @@ func (e *env) pastSession(t *testing.T, taskID int64, st model.SessionState, cid
 	if err := e.app.Store.CreateSession(context.Background(), s); err != nil {
 		t.Fatal(err)
 	}
-	s.Name = windowName(s.ID)
+	s.Name = fmt.Sprintf("claude-%d", s.ID)
 	if err := e.app.Store.UpdateSession(context.Background(), s); err != nil {
 		t.Fatal(err)
 	}
@@ -236,7 +236,7 @@ func TestOpenChoices(t *testing.T) {
 	base := time.Now().Add(-time.Hour)
 	proj := projectDir(e.app.Paths.TaskDir("t"))
 
-	live, err := e.app.NewSession(ctx, "t")
+	live, err := e.app.NewSession(ctx, "t", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -270,13 +270,13 @@ func TestOpenChoices(t *testing.T) {
 	if !c.Live || c.Window != e.session(t, live.ID).TmuxTarget || c.Title != "make it work" || c.LastPrompt != "and test it" {
 		t.Errorf("live choice = %+v", c)
 	}
-	if c := choices[1]; c.Live || c.Window != "" || c.Title != windowName(stopped.ID) || c.LastPrompt != "" {
+	if c := choices[1]; c.Live || c.Window != "" || c.Title != fmt.Sprintf("claude-%d", stopped.ID) || c.LastPrompt != "" {
 		t.Errorf("stopped choice = %+v", c)
 	}
 	if c := choices[2]; c.Title != "Refactor store" || c.LastPrompt != "last words" {
 		t.Errorf("ended choice = %+v", c)
 	}
-	if c := choices[3]; c.Title != windowName(older.ID) {
+	if c := choices[3]; c.Title != fmt.Sprintf("claude-%d", older.ID) {
 		t.Errorf("older choice = %+v", c)
 	}
 
@@ -307,7 +307,7 @@ func TestOpenOrChoose(t *testing.T) {
 	wantArgs := []string{"tmux", "-L", e.sock, "attach-session", "-t", "=atl-t"}
 
 	// No sessions: a new one is started and attached to.
-	cmd, choices, err := e.app.OpenOrChoose(ctx, "t")
+	cmd, choices, err := e.app.OpenOrChoose(ctx, "t", "")
 	if err != nil || choices != nil || cmd == nil || !reflect.DeepEqual(cmd.Args, wantArgs) {
 		t.Fatalf("OpenOrChoose without sessions = %v, %+v, %v", cmd, choices, err)
 	}
@@ -319,7 +319,7 @@ func TestOpenOrChoose(t *testing.T) {
 	e.argv(t, s.ID)
 
 	// A live session: offered, nothing launched.
-	cmd, choices, err = e.app.OpenOrChoose(ctx, "t")
+	cmd, choices, err = e.app.OpenOrChoose(ctx, "t", "")
 	if err != nil || cmd != nil || !reflect.DeepEqual(choiceIDs(choices), []int64{s.ID}) || !choices[0].Live {
 		t.Fatalf("OpenOrChoose with a live session = %v, %+v, %v", cmd, choices, err)
 	}
@@ -332,7 +332,7 @@ func TestOpenOrChoose(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.crash(t)
-	cmd, choices, err = e.app.OpenOrChoose(ctx, "t")
+	cmd, choices, err = e.app.OpenOrChoose(ctx, "t", "")
 	if err != nil || cmd != nil || !reflect.DeepEqual(choiceIDs(choices), []int64{s.ID}) || choices[0].Live {
 		t.Fatalf("OpenOrChoose with an ended session = %v, %+v, %v", cmd, choices, err)
 	}
@@ -350,7 +350,7 @@ func TestOpenSessionResumesEnded(t *testing.T) {
 	stopped := e.pastSession(t, task.ID, model.StateStopped, "cid-s", "", time.Now().Add(-2*time.Hour))
 
 	// Another live window in the task, so selection matters.
-	other, err := e.app.NewSession(ctx, "t")
+	other, err := e.app.NewSession(ctx, "t", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -368,7 +368,7 @@ func TestOpenSessionResumesEnded(t *testing.T) {
 		t.Errorf("argv = %q, want %q", argv, want)
 	}
 	got := e.session(t, ended.ID)
-	if got.State != model.StateIdle || got.ClaudeSessionID != "cid-e" || got.TmuxTarget == "" || got.TmuxTarget == "@999" || got.Name != windowName(ended.ID) {
+	if got.State != model.StateIdle || got.ClaudeSessionID != "cid-e" || got.TmuxTarget == "" || got.TmuxTarget == "@999" || got.Name != fmt.Sprintf("claude-%d", ended.ID) {
 		t.Fatalf("resumed session = %+v", got)
 	}
 	tags, _ := e.app.Tmux.TaggedWindows(ctx)
@@ -396,7 +396,7 @@ func TestOpenSessionResumesEnded(t *testing.T) {
 	}
 
 	// OpenNew: a new session, selected.
-	cmd, err = e.app.OpenNew(ctx, "t")
+	cmd, err = e.app.OpenNew(ctx, "t", "")
 	if err != nil || !reflect.DeepEqual(cmd.Args, wantArgs) {
 		t.Fatalf("OpenNew = %v, %v", cmd, err)
 	}
@@ -430,7 +430,7 @@ func TestOpenSessionRefusals(t *testing.T) {
 	}{
 		{foreign.ID, fmt.Sprintf("session %d belongs to task other, not t", foreign.ID)},
 		{9999, "task t has no session 9999"},
-		{noID.ID, "has no Claude session id"},
+		{noID.ID, "has no conversation id"},
 		{gone.ID, "no longer exists"},
 		{hookRow.ID, "is running but has no live atelier tmux window"},
 	} {
@@ -454,7 +454,7 @@ func TestOpenSessionRefusals(t *testing.T) {
 	if st := e.session(t, past.ID).State; st != model.StateEnded {
 		t.Errorf("refused resume changed state to %s", st)
 	}
-	if _, err := e.app.OpenNew(ctx, "c"); err == nil {
+	if _, err := e.app.OpenNew(ctx, "c", ""); err == nil {
 		t.Error("OpenNew on done task succeeded")
 	}
 }
@@ -544,7 +544,7 @@ func TestOpenLiveWindowOfPastRow(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
 	e.task(t, "t", model.StatusActive, true)
-	s, err := e.app.NewSession(ctx, "t")
+	s, err := e.app.NewSession(ctx, "t", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -595,7 +595,7 @@ func TestOpenLiveWindowOfPastRow(t *testing.T) {
 		if len(choices) != 1 || !choices[0].Live || choices[0].Window != win || choices[0].Title != "Live title" {
 			t.Fatalf("%s row with a live window: choices = %+v", st, choices)
 		}
-		cmd, choices, err := e.app.OpenOrChoose(ctx, "t")
+		cmd, choices, err := e.app.OpenOrChoose(ctx, "t", "")
 		if err != nil || cmd != nil || len(choices) != 1 || !choices[0].Live {
 			t.Fatalf("%s: OpenOrChoose = %v, %+v, %v", st, cmd, choices, err)
 		}

@@ -110,13 +110,14 @@ type sessionStartOutput struct {
 
 // writeSessionContext builds the task context for task id and writes it to
 // w as one SessionStart JSON object. envText is the raw ATL_CONTEXT value
-// (may be empty). Nothing is written on error.
-func writeSessionContext(ctx context.Context, w io.Writer, st *store.Store, p config.Paths, taskID int64, envText string, sandboxed bool, roMounts []string, now time.Time) error {
+// (may be empty). Nothing is written on error. write renders the object
+// (writeStartOutput, or writeAgyStartOutput for Antigravity).
+func writeSessionContext(ctx context.Context, w io.Writer, write func(io.Writer, string) error, st *store.Store, p config.Paths, taskID int64, envText string, sandboxed bool, roMounts []string, now time.Time) error {
 	text, err := sessionContext(ctx, st, p, taskID, envText, sandboxed, roMounts, now)
 	if err != nil {
 		return err
 	}
-	return writeStartOutput(w, text)
+	return write(w, text)
 }
 
 // writeStartOutput writes text to w as one SessionStart JSON object.

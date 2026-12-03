@@ -80,7 +80,7 @@ func TestRelaunchAddsStatusLine(t *testing.T) {
 
 	// A new session with a moved atl binary updates atelier's entry.
 	e.app.AtlBin = "/opt/atl/atl"
-	s, err := e.app.NewSession(ctx, "old")
+	s, err := e.app.NewSession(ctx, "old", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,7 +92,7 @@ func TestRelaunchAddsStatusLine(t *testing.T) {
 	// A user's own statusLine is kept on launch.
 	e.task(t, "mine", model.StatusActive, true)
 	path = writeOld("mine", `"statusLine": {"type": "command", "command": "~/bin/my-status"}, `)
-	s, err = e.app.NewSession(ctx, "mine")
+	s, err = e.app.NewSession(ctx, "mine", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +114,7 @@ func TestRelaunchAddsStatusLine(t *testing.T) {
 		t.Fatal(err)
 	}
 	path = filepath.Join(e.app.Paths.TaskDir("old"), ".claude", "settings.json")
-	s, err = e.app.NewSession(ctx, "old")
+	s, err = e.app.NewSession(ctx, "old", "")
 	if err != nil {
 		t.Fatal(err)
 	}

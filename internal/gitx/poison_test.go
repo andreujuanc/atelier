@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -285,6 +286,21 @@ var gitxCalls = []struct {
 	{"IsRepo", func(ctx context.Context, p *poisoned) error {
 		if !IsRepo(p.repo) || !IsRepo(p.wt) || !IsRepo(p.sub) {
 			return errors.New("IsRepo = false")
+		}
+		return nil
+	}},
+	{"ReposIn", func(ctx context.Context, p *poisoned) error {
+		dir := filepath.Dir(p.repo)
+		all, err := ReposIn(ctx, dir, nil, false)
+		if err != nil {
+			return err
+		}
+		if !slices.Contains(all, filepath.Base(p.repo)) {
+			return fmt.Errorf("ReposIn(%s) = %v, without %s", dir, all, filepath.Base(p.repo))
+		}
+		first, err := ReposIn(ctx, dir, nil, true)
+		if err != nil || len(first) != 1 {
+			return fmt.Errorf("ReposIn first = %v, %v", first, err)
 		}
 		return nil
 	}},

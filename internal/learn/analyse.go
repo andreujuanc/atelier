@@ -12,7 +12,8 @@ import (
 	"unicode/utf8"
 )
 
-// Analyse (docs/learning.md, "2. Analyse"): one headless `claude -p` per
+// Analyse (docs/learning.md, "2. Analyse"): one headless call of the
+// analysis agent (Learner: `claude -p`, or agy) per
 // run (per chunk of AnalyseChunk occurrences) assigns each occurrence it
 // has not seen before to a learning, an existing one or a new one. atl
 // checks the answer (CheckAnalyse) before anything is stored; the model
@@ -131,11 +132,17 @@ type AnalyseAnswer struct {
 // ParsePreclean does, and returns its answer and cost (also with an
 // error, when the result says it).
 func ParseAnalyse(stdout []byte) (AnalyseAnswer, float64, error) {
+	return parseAnalyse(readClaude, stdout)
+}
+
+// parseAnalyse reads an Analyse call's stdout with read (readClaude,
+// readAgy).
+func parseAnalyse(read envelopeReader, stdout []byte) (AnalyseAnswer, float64, error) {
 	var ans struct {
 		Assignments  *[]Assignment  `json:"assignments"`
 		NewLearnings *[]NewLearning `json:"new_learnings"`
 	}
-	cost, _, err := parseAnswer(stdout, "assignments", &ans, func() bool { return ans.Assignments != nil })
+	cost, _, err := parseAnswer(read, stdout, "assignments", &ans, func() bool { return ans.Assignments != nil })
 	if err != nil {
 		return AnalyseAnswer{}, cost, err
 	}

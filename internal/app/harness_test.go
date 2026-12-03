@@ -1,0 +1,491 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/andreujuanc/atelier/internal/harness"
+	"github.com/andreujuanc/atelier/internal/model"
+	"github.com/andreujuanc/atelier/internal/workspace"
+)
+
+func claudeHarness(t *testing.T) harness.Harness {
+	t.Helper()
+	h, err := harness.Get("claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return h
+}
+
+func TestParseHarnessProbe(t *testing.T) {
+	both := []harness.Name{harness.Claude, harness.Antigravity}
+	for out, want := range map[string][]harness.Name{
+		"":                   nil,
+		"claude":             {harness.Claude},
+		"agy\n":              {harness.Antigravity},
+		"agy\nclaude\n":      both, // All's order, whatever the output's
+		" claude \r\nagy":    both,
+		"codex\nnot-claude":  nil,
+		"/usr/bin/claude\n":  nil, // names, not paths
+		"claude\nclaude\n\n": {harness.Claude},
+	} {
+		if got := parseHarnessProbe(out); !reflect.DeepEqual(got, want) {
+			t.Errorf("parseHarnessProbe(%q) = %v, want %v", out, got, want)
+		}
+	}
+}
+
+// The probe's script, run by a real sh, prints the binaries it finds.
+func TestHarnessProbeScript(t *testing.T) {
+	args := harnessProbeArgs("c1", "")
+	if want := []string{"exec", "c1", "sh", "-c"}; !reflect.DeepEqual(args[:4], want) || args[5] != harnessProbe ||
+		!reflect.DeepEqual(args[6:], []string{"claude", "agy"}) {
+		t.Fatalf("args %q", args)
+	}
+	// A project's PATH goes by value, as to a session (sandbox.ExecArgv).
+	if got := harnessProbeArgs("c1", "/opt/p/bin"); !reflect.DeepEqual(got[:4], []string{"exec", "-e", "PATH=/opt/p/bin", "c1"}) || !reflect.DeepEqual(got[4:], args[2:]) {
+		t.Fatalf("with a project PATH: %q", got)
+	}
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "agy"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("no sh")
+	}
+	cmd := exec.Command(sh, args[3:]...)
+	cmd.Env = []string{"PATH=" + bin}
+	out, err := cmd.Output()
+	if err != nil || string(out) != "agy\n" {
+		t.Fatalf("probe = %q, %v", out, err)
+	}
+	if got := parseHarnessProbe(string(out)); !reflect.DeepEqual(got, []harness.Name{harness.Antigravity}) {
+		t.Fatalf("parsed %v", got)
+	}
+}
+
+func TestAvailableHarnessesHost(t *testing.T) {
+	for _, tc := range []struct {
+		bins []string
+		want []harness.Name
+	}{
+		{nil, nil},
+		{[]string{"claude"}, []harness.Name{harness.Claude}},
+		{[]string{"agy"}, []harness.Name{harness.Antigravity}},
+		{[]string{"agy", "claude"}, []harness.Name{harness.Claude, harness.Antigravity}},
+	} {
+		a := &App{LookPath: func(file string) (string, error) {
+			for _, b := range tc.bins {
+				if b == file {
+					return "/bin/" + file, nil
+				}
+			}
+			return "", exec.ErrNotFound
+		}}
+		got, err := a.availableHarnesses(context.Background(), &model.Task{Slug: "t"}, "")
+		if err != nil || !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%v: %v, %v; want %v", tc.bins, got, err, tc.want)
+		}
+	}
+}
+
+// addAgy puts a stub agy (the claude stub: it records argv, env and cwd)
+// in the test env's bin.
+func addAgy(t *testing.T, e *env) {
+	t.Helper()
+	bin := filepath.Join(filepath.Dir(e.out), "bin")
+	stub, err := os.ReadFile(filepath.Join(bin, "claude"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "agy"), stub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestNewSessionHarness: with claude and agy both installed and no choice
+// NewSession fails with a ChoiceError before it creates anything; an
+// explicit choice or the workspace's preference picks one, which the row
+// records and the window runs (named after it, with its instructions file).
+func TestNewSessionHarness(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	t.Setenv(harness.EnvVar, "")
+	e.task(t, "t", model.StatusActive, true, model.TaskRepo{Name: "docs", Mode: model.ModeRO})
+	addAgy(t, e)
+
+	_, err := e.app.NewSession(ctx, "t", "")
+	var ce *harness.ChoiceError
+	if !errors.As(err, &ce) || !reflect.DeepEqual(ce.Available, []harness.Name{harness.Claude, harness.Antigravity}) {
+		t.Fatalf("NewSession = %v, want a ChoiceError", err)
+	}
+	if _, err := e.app.Open(ctx, "t", ""); !errors.As(err, &ce) {
+		t.Fatalf("Open = %v, want a ChoiceError", err)
+	}
+	if _, err := e.app.OpenNew(ctx, "t", ""); !errors.As(err, &ce) {
+		t.Fatalf("OpenNew = %v, want a ChoiceError", err)
+	}
+	if _, _, err := e.app.OpenOrChoose(ctx, "t", ""); !errors.As(err, &ce) {
+		t.Fatalf("OpenOrChoose = %v, want a ChoiceError", err)
+	}
+	task, _ := e.app.Store.ResolveTask(ctx, "t")
+	if ss, _ := e.app.Store.ListSessions(ctx, task.ID); len(ss) != 0 {
+		t.Fatalf("sessions created before the choice: %+v", ss)
+	}
+	if e.app.Tmux.HasSession(ctx, "atl-t") {
+		t.Fatal("tmux session created before the choice")
+	}
+
+	s, err := e.app.NewSession(ctx, "t", "agy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := e.session(t, s.ID)
+	if got.Harness != "antigravity" || got.Name != fmt.Sprintf("agy-%d", s.ID) {
+		t.Fatalf("session %+v", got)
+	}
+	if name := e.tmux(t, "display-message", "-p", "-t", got.TmuxTarget, "#{window_name}"); name != got.Name {
+		t.Errorf("window %q", name)
+	}
+	want := []string{"--add-dir", filepath.Join(e.app.Paths.TaskDir("t"), ".atl-ro", "docs")}
+	if argv := e.argv(t, s.ID); !reflect.DeepEqual(argv, want) {
+		t.Errorf("agy argv %q, want %q", argv, want)
+	}
+	dir := e.app.Paths.TaskDir("t")
+	agents, err := os.ReadFile(filepath.Join(dir, "AGENTS.md"))
+	if err != nil || !strings.Contains(string(agents), "T t") {
+		t.Errorf("AGENTS.md: %q, %v", agents, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".claude", "settings.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("Claude settings written for an Antigravity session: %v", err)
+	}
+
+	// The workspace's preference; the flag wins over it.
+	t.Setenv(harness.EnvVar, "claude-code")
+	if s, err = e.app.NewSession(ctx, "t", ""); err != nil || s.Harness != "claude" || s.Name != fmt.Sprintf("claude-%d", s.ID) {
+		t.Fatalf("preferred claude: %+v, %v", s, err)
+	}
+	if s, err = e.app.NewSession(ctx, "t", "antigravity"); err != nil || s.Harness != "antigravity" {
+		t.Fatalf("flag over preference: %+v, %v", s, err)
+	}
+
+	// A preference or choice that is not installed is an error (no fallback).
+	if err := os.Remove(filepath.Join(filepath.Dir(e.out), "bin", "agy")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(harness.EnvVar, "agy")
+	if _, err := e.app.NewSession(ctx, "t", ""); err == nil || !strings.Contains(err.Error(), "agent harness antigravity is not available") {
+		t.Fatalf("missing preference: %v", err)
+	}
+	t.Setenv(harness.EnvVar, "")
+	if _, err := e.app.NewSession(ctx, "t", "agy"); err == nil || !strings.Contains(err.Error(), "agy not found (available: claude); looked on PATH: install it there, or choose another with --harness") {
+		t.Fatalf("missing choice: %v", err)
+	}
+	// Only claude: chosen without asking.
+	if s, err = e.app.NewSession(ctx, "t", ""); err != nil || s.Harness != "claude" {
+		t.Fatalf("only claude: %+v, %v", s, err)
+	}
+	// Nothing installed.
+	if err := os.Remove(filepath.Join(filepath.Dir(e.out), "bin", "claude")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.app.NewSession(ctx, "t", ""); !errors.Is(err, harness.ErrNone) {
+		t.Fatalf("none: %v", err)
+	}
+}
+
+// TestResumeUsesRecordedHarness: a stopped session is resumed in the
+// harness it ran in, whatever is preferred now, and not at all once that
+// harness is gone.
+func TestResumeUsesRecordedHarness(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	e.task(t, "t", model.StatusActive, true, model.TaskRepo{Name: "docs", Mode: model.ModeRO})
+	addAgy(t, e)
+	s, err := e.app.NewSession(ctx, "t", "antigravity")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.argv(t, s.ID)
+	if err := e.app.Store.SetClaudeSessionID(ctx, s.ID, "conv-1", e.app.now()); err != nil {
+		t.Fatal(err)
+	}
+	// agy keeps the conversation in its config dir (the user's ~/.gemini:
+	// the sandbox is off), where OpenSession looks for it.
+	putAgyConversation(t, filepath.Join(os.Getenv("HOME"), ".gemini"), "conv-1")
+	t.Setenv(harness.EnvVar, "claude") // the preference is for new sessions only
+
+	e.crash(t)
+	os.Remove(filepath.Join(e.out, fmt.Sprintf("argv-%d", s.ID)))
+	if n, err := e.app.Resume(ctx, "t"); err != nil || n != 1 {
+		t.Fatalf("Resume = %d, %v", n, err)
+	}
+	want := []string{"--resume", "conv-1", "--add-dir", filepath.Join(e.app.Paths.TaskDir("t"), ".atl-ro", "docs")}
+	if argv := e.argv(t, s.ID); !reflect.DeepEqual(argv, want) {
+		t.Errorf("resumed argv %q, want %q", argv, want)
+	}
+	got := e.session(t, s.ID)
+	if got.Harness != "antigravity" || got.Name != fmt.Sprintf("agy-%d", s.ID) || got.State != model.StateIdle {
+		t.Fatalf("resumed %+v", got)
+	}
+	if name := e.tmux(t, "display-message", "-p", "-t", got.TmuxTarget, "#{window_name}"); name != got.Name {
+		t.Errorf("window %q", name)
+	}
+
+	// Through OpenSession too, once ended.
+	e.crash(t)
+	if err := e.app.Store.SetSessionState(ctx, s.ID, model.StateEnded, e.app.now()); err != nil {
+		t.Fatal(err)
+	}
+	os.Remove(filepath.Join(e.out, fmt.Sprintf("argv-%d", s.ID)))
+	if _, err := e.app.OpenSession(ctx, "t", s.ID); err != nil {
+		t.Fatal(err)
+	}
+	if argv := e.argv(t, s.ID); !reflect.DeepEqual(argv, want) {
+		t.Errorf("OpenSession argv %q, want %q", argv, want)
+	}
+
+	// agy is not where atl looks (its PATH) but on the window's: with the
+	// sandbox off a resume does not ask atl's PATH (crash recovery must not
+	// fail on it), and the window runs agy.
+	e.crash(t)
+	bin := filepath.Join(filepath.Dir(e.out), "bin")
+	winBin := t.TempDir()
+	if err := os.Rename(filepath.Join(bin, "agy"), filepath.Join(winBin, "agy")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", winBin+string(os.PathListSeparator)+os.Getenv("PATH")) // the next tmux server's
+	if _, err := e.app.lookPath("agy"); err == nil {
+		t.Fatal("atl finds agy")
+	}
+	os.Remove(filepath.Join(e.out, fmt.Sprintf("argv-%d", s.ID)))
+	if n, err := e.app.Resume(ctx, "t"); n != 1 || err != nil {
+		t.Fatalf("Resume with agy on the window's PATH only = %d, %v", n, err)
+	}
+	if argv := e.argv(t, s.ID); !reflect.DeepEqual(argv, want) {
+		t.Errorf("resumed argv %q, want %q", argv, want)
+	}
+
+	// agy is gone altogether: the session is not resumed in claude; the
+	// window fails, and the session stays stopped (resumable).
+	e.crash(t)
+	if err := os.Remove(filepath.Join(winBin, "agy")); err != nil {
+		t.Fatal(err)
+	}
+	n, err := e.app.Resume(ctx, "t")
+	if n != 0 || err == nil || !strings.Contains(err.Error(), "exited before it could be tagged") {
+		t.Fatalf("Resume without agy = %d, %v", n, err)
+	}
+	if st := e.session(t, s.ID).State; st != model.StateStopped {
+		t.Errorf("state %s, want stopped", st)
+	}
+}
+
+// TestHarnessOnProjectPath: with the sandbox off, a new session finds a
+// harness on the PATH the project sets for its sessions, not only on atl's.
+func TestHarnessOnProjectPath(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	t.Setenv(harness.EnvVar, "")
+	projBin := t.TempDir()
+	stub, err := os.ReadFile(filepath.Join(filepath.Dir(e.out), "bin", "claude"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(projBin, "agy"), stub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	pf := e.app.Paths.ProjectFile("shop")
+	if err := os.MkdirAll(filepath.Dir(pf), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := projBin + ":" + os.Getenv("PATH")
+	if err := os.WriteFile(pf, []byte("[env]\nPATH = \""+path+"\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	task := &model.Task{Slug: "shopt", Title: "shopt", Status: model.StatusActive, Branch: "atl/shopt", Project: "shop"}
+	if err := e.app.Store.CreateTask(ctx, task); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(e.app.Paths.TaskDir("shopt"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	got, err := e.app.availableHarnesses(ctx, task, "")
+	if err != nil || !reflect.DeepEqual(got, []harness.Name{harness.Claude, harness.Antigravity}) {
+		t.Fatalf("available %v, %v", got, err)
+	}
+	s, err := e.app.NewSession(ctx, "shopt", "agy")
+	if err != nil || s.Harness != "antigravity" {
+		t.Fatalf("NewSession = %+v, %v", s, err)
+	}
+	e.argv(t, s.ID) // the project's agy ran
+}
+
+// TestSelectHarnessValidates: an unknown choice or preference is refused
+// before the task's container is started, naming $ATL_HARNESS when the
+// preference is the user's variable rather than atelier.toml's.
+func TestSelectHarnessValidates(t *testing.T) {
+	e, fd := sandboxEnv(t)
+	ctx := context.Background()
+	task := e.task(t, "boxed", model.StatusActive, true)
+	t.Setenv(harness.EnvVar, "gemini")
+	_, err := e.app.NewSession(ctx, "boxed", "")
+	if err == nil || !strings.HasPrefix(err.Error(), "$ATL_HARNESS: unknown agent harness \"gemini\"") {
+		t.Fatalf("unknown $ATL_HARNESS: %v", err)
+	}
+	if len(fd.find("run")) != 0 || len(fd.find("exec")) != 0 {
+		t.Fatalf("the container was started for an unknown harness: %q", fd.calls)
+	}
+	if _, err := e.app.NewSession(ctx, "boxed", "codex"); err == nil || !strings.HasPrefix(err.Error(), "requested harness: unknown agent harness \"codex\"") {
+		t.Fatalf("unknown --harness: %v", err)
+	}
+	// From atelier.toml: named so.
+	e.app.Workspace = &workspace.Applied{Workspace: &workspace.Workspace{Name: "w"},
+		Settings: []workspace.Setting{{Key: "harness", Var: harness.EnvVar, Value: "gemini", Source: workspace.FromFile}}}
+	if _, err := e.app.selectHarness(ctx, task, ""); err == nil || !strings.Contains(err.Error(), "harness in atelier.toml") {
+		t.Fatalf("unknown atelier.toml harness: %v", err)
+	}
+	e.app.Workspace.Settings[0].Source = workspace.FromEnv
+	if _, err := e.app.selectHarness(ctx, task, ""); err == nil || !strings.HasPrefix(err.Error(), "$ATL_HARNESS:") {
+		t.Fatalf("unknown harness from the environment: %v", err)
+	}
+	if len(fd.find("run")) != 0 {
+		t.Fatalf("the container was started: %q", fd.calls)
+	}
+}
+
+// TestSandboxHarnessDetection: with the sandbox on, the harnesses are
+// looked for in the task's container (one docker exec), and a choice is
+// asked for before any session exists.
+func TestSandboxHarnessDetection(t *testing.T) {
+	e, fd := sandboxEnv(t)
+	ctx := context.Background()
+	t.Setenv(harness.EnvVar, "")
+	e.task(t, "boxed", model.StatusActive, true)
+	addAgy(t, e)
+	fd.harnesses = "claude\nagy\n"
+	_, err := e.app.NewSession(ctx, "boxed", "")
+	var ce *harness.ChoiceError
+	if !errors.As(err, &ce) {
+		t.Fatalf("NewSession = %v, want a ChoiceError", err)
+	}
+	task, _ := e.app.Store.ResolveTask(ctx, "boxed")
+	if ss, _ := e.app.Store.ListSessions(ctx, task.ID); len(ss) != 0 {
+		t.Fatalf("sessions created before the choice: %+v", ss)
+	}
+	probes := 0
+	for _, c := range fd.find("exec") {
+		if c[1] == fakeContainerID && slices.Contains(c, harnessProbe) {
+			probes++
+		}
+	}
+	if probes != 1 {
+		t.Fatalf("%d probes in the task container: %q", probes, fd.calls)
+	}
+
+	fd.harnesses = "agy"
+	s, err := e.app.NewSession(ctx, "boxed", "")
+	if err != nil || s.Harness != "antigravity" {
+		t.Fatalf("only agy: %+v, %v", s, err)
+	}
+	if argv := e.argv(t, s.ID); strings.Join(argv, "") != "" {
+		t.Errorf("agy argv %q", argv)
+	}
+	if cmd := e.tmux(t, "display-message", "-p", "-t", s.TmuxTarget, "#{pane_start_command}"); !strings.Contains(cmd, "atl-exec /bin/sh -c") || !strings.Contains(cmd, " atl-agy /run/atl/bin/atl agy") {
+		t.Errorf("window command %q", cmd)
+	}
+	fd.harnesses = "claude"
+	if _, err := e.app.NewSession(ctx, "boxed", "agy"); err == nil || !strings.Contains(err.Error(), "agy not found (available: claude); looked in the task's container (image ") || !strings.Contains(err.Error(), " image build --agents claude,antigravity` (a task container made before keeps its image") {
+		t.Fatalf("agy not in the image: %v", err)
+	}
+	fd.harnesses = " "
+	if _, err := e.app.NewSession(ctx, "boxed", ""); !errors.Is(err, harness.ErrNone) {
+		t.Fatalf("none in the image: %v", err)
+	}
+}
+
+func TestHostHarnessChecks(t *testing.T) {
+	missing := func(name string) Check { return fail(name, "not found on PATH") }
+	found := func(name string) Check { return pass(name, "1.0") }
+	for _, tc := range []struct {
+		name         string
+		claude, agy  Check
+		claudeOK     bool
+		claudeWarn   bool
+		agyOK        bool
+		claudeDetail string
+	}{
+		{"claude only", found("claude"), missing("agy"), true, false, true, "1.0"},
+		{"agy only", missing("claude"), found("agy"), true, true, true, "sessions run Antigravity"},
+		{"both", found("claude"), found("agy"), true, false, true, "1.0"},
+		{"none", missing("claude"), missing("agy"), false, false, true, "not found on PATH"},
+		{"agy broken", found("claude"), fail("agy", "agy --version: exit status 1"), true, false, false, "1.0"},
+	} {
+		c, a := hostHarnessChecks(tc.claude, tc.agy)
+		if c.OK != tc.claudeOK || c.Warn != tc.claudeWarn || a.OK != tc.agyOK || !strings.Contains(c.Detail, tc.claudeDetail) {
+			t.Errorf("%s: claude %+v, agy %+v", tc.name, c, a)
+		}
+	}
+}
+
+// TestAgyResumeOptionLikeID: a conversation id that starts with "-" (it
+// comes from a hook, so from the task) is not resumed: as agy's separate
+// --resume argument it would be an option. Nothing is started.
+func TestAgyResumeOptionLikeID(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	e.task(t, "t", model.StatusActive, true)
+	addAgy(t, e)
+	s, err := e.app.NewSession(ctx, "t", "agy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.argv(t, s.ID)
+	if err := e.app.Store.SetClaudeSessionID(ctx, s.ID, "--dangerously-skip", e.app.now()); err != nil {
+		t.Fatal(err)
+	}
+	e.crash(t)
+	os.Remove(filepath.Join(e.out, fmt.Sprintf("argv-%d", s.ID)))
+	n, err := e.app.Resume(ctx, "t")
+	if n != 0 || err == nil || !strings.Contains(err.Error(), `conversation id "--dangerously-skip" looks like an option`) {
+		t.Fatalf("Resume = %d, %v", n, err)
+	}
+	if e.app.Tmux.HasSession(ctx, "atl-t") {
+		t.Error("a window was started")
+	}
+	if st := e.session(t, s.ID).State; st != model.StateStopped {
+		t.Errorf("state %s, want stopped", st)
+	}
+}
+
+// TestRebuildAgents: the "not available" hint rebuilds the image with
+// what it has plus what was asked, Claude Code when that is nothing.
+func TestRebuildAgents(t *testing.T) {
+	agy, _ := harness.Get("agy")
+	claude, _ := harness.Get("claude")
+	for _, c := range []struct {
+		avail []harness.Name
+		asked harness.Harness
+		want  string
+	}{
+		{[]harness.Name{harness.Claude}, agy, "claude,antigravity"},
+		{[]harness.Name{harness.Antigravity}, claude, "claude,antigravity"},
+		{nil, agy, "antigravity"},
+		{nil, nil, "claude"},
+		{[]harness.Name{harness.Antigravity}, nil, "antigravity"},
+	} {
+		if got := HarnessList(rebuildAgents(c.avail, c.asked)); got != c.want {
+			t.Errorf("rebuildAgents(%v, %v) = %s, want %s", c.avail, c.asked, got, c.want)
+		}
+	}
+}

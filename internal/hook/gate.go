@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/andreujuanc/atelier/internal/config"
+	"github.com/andreujuanc/atelier/internal/harness"
 	"github.com/andreujuanc/atelier/internal/model"
 	"github.com/andreujuanc/atelier/internal/sandbox"
 	"github.com/andreujuanc/atelier/internal/store"
@@ -45,8 +46,11 @@ const (
 // one that fails: exit 0 with the error on stderr (there is no hook log in
 // here), except that an oversized PreToolUse input is still refused, and
 // that the assistant's guard (AssistantGuard, from the assistant's
-// container) refuses: it fails closed.
-func viaGate(event string, stdin io.Reader, stdout, stderr io.Writer, env func(string) string) int {
+// container) refuses: it fails closed. The hook of harness h other than
+// Claude Code names it (ControlRequest.Harness): the gate reads its input
+// and answers in its format (see serveAgy). nested, for Antigravity's, is
+// agyNested's answer here, where its processes are (ControlRequest.Nested).
+func viaGate(h harness.Name, event string, nested bool, stdin io.Reader, stdout, stderr io.Writer, env func(string) string) int {
 	var data []byte
 	var readErr error
 	if event != "" {
@@ -56,8 +60,14 @@ func viaGate(event string, stdin io.Reader, stdout, stderr io.Writer, env func(s
 	if readErr != nil {
 		req.ReadErr = readErr.Error()
 	}
+	partial := partialInput
+	if h == harness.Antigravity {
+		req.Harness = string(h)
+		req.Nested = nested
+		partial = partialAgyInput
+	}
 	if event == EventPreToolUse || event == EventAssistantGuard {
-		req.Landings = containerLandings(data)
+		req.Landings = landingsOf(data, partial)
 	}
 	// JSON escaping can grow odd paths and text past the line limit: then
 	// the guard goes without the landings (it still resolves the targets
@@ -88,7 +98,7 @@ func viaGate(event string, stdin io.Reader, stdout, stderr io.Writer, env func(s
 		return assistantRefuse(stderr, "", "its gate did not answer")
 	}
 	if event == EventPreToolUse && len(data) > maxInput {
-		in, _ := partialInput(data)
+		in, _ := partial(data)
 		return refuseOversized(stderr, in.ToolName)
 	}
 	return 0
@@ -144,11 +154,17 @@ func pickEnv(env func(string) string, keys []string) map[string]string {
 // The input is read with partialInput, which takes the same keys
 // json.Unmarshal would and skips large values without keeping them.
 func containerLandings(data []byte) []sandbox.Landing {
-	in, ok := partialInput(data)
+	return landingsOf(data, partialInput)
+}
+
+// landingsOf is containerLandings for input read with partial
+// (partialAgyInput for Antigravity's).
+func landingsOf(data []byte, partial func([]byte) (Input, bool)) []sandbox.Landing {
+	in, ok := partial(data)
 	if !ok {
 		return nil
 	}
-	targets, _ := guardTargets(in.ToolInput)
+	targets, _ := inputTargets(in)
 	var out []sandbox.Landing
 	seen := map[sandbox.Landing]bool{}
 	size := 0
@@ -281,7 +297,16 @@ func (s *TaskServer) hook(req sandbox.ControlRequest, body []byte, stdout, stder
 	// ATL_TASK and the rest of the container's environment are not passed:
 	// the scope decides the task.
 	env := envMap(req.Env, sandbox.HookEnv)
-	return s.d.serve(req.Event, body, readErr, landings, stdout, stderr, env)
+	h := harness.Claude
+	if req.Harness != "" {
+		hh, err := harness.Get(req.Harness)
+		if err != nil {
+			logError(s.d.p, io.Discard, req.Event, "", fmt.Errorf("gate: %w", err))
+			return 0
+		}
+		h = hh.Name()
+	}
+	return s.d.serveHarness(h, req.Event, body, readErr, landings, req.Nested, stdout, stderr, env)
 }
 
 // envMap is the environment of a request: the values of keys in m, nothing

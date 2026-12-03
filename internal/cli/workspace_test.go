@@ -1,15 +1,21 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/andreujuanc/atelier/internal/app"
+	"github.com/andreujuanc/atelier/internal/harness"
 	"github.com/andreujuanc/atelier/internal/tmux"
 	"github.com/andreujuanc/atelier/internal/workspace"
 )
@@ -168,7 +174,7 @@ func TestWorkspaces(t *testing.T) {
 func wsEnv(t *testing.T) (string, string) {
 	root := setup(t)
 	for _, k := range []string{"ATL_WORKSPACE", "ATL_WORKSPACE_VARS", "ATL_TMUX_SOCKET", "ATL_REPOS", "ATL_TASKS",
-		"ATL_SANDBOX_IMAGE", "ATL_SANDBOX_MOUNTS", "ATL_SANDBOX_CONTEXT", "ATL_SANDBOX_REGISTRIES", "ATL_CONTEXT"} {
+		"ATL_SANDBOX_IMAGE", "ATL_SANDBOX_MOUNTS", "ATL_SANDBOX_CONTEXT", "ATL_SANDBOX_REGISTRIES", "ATL_CONTEXT", "ATL_HARNESS"} {
 		t.Setenv(k, "")
 	}
 	t.Setenv("TMUX_TMPDIR", filepath.Join(root, "t"))
@@ -196,15 +202,16 @@ func doctorDetail(out, name string) string {
 // only the user's values.
 func TestWorkspaceSettings(t *testing.T) {
 	root, wsRoot := wsEnv(t)
-	if code, _, errs := atl(t, "workspace", "new", "a"); code != 0 {
+	repos := filepath.Join(root, "repos")
+	if code, _, errs := atl(t, "workspace", "new", "a", "--repos", repos); code != 0 {
 		t.Fatalf("new a: %d %s", code, errs)
 	}
-	if code, _, errs := atl(t, "workspace", "new", "b"); code != 0 {
+	if code, _, errs := atl(t, "workspace", "new", "b", "--repos", repos); code != 0 {
 		t.Fatalf("new b: %d %s", code, errs)
 	}
 	a, b := filepath.Join(wsRoot, "a"), filepath.Join(wsRoot, "b")
-	if toml, _ := os.ReadFile(filepath.Join(a, "atelier.toml")); strings.Contains(string(toml), "repos") {
-		t.Errorf("atelier.toml has repos with none given:\n%s", toml)
+	if toml, _ := os.ReadFile(filepath.Join(a, "atelier.toml")); !strings.Contains(string(toml), `repos = "`+repos+`"`) {
+		t.Errorf("atelier.toml lacks the repos given:\n%s", toml)
 	}
 	writeTOML := func(dir, s string) {
 		t.Helper()
@@ -217,7 +224,7 @@ func TestWorkspaceSettings(t *testing.T) {
 	_, out, _ := atl(t, "-w", "a", "doctor")
 	for name, want := range map[string]string{
 		"tmux_socket": "$ATL_TMUX_SOCKET = atl-a (default)",
-		"repos":       "$ATL_REPOS = " + filepath.Join(a, "repos") + " (default)",
+		"repos":       "$ATL_REPOS = " + repos + " (atelier.toml)",
 		"context":     "$ATL_CONTEXT unset",
 	} {
 		if want != "" && doctorDetail(out, name) != want {
@@ -271,7 +278,7 @@ func TestWorkspaceSettings(t *testing.T) {
 	_, out, _ = atl(t, "-w", "a", "doctor")
 	for name, want := range map[string]string{
 		"tmux_socket":    "$ATL_TMUX_SOCKET = atl-a (default)",
-		"repos":          "$ATL_REPOS = " + filepath.Join(a, "repos") + " (default)",
+		"repos":          "$ATL_REPOS = " + repos + " (atelier.toml)",
 		"context":        "$ATL_CONTEXT unset",
 		"sandbox.mounts": "$ATL_SANDBOX_MOUNTS unset",
 	} {
@@ -279,11 +286,14 @@ func TestWorkspaceSettings(t *testing.T) {
 			t.Errorf("-w a from b: %s = %q, want %q", name, d, want)
 		}
 	}
-	// ... nor are they for atl workspace new.
-	if code, _, errs := atl(t, "workspace", "new", "c"); code != 0 {
+	// ... nor are they for atl workspace new: its repos dir is not set.
+	if code, _, errs := atl(t, "workspace", "new", "c"); code != exitErr || !strings.Contains(errs, "repos dir not set: pass --repos DIR") {
+		t.Fatalf("new c without --repos: %d %s", code, errs)
+	}
+	if code, _, errs := atl(t, "workspace", "new", "c", "--repos", "repos"); code != 0 {
 		t.Fatalf("new c: %d %s", code, errs)
 	}
-	if toml, _ := os.ReadFile(filepath.Join(wsRoot, "c", "atelier.toml")); strings.Contains(string(toml), "repos") ||
+	if toml, _ := os.ReadFile(filepath.Join(wsRoot, "c", "atelier.toml")); !strings.Contains(string(toml), `repos = "`+repos+`"`) ||
 		strings.Contains(string(toml), "ctx-b") || strings.Contains(string(toml), "npmrc") {
 		t.Errorf("new c from b took b's values:\n%s", toml)
 	}
@@ -293,8 +303,8 @@ func TestWorkspaceSettings(t *testing.T) {
 	if d := doctorDetail(out, "context"); d != "$ATL_CONTEXT = 7 bytes (atelier.toml)" {
 		t.Errorf("b after an edit: context %q", d)
 	}
-	if d := doctorDetail(out, "repos"); d != "$ATL_REPOS = "+filepath.Join(b, "repos")+" (default)" {
-		t.Errorf("b after an edit: repos %q", d)
+	if d := doctorDetail(out, "repos"); d != "$ATL_REPOS unset" || !strings.Contains(out, "FAIL  repos dir ") {
+		t.Errorf("b after an edit: repos %q\n%s", d, out)
 	}
 	// A value the user set wins, also when switching.
 	t.Setenv("ATL_TMUX_SOCKET", "mine")
@@ -319,7 +329,7 @@ func TestWorkspaceSettings(t *testing.T) {
 // $ATL_TMUX_SOCKET is unset it keeps the sessions on tmux's default
 // server; on the host it needs the repos and refuses without them.
 func TestWorkspaceAdoptTmux(t *testing.T) {
-	_, wsRoot := wsEnv(t)
+	root, wsRoot := wsEnv(t)
 	mkdb := func(name string) string {
 		dir := filepath.Join(wsRoot, name)
 		if err := os.MkdirAll(filepath.Join(dir, "data"), 0o755); err != nil {
@@ -332,7 +342,7 @@ func TestWorkspaceAdoptTmux(t *testing.T) {
 	}
 	old := mkdb("old")
 	t.Setenv("ATL_WORKSPACE", old)
-	code, _, errs := atl(t, "workspace", "new", "old")
+	code, _, errs := atl(t, "workspace", "new", "old", "--repos", filepath.Join(root, "repos"))
 	if code != 0 || !strings.Contains(errs, `atl: note: tmux_socket = "default"`) {
 		t.Fatalf("new old: %d %q", code, errs)
 	}
@@ -359,8 +369,9 @@ func TestWorkspaceAdoptTmux(t *testing.T) {
 		}
 	}
 	repos := filepath.Join(wsRoot, "..", "box-repos")
+	git(t, root, "init", "-q", filepath.Join(repos, "app"))
 	if code, _, errs := atl(t, "workspace", "new", "host", "--repos", repos, "--mount", "/etc/hosts"); code != 0 ||
-		errs != "atl: repos = ~/box-repos (from --repos)\natl: sandbox.mounts = /etc/hosts (from --mount)\n" {
+		!strings.HasPrefix(errs, "atl: repos = ~/box-repos (from --repos)\natl: sandbox.mounts = /etc/hosts (from --mount)\n\nNext steps:\n") {
 		t.Fatalf("new host --repos: %d %q", code, errs)
 	}
 	toml, _ := os.ReadFile(filepath.Join(host, "atelier.toml"))
@@ -371,13 +382,13 @@ func TestWorkspaceAdoptTmux(t *testing.T) {
 	// $ATL_REPOS set by the user counts as given.
 	mkdb("host2")
 	t.Setenv("ATL_REPOS", repos)
-	if code, _, errs := atl(t, "workspace", "new", "host2"); code != 0 || errs != "atl: repos = ~/box-repos (from $ATL_REPOS)\n" {
+	if code, _, errs := atl(t, "workspace", "new", "host2"); code != 0 || !strings.HasPrefix(errs, "atl: repos = ~/box-repos (from $ATL_REPOS)\n\nNext steps:\n") {
 		t.Errorf("new host2 with $ATL_REPOS: %d %q", code, errs)
 	}
 	t.Setenv("ATL_REPOS", "")
 
 	// A new workspace (no database) gets its own server.
-	if code, _, errs := atl(t, "workspace", "new", "fresh"); code != 0 || errs != "" {
+	if code, _, errs := atl(t, "workspace", "new", "fresh", "--repos", repos); code != 0 || !strings.HasPrefix(errs, "atl: repos = ~/box-repos (from --repos)\n\nNext steps:\n") {
 		t.Errorf("new fresh: %d %q", code, errs)
 	}
 	if toml, _ := os.ReadFile(filepath.Join(wsRoot, "fresh", "atelier.toml")); strings.Contains(string(toml), "tmux_socket") {
@@ -408,8 +419,8 @@ func TestNoWorkspaceToken(t *testing.T) {
 // selected still shows the help, and atl workspace open without a name
 // (the selector) says it needs a terminal, whatever $ATL_WORKSPACE says.
 func TestWorkspaceSelectorRouting(t *testing.T) {
-	_, wsRoot := wsEnv(t)
-	if code, _, errs := atl(t, "workspace", "new", "a"); code != 0 {
+	root, wsRoot := wsEnv(t)
+	if code, _, errs := atl(t, "workspace", "new", "a", "--repos", filepath.Join(root, "repos")); code != 0 {
 		t.Fatalf("new a: %d %s", code, errs)
 	}
 	if code, out, errs := atl(t); code != 0 || !strings.Contains(out, "Usage:") || errs != "" {
@@ -440,8 +451,8 @@ func TestWorkspaceSelectorRouting(t *testing.T) {
 // `atl --workspace <name>` in the environment atl started with, not the
 // one a workspace was applied to.
 func TestReexec(t *testing.T) {
-	_, wsRoot := wsEnv(t)
-	if code, _, errs := atl(t, "workspace", "new", "a"); code != 0 {
+	root, wsRoot := wsEnv(t)
+	if code, _, errs := atl(t, "workspace", "new", "a", "--repos", filepath.Join(root, "repos")); code != 0 {
 		t.Fatalf("new a: %d %s", code, errs)
 	}
 	var gotBin string
@@ -496,6 +507,7 @@ func TestReexec(t *testing.T) {
 func TestWorkspaceAdoptDevcontainer(t *testing.T) {
 	_, wsRoot := wsEnv(t)
 	home := os.Getenv("HOME")
+	git(t, home, "init", "-q", filepath.Join(home, "src", "work", "app"))
 	dir := filepath.Join(wsRoot, "work")
 	for _, d := range []string{"data", ".devcontainer"} {
 		if err := os.MkdirAll(filepath.Join(dir, d), 0o755); err != nil {
@@ -552,5 +564,268 @@ func TestWorkspaceAdoptDevcontainer(t *testing.T) {
 	_, out, _ = atl(t, "-w", "work", "doctor")
 	if d := doctorDetail(out, "tmux_socket"); d != "$ATL_TMUX_SOCKET = atl-work (default)" {
 		t.Errorf("tmux_socket %q", d)
+	}
+}
+
+// The task image is never asked in tests (no Docker): as when it does not
+// answer, unless a test says otherwise (stubImage).
+func init() {
+	imageAgents = func(context.Context, string) (app.ImageInfo, error) {
+		return app.ImageInfo{}, errors.New("no docker in tests")
+	}
+}
+
+// stubImage makes the task image have agents (built when not nil).
+func stubImage(t *testing.T, agents []harness.Name, custom bool) {
+	old := imageAgents
+	t.Cleanup(func() { imageAgents = old })
+	imageAgents = func(context.Context, string) (app.ImageInfo, error) {
+		return app.ImageInfo{Present: agents != nil, Agents: agents, Custom: custom}, nil
+	}
+}
+
+// TestWorkspaceNewNextSteps: atl workspace new prints, after what it
+// wrote, the commands that set the workspace up for its agents (--agents,
+// else the --harness one, else those of the task image, else claude),
+// never asking without a terminal, and records the agents chosen.
+func TestWorkspaceNewNextSteps(t *testing.T) {
+	setup(t)
+	wsRoot := os.Getenv("ATL_WORKSPACES")
+	t.Setenv("ATL_WORKSPACE", "")
+	t.Setenv("ATL_SANDBOX", "")
+	os.Unsetenv("ATL_SANDBOX")
+	recorded := func(name string) []harness.Name { return workspace.Agents(filepath.Join(wsRoot, name, "state")) }
+
+	code, out, errs := atl(t, "workspace", "new", "both", "--agents", "claude,agy", "--harness", "agy")
+	if code != 0 || out != "both\t"+filepath.Join(wsRoot, "both")+"\n" {
+		t.Fatalf("new both: %d %q %q", code, out, errs)
+	}
+	for _, want := range []string{"atl: harness = antigravity (from --harness)\n", "\nNext steps:\n",
+		"  1. atl -w both image build --agents claude,antigravity", "# the task image, shared by workspaces without [sandbox] image",
+		"  2. atl -w both token ",
+		"  2. atl -w both token --agent claude ", "  3. atl -w both token --agent antigravity ", "# Antigravity's Google login for task sessions (once)",
+		"  4. atl -w both ", "g shows what is left to set up"} {
+		if !strings.Contains(errs, want) {
+			t.Errorf("both: no %q in\n%s", want, errs)
+		}
+	}
+	if cfg, err := workspace.ReadConfig(filepath.Join(wsRoot, "both")); err != nil || cfg.Harness != "antigravity" {
+		t.Errorf("both: harness %q, %v", cfg.Harness, err)
+	}
+	if got := recorded("both"); !slices.Equal(got, []harness.Name{harness.Claude, harness.Antigravity}) {
+		t.Errorf("both: recorded %v", got)
+	}
+
+	// --agents only: no harness written; no Claude Code token step without it, Antigravity's login instead.
+	code, _, errs = atl(t, "workspace", "new", "agy-only", "--agents", "antigravity")
+	if code != 0 || !strings.Contains(errs, "image build --agents antigravity ") || strings.Contains(errs, "Claude Code's login") || !strings.Contains(errs, "agy-only token --agent antigravity ") ||
+		strings.Contains(errs, "harness =") || strings.Contains(errs, "GEMINI_API_KEY") {
+		t.Errorf("agy-only: %d\n%s", code, errs)
+	}
+	// --harness only: its agent.
+	if code, _, errs = atl(t, "workspace", "new", "cc", "--harness", "claude-code"); code != 0 ||
+		!strings.Contains(errs, "image build --agents claude ") || !strings.Contains(errs, "atl -w cc token") || strings.Contains(errs, "GEMINI") ||
+		!slices.Equal(recorded("cc"), []harness.Name{harness.Claude}) {
+		t.Errorf("cc: %d\n%s", code, errs)
+	}
+	// Neither, no terminal: no question; Claude Code, saying how to add
+	// Antigravity; nothing recorded.
+	if code, _, errs = atl(t, "workspace", "new", "plain"); code != 0 || strings.Contains(errs, "Choose") ||
+		!strings.Contains(errs, "image build --agents claude ") || !strings.Contains(errs, "(claude,antigravity for Antigravity too)") ||
+		recorded("plain") != nil {
+		t.Errorf("plain: %d\n%s", code, errs)
+	}
+	// Refused before anything is written.
+	for _, c := range [][]string{{"--agents", "gemini"}, {"--agents", ","}, {"--agents", "claude", "--harness", "antigravity"}, {"--harness", "x"}} {
+		code, _, errs := atl(t, append([]string{"workspace", "new", "bad"}, c...)...)
+		if code != exitUsage {
+			t.Errorf("%v: %d %q", c, code, errs)
+		}
+		if _, err := os.Stat(filepath.Join(wsRoot, "bad")); err == nil {
+			t.Fatalf("%v: created", c)
+		}
+	}
+
+	// The shared image has both: building it for a Claude-only workspace
+	// keeps Antigravity; without a choice, the image's agents.
+	stubImage(t, []harness.Name{harness.Claude, harness.Antigravity}, false)
+	if code, _, errs = atl(t, "workspace", "new", "second", "--agents", "claude"); code != 0 ||
+		!strings.Contains(errs, "image build --agents claude,antigravity ") || strings.Contains(errs, "GEMINI") ||
+		!slices.Equal(recorded("second"), []harness.Name{harness.Claude}) {
+		t.Errorf("second: %d\n%s", code, errs)
+	}
+	if code, _, errs = atl(t, "workspace", "new", "third"); code != 0 ||
+		!strings.Contains(errs, "image build --agents claude,antigravity ") || strings.Contains(errs, "for Antigravity too") {
+		t.Errorf("third: %d\n%s", code, errs)
+	}
+	// Its own image: only what it chose.
+	if code, _, errs = atl(t, "workspace", "new", "own", "--image", "corp/dev", "--agents", "claude"); code != 0 ||
+		!strings.Contains(errs, "image build --agents claude ") || !strings.Contains(errs, "# the task image: what task sessions run in") {
+		t.Errorf("own: %d\n%s", code, errs)
+	}
+	// A custom image: not atl's to build.
+	stubImage(t, []harness.Name{harness.Claude}, true)
+	if code, _, errs = atl(t, "workspace", "new", "cust", "--image", "corp/dev", "--agents", "claude"); code != 0 ||
+		strings.Contains(errs, "image build") || !strings.Contains(errs, "custom image corp/dev: atl doesn't build it; it needs claude") {
+		t.Errorf("cust: %d\n%s", code, errs)
+	}
+
+	// The sandbox off: the agent CLIs on PATH, no image, no token.
+	t.Setenv("ATL_SANDBOX", "off")
+	if code, _, errs = atl(t, "workspace", "new", "host", "--agents", "claude,antigravity"); code != 0 || strings.Contains(errs, "image build") ||
+		strings.Contains(errs, "token") || !strings.Contains(errs, "install claude and agy on PATH and log in") {
+		t.Errorf("host: %d\n%s", code, errs)
+	}
+}
+
+// TestWorkspaceNewPrompts: on a terminal, without --agents or --harness,
+// atl workspace new asks which agents (image.AskAgents, preselecting
+// those of the task image) and, for both, which default; enter takes the
+// default, a bad answer asks again, the end of input creates nothing. A
+// workspace that would be refused is refused before any question.
+func TestWorkspaceNewPrompts(t *testing.T) {
+	setup(t)
+	wsRoot, repos := os.Getenv("ATL_WORKSPACES"), os.Getenv("ATL_REPOS")
+	t.Setenv("ATL_WORKSPACE", "")
+	t.Setenv("ATL_SANDBOX", "")
+	os.Unsetenv("ATL_SANDBOX")
+	old := promptable
+	t.Cleanup(func() { promptable = old })
+	asked := 0
+	promptable = func(io.Reader, io.Writer) bool { asked++; return true }
+	run := func(name, input string, flags ...string) (int, string) {
+		var out, errb bytes.Buffer
+		code := runIn(context.Background(), append([]string{"workspace", "new", name}, flags...), strings.NewReader(input), &out, &errb)
+		return code, errb.String()
+	}
+	for _, c := range []struct {
+		name, input, harness string
+		agents               []harness.Name
+		has, hasNot          []string
+	}{
+		{"both-agy", "3\n2\n", "antigravity", []harness.Name{harness.Claude, harness.Antigravity}, []string{
+			"Workspace both-agy: task sessions run in containers made from the task image atelier-task (shared by workspaces without [sandbox] image).",
+			"Which agent CLIs should the task image have?", "  1) Claude Code (claude)\n  2) Antigravity (agy)\n  3) both\n",
+			"Choose 1, 2 or 3 [1]: ", "Default agent of new sessions", "  3. ask each time\n", "Choice [1-3, default 3]: ", "--agents claude,antigravity"}, nil},
+		{"both-ask", "3\n\n", "", []harness.Name{harness.Claude, harness.Antigravity}, []string{"--agents claude,antigravity"}, []string{"harness ="}},
+		{"dflt", "\n", "", []harness.Name{harness.Claude}, []string{"--agents claude ", "token"}, []string{"Default agent", "for Antigravity too"}},
+		{"retry", "9\nx\n2\n", "", []harness.Name{harness.Antigravity}, []string{`"9" is not 1, 2 or 3.`, `"x" is not 1, 2 or 3.`, "--agents antigravity ", "token --agent antigravity"}, []string{"Claude Code's login"}},
+	} {
+		code, errs := run(c.name, c.input)
+		if code != 0 {
+			t.Fatalf("%s: %d %s", c.name, code, errs)
+		}
+		for _, s := range c.has {
+			if !strings.Contains(errs, s) {
+				t.Errorf("%s: no %q in\n%s", c.name, s, errs)
+			}
+		}
+		for _, s := range c.hasNot {
+			if strings.Contains(errs, s) {
+				t.Errorf("%s: %q in\n%s", c.name, s, errs)
+			}
+		}
+		if cfg, err := workspace.ReadConfig(filepath.Join(wsRoot, c.name)); err != nil || cfg.Harness != c.harness {
+			t.Errorf("%s: harness %q, %v", c.name, cfg.Harness, err)
+		}
+		if got := workspace.Agents(filepath.Join(wsRoot, c.name, "state")); !slices.Equal(got, c.agents) {
+			t.Errorf("%s: recorded %v", c.name, got)
+		}
+	}
+	// The end of input: nothing created.
+	for _, input := range []string{"", "3\n", "9\n"} {
+		if code, errs := run("eof", input); code == 0 || !strings.Contains(errs, "not created") {
+			t.Errorf("%q: %d %s", input, code, errs)
+		}
+		if _, err := os.Stat(filepath.Join(wsRoot, "eof")); err == nil {
+			t.Fatalf("%q: created", input)
+		}
+	}
+	// Flags given: no question.
+	n := asked
+	if code, errs := run("flagged", "", "--agents", "claude"); code != 0 || strings.Contains(errs, "Choose") || asked != n {
+		t.Errorf("flagged: %d %d %s", code, asked-n, errs)
+	}
+	if code, errs := run("flagged2", "", "--harness", "agy"); code != 0 || strings.Contains(errs, "Choose") || asked != n {
+		t.Errorf("flagged2: %d %s", code, errs)
+	}
+	// Refused (it exists; a box's workspace without its repos): said
+	// before any question, on a terminal or not.
+	box := filepath.Join(wsRoot, "box")
+	if err := os.MkdirAll(filepath.Join(box, "data"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(box, "data", "atelier.db"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ATL_REPOS", "")
+	for _, name := range []string{"both-agy", "box"} {
+		for _, tty := range []bool{true, false} {
+			promptable = func(io.Reader, io.Writer) bool { asked++; return tty }
+			n := asked
+			code, errs := run(name, "3\n2\n")
+			if code == 0 || strings.Contains(errs, "Which agent") || strings.Contains(errs, "Next steps") || asked != n {
+				t.Errorf("%s (tty %v): %d, asked %d\n%s", name, tty, code, asked-n, errs)
+			}
+		}
+	}
+
+	t.Setenv("ATL_REPOS", repos)
+
+	// The shared image has Antigravity: it is preselected.
+	promptable = func(io.Reader, io.Writer) bool { return true }
+	stubImage(t, []harness.Name{harness.Antigravity}, false)
+	if code, errs := run("pre", "\n"); code != 0 || !strings.Contains(errs, "Choose 1, 2 or 3 [2]: ") ||
+		!strings.Contains(errs, "It has Antigravity now; building it keeps them") {
+		t.Errorf("preselected: %d\n%s", code, errs)
+	}
+	// The sandbox off: which agents the user will run, no image.
+	t.Setenv("ATL_SANDBOX", "off")
+	if code, errs := run("hostq", "2\n"); code != 0 || !strings.Contains(errs, "Which agents will you use in workspace hostq? (install them on this machine") ||
+		strings.Contains(errs, "task image") || !strings.Contains(errs, "install agy on PATH") {
+		t.Errorf("sandbox off: %d\n%s", code, errs)
+	}
+}
+
+// TestAskNewWorkspaceCancel: Ctrl-C (the context done) ends either
+// question at once, even though the read is still blocked.
+func TestAskNewWorkspaceCancel(t *testing.T) {
+	for _, typed := range []string{"", "3\n"} {
+		pr, pw := io.Pipe()
+		ctx, cancel := context.WithCancel(context.Background())
+		go func() {
+			if typed != "" {
+				pw.Write([]byte(typed))
+			}
+			time.Sleep(50 * time.Millisecond)
+			cancel()
+		}()
+		done := make(chan error, 1)
+		var w strings.Builder
+		go func() {
+			_, _, err := askNewWorkspace(ctx, pr, &w, stepsFor{name: "x", image: "atelier-task"})
+			done <- err
+		}()
+		select {
+		case err := <-done:
+			if !errors.Is(err, context.Canceled) {
+				t.Errorf("%q: %v", typed, err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%q: the cancel was ignored", typed)
+		}
+		pw.Close()
+		cancel()
+	}
+}
+
+func TestNextSteps(t *testing.T) {
+	got := nextSteps(stepsFor{name: "w", agents: []harness.Name{harness.Claude}, image: "corp/dev"})
+	want := "\nNext steps:\n" +
+		"  1. atl -w w image build --agents claude  # the task image: what task sessions run in\n" +
+		"  2. atl -w w token                        # Claude Code's login for task sessions (once)\n" +
+		"  3. atl -w w                              # the TUI; g shows what is left to set up\n"
+	if got != want {
+		t.Errorf("got\n%s\nwant\n%s", got, want)
 	}
 }

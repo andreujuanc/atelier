@@ -149,6 +149,7 @@ func TestAdoptDevcontainer(t *testing.T) {
   },
   "remoteEnv": {"ATL_SANDBOX_CONTEXT": "/* sandboxed */ rules"},
 }`)
+	gitRepos(t, filepath.Join(home, "src", "work"), "app")
 	p, err := Prepare(root, "work", Config{})
 	if err != nil {
 		t.Fatal(err)
@@ -206,8 +207,9 @@ func TestAdoptDevcontainer(t *testing.T) {
   "mounts": [
     {"source": "/srv/git/personal.gitconfig", "target": "/root/.gitconfig", "type": "bind"},
   ],
-  "containerEnv": {"ATL_REPOS": "/srv/personal", "ATL_SANDBOX": "off", "ATL_WORKSPACE": "/somewhere/else"}
+  "containerEnv": {"ATL_REPOS": "${localEnv:HOME}/srv/personal", "ATL_SANDBOX": "off", "ATL_WORKSPACE": "/somewhere/else"}
 }`)
+	gitRepos(t, filepath.Join(home, "srv", "personal"), "app")
 	p, err = Prepare(root, "personal", Config{})
 	if err != nil {
 		t.Fatal(err)
@@ -219,7 +221,8 @@ func TestAdoptDevcontainer(t *testing.T) {
 		t.Errorf("warnings %q", p.Warnings)
 	}
 	def := box(t, root, "def", `{"mounts": ["source=${localEnv:HOME}/ws/def/gitconfig,target=/home/node/.gitconfig,type=bind"],
-  "containerEnv": {"ATL_REPOS": "/srv/def", "ATL_WORKSPACE": "def"}}`)
+  "containerEnv": {"ATL_REPOS": "${localEnv:HOME}/srv/def", "ATL_WORKSPACE": "def"}}`)
+	gitRepos(t, filepath.Join(home, "srv", "def"), "app")
 	p, err = Prepare(root, "def", Config{})
 	if err != nil {
 		t.Fatal(err)
@@ -245,7 +248,7 @@ func TestAdoptDevcontainer(t *testing.T) {
 	}
 	// A devcontainer.json that does not parse: said, nothing taken.
 	box(t, root, "broken", `{"containerEnv": {`)
-	p, err = Prepare(root, "broken", Config{Repos: "/srv/b"})
+	p, err = Prepare(root, "broken", Config{Repos: filepath.Join(home, "src", "work")})
 	if err != nil || len(p.Warnings) != 1 || !strings.Contains(p.Warnings[0], "parse "+DevcontainerFile) {
 		t.Errorf("broken: %v %+v", err, p)
 	}
@@ -256,8 +259,12 @@ func TestAdoptDevcontainer(t *testing.T) {
 // planned setting says which.
 func TestAdoptPrecedence(t *testing.T) {
 	root := env(t)
-	box(t, root, "alpha", `{"containerEnv": {"ATL_REPOS": "/srv/dc-repos", "ATL_SANDBOX_IMAGE": "dc-image", "ATL_SANDBOX_MOUNTS": "/dc/mount"}}`)
-	t.Setenv("ATL_REPOS", "/srv/env-repos")
+	home := os.Getenv("HOME")
+	for _, d := range []string{"dc-repos", "env-repos", "flag"} {
+		gitRepos(t, filepath.Join(home, d), "app")
+	}
+	box(t, root, "alpha", `{"containerEnv": {"ATL_REPOS": "${localEnv:HOME}/dc-repos", "ATL_SANDBOX_IMAGE": "dc-image", "ATL_SANDBOX_MOUNTS": "/dc/mount"}}`)
+	t.Setenv("ATL_REPOS", filepath.Join(home, "env-repos"))
 	t.Setenv("ATL_CONTEXT", "env context")
 	t.Setenv("ATL_SANDBOX_IMAGE", "env-image")
 	p, err := Prepare(root, "alpha", Config{Sandbox: &SandboxConfig{Image: "flag-image"}})
@@ -265,7 +272,7 @@ func TestAdoptPrecedence(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{
-		"repos = /srv/dc-repos (from " + DevcontainerFile + ")",
+		"repos = ~/dc-repos (from " + DevcontainerFile + ")",
 		`context = "env context" (from $ATL_CONTEXT)`,
 		"sandbox.image = flag-image (from --image)",
 		"sandbox.mounts = /dc/mount (from " + DevcontainerFile + ")",
@@ -275,16 +282,16 @@ func TestAdoptPrecedence(t *testing.T) {
 	}
 	// A value atl set for a workspace is not the user's.
 	t.Setenv(VarsVar, "ATL_CONTEXT="+valueHash("env context"))
-	p, err = Prepare(root, "alpha", Config{Repos: "/srv/flag"})
+	p, err = Prepare(root, "alpha", Config{Repos: filepath.Join(home, "flag")})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := plannedLines(p); len(got) != 3 || got[0] != "repos = /srv/flag (from --repos)" || got[1] != "sandbox.image = dc-image (from "+DevcontainerFile+")" {
+	if got := plannedLines(p); len(got) != 3 || got[0] != "repos = ~/flag (from --repos)" || got[1] != "sandbox.image = dc-image (from "+DevcontainerFile+")" {
 		t.Errorf("settings %q", got)
 	}
 	// A new workspace (no directory yet) reads no devcontainer.json.
 	p, err = Prepare(root, "beta", Config{})
-	if err != nil || p.Adopt || len(plannedLines(p)) != 2 || plannedLines(p)[0] != "repos = /srv/env-repos (from $ATL_REPOS)" {
+	if err != nil || p.Adopt || len(plannedLines(p)) != 2 || plannedLines(p)[0] != "repos = ~/env-repos (from $ATL_REPOS)" {
 		t.Errorf("beta: %v %q", err, plannedLines(p))
 	}
 }

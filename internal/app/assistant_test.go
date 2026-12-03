@@ -123,7 +123,7 @@ func TestAssistant(t *testing.T) {
 	}
 
 	// Recover and Done of a task leave the assistant alone.
-	s, err := e.app.NewSession(ctx, "alpha")
+	s, err := e.app.NewSession(ctx, "alpha", "")
 	if err != nil {
 		t.Fatal(err)
 	}

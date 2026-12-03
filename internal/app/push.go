@@ -10,6 +10,7 @@ import (
 	"github.com/andreujuanc/atelier/internal/gitx"
 	"github.com/andreujuanc/atelier/internal/model"
 	"github.com/andreujuanc/atelier/internal/store"
+	"github.com/andreujuanc/atelier/internal/workspace"
 )
 
 // RemoteResult is the outcome of Push or Fetch for one repo of a task.
@@ -124,6 +125,11 @@ func (a *App) Fetch(ctx context.Context, ref string, o FetchOpts, out io.Writer)
 // task's gate names its task so: no prefix or id-as-slug matching, and a
 // deleted task never turns into another).
 func (a *App) remoteRepos(ctx context.Context, ref string, id int64, repo string) (*model.Task, []model.TaskRepo, error) {
+	if a.Paths.Repos == "" {
+		// push and fetch skip atl's repos check (a task's gate runs them):
+		// never a canonical clone relative to the current directory.
+		return nil, nil, fmt.Errorf("repos dir not set: set repos in the workspace's %s or $%s", workspace.File, workspace.ReposVar)
+	}
 	var t *model.Task
 	var err error
 	if id != 0 {

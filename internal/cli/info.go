@@ -14,6 +14,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/andreujuanc/atelier/internal/app"
+	"github.com/andreujuanc/atelier/internal/harness"
 	"github.com/andreujuanc/atelier/internal/model"
 	"github.com/andreujuanc/atelier/internal/sandbox"
 )
@@ -84,6 +85,7 @@ type jsonCommit struct {
 type jsonShowSession struct {
 	ID              int64  `json:"id"`
 	Name            string `json:"name"`
+	Harness         string `json:"harness"`
 	ClaudeSessionID string `json:"claude_session_id"`
 	State           string `json:"state"`
 	TmuxTarget      string `json:"tmux_target"`
@@ -110,7 +112,7 @@ func showJSON(d *app.TaskDetail) jsonShow {
 		out.Repos = append(out.Repos, jr)
 	}
 	for _, s := range d.Sessions {
-		out.Sessions = append(out.Sessions, jsonShowSession{ID: s.ID, Name: s.Name, ClaudeSessionID: s.ClaudeSessionID,
+		out.Sessions = append(out.Sessions, jsonShowSession{ID: s.ID, Name: s.Name, Harness: sessionHarness(s), ClaudeSessionID: s.ClaudeSessionID,
 			State: string(s.State), TmuxTarget: s.TmuxTarget, CreatedAt: rfc3339(s.CreatedAt),
 			LastEventAt: rfc3339(s.LastEventAt), TranscriptPath: s.TranscriptPath, Title: d.SessionTitles[s.ID]})
 	}
@@ -230,16 +232,24 @@ func writeShow(w io.Writer, d *app.TaskDetail) {
 		fmt.Fprintln(w, "  (none)")
 	}
 	for _, s := range d.Sessions {
+		h := sessionHarness(s)
 		name := s.Name
 		if name == "" {
-			name = "claude-" + strconv.FormatInt(s.ID, 10)
+			name = harness.WindowName(s.Harness, s.ID)
 		}
 		fmt.Fprintf(w, "  %d %s  %s  last event %s\n", s.ID, name, s.State, localTime(s.LastEventAt))
+		if h != model.DefaultHarness {
+			fmt.Fprintf(w, "    harness     %s\n", sanitize(h))
+		}
 		if title := d.SessionTitles[s.ID]; title != "" {
 			fmt.Fprintf(w, "    title       %s\n", sanitize(title))
 		}
 		if s.ClaudeSessionID != "" {
-			fmt.Fprintf(w, "    claude id   %s\n", sanitize(s.ClaudeSessionID))
+			label := "claude id"
+			if h != model.DefaultHarness {
+				label = "conv id" // the harness's conversation id
+			}
+			fmt.Fprintf(w, "    %-11s %s\n", label, sanitize(s.ClaudeSessionID))
 		}
 		if s.TranscriptPath != "" {
 			fmt.Fprintf(w, "    transcript  %s\n", sanitize(s.TranscriptPath))
@@ -567,4 +577,13 @@ func sanitize(s string) string {
 		}
 		return r
 	}, s)
+}
+
+// sessionHarness is the name of the agent harness s runs in
+// (model.DefaultHarness for a row that names none).
+func sessionHarness(s model.Session) string {
+	if s.Harness == "" {
+		return model.DefaultHarness
+	}
+	return s.Harness
 }
