@@ -92,9 +92,10 @@ var (
 )
 
 // Hazards lists the settings of the repo at dir that make atl refuse a git
-// command now. With origin (the repo's pinned origin), the repo's own http.*
-// settings count when origin's URLs are http(s), and with git-lfs on, a
-// current origin that differs from it.
+// command now. With origin (the repo's pinned origin; the zero Origin for a
+// repo pinned as having none), the repo's own http.* settings count when
+// origin's URLs are http(s), and with git-lfs on, a current origin that
+// differs from it (for a repo pinned as having none: any origin).
 //
 // An include (include.path, includeIf.<condition>.path) in the repo's own
 // config blocks every command that is checked: what an include brings in
@@ -164,11 +165,14 @@ func hazards(ctx context.Context, dir string, origin *Origin, cfgArgs []string) 
 		}
 	}
 	if lfs && origin != nil {
-		now, ok, err := CurrentOrigin(ctx, dir)
+		// now is the zero Origin when the config has none: equal to the
+		// zero origin of a repo pinned as having none, whose git-lfs has
+		// no remote to download from.
+		now, _, err := CurrentOrigin(ctx, dir)
 		if err != nil {
 			return nil, err
 		}
-		if !ok || !now.Equal(*origin) {
+		if !now.Equal(*origin) {
 			out = append(out, Hazard{Scope: "local", Key: "remote.origin.url", Value: printable(now.String()), ops: opCheckout,
 				Why: "git-lfs would download from, not from the pinned origin " + printable(origin.String())})
 		}

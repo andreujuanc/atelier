@@ -205,6 +205,10 @@ CREATE INDEX learning_skips_task ON learning_skips(task_id);`,
 	// from before ran Claude Code. claude_session_id holds that harness's
 	// conversation id.
 	`ALTER TABLE sessions ADD COLUMN harness TEXT NOT NULL DEFAULT 'claude';`,
+	// v13: an rw repo whose base is a local branch of its canonical clone
+	// (the repo has no origin; model.TaskRepo.BaseLocal). Every base from
+	// before is origin's.
+	`ALTER TABLE task_repos ADD COLUMN base_local INTEGER NOT NULL DEFAULT 0;`,
 }
 
 // maxSessionTranscripts caps the session_transcripts rows of one session

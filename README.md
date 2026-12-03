@@ -308,7 +308,7 @@ atl learnings edit <id> < file       # reword it (one line)
 atl learnings rm <id>                # forget it and its occurrences
 atl assistant [task]                 # the atelier assistant (own container per workspace)
 atl repos                            # git repos in the repos dir
-atl repos pin <repo>                 # accept a changed origin URL
+atl repos pin <repo>                 # accept a changed (or first) origin URL
 atl token [--agent NAME] [--paste]   # log in an agent for task sessions (claude: setup-token; antigravity: Google login)
 atl image build [--agents LIST] [--base REF] [--update] [--force] [--yes]   # build the task image (agent CLIs: claude, antigravity, all)
 atl image status [--json]            # the task image: present, ID, agent CLIs in it, base image

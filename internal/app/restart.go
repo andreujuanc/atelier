@@ -123,14 +123,10 @@ func (a *App) AddRepos(ctx context.Context, ref string, repos []RepoArg, o AddOp
 			if _, err := a.checkAdd(ctx, t, w.name, w.mode); err != nil {
 				return err
 			}
-			if w.mode == model.ModeRW && !o.NoFetch {
-				fmt.Fprintf(a.out(), "fetching %s...\n", w.name)
-				if err := a.fetchOrigin(ctx, w.name, a.Paths.RepoPath(w.name)); err != nil {
-					return fmt.Errorf("repo %s: %w", w.name, err)
-				}
-			}
 			if w.mode == model.ModeRW {
-				if _, _, err := resolveBase(ctx, w.name, a.Paths.RepoPath(w.name), t.Base); err != nil {
+				// The add (addRepoLocked) resolves the base again, and
+				// warns of a local one.
+				if err := a.taskBase(ctx, &model.TaskRepo{Name: w.name, Mode: w.mode}, t.Base, !o.NoFetch, false); err != nil {
 					return err
 				}
 				if err := checkBranchFree(ctx, w.name, a.Paths.RepoPath(w.name), t.Branch); err != nil {

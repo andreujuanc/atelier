@@ -145,8 +145,8 @@ func insertTask(ctx context.Context, tx *sql.Tx, t *model.Task) error {
 	}
 	for i, r := range t.Repos {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO task_repos
-			(task_id, name, mode, base_branch, base_commit, position) VALUES (?, ?, ?, ?, ?, ?)`,
-			id, r.Name, string(r.Mode), r.BaseBranch, r.BaseCommit, i); err != nil {
+			(task_id, name, mode, base_branch, base_commit, base_local, position) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			id, r.Name, string(r.Mode), r.BaseBranch, r.BaseCommit, r.BaseLocal, i); err != nil {
 			return fmt.Errorf("store: insert repo %q for task %q: %w", r.Name, t.Slug, err)
 		}
 	}
@@ -194,7 +194,7 @@ func loadRepos(ctx context.Context, q querier, tasks []*model.Task, where string
 		t.Repos = []model.TaskRepo{}
 		byID[t.ID] = t
 	}
-	rows, err := q.QueryContext(ctx, `SELECT task_id, name, mode, base_branch, base_commit
+	rows, err := q.QueryContext(ctx, `SELECT task_id, name, mode, base_branch, base_commit, base_local
 		FROM task_repos WHERE `+where+` ORDER BY task_id, position`, args...)
 	if err != nil {
 		return err
@@ -204,7 +204,7 @@ func loadRepos(ctx context.Context, q querier, tasks []*model.Task, where string
 		var id int64
 		var r model.TaskRepo
 		var mode string
-		if err := rows.Scan(&id, &r.Name, &mode, &r.BaseBranch, &r.BaseCommit); err != nil {
+		if err := rows.Scan(&id, &r.Name, &mode, &r.BaseBranch, &r.BaseCommit, &r.BaseLocal); err != nil {
 			return err
 		}
 		r.Mode = model.Mode(mode)
@@ -397,8 +397,8 @@ func (s *Store) ReopenTask(ctx context.Context, id int64, to model.Status, rebas
 		return fmt.Errorf("store: task %d is %s: %w", id, st, ErrTaskOpen)
 	}
 	for _, r := range rebased {
-		res, err := tx.ExecContext(ctx, `UPDATE task_repos SET base_branch = ?, base_commit = ?
-			WHERE task_id = ? AND name = ? AND mode = 'rw'`, r.BaseBranch, r.BaseCommit, id, r.Name)
+		res, err := tx.ExecContext(ctx, `UPDATE task_repos SET base_branch = ?, base_commit = ?, base_local = ?
+			WHERE task_id = ? AND name = ? AND mode = 'rw'`, r.BaseBranch, r.BaseCommit, r.BaseLocal, id, r.Name)
 		if err != nil {
 			return fmt.Errorf("store: set base of repo %q for task %d: %w", r.Name, id, err)
 		}
@@ -554,9 +554,9 @@ func (s *Store) AddTaskRepo(ctx context.Context, taskID int64, r model.TaskRepo)
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO task_repos
-		(task_id, name, mode, base_branch, base_commit, position)
-		VALUES (?, ?, ?, ?, ?, (SELECT COALESCE(MAX(position), -1) + 1 FROM task_repos WHERE task_id = ?))`,
-		taskID, r.Name, string(r.Mode), r.BaseBranch, r.BaseCommit, taskID); err != nil {
+		(task_id, name, mode, base_branch, base_commit, base_local, position)
+		VALUES (?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(position), -1) + 1 FROM task_repos WHERE task_id = ?))`,
+		taskID, r.Name, string(r.Mode), r.BaseBranch, r.BaseCommit, r.BaseLocal, taskID); err != nil {
 		return fmt.Errorf("store: insert repo %q for task %d: %w", r.Name, taskID, err)
 	}
 	return tx.Commit()
@@ -578,8 +578,8 @@ func (s *Store) UpgradeTaskRepo(ctx context.Context, taskID int64, r model.TaskR
 	if err := touchOpenTask(ctx, tx, taskID); err != nil {
 		return err
 	}
-	res, err := tx.ExecContext(ctx, `UPDATE task_repos SET mode = 'rw', base_branch = ?, base_commit = ?
-		WHERE task_id = ? AND name = ? AND mode = 'ro'`, r.BaseBranch, r.BaseCommit, taskID, r.Name)
+	res, err := tx.ExecContext(ctx, `UPDATE task_repos SET mode = 'rw', base_branch = ?, base_commit = ?, base_local = ?
+		WHERE task_id = ? AND name = ? AND mode = 'ro'`, r.BaseBranch, r.BaseCommit, r.BaseLocal, taskID, r.Name)
 	if err != nil {
 		return fmt.Errorf("store: upgrade repo %q for task %d: %w", r.Name, taskID, err)
 	}

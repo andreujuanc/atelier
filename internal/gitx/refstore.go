@@ -492,6 +492,10 @@ func readRefs(d *nofollow.Dir) (map[string]string, error) {
 // (git-check-ref-format(1)).
 var refNameChars = regexp.MustCompile(`[\x00-\x20\x7f~^:?*\[\\]|\.\.|@\{|//`)
 
+// ValidBranchName reports whether name is a branch name git takes for one
+// (refs/heads/<name> passes plainRefName).
+func ValidBranchName(name string) bool { return plainRefName("refs/heads/" + name) }
+
 // plainRefName reports whether name is a ref under refs/ that git takes for
 // one (git check-ref-format).
 func plainRefName(name string) bool {

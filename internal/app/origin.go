@@ -15,11 +15,30 @@ import (
 	"github.com/andreujuanc/atelier/internal/model"
 )
 
+// originPin is what a pin file (config.Paths.OriginPin) holds: origin's
+// URLs, as {"urls": [...], "push_urls": [...]}; or, for a repo that had no
+// origin when atl pinned it, {"none": true} (None), and no URL.
+type originPin struct {
+	gitx.Origin
+	None bool `json:"none,omitempty"`
+}
+
+func (p originPin) valid() bool {
+	if p.None {
+		return len(p.URLs) == 0 && len(p.PushURLs) == 0
+	}
+	return p.Origin.Valid()
+}
+
 // pinOrigin returns repo name's pinned origin (see config.Paths.OriginPin),
 // pinning it first if it has none: origin's URLs as the config of the repo
 // at dir says them now (before any url.<base>.insteadOf rule: the user's
-// own rules apply when it is used). ok is false when there is no pin and
-// the repo has no origin.
+// own rules apply when it is used). ok is false when the repo has no
+// origin: pinned as having none, or, with no pin, none in its config. With
+// rw (the repo is, or is becoming, rw in a task) such a repo is pinned as
+// having none: an origin its config gets later, which a task can write, is
+// refused (originAppearedError) until the user accepts it with `atl repos
+// pin`.
 //
 // This is trust on first use. atl never clones a repo, so the first moment
 // it can look is when a task needs it: ensureSandbox pins every repo of a
@@ -28,35 +47,69 @@ import (
 // are shared between tasks: a later task never inherits a URL an earlier
 // task wrote. atl never rewrites it on its own; `atl repos pin` accepts the
 // config's URL (RepinOrigin).
-func (a *App) pinOrigin(ctx context.Context, name, dir string) (o gitx.Origin, ok bool, err error) {
-	if o, ok, err = a.loadPin(name); err != nil || ok {
-		return o, ok, err
-	}
-	if o, ok, err = gitx.CurrentOrigin(ctx, dir); err != nil || !ok {
-		return o, false, err
-	}
-	return o, true, a.writePin(name, o)
-}
-
-// loadPin reads repo name's pin; ok is false when it has none.
-func (a *App) loadPin(name string) (o gitx.Origin, ok bool, err error) {
-	path := a.Paths.OriginPin(name)
-	data, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return o, false, nil
-	}
+func (a *App) pinOrigin(ctx context.Context, name, dir string, rw bool) (o gitx.Origin, ok bool, err error) {
+	pin, had, err := a.loadPin(name)
 	if err != nil {
 		return o, false, err
 	}
-	if err := json.Unmarshal(data, &o); err != nil || !o.Valid() {
-		return o, false, fmt.Errorf("origin pin %s is damaged; run `atl repos pin %s` to pin the repo's current origin", path, name)
+	if had && !pin.None {
+		return pin.Origin, true, nil
 	}
-	return o, true, nil
+	now, cur, err := gitx.CurrentOrigin(ctx, dir)
+	switch {
+	case err != nil:
+		return o, false, err
+	case had && cur:
+		return o, false, &originAppearedError{Name: name, Now: now}
+	case had:
+		return o, false, nil
+	case cur:
+		return now, true, a.writePin(name, originPin{Origin: now})
+	case rw:
+		return o, false, a.writePin(name, originPin{None: true})
+	}
+	return o, false, nil
 }
 
-func (a *App) writePin(name string, o gitx.Origin) error {
+// originAppearedError is the error for repo Name, pinned as having no
+// origin, whose config has origin Now: a task may have written it, so atl
+// neither uses nor pins it until the user accepts it (`atl repos pin`).
+type originAppearedError struct {
+	Name string
+	Now  gitx.Origin
+}
+
+func (e *originAppearedError) Error() string {
+	return fmt.Sprintf("repo %s: its config now has origin %s, but atl pinned it as having none; run `atl repos pin %s` on the host to accept it",
+		e.Name, e.Now, e.Name)
+}
+
+// loadPin reads repo name's pin; ok is false when it has none. A pin file
+// from before pins of no origin ({"urls": ...}) reads as it always did.
+func (a *App) loadPin(name string) (p originPin, ok bool, err error) {
 	path := a.Paths.OriginPin(name)
-	data, err := json.MarshalIndent(o, "", "  ")
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return p, false, nil
+	}
+	if err != nil {
+		return p, false, err
+	}
+	if err := json.Unmarshal(data, &p); err != nil || !p.valid() {
+		return originPin{}, false, fmt.Errorf("origin pin %s is damaged; run `atl repos pin %s` to pin the repo's current origin", path, name)
+	}
+	return p, true, nil
+}
+
+func (a *App) writePin(name string, p originPin) error {
+	path := a.Paths.OriginPin(name)
+	var v any = p.Origin // as pins always were
+	if p.None {
+		v = struct {
+			None bool `json:"none"`
+		}{true}
+	}
+	data, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -71,8 +124,10 @@ func (a *App) writePin(name string, o gitx.Origin) error {
 
 // RepinOrigin pins repo name's origin anew, from what the config of its
 // canonical clone says now, and returns the old pin (had is false if there
-// was none) and the new one. It is how the user accepts a changed origin;
-// only where atl runs, never from a task container.
+// was none; the zero Origin, which prints as "none", if it was pinned as
+// having no origin) and the new one. It is how the user accepts a changed
+// origin, or the first origin of a repo pinned as having none; only where
+// atl runs, never from a task container.
 func (a *App) RepinOrigin(ctx context.Context, name string) (old gitx.Origin, had bool, now gitx.Origin, err error) {
 	if err := outsideSandbox("pin a repo's origin"); err != nil {
 		return old, false, now, err
@@ -84,9 +139,11 @@ func (a *App) RepinOrigin(ctx context.Context, name string) (old gitx.Origin, ha
 	if err := checkRepo(ctx, name, dir); err != nil {
 		return old, false, now, err
 	}
-	if old, had, err = a.loadPin(name); err != nil {
+	pin, had, err := a.loadPin(name)
+	if err != nil {
 		had = false // damaged: replaced
 	}
+	old = pin.Origin
 	now, ok, err := gitx.CurrentOrigin(ctx, dir)
 	if err != nil {
 		return old, had, now, err
@@ -94,19 +151,32 @@ func (a *App) RepinOrigin(ctx context.Context, name string) (old gitx.Origin, ha
 	if !ok {
 		return old, had, now, fmt.Errorf("repo %s has no origin URL (remote.origin.url)", name)
 	}
-	return old, had, now, a.writePin(name, now)
+	return old, had, now, a.writePin(name, originPin{Origin: now})
 }
 
-// remoteOrigin is the origin to push to or fetch from for repo name at dir:
-// its pin, pinned now if it has none. When the repo's config says something
-// else now, the pin wins and a warning on out says so.
-func (a *App) remoteOrigin(ctx context.Context, name, dir string, out io.Writer) (gitx.Origin, error) {
-	pin, ok, err := a.pinOrigin(ctx, name, dir)
+// noOriginError is the error of a push, fetch or other operation (what) that
+// needs repo name's origin when it has none; pinned, when atl pinned it as
+// having none (so the origin added must then be accepted).
+func noOriginError(name, what string, pinned bool) error {
+	if pinned {
+		return fmt.Errorf("repo %s has no origin remote; add one (git remote add origin <url>) to %s, then run `atl repos pin %s` on the host",
+			name, what, name)
+	}
+	return fmt.Errorf("repo %s has no origin remote; add one (git remote add origin <url>) to %s", name, what)
+}
+
+// remoteOrigin is the origin to push to or fetch from (what: "push",
+// "fetch", ...; for the error when there is none) for repo name at dir: its
+// pin, pinned now if it has none. When the repo's config says something
+// else now, the pin wins and a warning on out says so; a repo pinned as
+// having no origin whose config has one now is refused (see pinOrigin).
+func (a *App) remoteOrigin(ctx context.Context, name, dir, what string, out io.Writer) (gitx.Origin, error) {
+	pin, ok, err := a.pinOrigin(ctx, name, dir, false)
 	if err != nil {
 		return pin, err
 	}
 	if !ok {
-		return pin, errors.New("the repo has no origin remote")
+		return pin, noOriginError(name, what, fileExists(a.Paths.OriginPin(name)))
 	}
 	now, ok, err := gitx.CurrentOrigin(ctx, dir)
 	if err != nil {
@@ -126,14 +196,15 @@ func (a *App) remoteOrigin(ctx context.Context, name, dir string, out io.Writer)
 	return pin, nil
 }
 
-// pinOrigins pins the origin of each repo of t that has one and no pin yet.
+// pinOrigins pins the origin of each repo of t that has no pin yet: an rw
+// repo with no origin as having none (see pinOrigin).
 func (a *App) pinOrigins(ctx context.Context, t *model.Task) error {
 	for _, r := range t.Repos {
 		dir := a.Paths.RepoPath(r.Name)
 		if fileExists(a.Paths.OriginPin(r.Name)) || !gitx.IsRepo(dir) {
 			continue
 		}
-		if _, _, err := a.pinOrigin(ctx, r.Name, dir); err != nil {
+		if _, _, err := a.pinOrigin(ctx, r.Name, dir, r.Mode == model.ModeRW); err != nil {
 			return fmt.Errorf("repo %s: %w", r.Name, err)
 		}
 	}
@@ -145,7 +216,7 @@ func (a *App) pinOrigins(ctx context.Context, t *model.Task) error {
 // with the sandbox on or off (a task may have written the clone's config
 // either way, and the plan is for the sandbox to be the only mode).
 func (a *App) fetchOrigin(ctx context.Context, name, dir string) error {
-	o, err := a.remoteOrigin(ctx, name, dir, a.out())
+	o, err := a.remoteOrigin(ctx, name, dir, "fetch", a.out())
 	if err == nil {
 		err = gitx.FetchOrigin(ctx, dir, o, nil)
 	}
@@ -155,7 +226,7 @@ func (a *App) fetchOrigin(ctx context.Context, name, dir string) error {
 // addWorktree is gitx.AddWorktree for repo name (canonical clone at repo),
 // with its pinned origin.
 func (a *App) addWorktree(ctx context.Context, name, repo, wt, branch, start string) error {
-	o, _, err := a.pinOrigin(ctx, name, repo)
+	o, _, err := a.pinOrigin(ctx, name, repo, true)
 	if err == nil {
 		err = gitx.AddWorktree(ctx, repo, wt, branch, start, o)
 	}
@@ -165,7 +236,7 @@ func (a *App) addWorktree(ctx context.Context, name, repo, wt, branch, start str
 // addBranchWorktree is gitx.AddBranchWorktree for repo name (canonical
 // clone at repo), with its pinned origin.
 func (a *App) addBranchWorktree(ctx context.Context, name, repo, wt, branch string) error {
-	o, _, err := a.pinOrigin(ctx, name, repo)
+	o, _, err := a.pinOrigin(ctx, name, repo, true)
 	if err == nil {
 		err = gitx.AddBranchWorktree(ctx, repo, wt, branch, o)
 	}
@@ -191,4 +262,26 @@ func (a *App) noteRefusal(repo, what string, err error) error {
 		}
 	}
 	return err
+}
+
+// originless reports whether rw repo name (canonical clone at dir) has no
+// origin, pinning it first (pinOrigin, rw): it is pinned as having none, or
+// has no pin and no origin in its config (and is now pinned as having
+// none). Such a repo's tasks branch from its local branches (see
+// resolveLocalBase). A repo pinned with an origin is never originless,
+// whatever its config says now: its origin was taken away after atl pinned
+// it (by a task, perhaps), and atl keeps going by origin there (and fails
+// where origin's refs are needed). One pinned as having none whose config
+// has an origin now is an error (originAppearedError), as are a damaged pin
+// and git's errors; each error names the repo.
+func (a *App) originless(ctx context.Context, name, dir string) (bool, error) {
+	_, ok, err := a.pinOrigin(ctx, name, dir, true)
+	var appeared *originAppearedError
+	if errors.As(err, &appeared) {
+		return false, err
+	}
+	if err != nil {
+		return false, fmt.Errorf("repo %s: %w", name, err)
+	}
+	return !ok, nil
 }

@@ -323,7 +323,10 @@ func renderStartContext(t model.Task, notes string, p config.Paths, envText, sna
 			continue
 		}
 		from := ""
-		if r.BaseBranch != "" {
+		switch {
+		case r.BaseBranch != "" && r.BaseLocal:
+			from = ", branched from local branch " + oneLine(r.BaseBranch) + "; the repo has no origin remote"
+		case r.BaseBranch != "":
 			from = ", branched from origin/" + oneLine(r.BaseBranch)
 		}
 		w("- %s (rw, worktree %s%s)\n", name, oneLine(p.WorktreePath(t.Slug, r.Name)), from)

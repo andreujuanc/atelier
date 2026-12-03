@@ -154,7 +154,10 @@ type Task struct {
 
 // Task base choices (Task.Base). Any other value is the exact name of a
 // branch that must exist on origin (refs/remotes/origin/<name>) in every rw
-// repo of the task.
+// repo of the task. A repo with no origin (none in its config and none
+// pinned) branches from its local branches instead: BaseAuto and
+// BaseDefault from the branch its canonical clone has checked out, a name
+// from refs/heads/<name> (see TaskRepo.BaseLocal).
 const (
 	// BaseAuto: each rw repo branches from its integration branch
 	// (origin/dev, else origin/develop, else origin's default branch).
@@ -170,6 +173,10 @@ type TaskRepo struct {
 	Mode       Mode
 	BaseBranch string // origin branch the task branch was created from, e.g. "dev" or "main" ("" for ro)
 	BaseCommit string // sha of origin/<BaseBranch> the task branch was created from ("" for ro)
+	// BaseLocal: the repo had no origin, so BaseBranch is a local branch
+	// of the canonical clone (refs/heads/<BaseBranch>) and BaseCommit its
+	// tip then.
+	BaseLocal bool
 }
 
 // Session is a Claude Code session running inside a task.

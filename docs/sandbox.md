@@ -336,6 +336,9 @@ complete list of atl commands the session may run (`atl note`, `atl notes`, `atl
 - The task can read the Claude token (or API key) and use it elsewhere until you revoke it.
 - The git database of rw repos (other branches, hooks, config) is writable from the task.
   Only atl's own git on the host is guarded ([git.md](git.md#how-atl-runs-git-safely)).
+  A repo with no origin is the sharper case: new tasks branch from its local branches and
+  `HEAD` ([git.md](git.md#repos-with-no-origin)), which such a task can move, where other repos
+  start from origin's branches as atl's fetch from the pinned origin sets them.
 - A task can swap a checked mount path for a symlink before the daemon mounts it.
 - After a gate restart (atl upgraded), services that mounted the Docker socket must be
   recreated.
