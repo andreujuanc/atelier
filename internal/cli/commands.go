@@ -170,6 +170,57 @@ func (c *cli) addCmd() *cobra.Command {
 	return cmd
 }
 
+func (c *cli) rmCmd() *cobra.Command {
+	var force, forceRestart bool
+	cmd := &cobra.Command{
+		Use:   "rm <task> <repo>... [--force] [--force-restart]",
+		Short: "Remove repos from an open task (rw: teardown, worktree, branch if fully pushed), restarting its sessions; prints slug, repo and mode",
+		Long: "Remove repos from an open task; prints slug, repo and mode per repo removed. An rw repo is torn down\n" +
+			"(the project's teardown), its worktree removed and its task branch deleted. Refused, even with --force:\n" +
+			"a worktree whose HEAD has commits on no branch, a task branch with commits no other branch or\n" +
+			"remote-tracking ref has (push them first). --force discards uncommitted changes and goes on past a\n" +
+			"failed teardown. A task keeps at least one repo: close it (atl done, atl cancel) instead.\n\n" +
+			"Running sessions would go on seeing a repo removed under them (sandboxed: their container keeps its\n" +
+			"mounts; ro: the agent got it at launch), so when the task has any, atl closes them, removes the repos and\n" +
+			"resumes the same conversations in a new container. While things run in the task it refuses and changes\n" +
+			"nothing, unless --force-restart, which ends them.",
+		Args: args(cobra.MinimumNArgs(2)),
+		RunE: func(cmd *cobra.Command, a []string) error {
+			for _, s := range a[1:] {
+				if strings.Contains(s, ":") {
+					return usagef("repo %q: give the name only (no :rw or :ro)", s)
+				}
+			}
+			ap, err := c.App()
+			if err != nil {
+				return err
+			}
+			// Restarting the task's sessions kills their windows: run from
+			// one of them, this process gets its SIGHUP and would die with
+			// the sessions closed. Caught, not ignored (see finishCmd).
+			hup := make(chan os.Signal, 1)
+			signal.Notify(hup, syscall.SIGHUP)
+			defer signal.Stop(hup)
+			res, err := ap.RemoveRepos(cmd.Context(), a[0], a[1:], app.RemoveOpts{Force: force, ForceRestart: forceRestart})
+			var busy *app.BusyError
+			if errors.As(err, &busy) {
+				return fmt.Errorf("%w\nwait for them to finish, or pass --force-restart to end them", err)
+			}
+			var errs []error
+			if res != nil {
+				for _, r := range res.Removed {
+					fmt.Fprintf(c.stdout, "%s\t%s\t%s\n", res.Task.Slug, r.Name, r.Mode)
+				}
+				errs = res.Failed
+			}
+			return errors.Join(append(errs, err)...) // the repos that failed, then the resume's error
+		},
+	}
+	cmd.Flags().BoolVarP(&force, "force", "f", false, "discard uncommitted changes (never commits) and continue past a failed teardown")
+	cmd.Flags().BoolVar(&forceRestart, "force-restart", false, "restart the task's sessions even while things run in it (ends them)")
+	return cmd
+}
+
 func (c *cli) reposCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "repos",

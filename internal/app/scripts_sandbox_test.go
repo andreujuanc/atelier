@@ -357,7 +357,7 @@ MARKER = "`+marker+`"
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan error, 1)
-	go func() { done <- e.app.runTeardown(ctx, task, false) }()
+	go func() { done <- e.app.runTeardown(ctx, task, false, nil) }()
 	for deadline := time.Now().Add(20 * time.Second); !exists(marker) && time.Now().Before(deadline); {
 		time.Sleep(20 * time.Millisecond)
 	}

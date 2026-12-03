@@ -240,6 +240,7 @@ each of those keys. `atl workspace new` prints the same steps as commands
 | `s` | new session in the task (several agent CLIs installed: a picker asks which, `w` remembers it for the workspace; [Harnesses](#harnesses)) |
 | `r` | resume stopped sessions |
 | `a` | add repos to the task (or upgrade ro → rw); live sessions are restarted to see them |
+| `x` | remove a repo from the task: pick it, the dialog says what is deleted (asks first); live sessions are restarted ([removing a repo](docs/tasks.md#removing-a-repo)) |
 | `m` | edit the task's notes (`ctrl+s` save, `esc` leave) |
 | `t` | rename (title only) |
 | `d` / `c` | done / cancel (asks first) |
@@ -283,6 +284,7 @@ atl new "Fix login" --project shop   # create a task; prints "<slug>\t<dir>"
 atl new "Spike" --repo api:rw --repo docs:ro -m "why" [--backlog] [--no-fetch]
 atl new "Hotfix" --project shop --base default   # base: auto (default) | default | production | <branch>
 atl add <task> web[:rw|ro]... [--no-fetch] [--force-restart]   # add repos (restarts live sessions); docs:rw upgrades ro → rw
+atl rm <task> web... [--force] [--force-restart]   # remove repos (rw: teardown, worktree, branch); restarts live sessions
 atl ls [--status active,review|all] [--json]
 atl show <task> [--json | --notes]   # repos (dirty, ahead, pushed), sessions, notes
 atl open <task> [--session ID | --new] [--harness NAME]   # attach (resume or start a session)

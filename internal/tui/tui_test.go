@@ -77,6 +77,9 @@ type fakeBackend struct {
 	// setupCalls counts the calls (not recorded: ticks ask).
 	setup      *app.SetupStatus
 	setupCalls int
+	// rmErr, if set, is RemoveRepos' refusal of repo name (force: its
+	// Force), nil to remove it.
+	rmErr func(name string, force bool) error
 }
 
 func (f *fakeBackend) rec(name string, args ...any) { f.calls = append(f.calls, call{name, args}) }
@@ -318,6 +321,53 @@ func (f *fakeBackend) AddRepos(ctx context.Context, ref string, repos []app.Repo
 		}
 		task.Task.Repos = append(task.Task.Repos, model.TaskRepo{Name: r.Name, Mode: r.Mode})
 		res.Added = append(res.Added, r)
+	}
+	t := task.Task
+	res.Task = &t
+	return res, nil
+}
+
+func (f *fakeBackend) RemoveCheck(ctx context.Context, ref string, names []string) ([]string, error) {
+	f.rec("RemoveCheck", ref, names)
+	if f.addBusy == nil {
+		return nil, nil
+	}
+	return f.addBusy(), nil
+}
+
+// RemoveRepos refuses (as app.RemoveRepos) while addBusy reports something
+// and the restart is not forced; a repo with an rmErr is a failure.
+func (f *fakeBackend) RemoveRepos(ctx context.Context, ref string, names []string, o app.RemoveOpts) (*app.RemoveResult, error) {
+	f.rec("RemoveRepos", ref, names, o.Force, o.ForceRestart)
+	if f.addBusy != nil && !o.ForceRestart {
+		if running := f.addBusy(); len(running) > 0 {
+			return nil, &app.BusyError{Slug: ref, Running: running, Verb: "remove"}
+		}
+	}
+	var task *app.TaskView
+	for i := range f.tasks {
+		if f.tasks[i].Task.Slug == ref {
+			task = &f.tasks[i]
+		}
+	}
+	if task == nil {
+		return nil, fmt.Errorf("task %s not found", ref)
+	}
+	res := &app.RemoveResult{Restarted: f.addRestart}
+	for _, n := range names {
+		if f.rmErr != nil {
+			if err := f.rmErr(n, o.Force); err != nil {
+				res.Failed = append(res.Failed, fmt.Errorf("%s: %w", n, err))
+				continue
+			}
+		}
+		for i, r := range task.Task.Repos {
+			if r.Name == n {
+				res.Removed = append(res.Removed, app.RepoArg{Name: n, Mode: r.Mode})
+				task.Task.Repos = append(task.Task.Repos[:i:i], task.Task.Repos[i+1:]...)
+				break
+			}
+		}
 	}
 	t := task.Task
 	res.Task = &t

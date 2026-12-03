@@ -14,19 +14,26 @@ import (
 )
 
 // ErrRestartNeeded is AddRepo's refusal while the task has sessions that
-// would not see the new repo: AddRepos adds it and restarts them.
+// would not see the new repo (AddRepos adds it and restarts them), and
+// RemoveRepo's, with its own text (rmRestartNeeded), while they would go
+// on seeing the one removed (RemoveRepos restarts them).
 var ErrRestartNeeded = errors.New("its sessions would not see the repo until they are restarted; add it with atl add, which restarts them")
 
-// BusyError is AddRepos' refusal to restart a task's sessions while things
-// run in it (see taskActivity). Nothing was changed.
+// BusyError is AddRepos' (and RemoveRepos') refusal to restart a task's
+// sessions while things run in it (see taskActivity). Nothing was changed.
 type BusyError struct {
 	Slug    string
 	Running []string // one line each: what runs
+	Verb    string   // what was refused: "add" ("" too) or "remove"
 }
 
 func (e *BusyError) Error() string {
-	return fmt.Sprintf("cannot restart task %s's sessions to add the repo: things are running in it: %s",
-		e.Slug, strings.Join(e.Running, "; "))
+	verb := e.Verb
+	if verb == "" {
+		verb = "add"
+	}
+	return fmt.Sprintf("cannot restart task %s's sessions to %s the repo: things are running in it: %s",
+		e.Slug, verb, strings.Join(e.Running, "; "))
 }
 
 // AddOpts are the options of AddRepos.

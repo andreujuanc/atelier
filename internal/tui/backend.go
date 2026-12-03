@@ -48,6 +48,13 @@ type Backend interface {
 	// AddCheck is what AddRepos without force would find running there
 	// (app.AddCheck); it changes nothing.
 	AddCheck(ctx context.Context, ref string, repos []app.RepoArg) ([]string, error)
+	// RemoveRepos removes repos from the task, restarting its sessions if
+	// they would go on seeing them (app.RemoveRepos); *app.BusyError while
+	// things run there.
+	RemoveRepos(ctx context.Context, ref string, names []string, o app.RemoveOpts) (*app.RemoveResult, error)
+	// RemoveCheck is what RemoveRepos without ForceRestart would find
+	// running there (app.RemoveCheck); it changes nothing.
+	RemoveCheck(ctx context.Context, ref string, names []string) ([]string, error)
 	// GetNotes returns the task's notes text.
 	GetNotes(ctx context.Context, ref string) (string, error)
 	// SetNotes replaces the task's notes with text if they are still base

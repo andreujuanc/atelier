@@ -811,18 +811,21 @@ func (c *confirmState) lines(w, h int) []string {
 	}
 	wrap := func(s string, st lipgloss.Style) []string { return wrapText(s, min(w, confirmWrap), w, st) }
 	head := "Mark " + clean(c.slug) + " done?"
-	if c.verb == "cancel" {
+	what := "This deletes the task's worktrees and its task dir. Files that are not committed " +
+		"cannot be recovered. Commits stay on the task branch."
+	tick := "Delete them"
+	switch {
+	case c.rm != nil:
+		head, what = c.rm.removeText()
+		tick = "Remove it"
+	case c.verb == "cancel":
 		head = "Cancel " + clean(c.slug) + "?"
 	}
-	blocks := [][]string{
-		wrap(head, titleStyle),
-		wrap("This deletes the task's worktrees and its task dir. Files that are not committed "+
-			"cannot be recovered. Commits stay on the task branch.", lipgloss.NewStyle()),
-	}
+	blocks := [][]string{wrap(head, titleStyle), wrap(what, lipgloss.NewStyle())}
 	if c.dirty {
 		blocks = append(blocks, wrap("There are uncommitted changes. They will be deleted.", errStyle.Bold(true)))
 	}
-	last := []string{trunc(checkbox(c.ticked, "Delete them"), w)}
+	last := []string{trunc(checkbox(c.ticked, tick), w)}
 	if c.unticked {
 		last = append(last, wrap("Tick the box with space to confirm.", markStyle)...)
 	}
@@ -1156,7 +1159,10 @@ func dialogWidth(want, w int) int {
 func (c *confirmState) dialog(w, h int) *dialog {
 	iw := dialogWidth(confirmWrap, w)
 	title := "Done"
-	if c.verb == "cancel" {
+	switch {
+	case c.rm != nil:
+		title = "Remove repo"
+	case c.verb == "cancel":
 		title = "Cancel task"
 	}
 	return box(title, c.lines(iw, max(h-2, 1)), iw, errColor)
@@ -1171,6 +1177,7 @@ type helpSection struct {
 var helpSections = []helpSection{
 	{"Tasks", []helpItem{{"n", "new task"}, {"t", "rename (the title)"}, {"1-5", "status: backlog … cancelled"},
 		{"d", "done (closes, asks first)"}, {"c", "cancel (closes, asks first)"}, {"a", "add repos (or ro → rw)"},
+		{"x", "remove a repo (asks first)"},
 		{"m", "edit the notes"}, {"p", "open pull requests"}, {"D", "diff in a pager"}}},
 	{"Learning", []helpItem{{"L", "review learnings"}, {"l", "run atl learn (asks first)"}}},
 	{"Sessions", []helpItem{{"enter", "open (attach or pick)"}, {"s", "new session"}, {"r", "resume stopped sessions"},

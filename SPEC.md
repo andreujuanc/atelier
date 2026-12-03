@@ -60,6 +60,8 @@ On any atl start: sessions whose tmux window no longer exists → state=stopped.
 
 ## CLI (every TUI action must also exist as CLI, for scripting from sway/fuzzel)
 atl new <title> --project P [--repo name:rw|ro ...] [--backlog]
+atl add <task> <repo>[:rw|ro]...    # add repos to an open task
+atl rm <task> <repo>... [--force]   # remove repos; rw: teardown, remove worktree and branch (refuse if uncommitted unless --force; always refuse commits no other ref has)
 atl ls [--status S] [--json]
 atl open <task>            # ensure tmux session, attach
 atl session <task>         # new Claude session in task
@@ -75,7 +77,7 @@ atl doctor                 # check git, tmux, claude, gh, dirs, DB
 ## TUI (`atl` with no args)
 - Left: tasks grouped by status. Right: selected task's repos (rw/ro, dirty?) and sessions with state + age.
 - Highlight sessions in `waiting` state.
-- Keys: n new, enter open, s new session, r resume, d done, c cancel, p pr, D diff, 1-5 set status, / filter, q quit.
+- Keys: n new, enter open, s new session, r resume, a add repo, x remove repo, d done, c cancel, p pr, D diff, 1-5 set status, / filter, q quit.
 - Refresh from DB every 1s (hooks write there).
 
 ## Milestones
