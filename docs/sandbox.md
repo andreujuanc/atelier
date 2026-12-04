@@ -297,6 +297,8 @@ conversation logs are kept.
 Each task has its own `CLAUDE_CONFIG_DIR` (state, transcripts, history), so `claude --resume`
 works across new containers. On each new container atl copies in, from your config dir:
 `settings.json`, `CLAUDE.md`, `keybindings.json`, `skills/`, `agents/`, `commands/`.
+In its `.claude.json` it marks onboarding done and the task dir and its ro repos trusted
+(each also by its resolved path), so Claude Code asks about none of them.
 
 - Stripped from `settings.json`: `apiKeyHelper` and other credential-running settings, and
   `env` entries whose name contains `KEY`, `TOKEN`, `SECRET`, `PASSWORD`, `PASSWD`,

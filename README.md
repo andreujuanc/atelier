@@ -388,8 +388,8 @@ Use a dedicated Google account if that is too much.
 
 Each task has its own Antigravity config dir (`run/agy/<hash>` in the workspace, at
 `~/.gemini` in the task container when its image has agy), seeded at each launch so that agy
-starts without its first-run screens and trusts the task dir, with copies of your own
-`~/.gemini` setup: from `antigravity-cli/settings.json` only how agy looks and behaves (an
+starts without its first-run screens and trusts the task dir and its ro repos, with copies
+of your own `~/.gemini` setup: from `antigravity-cli/settings.json` only how agy looks and behaves (an
 allow-list of plain keys such as `colorScheme`, `model`, `editorMode`, `notifications`: never
 permissions, `agentMode`, `toolPermission`, proxies, scripts or custom models; see
 [docs/harness.md](docs/harness.md#config-dir)), `config/rules/*.md`, `AGENTS.md` and `GEMINI.md`;

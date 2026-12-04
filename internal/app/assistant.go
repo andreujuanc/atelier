@@ -267,7 +267,7 @@ func (a *App) ensureAssistantSandbox(ctx context.Context, busy bool) (string, er
 		if missing, err := sandbox.ImageMissing(ctx, a.docker(), spec.Image); err == nil && missing {
 			return assistantImageMissing(spec.Image)
 		}
-		return a.seedClaudeDirAt(a.Paths.AssistantClaudeDir(), a.Paths.AssistantDir(), "the assistant")
+		return a.seedClaudeDirAt(a.Paths.AssistantClaudeDir(), []string{a.Paths.AssistantDir()}, "the assistant")
 	}
 	container, stale, err := sandbox.Ensure(ctx, a.docker(), spec, func() bool { return busy }, fresh)
 	if err != nil {

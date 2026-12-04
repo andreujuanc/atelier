@@ -140,9 +140,11 @@ func (a *App) prepareAgy(t *model.Task) error {
 // on, the task's own (Paths.AgyDir): the user's settings copied from their
 // ~/.gemini (userAgySettings: only the allow-listed keys of how agy looks
 // and behaves; one they removed goes from the task's too),
-// over what agy wrote there; the task dir among the trusted workspaces;
-// the Gemini provider while $GEMINI_API_KEY is passed (only if the
-// settings name no provider of their own; taken out again once the key is
+// over what agy wrote there; the task dir among the trusted workspaces,
+// and each ro repo by both its link in the task dir (agyROPaths, what agy
+// gets) and its own path (where the link resolves); the Gemini provider
+// while $GEMINI_API_KEY is passed (only if the settings name no provider
+// of their own; taken out again once the key is
 // gone, if atl set it: agyProviderMark); the first-run screens marked
 // done (unless agy recorded them already); copies of the user's rules
 // and instructions (seedAgyUser) and of the project files
@@ -185,8 +187,11 @@ func (a *App) seedAgyDir(t *model.Task) error {
 	} else if err := mergeUserAgySettings(d, settings, userSettings); err != nil {
 		return fmt.Errorf("%s: Antigravity config dir: %w", who, err)
 	}
-	// The container sees the task dir at the same path (sandboxSpecFor).
-	addTrusted(settings, taskDir)
+	// The container sees the task dir and the ro repos at the same paths
+	// (sandboxSpecFor).
+	for _, dir := range append(append([]string{taskDir}, a.agyROPaths(t)...), a.roPaths(t)...) {
+		addTrusted(settings, dir)
+	}
 	_, markErr := d.Lstat(agyProviderMark)
 	marked := markErr == nil
 	_, has := settings["modelProvider"]

@@ -222,7 +222,8 @@ agy keeps settings, login and conversations in `~/.gemini`, which only `$HOME` m
   credentials or endpoints (`sandboxProxy`, `customModelsConfig`, `gcp`), and any key not
   listed. The keys copied are listed in `.atl-user-settings`, so one the user removes goes
   from the task's too. Then the task
-  dir in `trustedWorkspaces`, the first-run screens
+  dir in `trustedWorkspaces`, with each ro repo both at its link in the task dir (what agy
+  is given) and at its own path, the first-run screens
   marked done in `antigravity-cli/cache/onboarding.json` (unless agy recorded them), and
   `"modelProvider":"gemini"` while `GEMINI_API_KEY` is set and the settings name no provider
   (a marker file, `.atl-model-provider`, records that atl set it, so it is taken out again

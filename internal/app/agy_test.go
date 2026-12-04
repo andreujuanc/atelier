@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/andreujuanc/atelier/internal/config"
 	"github.com/andreujuanc/atelier/internal/gen"
 	"github.com/andreujuanc/atelier/internal/harness"
 	"github.com/andreujuanc/atelier/internal/model"
@@ -794,5 +795,45 @@ func TestDoctorAgyAuth(t *testing.T) {
 	t.Setenv("AGY_ADC_AUTH", "")
 	if !agyPreferred() {
 		t.Error("the workspace's antigravity is not preferred")
+	}
+}
+
+// TestSeedAgyDirTrustsRORepos: the task's agy settings trust the task dir
+// and each ro repo, both at its link in the task dir (what agy is given)
+// and at its own path (where the link resolves); an rw repo is not listed
+// (its worktree is in the task dir).
+func TestSeedAgyDirTrustsRORepos(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("HOME", filepath.Join(root, "home")) // no ~/.gemini of the user's
+	t.Setenv("GEMINI_API_KEY", "")
+	var out strings.Builder
+	a := &App{Paths: config.Paths{Workspace: root, StateDir: filepath.Join(root, "state")}, Out: &out, Sandbox: &sandbox.Config{}}
+	task := &model.Task{Slug: "boxed", Repos: []model.TaskRepo{
+		{Name: "api", Mode: model.ModeRW}, {Name: "docs", Mode: model.ModeRO}, {Name: "specs", Mode: model.ModeRO}}}
+	if err := a.seedAgyDir(task); err != nil {
+		t.Fatal(err)
+	}
+	var settings struct {
+		Trusted []string `json:"trustedWorkspaces"`
+	}
+	if err := json.Unmarshal([]byte(readFile(t, filepath.Join(a.Paths.AgyDir("boxed"), filepath.FromSlash(agySettingsRel)))), &settings); err != nil {
+		t.Fatal(err)
+	}
+	taskDir := a.Paths.TaskDir("boxed")
+	want := []string{taskDir,
+		filepath.Join(taskDir, roLinksDir, "docs"), filepath.Join(taskDir, roLinksDir, "specs"),
+		a.Paths.RepoPath("docs"), a.Paths.RepoPath("specs")}
+	if !slices.Equal(settings.Trusted, want) {
+		t.Errorf("trusted %q, want %q", settings.Trusted, want)
+	}
+	// Seeding again adds nothing twice.
+	if err := a.seedAgyDir(task); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(readFile(t, filepath.Join(a.Paths.AgyDir("boxed"), filepath.FromSlash(agySettingsRel)))), &settings); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(settings.Trusted, want) {
+		t.Errorf("trusted after a reseed %q, want %q", settings.Trusted, want)
 	}
 }
