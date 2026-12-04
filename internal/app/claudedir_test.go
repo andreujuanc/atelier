@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -135,5 +136,51 @@ func TestPruneClaudeDirKeepsHistory(t *testing.T) {
 		if _, err := os.Lstat(other); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("%s: .claude.json kept: %v", c.slug, err)
 		}
+	}
+}
+
+// TestWriteClaudeStateTrustsEach: each dir given is trusted, by its path
+// and by its resolved one when that differs (an ro repo whose path is a
+// symlink); what Claude Code set for a project is kept.
+func TestWriteClaudeStateTrustsEach(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir()) // only docs is a symlink
+	if err != nil {
+		t.Fatal(err)
+	}
+	taskDir := filepath.Join(root, "task")
+	real := filepath.Join(root, "real-docs")
+	docs := filepath.Join(root, "docs")
+	for _, d := range []string{taskDir, real} {
+		if err := os.Mkdir(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(real, docs); err != nil {
+		t.Fatal(err)
+	}
+	dst := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dst, ".claude.json"), []byte(`{"projects":{"`+docs+`":{"allowedTools":["x"]}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d, err := nofollow.Open(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	if err := writeClaudeState(d, []string{taskDir, docs}, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	var st struct {
+		Projects map[string]struct {
+			Trusted bool  `json:"hasTrustDialogAccepted"`
+			Tools   []any `json:"allowedTools"`
+		} `json:"projects"`
+	}
+	if err := json.Unmarshal([]byte(readFile(t, filepath.Join(dst, ".claude.json"))), &st); err != nil {
+		t.Fatal(err)
+	}
+	if len(st.Projects) != 3 || !st.Projects[taskDir].Trusted || !st.Projects[docs].Trusted || !st.Projects[real].Trusted ||
+		len(st.Projects[docs].Tools) != 1 {
+		t.Errorf("projects: %+v", st.Projects)
 	}
 }

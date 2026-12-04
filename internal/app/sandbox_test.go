@@ -1205,7 +1205,19 @@ func TestSandboxSeedsClaudeDir(t *testing.T) {
 	e, fd := sandboxEnv(t)
 	ctx := context.Background()
 	user := userClaudeDir(t)
-	task := e.task(t, "boxed", model.StatusActive, true)
+	// An ro repo whose path is a symlink: trusted by both paths.
+	docs := e.app.Paths.RepoPath("docs")
+	docsReal, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(docs), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(docsReal, docs); err != nil {
+		t.Fatal(err)
+	}
+	task := e.task(t, "boxed", model.StatusActive, true, model.TaskRepo{Name: "docs", Mode: model.ModeRO})
 	dir := e.app.Paths.ClaudeDir("boxed")
 	if _, err := e.app.ensureSandbox(ctx, task); err != nil {
 		t.Fatal(err)
@@ -1232,7 +1244,7 @@ func TestSandboxSeedsClaudeDir(t *testing.T) {
 			t.Errorf("%s was carried over: %v", never, err)
 		}
 	}
-	err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+	err = filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
 		if err == nil && !d.IsDir() {
 			if b := readFile(t, path); strings.Contains(b, "SECRET") || strings.Contains(b, "me@example.com") {
 				t.Errorf("%s holds a secret of the user:\n%s", path, b)
@@ -1254,7 +1266,8 @@ func TestSandboxSeedsClaudeDir(t *testing.T) {
 	if err := json.Unmarshal([]byte(readFile(t, state)), &st); err != nil {
 		t.Fatal(err)
 	}
-	if !st.Onboarded || st.Theme != "light" || !st.Projects[e.app.Paths.TaskDir("boxed")].Trusted {
+	if !st.Onboarded || st.Theme != "light" || !st.Projects[e.app.Paths.TaskDir("boxed")].Trusted ||
+		!st.Projects[docs].Trusted || !st.Projects[docsReal].Trusted {
 		t.Errorf("state file: %+v", st)
 	}
 
@@ -1305,6 +1318,31 @@ func TestSandboxSeedsClaudeDir(t *testing.T) {
 	}
 	if st2["numStartups"] != float64(3) || st2["theme"] != "dark" || st2["hasCompletedOnboarding"] != true {
 		t.Errorf("state after refresh: %v", st2)
+	}
+	if p, _ := st2["projects"].(map[string]any)[docs].(map[string]any); p["hasTrustDialogAccepted"] != true {
+		t.Errorf("ro repo not trusted after refresh: %v", st2)
+	}
+
+	// An ro repo added with no session running: the container is replaced,
+	// and the new one trusts it.
+	extra := e.app.Paths.RepoPath("extra")
+	if err := os.MkdirAll(extra, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	task.Repos = append(task.Repos, model.TaskRepo{Name: "extra", Mode: model.ModeRO})
+	if _, err := e.app.ensureSandbox(ctx, task); err != nil {
+		t.Fatal(err)
+	}
+	var st3 struct {
+		Projects map[string]struct {
+			Trusted bool `json:"hasTrustDialogAccepted"`
+		} `json:"projects"`
+	}
+	if err := json.Unmarshal([]byte(readFile(t, state)), &st3); err != nil {
+		t.Fatal(err)
+	}
+	if !st3.Projects[extra].Trusted || !st3.Projects[docs].Trusted {
+		t.Errorf("state after an ro repo was added: %+v", st3)
 	}
 
 	// Closing the task with no transcripts removes the dir altogether.

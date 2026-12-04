@@ -72,20 +72,23 @@ const (
 // seedClaudeDir prepares the task's Claude dir for a new container (see
 // sandbox.Ensure: none of the task's runs meanwhile, so nothing in the dir
 // changes under it): it refreshes the copies of the user's setup
-// (claudeCopied) and writes the state file's onboarding and trust keys.
-// A copy that fails is a warning; a state file that cannot be written is an
-// error (Claude Code would show its first-start screens).
+// (claudeCopied) and writes the state file's onboarding and trust keys,
+// for the task dir and its ro repos (Claude Code gets them with --add-dir
+// and would ask about each). A copy that fails is a warning; a state file
+// that cannot be written is an error (Claude Code would show its
+// first-start screens).
 //
 // The dir is the task's to write; what is in it is reached through package
 // nofollow, so a symlink the task left there is never written through.
 func (a *App) seedClaudeDir(t *model.Task) error {
-	return a.seedClaudeDirAt(a.Paths.ClaudeDir(t.Slug), a.Paths.TaskDir(t.Slug), "task "+t.Slug)
+	trusted := append([]string{a.Paths.TaskDir(t.Slug)}, a.roPaths(t)...)
+	return a.seedClaudeDirAt(a.Paths.ClaudeDir(t.Slug), trusted, "task "+t.Slug)
 }
 
 // seedClaudeDirAt is seedClaudeDir for the Claude dir dir of a container
-// whose sessions run in trusted (the task dir, the assistant dir); who
-// names the container's owner in messages.
-func (a *App) seedClaudeDirAt(dir, trusted, who string) error {
+// whose sessions run in the dirs trusted (the task dir and its ro repos,
+// the assistant dir); who names the container's owner in messages.
+func (a *App) seedClaudeDirAt(dir string, trusted []string, who string) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
@@ -127,7 +130,7 @@ func (a *App) seedLearnerClaudeDir(dir, trusted string) error {
 			return fmt.Errorf("the learner: remove %s: %w", name, err)
 		}
 	}
-	if err := writeClaudeState(d, trusted, os.Getenv("ANTHROPIC_API_KEY"), ""); err != nil {
+	if err := writeClaudeState(d, []string{trusted}, os.Getenv("ANTHROPIC_API_KEY"), ""); err != nil {
 		return fmt.Errorf("the learner: Claude state file: %w", err)
 	}
 	return nil
@@ -349,11 +352,11 @@ func userTheme() string {
 // writeClaudeState sets, in the state file .claude.json of the Claude dir
 // dir, what keeps Claude Code from showing its first-start screens in the
 // task: onboarding done (and the user's theme, if any and none is set),
-// the task dir trusted, and, with an API key, that key approved (Claude Code
-// asks once per key and keeps its last 20 characters). Everything else
-// Claude Code wrote there is kept; a file that is not a JSON object is
-// replaced.
-func writeClaudeState(d *nofollow.Dir, taskDir, apiKey, theme string) error {
+// the dirs trusted trusted (each by its path and, if that differs, its
+// resolved one), and, with an API key, that key approved (Claude Code asks
+// once per key and keeps its last 20 characters). Everything else Claude
+// Code wrote there is kept; a file that is not a JSON object is replaced.
+func writeClaudeState(d *nofollow.Dir, trusted []string, apiKey, theme string) error {
 	st := map[string]any{}
 	if data, err := d.ReadFile(".claude.json", maxStateFile); err == nil {
 		dec := json.NewDecoder(bytes.NewReader(data))
@@ -370,9 +373,12 @@ func writeClaudeState(d *nofollow.Dir, taskDir, apiKey, theme string) error {
 	if projects == nil {
 		projects = map[string]any{}
 	}
-	forms := []string{taskDir}
-	if r, err := filepath.EvalSymlinks(taskDir); err == nil && r != taskDir {
-		forms = append(forms, r)
+	var forms []string
+	for _, dir := range trusted {
+		forms = append(forms, dir)
+		if r, err := filepath.EvalSymlinks(dir); err == nil && r != dir {
+			forms = append(forms, r)
+		}
 	}
 	for _, d := range forms {
 		p, _ := projects[d].(map[string]any)
