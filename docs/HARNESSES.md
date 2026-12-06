@@ -133,11 +133,12 @@ Settings are optional, with defaults. Every surface shows the same status per ha
 - `model=X` sets the model.
 - `env.KEY=VAL` sets one variable.
 - `--arg` (repeatable) replaces the args list.
-- `--unset model|args|env.KEY` removes a setting. It is also the repair path when a
-  hand-edited setting is refused (§5): `config` still works on the file as it is.
-- Values starting with a dash: pflag takes the next argument as the value even when it
-  starts with "-" (from reading pflag v1.0.9's source, not tested). The help still shows
-  the unambiguous `--arg=--verbose`.
+- `--unset model|args|env|env.KEY` removes a setting (`env` removes every variable). It is
+  also the repair path when a hand-edited setting is refused (§5): `config` still works on
+  the file as it is.
+- Values starting with a dash: `--arg --verbose` works, since pflag takes the next argument
+  as the value whatever it starts with (tested). The help still shows the unambiguous
+  `--arg=--verbose`.
 
 ### 5. Settings in `atelier.toml`
 
