@@ -222,7 +222,7 @@ func imageInfo(ctx context.Context, run sandbox.Runner, tag string) (ImageInfo, 
 		return info, err
 	}
 	info.Custom = !built && tag != sandbox.DefaultImage
-	out, err := a.docker()(ctx, imageHarnessProbeArgs(id)...)
+	out, err := a.docker()(ctx, imageHarnessProbeArgs(id, "")...)
 	if err != nil {
 		return info, errors.New("ask the image for its agent CLIs: " + cleanLine(err.Error()))
 	}

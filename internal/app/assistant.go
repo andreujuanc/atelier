@@ -269,7 +269,7 @@ func (a *App) ensureAssistantSandbox(ctx context.Context, busy bool) (string, er
 		}
 		return a.seedClaudeDirAt(a.Paths.AssistantClaudeDir(), []string{a.Paths.AssistantDir()}, "the assistant")
 	}
-	container, stale, err := sandbox.Ensure(ctx, a.docker(), spec, func() bool { return busy }, fresh)
+	container, stale, err := sandbox.Ensure(ctx, a.docker(), spec, func(bool) bool { return busy }, fresh)
 	if err != nil {
 		if errors.Is(err, sandbox.ErrNotAgent) {
 			return "", err

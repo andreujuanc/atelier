@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/andreujuanc/atelier/internal/gitx"
+	"github.com/andreujuanc/atelier/internal/harness"
 	"github.com/andreujuanc/atelier/internal/hook"
 	"github.com/andreujuanc/atelier/internal/model"
 	"github.com/andreujuanc/atelier/internal/project"
@@ -363,9 +364,18 @@ func (a *App) ensureContainer(ctx context.Context, t *model.Task) (string, error
 	if err != nil {
 		return "", err
 	}
-	busy := func() bool {
+	// A container that predates a change is in use while sessions run in
+	// it. One that only predates a rebuilt image (every rebuild makes them
+	// so, unasked) is in use too while anything runs in it (taskActivity,
+	// as atl restart asks): a dev server a closed session left running is
+	// not ended unasked.
+	busy := func(imageOnly bool) bool {
 		live, err := a.hasLiveWindow(ctx, t, tmux.SessionName(t.Slug))
-		return err != nil || live
+		if err != nil || live || !imageOnly {
+			return err != nil || live
+		}
+		running, err := a.taskActivity(ctx, t)
+		return err != nil || len(running) > 0
 	}
 	// A new container needs its image: the default one is never pulled (it
 	// is built for the user), others docker may pull.
@@ -388,10 +398,44 @@ func (a *App) ensureContainer(ctx context.Context, t *model.Task) (string, error
 		return "", fmt.Errorf("task container (image %s): %w", spec.Image, err)
 	}
 	if stale {
-		a.warnf("task %s: its container predates a change (repos, image, atl paths or environment, or $%s); it is replaced once the task has no running sessions",
-			t.Slug, sandbox.MountsVar)
+		a.warnf("task %s: its container predates a change (repos, a rebuilt image, atl paths or environment, or $%s); it is replaced at a later session start once nothing runs in it, or now (restarting its sessions) with %s",
+			t.Slug, sandbox.MountsVar, a.restartHint(t))
 	}
 	return container, nil
+}
+
+// restartHint names how to restart t onto a new container now
+// (RestartTask): the command, and the TUI's key.
+func (a *App) restartHint(t *model.Task) string {
+	return "`" + a.AtlCommand() + " restart " + t.Slug + "` (S in the TUI)"
+}
+
+// predatesImage reports whether t's container (container, its full ID)
+// predates the image it would be made from now (image, taskImage) and
+// that image has want ("": any harness) on a session's PATH: then a
+// harness missing from the container is the old image's doing, and
+// restarting the task (restartHint) is the fix, not a rebuild. False
+// whenever docker cannot tell.
+func (a *App) predatesImage(ctx context.Context, t *model.Task, container, image string, want harness.Name) bool {
+	c, err := sandbox.Agent(ctx, a.docker(), a.sandboxID(t))
+	if err != nil || c.ID != container || c.Image == "" {
+		return false
+	}
+	cur, err := a.imageID(ctx, image)
+	if err != nil || cur == c.Image {
+		return false
+	}
+	pctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	out, err := a.docker()(pctx, imageHarnessProbeArgs(cur, a.projectPath(t))...)
+	if err != nil {
+		return false
+	}
+	has := parseHarnessProbe(out)
+	if want == "" {
+		return len(has) > 0
+	}
+	return slices.Contains(has, want)
 }
 
 func (a *App) gateLog(t *model.Task) string {

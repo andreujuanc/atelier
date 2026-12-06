@@ -711,13 +711,18 @@ func TestSetupImageOfferNotLater(t *testing.T) {
 }
 
 // TestSetupViewKey: g ("get started") opens and closes the setup view;
-// S does nothing any more.
+// S no longer opens it: in the list it asks to restart the selected task
+// (nothing restarts unconfirmed); in the view it does nothing.
 func TestSetupViewKey(t *testing.T) {
 	fb := &fakeBackend{tasks: sampleTasks(), setup: claudeNoToken()}
 	m, _ := newTest(t, fb)
 	key(m, "S")
-	if m.mode != modeNormal {
+	if m.mode != modeAsk || m.ask == nil || m.ask.title != "Restart task" {
 		t.Errorf("S: %v", m.mode)
+	}
+	key(m, "esc")
+	if m.mode != modeNormal || fb.count("RestartTask") != 0 {
+		t.Errorf("S, esc: mode %v, %d restarts", m.mode, fb.count("RestartTask"))
 	}
 	key(m, "g")
 	if m.mode != modeSetup || !strings.Contains(plainView(m), "1 thing(s) to set up") {

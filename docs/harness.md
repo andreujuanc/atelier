@@ -70,9 +70,11 @@ how to choose (`--harness`, and `harness` in `atelier.toml` with a workspace act
 `ATL_HARNESS`). A choice or preference that is not available is an error (no fallback); an
 unknown name is refused before any container starts, naming `$ATL_HARNESS` when the value is
 the user's variable rather than `atelier.toml`'s. Both "not found" errors say where atl looked
-(the task's container and its image, or PATH) and what to do (install it; for the workspace's
+(the task's container and its image, or PATH) and what to do: install it (for the workspace's
 task image, `atl -w <workspace> image build --agents <what it has plus the one asked>`, not
-offered for a project's image; another `--harness`).
+offered for a project's image), or choose another `--harness`. When the container predates the
+image its name has now (another image ID) and that image has the harness, it says so and names
+`atl restart <task>` (TUI `S`) instead of a rebuild.
 
 With the sandbox on, atl checks the Docker daemon and its own binary for the container first.
 Claude Code's token is required only for a Claude session: before the container starts when
@@ -80,7 +82,8 @@ Claude is asked for or the task image has no agy (`imageHasAgy`, no container ne
 once the probe picked Claude. An agy-only setup needs no Claude token.
 
 A resume, sandboxed, checks that its harness is still in the container; it is refused only on
-a clean "not there" (a probe that fails or times out lets the resume go ahead). With the
+a clean "not there" (a probe that fails or times out lets the resume go ahead), naming
+`atl restart <task>` when the container predates an image that has it. With the
 sandbox off it does not look: the window runs the binary, or fails and is then stopped.
 
 `atl open <task> --harness X` that attaches to a live session or resumes stopped ones starts
@@ -218,8 +221,9 @@ agy keeps settings, login and conversations in `~/.gemini`, which only `$HOME` m
   never created without the mount and replaced later (losing its conversations). Containers
   of an image without agy keep the spec they had. A container that predates agy in its image
   and is kept for sessions still running in it lacks the mount: an agy session there is
-  refused until those sessions quit and the container is replaced. When the task closes the
-  dir is emptied but for its conversation logs (see Kept after close below).
+  refused until those sessions quit and the container is replaced, or `atl restart <task>`.
+  When the task closes the dir is emptied but for its conversation logs (see Kept after close
+  below).
 - Before each launch the dir is seeded through `internal/nofollow` (the container writes it):
   some of the user's settings copied from their own `~/.gemini/antigravity-cli/settings.json`
   over what agy wrote there: only an allow-list of keys (`agyUserSettingKeys`) for how agy

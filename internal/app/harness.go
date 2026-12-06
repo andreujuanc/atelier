@@ -157,12 +157,14 @@ func (a *App) preferredHarness() (name, what string) {
 // which this starts (ensureSandbox) if needed; an unknown choice or
 // preference is refused before that. Several available and no choice is a
 // *harness.ChoiceError; none, or a choice or preference not available, an
-// error that says where atl looked and what to do. With the sandbox on,
-// the Docker daemon (and an atl binary for the container) is checked
-// first, then Claude Code's token (claudeAuth) before the container starts
-// when Claude is chosen or preferred, or is the only candidate (the task
-// image has no agy: imageHasAgy, which needs no container), else once it
-// is the one selected.
+// error that says where atl looked and what to do: restart the task when
+// its container predates an image that has it (predatesImage), else
+// install it. With the sandbox on, the Docker daemon (and an atl binary
+// for the container) is checked first, then Claude Code's token
+// (claudeAuth) before the container starts when Claude is chosen or
+// preferred, or is the only candidate (the task image has no agy:
+// imageHasAgy, which needs no container), else once it is the one
+// selected.
 func (a *App) selectHarness(ctx context.Context, t *model.Task, explicit string) (*selection, error) {
 	sel := &selection{}
 	preferred, preferredWhat := a.preferredHarness()
@@ -217,11 +219,19 @@ func (a *App) selectHarness(ctx context.Context, t *model.Task, explicit string)
 		where, install := "on PATH", "install it there"
 		if a.Sandbox != nil {
 			where, install = "in the task's container (image "+image+")", "install it in that image"
-			// A project's image is the project's to build; the workspace's
-			// is atl's: rebuild it with what it has plus what was asked.
-			if !strings.HasPrefix(imageFrom, "project ") {
-				install = "add it to that image: `" + a.AtlCommand() + " image build --agents " + HarnessList(rebuildAgents(avail, askedH)) +
-					"` (a task container made before keeps its image: docs/sandbox.md, Lifecycle)"
+			var want harness.Name
+			if askedH != nil {
+				want = askedH.Name()
+			}
+			switch {
+			case a.predatesImage(ctx, t, sel.container, image, want):
+				// The image has it already: the container is older.
+				install = "the container predates the current " + image + ", which has it: restart the task onto it with " + a.restartHint(t)
+			case !strings.HasPrefix(imageFrom, "project "):
+				// A project's image is the project's to build; the
+				// workspace's is atl's: rebuild it with what it has plus
+				// what was asked.
+				install = "add it to that image: `" + a.AtlCommand() + " image build --agents " + HarnessList(rebuildAgents(avail, askedH)) + "`"
 			}
 		}
 		if errors.Is(err, harness.ErrNotAvailable) {
@@ -276,8 +286,10 @@ func sessionHarness(s *model.Session) (harness.Harness, error) {
 // is resumed only in the harness it was started in. Only a clean answer
 // that it is not there refuses: when the probe itself fails (docker
 // hiccups, a timeout) the resume goes ahead, and its window shows what
-// fails. With the sandbox off a resume does not ask: atl's PATH need not
-// be the window's (launch).
+// fails. A container that predates an image that has it (predatesImage,
+// kept for other sessions that run in it) is the case to restart the task
+// for. With the sandbox off a resume does not ask: atl's PATH need not be
+// the window's (launch).
 func (a *App) checkHarnessAvailable(ctx context.Context, t *model.Task, h harness.Harness, container string) error {
 	avail, err := a.availableHarnesses(ctx, t, container)
 	if err != nil {
@@ -288,8 +300,11 @@ func (a *App) checkHarnessAvailable(ctx context.Context, t *model.Task, h harnes
 			return nil
 		}
 	}
-	return fmt.Errorf("the session ran in agent harness %s, whose binary %s is no longer found in the task's container (its image); install it to resume the session",
-		h.Name(), h.Binary())
+	msg := fmt.Sprintf("the session ran in agent harness %s, whose binary %s is no longer found in the task's container", h.Name(), h.Binary())
+	if image, _ := a.taskImage(t); a.predatesImage(ctx, t, container, image, h.Name()) {
+		return fmt.Errorf("%s, which predates the current %s that has it: restart the task onto it with %s, then resume the session", msg, image, a.restartHint(t))
+	}
+	return fmt.Errorf("%s (its image); install it to resume the session", msg)
 }
 
 // agyMountMissing returns an error when t's container (its full ID) lacks
@@ -325,7 +340,7 @@ func (a *App) agyMountMissing(ctx context.Context, t *model.Task, container stri
 		}
 	}
 	return fmt.Errorf("task %s: its container predates Antigravity in the task image and is kept while sessions run in it, so agy would not get the task's own config dir (~/.gemini); "+
-		"quit the task's running sessions (the container is replaced once none runs), then start or resume this one", t.Slug)
+		"restart the task onto a new one with %s, or quit its running sessions (the container is replaced once none runs), then start or resume this one", t.Slug, a.restartHint(t))
 }
 
 // windowNamer names the windows of h's sessions: <prefix>-<session id>.

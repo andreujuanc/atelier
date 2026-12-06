@@ -405,9 +405,38 @@ func TestSandboxHarnessDetection(t *testing.T) {
 		t.Errorf("window command %q", cmd)
 	}
 	fd.harnesses = "claude"
-	if _, err := e.app.NewSession(ctx, "boxed", "agy"); err == nil || !strings.Contains(err.Error(), "agy not found (available: claude); looked in the task's container (image ") || !strings.Contains(err.Error(), " image build --agents claude,antigravity` (a task container made before keeps its image") {
+	if _, err := e.app.NewSession(ctx, "boxed", "agy"); err == nil || !strings.Contains(err.Error(), "agy not found (available: claude); looked in the task's container (image ") || !strings.HasSuffix(err.Error(), " image build --agents claude,antigravity`, or choose another with --harness") {
 		t.Fatalf("agy not in the image: %v", err)
 	}
+	// The image was rebuilt with agy, but the container, kept for the
+	// session that runs in it, predates that: restart the task, no rebuild.
+	fd.oldImage, fd.imageHarnesses = true, "claude\nagy"
+	_, err = e.app.NewSession(ctx, "boxed", "agy")
+	if err == nil || !strings.Contains(err.Error(), "agy not found (available: claude); looked in the task's container (image task-image): "+
+		"the container predates the current task-image, which has it: restart the task onto it with `atl restart boxed` (S in the TUI), or choose another with --harness") {
+		t.Fatalf("agy in the rebuilt image only: %v", err)
+	}
+	if !fd.oldImage {
+		t.Fatal("the container was replaced under a running session")
+	}
+	// Not in the rebuilt image either: rebuild.
+	fd.imageHarnesses = "claude"
+	if _, err := e.app.NewSession(ctx, "boxed", "agy"); err == nil || strings.Contains(err.Error(), "restart") || !strings.Contains(err.Error(), "image build") {
+		t.Fatalf("agy in no image: %v", err)
+	}
+	// A session of a harness the container lacks is resumed after a
+	// restart too.
+	stopped := &model.Session{TaskID: task.ID, State: model.StateStopped, ClaudeSessionID: "conv-9", Harness: "antigravity"}
+	if err := e.app.Store.CreateSession(ctx, stopped); err != nil {
+		t.Fatal(err)
+	}
+	putAgyConversation(t, e.app.Paths.AgyDir("boxed"), "conv-9")
+	fd.imageHarnesses = "claude\nagy"
+	if _, err := e.app.OpenSession(ctx, "boxed", stopped.ID); err == nil || !strings.Contains(err.Error(), "is no longer found in the task's container, which predates the current task-image that has it: "+
+		"restart the task onto it with `atl restart boxed` (S in the TUI), then resume the session") {
+		t.Fatalf("resume in a container older than the image: %v", err)
+	}
+	fd.oldImage = false
 	fd.harnesses = " "
 	if _, err := e.app.NewSession(ctx, "boxed", ""); !errors.Is(err, harness.ErrNone) {
 		t.Fatalf("none in the image: %v", err)

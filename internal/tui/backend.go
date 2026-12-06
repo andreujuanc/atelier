@@ -55,6 +55,12 @@ type Backend interface {
 	// RemoveCheck is what RemoveRepos without ForceRestart would find
 	// running there (app.RemoveCheck); it changes nothing.
 	RemoveCheck(ctx context.Context, ref string, names []string) ([]string, error)
+	// RestartTask restarts the task onto a new container, resuming its
+	// sessions (app.RestartTask); *app.BusyError while things run there.
+	RestartTask(ctx context.Context, ref string, force bool) (app.RestartResult, error)
+	// RestartCheck is what RestartTask without force would find running
+	// there (app.RestartCheck); it changes nothing.
+	RestartCheck(ctx context.Context, ref string) ([]string, error)
 	// GetNotes returns the task's notes text.
 	GetNotes(ctx context.Context, ref string) (string, error)
 	// SetNotes replaces the task's notes with text if they are still base

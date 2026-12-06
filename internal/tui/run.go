@@ -492,6 +492,22 @@ func (b *trackedBackend) RemoveCheck(ctx context.Context, ref string, names []st
 	return b.Backend.RemoveCheck(ctx, ref, names)
 }
 
+func (b *trackedBackend) RestartTask(ctx context.Context, ref string, force bool) (app.RestartResult, error) {
+	if !b.tr.begin() {
+		return app.RestartResult{}, errStopped
+	}
+	defer b.tr.end()
+	return b.Backend.RestartTask(ctx, ref, force)
+}
+
+func (b *trackedBackend) RestartCheck(ctx context.Context, ref string) ([]string, error) {
+	if !b.tr.begin() {
+		return nil, errStopped
+	}
+	defer b.tr.end()
+	return b.Backend.RestartCheck(ctx, ref)
+}
+
 func (b *trackedBackend) Rename(ctx context.Context, ref, title string) (*model.Task, error) {
 	if !b.tr.begin() {
 		return nil, errStopped

@@ -221,6 +221,93 @@ func (c *cli) rmCmd() *cobra.Command {
 	return cmd
 }
 
+func (c *cli) restartCmd() *cobra.Command {
+	var stale, forceRestart bool
+	cmd := &cobra.Command{
+		Use:   "restart [<task>...] [--stale] [--force-restart]",
+		Short: "Restart tasks onto a new container (their image as it is now), resuming their sessions; prints slug and count",
+		Long: "Restart open tasks onto a new container, made from their image as it is now (after atl image build) and\n" +
+			"their current repos and settings; prints slug and the number of sessions resumed per task restarted.\n\n" +
+			"Live sessions are closed, the container removed and the same conversations resumed, each in its own\n" +
+			"harness; a task with no live session only loses its container (its next session makes the new one). A\n" +
+			"task whose container is current is restarted all the same. What was installed in the old container is lost.\n\n" +
+			"--stale restarts every open task whose container was made from an older image than its image name has now.\n\n" +
+			"It never waits: a task where things run (an agent working or waiting for a permission answer, commands,\n" +
+			"background processes, shells) is not restarted but listed, with the command to run once they finish,\n" +
+			"unless --force-restart, which ends them. A task that cannot be found or restarted does not stop the others;\n" +
+			"any of them makes it exit 1.",
+		RunE: func(cmd *cobra.Command, a []string) error {
+			if stale == (len(a) > 0) {
+				return usagef("give the tasks to restart, or --stale for every task whose container is on an old image (not both)")
+			}
+			ap, err := c.App()
+			if err != nil {
+				return err
+			}
+			if ap.Sandbox == nil {
+				return app.ErrNoContainers
+			}
+			ctx := cmd.Context()
+			var slugs []string
+			var errs []error
+			if stale {
+				tasks, err := ap.StaleTasks(ctx)
+				if err != nil {
+					errs = append(errs, err) // what docker could not say; the stale ones found go on
+				}
+				if len(tasks) == 0 && err == nil {
+					fmt.Fprintln(c.stderr, "no task's container is on an old image")
+					return nil
+				}
+				for _, t := range tasks {
+					slugs = append(slugs, t.Slug)
+				}
+			} else {
+				// Each task once, however it was named.
+				seen := map[int64]bool{}
+				for _, ref := range a {
+					t, err := ap.Store.ResolveTask(ctx, ref)
+					if err != nil {
+						errs = append(errs, err)
+						continue
+					}
+					if !seen[t.ID] {
+						seen[t.ID] = true
+						slugs = append(slugs, t.Slug)
+					}
+				}
+			}
+			// Restarting a task's sessions kills their windows: run from
+			// one of them, this process gets its SIGHUP (as atl rm).
+			hup := make(chan os.Signal, 1)
+			signal.Notify(hup, syscall.SIGHUP)
+			defer signal.Stop(hup)
+			var busy []string
+			for _, slug := range slugs {
+				res, err := ap.RestartTask(ctx, slug, forceRestart)
+				var b *app.BusyError
+				switch {
+				case errors.As(err, &b):
+					busy = append(busy, b.Slug)
+					errs = append(errs, err)
+				case err != nil:
+					errs = append(errs, err)
+				default:
+					fmt.Fprintf(c.stdout, "%s\t%d\n", slug, res.Resumed)
+				}
+			}
+			if len(busy) > 0 {
+				errs = append(errs, fmt.Errorf("restart once they finish: %s restart %s (or pass --force-restart to end them)",
+					ap.AtlCommand(), strings.Join(busy, " ")))
+			}
+			return errors.Join(errs...)
+		},
+	}
+	cmd.Flags().BoolVar(&stale, "stale", false, "every open task whose container was made from an older image than its image name has now")
+	cmd.Flags().BoolVar(&forceRestart, "force-restart", false, "restart even while things run in a task (ends them)")
+	return cmd
+}
+
 func (c *cli) reposCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "repos",

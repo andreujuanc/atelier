@@ -286,6 +286,26 @@ func (f *fakeBackend) AvailableRepos(ctx context.Context) ([]string, error) {
 	return f.repos, nil
 }
 
+func (f *fakeBackend) RestartCheck(ctx context.Context, ref string) ([]string, error) {
+	f.rec("RestartCheck", ref)
+	if f.addBusy == nil {
+		return nil, nil
+	}
+	return f.addBusy(), nil
+}
+
+// RestartTask refuses (as app.RestartTask) while addBusy reports something
+// and the restart is not forced; else it resumed addRestart sessions.
+func (f *fakeBackend) RestartTask(ctx context.Context, ref string, force bool) (app.RestartResult, error) {
+	f.rec("RestartTask", ref, force)
+	if f.addBusy != nil && !force {
+		if running := f.addBusy(); len(running) > 0 {
+			return app.RestartResult{}, &app.BusyError{Slug: ref, Running: running, Verb: "restart"}
+		}
+	}
+	return app.RestartResult{Removed: true, Resumed: f.addRestart}, nil
+}
+
 func (f *fakeBackend) AddCheck(ctx context.Context, ref string, repos []app.RepoArg) ([]string, error) {
 	f.rec("AddCheck", ref, repos)
 	if f.addBusy == nil {
@@ -3475,6 +3495,109 @@ func TestAddRestartForceAndCancel(t *testing.T) {
 	}
 	if last.args[2] != true {
 		t.Fatalf("last AddRepos not forced: %v", last.args)
+	}
+}
+
+// S asks first, then restarts the selected task onto a new container
+// (app.RestartTask): at once when idle; while things run, in the restart
+// dialog, which checks again (app.RestartCheck) and restarts once nothing
+// runs, or forces it, or gives up.
+func TestTaskRestart(t *testing.T) {
+	var running []string
+	calls := 0 // RestartTask calls so far
+	fb := &fakeBackend{tasks: sampleTasks(), setup: claudeNoToken(), addRestart: 2, addBusy: func() []string { return running }}
+	m, sched := newTest(t, fb) // beta selected
+	restart := func() {
+		t.Helper()
+		drain(m, press(m, "S"))
+		if m.mode != modeAsk || fb.count("RestartTask") != calls {
+			t.Fatalf("S did not ask first: mode %d, %d calls", m.mode, fb.count("RestartTask"))
+		}
+		drain(m, press(m, "y"))
+		calls++
+	}
+	// Asked, refused: nothing.
+	drain(m, press(m, "S"))
+	if v := plainView(m); m.mode != modeAsk || !strings.Contains(v, "Restart beta?") || !strings.Contains(v, "What was installed in its container is lost") {
+		t.Fatalf("S: mode %d\n%s", m.mode, v)
+	}
+	key(m, "n")
+	if m.mode != modeNormal || fb.count("RestartTask") != 0 || m.status != "restart of beta cancelled; nothing changed" {
+		t.Fatalf("n: mode %d, %d calls, status %q", m.mode, fb.count("RestartTask"), m.status)
+	}
+
+	restart()
+	if m.mode != modeNormal || m.statusErr || m.status != "restarted beta: resumed 2 session(s) in a new container" {
+		t.Fatalf("idle: mode %d status %q", m.mode, m.status)
+	}
+	if c := fb.last("RestartTask"); c == nil || c.args[0] != "beta" || c.args[1] != false {
+		t.Fatalf("RestartTask call %+v", c)
+	}
+
+	running = []string{"session claude-1: Claude is working"}
+	restart()
+	if m.mode != modeRestart || m.restart == nil || !m.restart.plain {
+		t.Fatalf("no restart dialog: mode %d status %q", m.mode, m.status)
+	}
+	v := plainView(m)
+	for _, want := range []string{"Restart task", "Cannot restart beta yet", "• session claude-1: Claude is working",
+		"Waiting: restarted as soon as nothing runs", "[ ] Force restart (ends what runs)"} {
+		if !strings.Contains(v, want) {
+			t.Fatalf("dialog lacks %q:\n%s", want, v)
+		}
+	}
+	key(m, "esc")
+	if m.mode != modeNormal || m.status != "restart of beta cancelled; nothing changed" {
+		t.Fatalf("esc: mode %d status %q", m.mode, m.status)
+	}
+
+	// Waits, then restarts once idle.
+	*sched = nil
+	restart()
+	var tick tea.Msg
+	for _, x := range *sched {
+		if _, ok := x.(restartTickMsg); ok {
+			tick = x
+		}
+	}
+	if tick == nil {
+		t.Fatal("no check scheduled")
+	}
+	running = nil
+	_, cmd := m.Update(tick)
+	drain(m, cmd)
+	calls++ // the dialog's
+	if m.mode != modeNormal || !strings.HasPrefix(m.status, "restarted beta: resumed 2") || fb.count("RestartCheck") != 1 {
+		t.Fatalf("once idle: mode %d status %q, %d checks", m.mode, m.status, fb.count("RestartCheck"))
+	}
+
+	// Forced.
+	running = []string{"process 42: bash"}
+	restart()
+	key(m, " ")
+	drain(m, press(m, "enter"))
+	if c := fb.last("RestartTask"); m.mode != modeNormal || c.args[1] != true || !strings.HasPrefix(m.status, "restarted beta") {
+		t.Fatalf("forced: mode %d status %q, last call %+v", m.mode, m.status, c)
+	}
+}
+
+// S's help line is not shown with the sandbox off: there is no container.
+func TestTaskRestartHelpSandboxOff(t *testing.T) {
+	fb := &fakeBackend{tasks: sampleTasks(), setup: &app.SetupStatus{Done: true}}
+	m, _ := newTest(t, fb)
+	key(m, "?")
+	if v := plainView(m); strings.Contains(v, "restart onto a new container") {
+		t.Errorf("S shown with the sandbox off:\n%s", v)
+	}
+	key(m, "x")
+	key(m, "S")
+	if m.mode != modeNormal || !strings.Contains(m.status, "the sandbox is off") {
+		t.Errorf("S with the sandbox off: mode %v status %q", m.mode, m.status)
+	}
+	m.setup = claudeNoToken()
+	key(m, "?")
+	if v := plainView(m); !strings.Contains(v, "restart onto a new container") {
+		t.Errorf("S not shown with the sandbox on:\n%s", v)
 	}
 }
 

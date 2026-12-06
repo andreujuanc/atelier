@@ -333,7 +333,7 @@ func TestAgyStaleContainerRefused(t *testing.T) {
 		return fd.run(ctx, args...)
 	}
 	_, err := e.app.NewSession(ctx, "boxed", "agy")
-	if err == nil || !strings.Contains(err.Error(), "~/.gemini") || !strings.Contains(err.Error(), "quit the task's running sessions") {
+	if err == nil || !strings.Contains(err.Error(), "~/.gemini") || !strings.Contains(err.Error(), "`atl restart ") || !strings.Contains(err.Error(), "quit its running sessions") {
 		t.Fatalf("container without the mount: %v", err)
 	}
 	mounts = `[{"Type":"bind","Source":"` + e.app.Paths.AgyDir("boxed") + `","Destination":"` + filepath.Join(home, ".gemini") + `"}]`

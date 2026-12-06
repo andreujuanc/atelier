@@ -50,13 +50,17 @@ const imageHarnessProbe = "atl-image-harnesses"
 // imageHarnessProbeArgs is the docker command (for App.Docker) that
 // prints, one per line, which harness binaries are on a session's PATH in
 // image (an image ID): harnessProbeArgs's script in a throwaway container
-// of the image, never pulled, with no network, with the image's PATH
-// (agyImageProbeArgs's, for no project). The binaries are the script's
-// arguments.
-func imageHarnessProbeArgs(image string) []string {
-	args := []string{"run", "--rm", "--pull=never", "--network=none", "--entrypoint", "sh", image, "-c",
-		`PATH=` + filepath.Dir(sandbox.InBin) + `:$PATH; for b; do command -v "$b" >/dev/null 2>&1 && printf '%s\n' "$b"; done; exit 0`,
-		imageHarnessProbe}
+// of the image, never pulled, with no network, with agyImageProbeArgs's
+// PATH: the project's (path, if not "") or the image's. The binaries are
+// the script's arguments.
+func imageHarnessProbeArgs(image, path string) []string {
+	args := []string{"run", "--rm", "--pull=never", "--network=none"}
+	if path != "" {
+		args = append(args, "-e", "PATH="+path)
+	}
+	args = append(args, "--entrypoint", "sh", image, "-c",
+		`PATH=`+filepath.Dir(sandbox.InBin)+`:$PATH; for b; do command -v "$b" >/dev/null 2>&1 && printf '%s\n' "$b"; done; exit 0`,
+		imageHarnessProbe)
 	for _, h := range harness.All() {
 		args = append(args, h.Binary())
 	}
@@ -111,7 +115,7 @@ func (a *App) ImageStatus(ctx context.Context) (ImageStatus, error) {
 	st.AtlBuilt = built
 	pctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	out, err := a.docker()(pctx, imageHarnessProbeArgs(id)...)
+	out, err := a.docker()(pctx, imageHarnessProbeArgs(id, "")...)
 	if err != nil {
 		st.Err = "ask the image for its agent CLIs: " + cleanLine(err.Error())
 		return st, ctx.Err()

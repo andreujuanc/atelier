@@ -1035,7 +1035,7 @@ func (m *Model) helpLine(w int) string {
 		if m.setup == nil || m.setup.Sandbox {
 			items = append(items, helpItem{"I", "build the task image"})
 		}
-		items = append(items, helpItem{"T", "Claude Code token"}, helpItem{"H", "default agent"}, helpItem{"R", "repos dir"}, helpItem{"r", "refresh"}, helpItem{"esc/S", "close"})
+		items = append(items, helpItem{"T", "Claude Code token"}, helpItem{"H", "default agent"}, helpItem{"R", "repos dir"}, helpItem{"r", "refresh"}, helpItem{"esc/g", "close"})
 	case modeAsk:
 		yes := ""
 		if m.ask != nil {
@@ -1079,7 +1079,7 @@ func (m *Model) overlay(w, h int) *dialog {
 		if m.learn != nil {
 			return helpDialog(learnHelpSections, false, w, h)
 		}
-		return helpDialog(helpSections, true, w, h)
+		return helpDialog(m.listHelpSections(), true, w, h)
 	case m.mode == modeAsk && m.ask != nil:
 		return m.ask.dialog(w, h)
 	case m.mode == modeChoice && m.choice != nil:
@@ -1190,14 +1190,33 @@ var helpSections = []helpSection{
 		{"m", "edit the notes"}, {"p", "open pull requests"}, {"D", "diff in a pager"}}},
 	{"Learning", []helpItem{{"L", "review learnings"}, {"l", "run atl learn (asks first)"}}},
 	{"Sessions", []helpItem{{"enter", "open (attach or pick)"}, {"s", "new session"}, {"r", "resume stopped sessions"},
-		{"A", "the atelier assistant"}}},
-	{"Moving", []helpItem{{"↑/↓ j/k", "move"}, {"pgup/pgdn", "page"}, {"/", "filter by slug or title"},
-		{"esc", "clear the filter"}, {"w", "switch workspace"}, {"U", "update atl (when the top bar offers it)"},
+		{"S", "restart onto a new container (the image as it is now)"}, {"A", "the atelier assistant"}}},
+	{"Moving", []helpItem{{"↑/↓ j/k", "move"}, {"pgup/pgdn", "page"}, {"/", "filter by slug or title (esc clears)"},
+		{"w", "switch workspace"}, {"U", "update atl (when the top bar offers it)"},
 		{"q", "quit"}}},
 	// Last: a short screen cuts the end, and these are for the first run.
 	{"Setup", []helpItem{{"g", "get started: the setup checklist"},
 		{"I", "build the task image (asks agents)"}, {"T", "log in an agent (atl token; asks which when both need it)"},
 		{"H", "the default agent"}, {"R", "the repos dir (where your git repos are)"}}},
+}
+
+// listHelpSections is helpSections without S (restart onto a new
+// container) when the sandbox is off: there is no container (as I in the
+// setup view).
+func (m *Model) listHelpSections() []helpSection {
+	if m.setup == nil || m.setup.Sandbox {
+		return helpSections
+	}
+	out := make([]helpSection, len(helpSections))
+	for i, s := range helpSections {
+		out[i] = helpSection{title: s.title}
+		for _, it := range s.items {
+			if it.key != "S" {
+				out[i].items = append(out[i].items, it)
+			}
+		}
+	}
+	return out
 }
 
 // helpColumn renders sections at width w, a blank line between them.

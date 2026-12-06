@@ -927,6 +927,8 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 		return m.addDone(msg)
 	case rmDoneMsg:
 		return m.rmDone(msg)
+	case restartDoneMsg:
+		return m.restartDone(msg)
 	case restartTickMsg:
 		return m.restartTicked(msg)
 	case restartCheckMsg:
@@ -1661,14 +1663,14 @@ func (m *Model) normalKey(key string) tea.Cmd {
 
 	t := m.selected()
 	if t == nil {
-		if strings.ContainsAny(key, "srdcpamtD12345") && len(key) == 1 || key == "enter" {
+		if strings.ContainsAny(key, "sSrdcpamtD12345") && len(key) == 1 || key == "enter" {
 			m.setStatus("no task selected")
 		}
 		return nil
 	}
 	slug := t.Task.Slug
 	switch key {
-	case "enter", "s", "r", "d", "c", "p", "a", "m", "t", "1", "2", "3", "4", "5":
+	case "enter", "s", "S", "r", "d", "c", "p", "a", "m", "t", "1", "2", "3", "4", "5":
 		if m.refuseBusy(t.Task.ID) {
 			return nil
 		}
@@ -1700,6 +1702,14 @@ func (m *Model) normalKey(key string) tea.Cmd {
 			}
 			return text, err
 		})
+	case "S":
+		// Onto a new container, made from the image as it is now: waits
+		// in the restart dialog while things run in the task.
+		if !t.Task.Status.Open() {
+			m.setStatusErr(fmt.Sprintf("restart: task %s is %s; only open tasks have a container", slug, t.Task.Status), true)
+			return nil
+		}
+		return m.askRestart(t.Task.ID, slug)
 	case "d", "c":
 		verb := map[string]string{"d": "done", "c": "cancel"}[key]
 		if !t.Task.Status.Open() {

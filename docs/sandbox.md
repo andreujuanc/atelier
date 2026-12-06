@@ -57,15 +57,24 @@ or Antigravity config dir, atelier's database, state dir (logs) or config dir (p
 
 - Created on the task's first session, or for the project's setup; reused by later ones
   (installed tools persist); restarted after a reboot; removed by `atl done`/`atl cancel`.
-- Replaced when the task's repos, image name, mounts or environment change, at the next session
-  start (or project script) while no other session runs in it. The container's spec names the
-  image, not its ID: rebuilding the image under the same name (`atl image build`, with or
-  without `--update`) leaves existing containers on the old image. Only a rebuild that adds or
-  drops agy replaces them by itself (the Antigravity config dir is mounted only when the image
-  has agy). To move a task onto the new image, end its sessions, remove its container
-  (`docker ps --filter label=atelier.agent` lists them, `docker rm -f <name>`) and start a
-  session: a new container is made from the image. What was installed in the old container
-  is lost. A running container cannot get a new mount, so adding a repo
+- Replaced when the task's repos, image, mounts or environment change, at the next session
+  start (or project script) while no other session runs in it. A rebuilt image (`atl image
+  build`, with or without `--update`) counts: the container's image ID (`docker inspect`) is
+  compared with the one its image name has now, so containers made by any atl version are
+  caught. Every rebuild makes them stale, so when the image is all that changed the container
+  is replaced only once nothing at all runs in it (the check `atl restart` makes: a dev server
+  a closed session left running counts). One kept gets a warning naming `atl restart <task>`.
+- `atl restart <task>... [--force-restart]` (TUI `S`, which asks first) moves tasks onto a
+  new container now: live sessions are closed, the container removed and the same
+  conversations resumed, each in its own harness; a task with no live session only loses its
+  container, and one with neither is left alone (it says so). A current container is
+  replaced all the same. `--stale` restarts every open task whose container is on an older
+  image than its image name has now. It never waits: a task where things run (as for `atl add`
+  below) is listed with the command to run later, unless `--force-restart`; the TUI waits in
+  its "Restart task" dialog (checks every 2s, or a ticked "Force restart"). A task that cannot
+  be found or restarted does not stop the others (exit 1). What was installed in the old
+  container is lost. With the sandbox off there is no container: refused.
+- A running container cannot get a new mount, so adding a repo
   (`atl add`, TUI `a`) to a task with live sessions restarts them: their windows close, the
   container is removed and the same conversations are resumed (`claude --resume`) in a new
   one that has the repo. While things run in the task (Claude mid-turn, background work an
@@ -142,10 +151,12 @@ shown as it comes, and checks that the image is on the daemon afterwards (a buil
 choice without a terminal or with `--yes`) the agent CLIs the image has plus the workspace's
 `harness`, Claude Code when neither says anything. Docker caches each layer: `--update` passes
 `CLAUDE_REFRESH` so that Claude Code is fetched again (the Antigravity CLI's layer is keyed by
-its current version, looked up on every build). Existing task containers keep the image they
-were made from ([Lifecycle](#lifecycle)). `atl image status [--json]` shows the image's name,
-whether it is there, its ID, whether atl built it (`atl_built`), the agent CLIs on a session's
-PATH in it (a throwaway container of it, no network) and the base atl would use.
+its current version, looked up on every build). Existing task containers move onto the new
+image at a session start once nothing runs in them, or with `atl restart`
+([Lifecycle](#lifecycle)).
+`atl image status [--json]` shows the image's name, whether it is there, its ID, whether atl
+built it (`atl_built`), the agent CLIs on a session's PATH in it (a throwaway container of it, no
+network) and the base atl would use.
 
 From a clone, `./build-images` builds the base `atelier-base` from source (the Dockerfile's
 `base` stage; docker build arguments are passed on), the path for changing the base; then

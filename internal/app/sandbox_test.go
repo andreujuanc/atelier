@@ -314,6 +314,13 @@ type fakeDocker struct {
 	imageErr error
 	// probeErr: what the image probe fails with, if not nil.
 	probeErr error
+	// oldImage: the container was made from another image (sha256:old)
+	// than the one every image name has now (sha256:0123), as after a
+	// rebuild. docker run makes one of the current image.
+	oldImage bool
+	// imageHarnesses is what the image harness probe (imageHarnessProbeArgs)
+	// prints: the harness binaries in the current image.
+	imageHarnesses string
 }
 
 // fakeContainerID is the full ID of fakeDocker's container.
@@ -343,7 +350,11 @@ func (f *fakeDocker) run(_ context.Context, args ...string) (string, error) {
 			labels["atelier.task"] = f.task
 		}
 		b, _ := json.Marshal(labels)
-		return fakeContainerID + " true " + string(b), nil
+		image := "sha256:0123"
+		if f.oldImage {
+			image = "sha256:old"
+		}
+		return fakeContainerID + " true " + image + " " + string(b), nil
 	case "image":
 		if f.imageErr != nil {
 			return "", f.imageErr
@@ -362,6 +373,9 @@ func (f *fakeDocker) run(_ context.Context, args ...string) (string, error) {
 			}
 			return "no\n", nil
 		}
+		if slices.Contains(args, imageHarnessProbe) {
+			return f.imageHarnesses, nil
+		}
 		if image := args[len(args)-3]; f.missing[image] { // image sleep infinity
 			return "", errors.New("docker run: Unable to find image '" + image + ":latest' locally\n" +
 				"docker: Error response from daemon: pull access denied for " + image + ", repository does not exist")
@@ -374,6 +388,7 @@ func (f *fakeDocker) run(_ context.Context, args ...string) (string, error) {
 				f.agent = strings.TrimPrefix(args[i+1], "atelier.agent=")
 			}
 		}
+		f.oldImage = false
 		return fakeContainerID, nil
 	case "pull":
 		if image := args[len(args)-1]; f.missing[image] {

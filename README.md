@@ -124,8 +124,8 @@ that release, pinned by digest; a local build of atl uses `atelier-base`, which
 default) it keeps the agent CLIs the image has and adds the workspace's `harness`; Claude Code
 when there is neither. Run it again with `--agents` to add or drop one. `--update` fetches the
 current Claude Code even if Docker has one cached (the Antigravity CLI's current version is
-looked up on every build). Task containers that already run keep the image they were made from
-([docs/sandbox.md](docs/sandbox.md#lifecycle)).
+looked up on every build). Task containers move onto the rebuilt image at a session start once
+nothing runs in them; `atl restart --stale` moves them now ([docs/sandbox.md](docs/sandbox.md#lifecycle)).
 
 atl builds with Docker's current builder and expects the image on the daemon afterwards. A
 buildx `docker-container` builder (`docker buildx create --use`) neither sees local images
@@ -239,6 +239,7 @@ each of those keys. `atl workspace new` prints the same steps as commands
 | `enter` | open: new session if none, else a picker of new / live / resumable sessions |
 | `s` | new session in the task (several agent CLIs installed: a picker asks which, `w` remembers it for the workspace; [Harnesses](#harnesses)) |
 | `r` | resume stopped sessions |
+| `S` | restart the task onto a new container (its image as it is now: after a rebuild), resuming its sessions (asks first; not with the sandbox off); waits in a dialog while things run (or force) ([Lifecycle](docs/sandbox.md#lifecycle)) |
 | `a` | add or remove repos: `space` cycles a new repo none → rw → ro, a task repo keep → rw (ro only) → remove; `enter` applies (removing an rw repo asks first); live sessions are restarted ([removing a repo](docs/tasks.md#removing-a-repo)) |
 | `m` | edit the task's notes (`ctrl+s` save, `esc` leave) |
 | `t` | rename (title only) |
@@ -289,6 +290,7 @@ atl show <task> [--json | --notes]   # repos (dirty, ahead, pushed), sessions, n
 atl open <task> [--session ID | --new] [--harness NAME]   # attach (resume or start a session)
 atl session <task> [--harness NAME]  # start another session (NAME: claude, antigravity)
 atl resume <task>                    # relaunch stopped sessions (after a crash/reboot)
+atl restart <task>... | --stale [--force-restart]   # onto a new container (rebuilt image); resumes live sessions
 atl status <task> <backlog|active|review|done|cancelled>   # reopening a closed task restores it
 atl rename <task> <new title...>
 atl diff <task>                      # each rw repo vs the commit it branched from
