@@ -317,6 +317,8 @@ It is stored in `<workspace>/run/claude-token.json` (mode 0600), which no contai
 `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY` in atl's environment win over the stored token.
 
 - It lasts a year: `atl doctor` warns 30 days before, fails after. Run `atl harness login claude` again.
+  An old token still counts as logged in (only Anthropic knows whether it expired): `atl harness
+  ls` and each session start warn instead ([harness.md](harness.md#selection)).
 - Passed to each session by name (`docker exec -e`): never on a command line or in the
   container's config. A new token reaches the next session without a new container.
 - Token sessions can only make model requests: no claude.ai connectors, no Remote Control.
@@ -328,7 +330,9 @@ home: sign in, paste the code back, `/quit`; atl keeps agy's OAuth token and def
 each task container); or with `GEMINI_API_KEY`, or `AGY_ADC_AUTH` with
 `GOOGLE_CLOUD_QUOTA_PROJECT`, `GOOGLE_CLOUD_LOCATION` and `GOOGLE_APPLICATION_CREDENTIALS` (a
 file in a `[sandbox] mounts` path), from atl's environment and passed by name the same way.
-With none, agy's own Google login in its window, stored in the task's Antigravity config dir.
+Without any of these Antigravity is not ready: new sessions neither offer nor start it until it
+is logged in (`atl harness login antigravity`, or `l` on the TUI's Harnesses screen `H`), even
+if you used to log agy in once per task in its window.
 Whatever agy logs in with is readable by the task's agent: the stored token can act as your
 Google account within its scope in every task ([harness.md](harness.md#authentication)).
 Your agy look-and-behaviour settings (an allow-list: no permissions, modes, proxies or scripts),

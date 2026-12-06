@@ -70,67 +70,116 @@ func TestArgv(t *testing.T) {
 
 func TestSelect(t *testing.T) {
 	both := []Name{Claude, Antigravity}
+	noLogin := errors.New("run atl harness login")
+	agyOut := map[Name]error{Antigravity: noLogin}
 	cases := []struct {
 		explicit, preferred string
-		available           []Name
+		installed           []Name
+		notLoggedIn         map[Name]error
+		ask                 bool
 		want                Name
 		err                 string // substring; "" → success
-		choice              bool
+		choice              *ChoiceError
 	}{
-		{"", "", []Name{Claude}, Claude, "", false},
-		{"", "", []Name{Antigravity}, Antigravity, "", false},
-		{"", "", nil, "", "no agent harness found (looked for: claude, agy)", false},
-		{"", "", both, "", "", true},
-		{"agy", "", both, Antigravity, "", false},
-		{"claude-code", "antigravity", both, Claude, "", false},
-		{"", "agy", both, Antigravity, "", false},
-		{"", "claude", []Name{Claude}, Claude, "", false},
+		{installed: []Name{Claude}, want: Claude},
+		{installed: []Name{Antigravity}, want: Antigravity},
+		{err: "no agent harness found (looked for: claude, agy)"},
+		{installed: both, choice: &ChoiceError{Available: both}},
+		{explicit: "agy", installed: both, want: Antigravity},
+		{explicit: "claude-code", preferred: "antigravity", installed: both, want: Claude},
+		{preferred: "agy", installed: both, want: Antigravity},
+		{preferred: "claude", installed: []Name{Claude}, want: Claude},
 		// explicit wins over the preference, even when that is missing
-		{"claude", "nope", []Name{Claude}, Claude, "", false},
+		{explicit: "claude", preferred: "nope", installed: []Name{Claude}, want: Claude},
 		// not available: an error naming it, no fallback
-		{"agy", "", []Name{Claude}, "", "requested harness: agent harness antigravity is not available: agy not found (available: claude)", false},
-		{"", "antigravity", []Name{Claude}, "", "harness in atelier.toml", false},
-		{"", "claude", nil, "", "available: none", false},
-		{"gemini", "", both, "", `unknown agent harness "gemini"`, false},
-		{"", "gemini", both, "", `unknown agent harness "gemini"`, false},
+		{explicit: "agy", installed: []Name{Claude}, err: "requested harness: agent harness antigravity is not available: agy not found (available: claude)"},
+		{preferred: "antigravity", installed: []Name{Claude}, err: "harness in atelier.toml"},
+		{preferred: "claude", err: "available: none"},
+		{explicit: "gemini", installed: both, err: `unknown agent harness "gemini"`},
+		{preferred: "gemini", installed: both, err: `unknown agent harness "gemini"`},
+
+		// Ready is installed and logged in: one ready is taken without
+		// asking, the other shown as not ready.
+		{installed: both, notLoggedIn: agyOut, want: Claude},
+		{installed: both, notLoggedIn: agyOut, ask: true, want: Claude},
+		{explicit: "agy", installed: both, notLoggedIn: agyOut, err: "requested harness: agent harness antigravity is not logged in: run atl harness login"},
+		{preferred: "agy", installed: both, notLoggedIn: agyOut, err: "(harness in atelier.toml): agent harness antigravity is not logged in"},
+		{installed: both, notLoggedIn: map[Name]error{Claude: noLogin, Antigravity: noLogin},
+			err: "no agent harness is ready (installed, but not logged in): claude: run atl harness login; antigravity: run atl harness login"},
+		{installed: []Name{Claude}, notLoggedIn: map[Name]error{Claude: noLogin}, ask: true, err: "claude: run atl harness login"},
+
+		// A caller that asks gets the choice even with a default, which it
+		// preselects; without one, none is preselected.
+		{preferred: "agy", installed: both, ask: true, choice: &ChoiceError{Available: both, Default: Antigravity}},
+		{installed: both, ask: true, choice: &ChoiceError{Available: both}},
+		{preferred: "claude", installed: []Name{Claude}, ask: true, want: Claude},
+		{preferred: "claude", installed: []Name{Claude, Antigravity}, notLoggedIn: agyOut, ask: true, want: Claude},
+		{installed: []Name{Claude}, ask: true, want: Claude},
+		{explicit: "agy", installed: both, ask: true, want: Antigravity},
+
+		// A default merely not ready does not block a caller that asks: the
+		// choice, even of one, nothing preselected, the default among Unready.
+		// Nobody to ask, an explicit choice, an unknown name or none ready
+		// stay errors.
+		{preferred: "agy", installed: both, notLoggedIn: agyOut, ask: true,
+			choice: &ChoiceError{Available: []Name{Claude}, Unready: []Unready{{Antigravity, WhyNotLoggedIn}}, Unavailable: Antigravity}},
+		{preferred: "antigravity", installed: []Name{Claude}, ask: true,
+			choice: &ChoiceError{Available: []Name{Claude}, Unready: []Unready{{Antigravity, WhyNotInstalled}}, Unavailable: Antigravity}},
+		{preferred: "gemini", installed: both, ask: true, err: `unknown agent harness "gemini"`},
+		{preferred: "claude", installed: []Name{Claude}, notLoggedIn: map[Name]error{Claude: noLogin}, ask: true, err: "claude is not logged in: run atl harness login"},
+		{explicit: "agy", installed: both, notLoggedIn: agyOut, ask: true, err: "requested harness: agent harness antigravity is not logged in"},
 	}
 	for _, k := range cases {
-		h, err := Select(k.explicit, k.preferred, "workspace harness (harness in atelier.toml)", k.available)
+		o := Options{Explicit: k.explicit, Preferred: k.preferred, PreferredWhat: "workspace harness (harness in atelier.toml)",
+			Installed: k.installed, NotLoggedIn: k.notLoggedIn, Ask: k.ask}
+		h, err := Select(o)
 		var ce *ChoiceError
 		switch {
-		case k.choice:
-			if !errors.As(err, &ce) || !reflect.DeepEqual(ce.Available, k.available) {
-				t.Errorf("Select(%q, %q, %v) = %v, %v; want a ChoiceError", k.explicit, k.preferred, k.available, h, err)
+		case k.choice != nil:
+			if !errors.As(err, &ce) || !reflect.DeepEqual(ce, k.choice) {
+				t.Errorf("Select(%+v) = %v, %#v; want %#v", o, h, err, k.choice)
 			}
 		case k.err != "":
 			if err == nil || !strings.Contains(err.Error(), k.err) || errors.As(err, &ce) {
-				t.Errorf("Select(%q, %q, %v) = %v, %v; want error %q", k.explicit, k.preferred, k.available, h, err, k.err)
+				t.Errorf("Select(%+v) = %v, %v; want error %q", o, h, err, k.err)
 			}
 		default:
 			if err != nil || h.Name() != k.want {
-				t.Errorf("Select(%q, %q, %v) = %v, %v; want %s", k.explicit, k.preferred, k.available, h, err, k.want)
+				t.Errorf("Select(%+v) = %v, %v; want %s", o, h, err, k.want)
 			}
 		}
 	}
-	if _, err := Select("", "", "", nil); !errors.Is(err, ErrNone) {
+	if _, err := Select(Options{}); !errors.Is(err, ErrNone) {
 		t.Errorf("none: %v", err)
 	}
-	if _, err := Select("agy", "", "", []Name{Claude}); !errors.Is(err, ErrNotAvailable) {
+	if _, err := Select(Options{Explicit: "agy", Installed: []Name{Claude}}); !errors.Is(err, ErrNotAvailable) {
 		t.Errorf("not available: %v", err)
+	}
+	_, err := Select(Options{Explicit: "agy", Installed: both, NotLoggedIn: agyOut})
+	if !errors.Is(err, ErrNotLoggedIn) || !errors.Is(err, noLogin) {
+		t.Errorf("not logged in: %v", err)
+	}
+	if _, err := Select(Options{Installed: []Name{Antigravity}, NotLoggedIn: agyOut}); !errors.Is(err, ErrNotLoggedIn) {
+		t.Errorf("none logged in: %v", err)
 	}
 }
 
 func TestChoiceErrorText(t *testing.T) {
-	msg := (&ChoiceError{Available: []Name{Claude, Antigravity}, Workspace: true}).Error()
-	for _, want := range []string{"--harness", `set harness = "<name>" in atelier.toml`, "1. claude", "2. antigravity"} {
+	msg := (&ChoiceError{Available: []Name{Claude, Antigravity}, Workspace: true, Atl: "atl -w me"}).Error()
+	for _, want := range []string{"several agent harnesses are ready (claude, antigravity)", "--harness", "set a default with `atl -w me harness default <name>`", "1. claude", "2. antigravity"} {
 		if !strings.Contains(msg, want) {
 			t.Errorf("ChoiceError %q lacks %q", msg, want)
 		}
 	}
-	// Without a workspace there is no atelier.toml to set.
+	// Without a workspace there is no default to set but $ATL_HARNESS.
 	msg = (&ChoiceError{Available: []Name{Claude, Antigravity}}).Error()
-	if !strings.Contains(msg, "set $ATL_HARNESS=<name>") || strings.Contains(msg, "atelier.toml") {
+	if !strings.Contains(msg, "set $ATL_HARNESS=<name>") || strings.Contains(msg, "harness default") {
 		t.Errorf("ChoiceError without a workspace: %q", msg)
+	}
+	// A default not ready is named.
+	msg = (&ChoiceError{Available: []Name{Claude}, Unavailable: Antigravity}).Error()
+	if !strings.Contains(msg, "the default agent harness antigravity is not ready") || !strings.Contains(msg, "1. claude") {
+		t.Errorf("ChoiceError with an unavailable default: %q", msg)
 	}
 }
 

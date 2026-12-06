@@ -585,6 +585,13 @@ Task reference `<task>` = slug, numeric id, or unique slug prefix. Exit codes: 0
   state, age, title (transcript: newest `custom-title`, else newest `ai-title`/`summary`, else first user prompt, else window
   name; head+tail 1 MiB of a large transcript), window name and last prompt if they fit. ↑/↓ (ctrl+p/n, j/k, pgup/pgdown,
   home/end) move, enter → `App.OpenSession` / `App.OpenNew` then ExecProcess, esc cancels. Same look as the repo picker.
+- Harness picker (`App.AskHarness`: a new session with two or more ready harnesses is a `*harness.ChoiceError`): the
+  ready ones, the default preselected, those not ready greyed out (a default not ready: shown there, nothing preselected,
+  the picker opens even for one ready harness: `ChoiceError.Unavailable`); enter retries the action with the pick; saves
+  nothing.
+  `H`, the Harnesses screen (`App.HarnessReport`, versions asked second): `a`/`x`/`l` run `atl harness add/rm/login`, `b`
+  `atl image build` on the terminal (`a`/`x`/`b` refused first by `App.CheckManagedImage`), `d` sets/unsets the default,
+  `S` restarts the stale tasks (one: `S`'s dialog; several: `atl restart --stale`). docs/harness.md.
 - Ticks: reload from DB every 1s (`App.List`; dirty status via `App.Get` for selected task only, at most every 3s);
   `App.Recover` every 5s. Errors shown in a status line, never crash.
 - Model logic (update/selection/grouping/filter) unit-tested without a terminal.

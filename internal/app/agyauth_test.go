@@ -99,7 +99,7 @@ func TestTokenAgent(t *testing.T) {
 	} {
 		st = c.st
 		if _, err := pick(""); err == nil || !strings.Contains(err.Error(), c.want) ||
-			!strings.Contains(err.Error(), "set a default agent (H in the TUI, harness in atelier.toml) or pass --agent claude|antigravity") {
+			!strings.Contains(err.Error(), "set a default harness (atl harness default <name>, H in the TUI) or pass --agent claude|antigravity") {
 			t.Errorf("%s: %v", c.name, err)
 		}
 	}

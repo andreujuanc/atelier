@@ -21,9 +21,9 @@ import (
 func freshSetup() *app.SetupStatus {
 	return &app.SetupStatus{Sandbox: true, Items: []app.SetupItem{
 		{ID: app.SetupDocker, Name: "Docker", State: app.SetupOK, Required: true, Text: "daemon 27.3.1"},
-		{ID: app.SetupImage, Name: "Task image", State: app.SetupMissing, Required: true, Key: "I",
+		{ID: app.SetupImage, Name: "Task image", State: app.SetupMissing, Required: true, Key: "H",
 			Text: "atelier-task is not built: task sessions run in containers made from it", Fix: "atl image build --agents claude"},
-		{ID: app.SetupHarness, Name: "Default agent", State: app.SetupOK, Key: "H", Text: "none: sessions run the agent installed"},
+		{ID: app.SetupHarness, Name: "Default harness", State: app.SetupOK, Key: "H", Text: "none: sessions run the agent installed"},
 	}}
 }
 
@@ -31,9 +31,9 @@ func freshSetup() *app.SetupStatus {
 func claudeNoToken() *app.SetupStatus {
 	return &app.SetupStatus{Sandbox: true, Installed: []harness.Name{harness.Claude}, Known: true, Claude: true, Items: []app.SetupItem{
 		{ID: app.SetupDocker, Name: "Docker", State: app.SetupOK, Required: true, Text: "daemon 27.3.1"},
-		{ID: app.SetupImage, Name: "Task image", State: app.SetupOK, Required: true, Key: "I", Text: "atelier-task: Claude Code"},
-		{ID: app.SetupHarness, Name: "Default agent", State: app.SetupOK, Key: "H", Text: "none: sessions run the one installed, Claude Code"},
-		{ID: app.SetupToken, Name: "Claude token", State: app.SetupMissing, Required: true, Key: "T", Fix: "atl token",
+		{ID: app.SetupImage, Name: "Task image", State: app.SetupOK, Required: true, Key: "H", Text: "atelier-task: Claude Code"},
+		{ID: app.SetupHarness, Name: "Default harness", State: app.SetupOK, Key: "H", Text: "none: sessions run the one installed, Claude Code"},
+		{ID: app.SetupToken, Name: "Claude token", State: app.SetupMissing, Required: true, Key: "H", Fix: "atl token",
 			Text: "not set: Claude Code sessions need it"},
 	}}
 }
@@ -45,7 +45,7 @@ func TestSetupChecklist(t *testing.T) {
 	fb := &fakeBackend{setup: freshSetup()}
 	m, _ := newTest(t, fb)
 	v := checkView(t, m, 120, 40)
-	for _, want := range []string{"Set up", "✓ Docker", "✗ Task image", "atelier-task is not built", "I build it (choose its agents)",
+	for _, want := range []string{"Set up", "✓ Docker", "✗ Task image", "atelier-task is not built", "H Harnesses screen: b builds it",
 		"g every detail", "Welcome to atelier", "n      create a task"} {
 		if !strings.Contains(v, want) {
 			t.Errorf("checklist: no %q in\n%s", want, v)
@@ -136,249 +136,13 @@ func TestSetupRefresh(t *testing.T) {
 	}
 }
 
-// TestSetupImageKey: I asks which agents (preselecting what the workspace
-// prefers or has), then runs atl image build with them, and asks the
-// setup again when it ends.
-func TestSetupImageKey(t *testing.T) {
-	fb := &fakeBackend{setup: freshSetup()}
-	m, _ := newTest(t, fb)
-	var lists []string
-	m.imageCmd = func(list string) *exec.Cmd {
-		lists = append(lists, list)
-		return exec.Command("true")
-	}
-	key(m, "I")
-	if m.mode != modeChoice || m.choice == nil || m.choice.picked() != "claude" {
-		t.Fatalf("I: mode %v, choice %+v", m.mode, m.choice)
-	}
-	v := checkView(t, m, 120, 40)
-	for _, want := range []string{"Build the task image", "1  Claude Code", "2  Antigravity", "3  Both", "atl image build here"} {
-		if !strings.Contains(v, want) {
-			t.Errorf("no %q in\n%s", want, v)
-		}
-	}
-	key(m, "esc")
-	if m.mode != modeNormal || len(lists) != 0 || m.status != "task image not built" {
-		t.Errorf("esc: %v %v %q", m.mode, lists, m.status)
-	}
-	key(m, "I")
-	key(m, "down")
-	key(m, "down")
-	cmd := press(m, "enter")
-	if cmd == nil || m.mode != modeNormal || len(lists) != 1 || lists[0] != "claude,antigravity" {
-		t.Fatalf("enter on Both: %v %v", m.mode, lists)
-	}
-	n := fb.setupCalls
-	drain(m, func() tea.Msg { return execDoneMsg{op: "image"} })
-	if !strings.Contains(m.status, "atl image build finished") || !m.statusOK || fb.setupCalls != n+1 {
-		t.Errorf("after the build: %q, %d calls", m.status, fb.setupCalls)
-	}
-	drain(m, func() tea.Msg {
-		return execDoneMsg{op: "image", err: errors.New("exit status 1"), stderr: bytesBuf("step 3\natl: image build: no space left on device\n")}
-	})
-	if m.status != "atl image build: image build: no space left on device" || !m.statusErr {
-		t.Errorf("failed build: %q", m.status)
-	}
-
-	// The preselection: what the workspace has and prefers; a number picks.
-	fb.setup = claudeNoToken()
-	fb.setup.Preferred = harness.Antigravity
-	drain(m, m.refreshSetup())
-	key(m, "I")
-	if m.choice.picked() != "claude,antigravity" || !strings.Contains(plainView(m), "Rebuild the task image") {
-		t.Errorf("preselected %q", m.choice.picked())
-	}
-	press(m, "2")
-	if lists[len(lists)-1] != "antigravity" || m.mode != modeNormal {
-		t.Errorf("2: %v", lists)
-	}
-
-	// Sandbox off: nothing to build.
-	fb.setup = &app.SetupStatus{Done: true}
-	drain(m, m.refreshSetup())
-	key(m, "I")
-	if m.mode != modeNormal || !strings.Contains(m.status, "sandbox is off") {
-		t.Errorf("sandbox off: %v %q", m.mode, m.status)
-	}
-}
-
-// TestSetupTokenKey: T always runs atl token (a fresh machine before its
-// image exists, an agy-only image, a token to renew); afterwards it notes
-// when Claude Code sessions would not use the token here.
-func TestSetupTokenKey(t *testing.T) {
-	fb := &fakeBackend{setup: claudeNoToken()}
-	m, _ := newTest(t, fb)
-	runs := 0
-	var agents []string
-	m.tokenCmd = func(agent string) *exec.Cmd {
-		runs++
-		agents = append(agents, agent)
-		return exec.Command("true")
-	}
-	if cmd := press(m, "T"); cmd == nil || runs != 1 || agents[0] != "claude" {
-		t.Fatalf("T with the token missing: %d runs %q", runs, agents)
-	}
-	n := fb.setupCalls
-	drain(m, func() tea.Msg { return execDoneMsg{op: "token"} })
-	if m.status != "atl token --agent claude finished" || fb.setupCalls != n+1 {
-		t.Errorf("after atl token: %q %d", m.status, fb.setupCalls)
-	}
-	agyOnly := &app.SetupStatus{Sandbox: true, Known: true, Installed: []harness.Name{harness.Antigravity}, Antigravity: true, Done: true}
-	for i, c := range []struct {
-		name  string
-		setup *app.SetupStatus
-		note  string
-	}{
-		{"set", func() *app.SetupStatus {
-			s := claudeNoToken()
-			s.Items[3].State, s.Items[3].Text = app.SetupOK, "stored by atl token on 2026-05-01"
-			return s
-		}(), ""},
-		{"fresh, no image yet", freshSetup(), ""},
-		// atl token logs in the one installed, Antigravity.
-		{"agy-only image", agyOnly, ""},
-		{"claude preferred, agy-only image", func() *app.SetupStatus { s := *agyOnly; s.Preferred = harness.Claude; return &s }(),
-			"Claude Code is neither in the task image nor the default agent"},
-		{"sandbox off", &app.SetupStatus{Done: true}, "the sandbox is off"},
-	} {
-		fb.setup = c.setup
-		drain(m, m.refreshSetup())
-		cmd := press(m, "T")
-		if cmd == nil || runs != i+2 || agents[i+1] != "" {
-			t.Errorf("%s: T did not run atl token (%d runs)", c.name, runs)
-		}
-		// The setup as it was when the token was stored.
-		fb.setup = c.setup
-		drain(m, func() tea.Msg { return execDoneMsg{op: "token"} })
-		if !strings.HasPrefix(m.status, "atl token finished") || (c.note == "") != (m.status == "atl token finished") ||
-			!strings.Contains(m.status, c.note) {
-			t.Errorf("%s: %q", c.name, m.status)
-		}
-	}
-}
-
-// TestSetupTokenAgent: T logs in the agent whose login is missing (with
-// --agent), asks which when both are, or when none is and atl token could
-// not pick one itself (both installed, no default agent).
-func TestSetupTokenAgent(t *testing.T) {
-	agyItem := app.SetupItem{ID: app.SetupAgyAuth, Name: "Antigravity login", State: app.SetupMissing, Required: true, Key: "T",
-		Text: "not logged in — press T", Fix: "atl harness login antigravity"}
-	both := func(claudeOK, agyOK bool) *app.SetupStatus {
-		s := claudeNoToken()
-		s.Installed, s.Antigravity = []harness.Name{harness.Claude, harness.Antigravity}, true
-		s.Items = append(s.Items, agyItem)
-		if claudeOK {
-			s.Items[3].State = app.SetupOK
-		}
-		if agyOK {
-			s.Items[4].State = app.SetupOK
-		}
-		return s
-	}
-	fb := &fakeBackend{setup: both(false, false)}
-	m, _ := newTest(t, fb)
-	var agents []string
-	m.tokenCmd = func(agent string) *exec.Cmd {
-		agents = append(agents, agent)
-		return exec.Command("true")
-	}
-	// Both missing: a choice; 2 picks Antigravity.
-	key(m, "T")
-	if m.mode != modeChoice || len(agents) != 0 || !strings.Contains(plainView(m), "both need a login") {
-		t.Fatalf("T with both missing: %v %q", m.mode, agents)
-	}
-	if cmd := press(m, "2"); cmd == nil || len(agents) != 1 || agents[0] != "antigravity" {
-		t.Fatalf("2: %q", agents)
-	}
-	drain(m, func() tea.Msg { return execDoneMsg{op: "token"} })
-	if m.status != "atl token --agent antigravity finished" {
-		t.Errorf("after: %q", m.status)
-	}
-	// esc cancels.
-	key(m, "T")
-	key(m, "esc")
-	if m.mode != modeNormal || len(agents) != 1 || m.status != "no login started" {
-		t.Errorf("esc: %v %q %q", m.mode, agents, m.status)
-	}
-	// One missing: that one, no question.
-	for _, c := range []struct {
-		claudeOK, agyOK bool
-		want            string
-	}{{true, false, "antigravity"}, {false, true, "claude"}} {
-		fb.setup = both(c.claudeOK, c.agyOK)
-		drain(m, m.refreshSetup())
-		if cmd := press(m, "T"); cmd == nil || agents[len(agents)-1] != c.want {
-			t.Errorf("only %s missing: %q", c.want, agents)
-		}
-	}
-	// Nothing missing, both installed: a default agent lets atl token
-	// pick; without one, T asks.
-	fb.setup = both(true, true)
-	fb.setup.Preferred = harness.Antigravity
-	drain(m, m.refreshSetup())
-	n := len(agents)
-	if cmd := press(m, "T"); cmd == nil || len(agents) != n+1 || agents[n] != "" {
-		t.Errorf("default agent: %q", agents)
-	}
-	fb.setup = both(true, true)
-	drain(m, m.refreshSetup())
-	key(m, "T")
-	if m.mode != modeChoice || len(agents) != n+1 {
-		t.Errorf("no default agent: %v %q", m.mode, agents)
-	}
-	if cmd := press(m, "1"); cmd == nil || agents[len(agents)-1] != "claude" {
-		t.Errorf("1: %q", agents)
-	}
-}
-
-// TestSetupHarnessKey: H picks the default agent (preselecting the
-// current one) and saves it; "ask each time" removes it.
-func TestSetupHarnessKey(t *testing.T) {
-	fb := &fakeBackend{setup: claudeNoToken()}
-	fb.setup.Preferred = harness.Antigravity
-	m, _ := newTest(t, fb)
-	key(m, "H")
-	if m.mode != modeNormal || !strings.Contains(m.status, "no workspace is active") {
-		t.Fatalf("H without a workspace: %v %q", m.mode, m.status)
-	}
-	var saved []string
-	var saveErr error
-	m.saveHarness = func(name string) error {
-		saved = append(saved, name)
-		return saveErr
-	}
-	key(m, "H")
-	if m.mode != modeChoice || m.choice.picked() != "antigravity" {
-		t.Fatalf("H: %v %+v", m.mode, m.choice)
-	}
-	if v := checkView(t, m, 120, 40); !strings.Contains(v, "Default agent") || !strings.Contains(v, "3  Ask each time") {
-		t.Errorf("dialog:\n%s", v)
-	}
-	n := fb.setupCalls
-	key(m, "down")
-	key(m, "enter")
-	if len(saved) != 1 || saved[0] != "" || !strings.Contains(m.status, "no default agent") || fb.setupCalls != n+1 {
-		t.Errorf("ask each time: %v %q %d", saved, m.status, fb.setupCalls)
-	}
-	key(m, "H")
-	key(m, "1")
-	if saved[1] != "claude" || m.status != "default agent: Claude Code (claude) (harness in atelier.toml)" {
-		t.Errorf("claude: %v %q", saved, m.status)
-	}
-	saveErr = errors.New("read-only file system")
-	key(m, "H")
-	key(m, "2")
-	if !m.statusErr || !strings.Contains(m.status, "read-only file system") {
-		t.Errorf("failed save: %q", m.status)
-	}
-}
-
-// TestSetupView: g shows every item with its fix; the setup keys work in
-// it and come back to it; esc closes it. Every size stays in the screen.
+// TestSetupView: g shows every item with its fix (the harness items point
+// to the Harnesses screen); H opens that screen from it and esc comes
+// back; esc closes it. Every size stays in the screen.
 func TestSetupView(t *testing.T) {
 	fb := &fakeBackend{setup: claudeNoToken()}
 	fb.setup.Items = append(fb.setup.Items, app.SetupItem{ID: app.SetupAgyAuth, Name: "Antigravity login", State: app.SetupWarn,
-		Text: "not logged in — press T", Fix: "atl harness login antigravity", Key: "T"})
+		Text: "not logged in — press H", Fix: "atl harness login antigravity", Key: "H"})
 	m, _ := newTest(t, fb)
 	m.saveHarness = func(string) error { return nil }
 	n := fb.setupCalls
@@ -387,24 +151,36 @@ func TestSetupView(t *testing.T) {
 		t.Fatalf("g: %v, %d calls", m.mode, fb.setupCalls)
 	}
 	v := checkView(t, m, 120, 40)
-	for _, want := range []string{"Setup", "1 thing(s) to set up before sessions can start.", "✗ Claude token", "T store a Claude Code token (atl harness login claude)",
-		"or run: atl token", "! Antigravity login  (optional)", "not logged in — press T", "T log in to Antigravity (atl harness login antigravity)", "esc close"} {
+	for _, want := range []string{"Setup", "1 thing(s) to set up before sessions can start.", "✗ Claude token", "H Harnesses screen: l logs in Claude Code",
+		"or run: atl token", "! Antigravity login  (optional)", "not logged in — press H", "H Harnesses screen: l logs in Antigravity",
+		"H harnesses", "esc close"} {
 		if !strings.Contains(v, want) {
 			t.Errorf("no %q in\n%s", want, v)
 		}
 	}
+	for _, gone := range []string{"I build", "T token", "default agent"} {
+		if strings.Contains(v, gone) {
+			t.Errorf("%q still in\n%s", gone, v)
+		}
+	}
+	for _, k := range []string{"I", "T"} {
+		key(m, k)
+		if m.mode != modeSetup {
+			t.Errorf("%s in the view: %v", k, m.mode)
+		}
+	}
 	key(m, "H")
-	if m.mode != modeChoice {
+	if m.mode != modeHarnesses || fb.count("HarnessReport") == 0 {
 		t.Fatalf("H in the view: %v", m.mode)
 	}
 	key(m, "esc")
 	if m.mode != modeSetup {
-		t.Errorf("back from the choice: %v", m.mode)
+		t.Errorf("back from the Harnesses screen: %v", m.mode)
 	}
 	for _, size := range [][2]int{{120, 40}, {80, 24}, {50, 14}, {30, 10}, {12, 6}} {
 		m.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
 		checkView(t, m, size[0], size[1])
-		key(m, "I")
+		key(m, "H")
 		checkView(t, m, size[0], size[1])
 		key(m, "esc")
 	}
@@ -430,85 +206,53 @@ func TestSetupView(t *testing.T) {
 	}
 }
 
-// TestSetupKeysInHelp: the key reference lists the setup keys.
+// TestSetupKeysInHelp: the key reference lists the setup keys: H, the
+// Harnesses screen, instead of the old I, T and H.
 func TestSetupKeysInHelp(t *testing.T) {
 	m, _ := newTest(t, &fakeBackend{})
 	key(m, "?")
 	v := plainView(m)
-	for _, want := range []string{"Setup", "the setup checklist", "build the task image (asks agents)", "log in an agent (atl token", "the default agent"} {
+	for _, want := range []string{"Setup", "the setup checklist", "harnesses: add, log in, default, image"} {
 		if !strings.Contains(v, want) {
 			t.Errorf("no %q in\n%s", want, v)
+		}
+	}
+	for _, gone := range []string{"build the task image (asks agents)", "log in an agent (atl token", "the default agent"} {
+		if strings.Contains(v, gone) {
+			t.Errorf("%q still in\n%s", gone, v)
 		}
 	}
 }
 
 func bytesBuf(s string) *bytes.Buffer { return bytes.NewBufferString(s) }
 
-// TestSetupImageChoice: I preselects what the image has, the agents
-// recorded and the default; it names the shared image; cancelling a
-// rebuild says cancelled; a custom image is not offered.
-func TestSetupImageChoice(t *testing.T) {
-	s := claudeNoToken()
-	s.Image, s.SharedImage, s.Enabled = "atelier-task", true, []harness.Name{harness.Antigravity}
-	fb := &fakeBackend{setup: s}
-	m, _ := newTest(t, fb)
-	m.imageCmd = func(string) *exec.Cmd { return exec.Command("true") }
-	key(m, "I")
-	v := plainView(m)
-	if m.choice == nil || m.choice.picked() != "claude,antigravity" || !strings.Contains(v, "Rebuild the task image") {
-		t.Fatalf("I: %+v\n%s", m.choice, v)
-	}
-	if in := strings.Join(m.choice.intro, " "); !strings.Contains(in, "the task image atelier-task (shared: no workspace)") ||
-		!strings.Contains(in, "Other workspaces use it too") {
-		t.Errorf("intro: %s", in)
-	}
-	key(m, "esc")
-	if m.status != "cancelled: the task image is unchanged" {
-		t.Errorf("esc on a rebuild: %q", m.status)
-	}
-
-	own := claudeNoToken()
-	own.Image = "corp/dev"
-	fb.setup = own
-	drain(m, m.refreshSetup())
-	key(m, "I")
-	if in := strings.Join(m.choice.intro, " "); !strings.Contains(in, "corp/dev ([sandbox] image)") || strings.Contains(in, "Other workspaces") {
-		t.Errorf("own image: %s", in)
-	}
-	key(m, "esc")
-
-	custom := claudeNoToken()
-	custom.Image, custom.CustomImage = "corp/dev", true
-	fb.setup = custom
-	drain(m, m.refreshSetup())
-	key(m, "I")
-	if m.mode != modeNormal || m.status != "custom image corp/dev: atl doesn't build it (rebuild it the way it was built)" {
-		t.Errorf("custom: %v %q", m.mode, m.status)
-	}
-}
-
-// TestSetupStale: after I or T the items they change show as being
-// checked until a SetupStatus asked afterwards arrives; one in flight
-// before does not count.
+// TestSetupStale: after the Harnesses screen ran an atl command the items
+// it may change show as being checked until a SetupStatus asked
+// afterwards arrives; one in flight before does not count.
 func TestSetupStale(t *testing.T) {
 	fb := &fakeBackend{setup: freshSetup()}
 	m, _ := newTest(t, fb)
-	_, cmd := m.Update(execDoneMsg{op: "image"})
+	m.harnessRun = "atl image build"
+	_, cmd := m.Update(execDoneMsg{op: "harness"})
 	v := plainView(m)
 	if !strings.Contains(v, "… Task image") || !strings.Contains(v, "checking…") || strings.Contains(v, "is not built") {
 		t.Errorf("after the build, not checking:\n%s", v)
+	}
+	if !m.statusOK || m.status != "atl image build finished" {
+		t.Errorf("status %q", m.status)
 	}
 	fb.setup = claudeNoToken()
 	drain(m, cmd)
 	if v := plainView(m); strings.Contains(v, "checking…") || len(m.setupStale) != 0 {
 		t.Errorf("after the refresh:\n%s", v)
 	}
-	// A check in flight when the token was stored: its result is not
+	// A check in flight when the login was stored: its result is not
 	// the answer.
 	m.setupChecking = true
-	_, cmd = m.Update(execDoneMsg{op: "token"})
-	if cmd != nil || !m.setupAgain || !m.setupStale[app.SetupToken] {
-		t.Fatalf("in flight: %v %v", m.setupAgain, m.setupStale)
+	m.harnessRun = "atl harness login claude"
+	m.Update(execDoneMsg{op: "harness", err: errors.New("exit status 1"), stderr: bytesBuf("atl: no token\n")})
+	if !m.setupAgain || !m.setupStale[app.SetupToken] || !m.statusErr || m.status != "atl harness login claude: no token" {
+		t.Fatalf("in flight: %v %v %q", m.setupAgain, m.setupStale, m.status)
 	}
 	_, cmd = m.Update(setupMsg{*claudeNoToken()})
 	if !m.setupStale[app.SetupToken] {
@@ -520,38 +264,34 @@ func TestSetupStale(t *testing.T) {
 	}
 }
 
-// TestSetupHarnessImmediate: H's choice shows at once (the I choice
-// preselects it) even while a stale check is in flight; with
-// $ATL_HARNESS from the user's environment, H says to change it.
+// TestSetupHarnessImmediate: the default the Harnesses screen saves shows
+// at once, in the checklist and on the screen, even while a stale check
+// is in flight; with $ATL_HARNESS from the user's environment it says to
+// change that.
 func TestSetupHarnessImmediate(t *testing.T) {
-	fb := &fakeBackend{setup: freshSetup()}
+	fb := &fakeBackend{setup: freshSetup(), harnesses: harnessReport()}
 	m, _ := newTest(t, fb)
 	m.saveHarness = func(string) error { return nil }
+	key(m, "H")
 	m.setupChecking = true // a check started before
 	m.Update(harnessSetMsg{name: "antigravity"})
-	if m.setup.Preferred != harness.Antigravity || !m.setupStale[app.SetupHarness] || !strings.Contains(plainView(m), "checking…") {
+	if m.setup.Preferred != harness.Antigravity || !m.setupStale[app.SetupHarness] {
 		t.Fatalf("not at once: %+v", m.setup)
+	}
+	if r := m.harnesses.report; r.Default != harness.Antigravity || !r.Info(harness.Antigravity).Default || r.Info(harness.Claude).Default {
+		t.Errorf("screen not at once: %+v", r)
 	}
 	m.Update(setupMsg{*freshSetup()}) // the stale one
 	if m.setup.Preferred != harness.Antigravity {
-		t.Errorf("the stale result undid H: %q", m.setup.Preferred)
+		t.Errorf("the stale result undid it: %q", m.setup.Preferred)
 	}
 	m.setupChecking = false
-	key(m, "I")
-	if m.choice == nil || m.choice.picked() != "antigravity" {
-		t.Errorf("I after H: %+v", m.choice)
-	}
-	key(m, "esc")
 
 	env := claudeNoToken()
 	env.Preferred, env.PreferredFrom = harness.Claude, "$ATL_HARNESS"
 	fb.setup = env
 	drain(m, m.refreshSetup())
-	key(m, "H")
-	if v := plainView(m); !strings.Contains(v, "$ATL_HARNESS is set in your environment") {
-		t.Errorf("H dialog:\n%s", v)
-	}
-	key(m, "2")
+	m.Update(harnessSetMsg{name: "antigravity"})
 	if !m.statusErr || !strings.Contains(m.status, "change or unset it") || !strings.Contains(m.status, "saved in atelier.toml") {
 		t.Errorf("env: %q", m.status)
 	}
@@ -602,49 +342,49 @@ func missingImage() *app.SetupStatus {
 }
 
 // TestSetupImageOffer: when the first setup result says the task image
-// is not built, I's dialog opens by itself, preselected as I's; esc
-// dismisses it for the run (later results, the checklist and I stay).
+// is not built, the Harnesses screen opens by itself (b there builds it);
+// esc dismisses it for the run (later results, the checklist and H
+// stay).
 func TestSetupImageOffer(t *testing.T) {
-	fb := &fakeBackend{setup: missingImage()}
-	fb.setup.Preferred = harness.Antigravity
+	fb := &fakeBackend{setup: missingImage(), harnesses: harnessReport()}
 	m, _ := newTest(t, fb)
-	if m.mode != modeChoice || m.choice == nil || m.choice.picked() != "antigravity" || m.choice.back != modeNormal {
-		t.Fatalf("not offered: mode %v, choice %+v", m.mode, m.choice)
+	if m.mode != modeHarnesses || fb.count("HarnessReport") == 0 {
+		t.Fatalf("not offered: mode %v", m.mode)
 	}
-	if v := plainView(m); !strings.Contains(v, "Build the task image") || !strings.Contains(strings.Join(m.choice.intro, " "), "atelier-task (shared: no") {
-		t.Errorf("dialog:\n%s", v)
+	if v := plainView(m); !strings.Contains(v, "Harnesses") || !strings.Contains(v, "b build") {
+		t.Errorf("screen:\n%s", v)
 	}
 	key(m, "esc")
-	if m.mode != modeNormal || m.status != "task image not built" {
-		t.Fatalf("esc: %v %q", m.mode, m.status)
+	if m.mode != modeNormal {
+		t.Fatalf("esc: %v", m.mode)
 	}
 	for i := 0; i < 3; i++ {
 		_, cmd := m.Update(setupTickMsg{})
 		drain(m, cmd)
 		drain(m, m.refreshSetup())
 	}
-	if m.mode != modeNormal || m.choice != nil {
+	if m.mode != modeNormal {
 		t.Fatalf("offered again: %v", m.mode)
 	}
-	if v := plainView(m); !strings.Contains(v, "✗ Task image") || !strings.Contains(v, "I build it (choose its agents)") {
+	if v := plainView(m); !strings.Contains(v, "✗ Task image") || !strings.Contains(v, "H Harnesses screen: b builds it") {
 		t.Errorf("checklist gone:\n%s", v)
 	}
-	key(m, "I")
-	if m.mode != modeChoice || m.choice.picked() != "antigravity" {
-		t.Errorf("I: %v %+v", m.mode, m.choice)
+	key(m, "H")
+	if m.mode != modeHarnesses {
+		t.Errorf("H: %v", m.mode)
 	}
 	key(m, "esc")
 
-	// I pressed before the first result: no offer on top of it.
+	// H pressed before the first result: no offer on top of it.
 	fb2 := &fakeBackend{setup: missingImage()}
 	m2 := New(context.Background(), fb2)
 	m2.after = func(time.Duration, tea.Msg) tea.Cmd { return nil }
 	m2.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
-	key(m2, "I")
+	key(m2, "H")
 	key(m2, "esc")
 	drain(m2, m2.Init())
 	if m2.mode != modeNormal {
-		t.Errorf("offered after I: %v", m2.mode)
+		t.Errorf("offered after H: %v", m2.mode)
 	}
 }
 
@@ -671,7 +411,7 @@ func TestSetupImageNoOffer(t *testing.T) {
 	} {
 		fb := &fakeBackend{setup: c.setup}
 		m, _ := newTest(t, fb)
-		if m.mode != modeNormal || m.choice != nil {
+		if m.mode != modeNormal {
 			t.Errorf("%s: offered (%v)", c.name, m.mode)
 		}
 		if c.name == "docker down" && !strings.Contains(plainView(m), "✗ Docker") {
@@ -691,18 +431,18 @@ func TestSetupImageOfferNotLater(t *testing.T) {
 	m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
 	key(m, "/") // the filter is open when the first result arrives
 	drain(m, m.Init())
-	if m.mode != modeFilter || m.choice != nil {
+	if m.mode != modeFilter {
 		t.Fatalf("offered over the filter: %v", m.mode)
 	}
 	key(m, "esc")
 	key(m, "j")
-	if m.mode != modeNormal || m.choice != nil {
+	if m.mode != modeNormal {
 		t.Fatalf("offered once the filter closed: %v", m.mode)
 	}
 	_, cmd := m.Update(setupTickMsg{})
 	drain(m, cmd)
 	key(m, "k")
-	if m.mode != modeNormal || m.choice != nil {
+	if m.mode != modeNormal {
 		t.Errorf("offered after the next result: %v", m.mode)
 	}
 	if v := plainView(m); !strings.Contains(v, "✗ Task image") {

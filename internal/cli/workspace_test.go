@@ -709,9 +709,9 @@ func TestWorkspaceNewPrompts(t *testing.T) {
 		{"both-agy", "3\n2\n", "antigravity", []harness.Name{harness.Claude, harness.Antigravity}, []string{
 			"Workspace both-agy: task sessions run in containers made from its own task image atelier-task-both-agy (once built; until then the shared atelier-task).",
 			"Which agent CLIs should the task image have?", "  1) Claude Code (claude)\n  2) Antigravity (agy)\n  3) both\n",
-			"Choose 1, 2 or 3 [1]: ", "Default agent of new sessions", "  3. ask each time\n", "Choice [1-3, default 3]: ", "with claude,antigravity\n"}, nil},
+			"Choose 1, 2 or 3 [1]: ", "Default harness, preselected", "  3. no default\n", "Choice [1-3, default 3]: ", "with claude,antigravity\n"}, nil},
 		{"both-ask", "3\n\n", "", []harness.Name{harness.Claude, harness.Antigravity}, []string{"with claude,antigravity\n"}, []string{"harness ="}},
-		{"dflt", "\n", "", []harness.Name{harness.Claude}, []string{"with claude\n", "harness login claude"}, []string{"Default agent", "for Antigravity too"}},
+		{"dflt", "\n", "", []harness.Name{harness.Claude}, []string{"with claude\n", "harness login claude"}, []string{"Default harness", "for Antigravity too"}},
 		{"retry", "9\nx\n2\n", "", []harness.Name{harness.Antigravity}, []string{`"9" is not 1, 2 or 3.`, `"x" is not 1, 2 or 3.`, "with antigravity\n", "harness login antigravity"}, []string{"Claude Code's login"}},
 	} {
 		code, errs := run(c.name, c.input)

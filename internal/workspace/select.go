@@ -194,6 +194,10 @@ type Applied struct {
 	// applied (set, and not by atl: see AtlSet), as in a devcontainer box.
 	UserVar bool
 
+	// mu guards restore once Apply returned: SetSetting may run in a
+	// goroutine of the TUI (saving the default harness) while another
+	// SetSetting, or Undo, runs.
+	mu      sync.Mutex
 	restore map[string]*string // previous values of what Apply changed (nil: unset)
 }
 
@@ -262,8 +266,11 @@ func Apply(ws *Workspace, by string) (*Applied, error) {
 // (the TUI saving the harness): the new value is recorded in
 // $ATL_WORKSPACE_VARS, so that an atl started in a window atl creates
 // afterwards takes it for the workspace's, not the user's. a.Settings is
-// left as it is (other goroutines may be reading it).
+// left as it is (other goroutines may be reading it). Safe for concurrent
+// use (mu): $ATL_WORKSPACE_VARS is read, changed and written as one.
 func (a *Applied) SetSetting(k, value string) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	if err := a.set(k, value); err != nil {
 		return err
 	}
@@ -333,6 +340,8 @@ func (a *Applied) Undo() {
 	if a == nil {
 		return
 	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	for k, v := range a.restore {
 		if v == nil {
 			os.Unsetenv(k)

@@ -165,7 +165,7 @@ func TestSetupStatus(t *testing.T) {
 		{name: "no image", sandbox: true, image: noImage,
 			check: func(t *testing.T, s SetupStatus) {
 				im := s.Item(SetupImage)
-				if s.Done || !s.ImageMissing || im == nil || im.State != SetupMissing || im.Key != "I" || !strings.Contains(im.Text, "not built") ||
+				if s.Done || !s.ImageMissing || im == nil || im.State != SetupMissing || im.Key != "H" || !strings.Contains(im.Text, "not built") ||
 					im.Fix != "atl image build --agents claude" {
 					t.Errorf("image item %+v", im)
 				}
@@ -201,7 +201,7 @@ func TestSetupStatus(t *testing.T) {
 		{name: "claude image, token missing", sandbox: true, image: claudeOnly,
 			check: func(t *testing.T, s SetupStatus) {
 				tok := s.Item(SetupToken)
-				if s.Done || tok == nil || tok.State != SetupMissing || !tok.Required || tok.Key != "T" || tok.Fix != "atl harness login claude" {
+				if s.Done || tok == nil || tok.State != SetupMissing || !tok.Required || tok.Key != "H" || tok.Fix != "atl harness login claude" {
 					t.Errorf("token %+v", tok)
 				}
 				if !s.Claude || s.Antigravity || s.Item(SetupAgyAuth) != nil {
@@ -245,7 +245,7 @@ func TestSetupStatus(t *testing.T) {
 		{name: "image without claude, claude preferred", sandbox: true, image: agyOnly, env: map[string]string{"ATL_HARNESS": "claude"},
 			check: func(t *testing.T, s SetupStatus) {
 				h := s.Item(SetupHarness)
-				if s.Done || h.State != SetupMissing || !h.Required || h.Key != "I" || !strings.Contains(h.Text, "Claude Code ($ATL_HARNESS), but the task image does not have it") ||
+				if s.Done || h.State != SetupMissing || !h.Required || h.Key != "H" || !strings.Contains(h.Text, "Claude Code ($ATL_HARNESS), but the task image does not have it") ||
 					!strings.Contains(h.Fix, "--agents claude,antigravity") || !strings.Contains(h.Fix, "unset $ATL_HARNESS") {
 					t.Errorf("harness %+v", h)
 				}
@@ -261,7 +261,7 @@ func TestSetupStatus(t *testing.T) {
 				}
 				// Antigravity is the only agent: its login is required.
 				a := s.Item(SetupAgyAuth)
-				if a == nil || a.State != SetupMissing || !a.Required || a.Text != "not logged in — press T" || a.Key != "T" ||
+				if a == nil || a.State != SetupMissing || !a.Required || a.Text != "not logged in — press H" || a.Key != "H" ||
 					a.Fix != "atl harness login antigravity" || strings.Contains(a.Fix, "GEMINI_API_KEY") {
 					t.Errorf("agy login %+v", a)
 				}
@@ -279,7 +279,7 @@ func TestSetupStatus(t *testing.T) {
 		{name: "both, claude preferred, agy not logged in", sandbox: true, image: both, env: map[string]string{"ATL_HARNESS": "claude", "CLAUDE_CODE_OAUTH_TOKEN": testToken},
 			check: func(t *testing.T, s SetupStatus) {
 				a := s.Item(SetupAgyAuth)
-				if !s.Done || a.State != SetupWarn || a.Required || a.Key != "T" {
+				if !s.Done || a.State != SetupWarn || a.Required || a.Key != "H" {
 					t.Errorf("agy login %+v (done %v)", a, s.Done)
 				}
 			}},
@@ -296,7 +296,7 @@ func TestSetupStatus(t *testing.T) {
 				if !s.Done || tok == nil || tok.Required || tok.State != SetupWarn || !strings.Contains(tok.Text, "only Claude Code sessions") {
 					t.Errorf("token %+v (done %v)", tok, s.Done)
 				}
-				if h := s.Item(SetupHarness); h.State != SetupOK || h.Text != "Antigravity ($ATL_HARNESS)" || !strings.Contains(h.Fix, "change or unset $ATL_HARNESS") {
+				if h := s.Item(SetupHarness); h.State != SetupOK || h.Text != "Antigravity ($ATL_HARNESS), preselected for new sessions" || !strings.Contains(h.Fix, "change or unset $ATL_HARNESS") {
 					t.Errorf("harness %+v", h)
 				}
 				if got := HarnessList(s.BuildHarnesses()); got != "claude,antigravity" {
@@ -318,7 +318,7 @@ func TestSetupStatus(t *testing.T) {
 		{name: "no image, harnesses enabled, in a workspace", sandbox: true, image: noImage, wsName: "alpha",
 			recorded: []harness.Name{harness.Antigravity, harness.Claude},
 			check: func(t *testing.T, s SetupStatus) {
-				if im := s.Item(SetupImage); im.Fix != "atl -w alpha image build" || im.Key != "I" ||
+				if im := s.Item(SetupImage); im.Fix != "atl -w alpha image build" || im.Key != "H" ||
 					!strings.Contains(im.Text, "atelier-task-alpha is not built") {
 					t.Errorf("image %+v", im)
 				}
@@ -357,7 +357,7 @@ func TestSetupStatus(t *testing.T) {
 		{name: "default image not labelled", sandbox: true, image: &ImageStatus{Tag: "atelier-task", Present: true, ID: "sha256:old-" + t.Name(),
 			Harnesses: []harness.Name{harness.Claude}}, env: tokenEnv,
 			check: func(t *testing.T, s SetupStatus) {
-				if im := s.Item(SetupImage); s.CustomImage || im.Key != "I" {
+				if im := s.Item(SetupImage); s.CustomImage || im.Key != "H" {
 					t.Errorf("atelier-task without the label is atl's to rebuild: %+v", im)
 				}
 			}},

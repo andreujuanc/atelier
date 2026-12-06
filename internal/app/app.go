@@ -56,6 +56,12 @@ type App struct {
 	// LookPath finds a harness binary on PATH with the sandbox off (which
 	// harnesses are available); nil → exec.LookPath.
 	LookPath func(file string) (string, error)
+	// AskHarness: the caller asks the user which harness a new session
+	// runs (the TUI's picker, the CLI on a terminal), so several ready
+	// harnesses are a *harness.ChoiceError even with a default set, which
+	// the caller preselects (harness.Options.Ask). Off, the default is
+	// used: there is nobody to ask.
+	AskHarness bool
 
 	// Workspace is the workspace the CLI applied (nil when none was, as
 	// in a task container); WorkspaceErr why none could be (doctor reports

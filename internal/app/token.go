@@ -32,9 +32,11 @@ import (
 // API key.
 var claudeAuthVars = harness.MustGet(harness.Claude).AuthEnv()
 
-// errNoClaudeAuth is what starting a sandboxed session without a token says.
-var errNoClaudeAuth = errors.New("task sessions run in the task's own container and need a Claude Code token there: run `atl harness login claude` " +
-	"(or set CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY where atl runs)")
+// errNoClaudeAuth is what starting a sandboxed session without a token
+// says. It wraps harness.ErrNotLoggedIn, so callers that point at where
+// to log in (the TUI's Harnesses screen) recognise it.
+var errNoClaudeAuth = fmt.Errorf("task sessions run in the task's own container and need a Claude Code token there (Claude Code is %w): run `atl harness login claude` "+
+	"(or set CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY where atl runs)", harness.ErrNotLoggedIn)
 
 // A token from `claude setup-token` lasts a year; doctor warns a month
 // before that.
@@ -152,17 +154,37 @@ func (a *App) claudeAuth() (claudeAuth, error) {
 }
 
 // sandboxAuth returns the variables that authenticate sandboxed sessions
-// (claudeAuth), warning when a stored token is over a year old.
+// (claudeAuth), warning when a stored token is over a year old
+// (claudeTokenWarning): it still counts as a login, as atl harness ls
+// says.
 func (a *App) sandboxAuth() (map[string]string, error) {
 	auth, err := a.claudeAuth()
 	if err != nil {
 		return nil, err
 	}
-	if auth.stored && a.now().Sub(auth.storedAt) >= tokenLifetime {
-		a.warnf("the Claude Code token stored on %s is over a year old and has probably expired: run `atl harness login claude`",
-			auth.storedAt.Local().Format(time.DateOnly))
+	if w := a.tokenWarning(auth); w != "" {
+		a.warnf("%s", w)
 	}
 	return auth.vars, nil
+}
+
+// claudeTokenWarning is the warning about Claude Code's login for
+// sandboxed sessions: a stored token over a year old, which has probably
+// expired; "" none (a login from the environment, none, a recent token).
+func (a *App) claudeTokenWarning() string {
+	auth, err := a.claudeAuth()
+	if err != nil {
+		return ""
+	}
+	return a.tokenWarning(auth)
+}
+
+func (a *App) tokenWarning(auth claudeAuth) string {
+	if !auth.stored || a.now().Sub(auth.storedAt) < tokenLifetime {
+		return ""
+	}
+	return "the Claude Code token stored on " + auth.storedAt.Local().Format(time.DateOnly) +
+		" is over a year old and has probably expired: run `" + a.AtlCommand() + " harness login claude`"
 }
 
 // TokenSession is the tmux session in which `atl token` runs `claude
@@ -463,7 +485,7 @@ func pickToken(screen string, width int) (tok string, ok bool) {
 
 // errTokenAgent ends TokenAgent's and LearnAgent's errors: how to say
 // which agent.
-const errTokenAgent = "set a default agent (H in the TUI, harness in atelier.toml) or pass --agent claude|antigravity"
+const errTokenAgent = "set a default harness (atl harness default <name>, H in the TUI) or pass --agent claude|antigravity"
 
 // TokenAgent is the agent `atl token` logs in: explicit (--agent) if not
 // "", else the workspace's default harness (harness in atelier.toml,

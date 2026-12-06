@@ -611,7 +611,7 @@ func (m *WorkspacePicker) askAgents() {
 	if m.s.HostOnly {
 		intro = append(intro, "Which agents will you use? Install them on this machine: with the sandbox off ($ATL_SANDBOX=off) sessions run the agent CLIs on PATH.")
 	} else {
-		intro = append(intro, "Which agent CLIs should "+m.imageText()+" have? Task sessions run in containers made from it; I in the workspace rebuilds it.")
+		intro = append(intro, "Which agent CLIs should "+m.imageText()+" have? Task sessions run in containers made from it; H in the workspace (the Harnesses screen) changes them.")
 		if len(m.imageAgents) > 0 {
 			sel = app.HarnessList(m.imageAgents)
 			now := "It has " + agentLabels(m.imageAgents) + " now."
@@ -663,8 +663,8 @@ func (m *WorkspacePicker) stepKey(key string) tea.Cmd {
 		m.newAgents, m.newHarness = c.picked(), ""
 		if strings.Contains(m.newAgents, ",") {
 			m.mode = wsDefault
-			m.choice = newChoice("New workspace "+m.newName+": default agent", []string{
-				"Which agent should new sessions run? Saved as harness in its atelier.toml; H in the workspace changes it.",
+			m.choice = newChoice("New workspace "+m.newName+": default harness", []string{
+				"Which harness should new sessions preselect? Each new session asks which, the default preselected. Saved as harness in its atelier.toml; H in the workspace (the Harnesses screen) changes it.",
 			}, harnessChoices, "")
 			return nil
 		}
@@ -928,11 +928,11 @@ func (m *WorkspacePicker) listLines(w, h int) []string {
 		out := wrapText("no workspaces in "+clean(m.abbrev(m.s.Root))+" yet — press n to create one.", w, w, titleStyle)
 		out = append(out, "")
 		intro := "A workspace holds your tasks, the repos they work on and its settings. n asks its name, " +
-			"its repos dir, the agents of its task image (Claude Code, Antigravity or both) and its default agent, " +
+			"its repos dir, the agents of its task image (Claude Code, Antigravity or both) and its default harness, " +
 			"then offers to build that image."
 		if m.s.HostOnly {
 			intro = "A workspace holds your tasks, the repos they work on and its settings. n asks its name, " +
-				"its repos dir, the agents you will use (Claude Code, Antigravity or both: on this machine, the sandbox is off) and its default agent."
+				"its repos dir, the agents you will use (Claude Code, Antigravity or both: on this machine, the sandbox is off) and its default harness."
 		}
 		out = append(out, wrapText(intro, w, w, dimStyle)...)
 		return append(out, "", trunc(keyStyle.Render("n")+descStyle.Render(" new workspace"), w))

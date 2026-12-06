@@ -121,7 +121,7 @@ to log in (`App.LearnAgent`, the same rule as `App.TokenAgent`): `atl learn --ag
 claude|antigravity`, else the workspace's default agent (`harness` in `atelier.toml`,
 `$ATL_HARNESS`), else the one agent the task image has (with the sandbox off: on `PATH`);
 several, none, or an image that cannot tell is an error that says how to choose (set a
-default agent, `H` in the TUI, or pass `--agent`). The choice is made at the start of a
+default harness: `atl harness default <name>`, `H` in the TUI; or pass `--agent`). The choice is made at the start of a
 run, before the cache is read (the pre-clean cache is by agent). The TUI's `l` runs `atl
 learn` without `--agent`, so the same rule applies, and its error is shown there.
 

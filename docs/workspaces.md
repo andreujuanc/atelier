@@ -114,14 +114,14 @@ creates `<name>/` with `atelier.toml` and the subdirectories. On an existing dir
 Each setting comes from the flag, else `.devcontainer/devcontainer.json`, else an `ATL_*`
 variable you set. It prints each setting written with its source, and each value skipped.
 
-`--harness` (`claude` or `antigravity`) writes `harness`, the default agent of new sessions.
+`--harness` (`claude` or `antigravity`) writes `harness`, the default harness (preselected when a new session asks which).
 `--agents` (`claude`, `antigravity`, `claude,antigravity` or `all`) says which agents the
 workspace uses: it writes a `[harnesses.<name>]` table for each (what its own image installs;
 `state/agents` is no longer used) and shapes the
 next steps (default: the `--harness` one, else asked on a terminal, else the agents the task
 image has, else `claude`; `--harness` must be one of them). What would refuse the workspace is
 checked before any question. On a terminal, with neither flag, it asks both by number (enter
-takes the default: the agents the task image has, else Claude Code, then "ask each time";
+takes the default: the agents the task image has, else Claude Code, then "no default";
 ctrl-c or the end of input creates nothing):
 
 ```console
@@ -132,10 +132,10 @@ Which agent CLIs should the task image have?
   2) Antigravity (agy)
   3) both
 Choose 1, 2 or 3 [1]: 3
-Default agent of new sessions (harness in atelier.toml):
+Default harness, preselected when a new session asks which (harness in atelier.toml):
   1. Claude Code (claude)
   2. Antigravity (agy)
-  3. ask each time
+  3. no default
 Choice [1-3, default 3]:
 atl: repos = ~/src/work (from --repos)
 work	/home/you/atelier/workspaces/work
@@ -169,7 +169,7 @@ It starts on the last opened workspace (`$ATL_WORKSPACES/.last`). TUI `w` return
 `$ATL_REPOS` set; `~` and a relative path are made absolute, and it is checked as `atl workspace
 new` checks it, saying why not; the agents step shows the repos found); the agents (Claude Code, Antigravity, both: those of its task image,
 preselecting what the image has; with `ATL_SANDBOX=off`, those you will run on this machine);
-with both, the default agent (Claude Code, Antigravity, ask each time). `esc` at any step
+with both, the default harness (Claude Code, Antigravity, no default). `esc` at any step
 cancels; nothing is written before the last. Then it writes `atelier.toml` (with `repos` and
 `harness` when given, and a `[harnesses.<name>]` table for each agent; a "not adopted" directory of
 that name shows the adopt preview first), and asks whether to build the task image now: `y`/`enter` runs `atl -w <name>
@@ -189,29 +189,29 @@ a warning, with its fix:
 |---|---|---|
 | Repos dir | set (no default) and usable: a directory with a git repo in it | `R` (the repos prompt; atl restarts on the new one once nothing runs) |
 | Docker | the daemon answers (sandbox on) | start it, or `ATL_SANDBOX=off` |
-| Task image | built, and which agent CLIs it has (`atl image status`); a warning while the workspace still runs on the shared legacy image, or when it enables a harness the image lacks ("rebuild needed"); a custom image (not built by atl) is only reported | `I` |
+| Task image | built, and which agent CLIs it has (`atl image status`); a warning while the workspace still runs on the shared legacy image, or when it enables a harness the image lacks ("rebuild needed"); a custom image (not built by atl) is only reported | `H`: the Harnesses screen (`b` builds it) |
 | Agent CLIs | with `ATL_SANDBOX=off`: `claude`/`agy` on `PATH`, in place of the image | install them |
-| Default agent | `harness` (or `$ATL_HARNESS`), and that the image has it | `H`, or `I` (`atl harness add <name>`) to add it |
-| Claude token | when Claude Code is in the image or the default: the token `atl harness login claude` stored, or `CLAUDE_CODE_OAUTH_TOKEN`/`ANTHROPIC_API_KEY` | `T` (`atl harness login claude`) |
-| Antigravity login | when Antigravity is in the image or the default: the login `atl harness login antigravity` stored, `GEMINI_API_KEY` or `AGY_ADC_AUTH`; required when Antigravity is the default agent, or there is none and Claude Code is not installed, else a warning (agy would ask for a Google login in each task's window) | `T` (`atl harness login antigravity`) |
+| Default harness | `harness` (or `$ATL_HARNESS`), and that the image has it | `H`: the Harnesses screen (`a` adds it, `d` changes the default) |
+| Claude token | when Claude Code is in the image or the default: the token `atl harness login claude` stored, or `CLAUDE_CODE_OAUTH_TOKEN`/`ANTHROPIC_API_KEY` | `H`: the Harnesses screen (`l` on Claude Code) |
+| Antigravity login | when Antigravity is in the image or the default: the login `atl harness login antigravity` stored, `GEMINI_API_KEY` or `AGY_ADC_AUTH`; required when Antigravity is the default harness, or there is none and Claude Code is not installed, else a warning (a session can start only in a harness that is logged in) | `H`: the Harnesses screen (`l` on Antigravity) |
 
-`g` ("get started") shows every item with its command (`atl -w <workspace> …`), what is missing first; `I` asks
-which agents (preselecting those the image has, those the workspace enables and the default
-agent) and runs `atl image build --agents` (which enables them), `T` runs `atl token` (always) for the agent whose login is
-missing, asking which when both are (with neither missing: the default agent's, asking when
-there is none and both are installed; it notes when that agent's sessions would not use the login), `H` sets or removes `harness` in `atelier.toml` (its other lines
-and comments kept; when `$ATL_HARNESS` comes from your environment it wins, so change or unset
-it), `R` asks for the repos dir as at start and saves `repos` the same way (when `$ATL_REPOS`
-comes from your environment it wins, and atl says so instead of restarting). After each, the items it changes show "checking…" until the next check. The checklist is
+`g` ("get started") shows every item with its command (`atl -w <workspace> …`), what is missing
+first. `H` opens the Harnesses screen ([harness.md](harness.md#the-harnesses-screen-tui-h)):
+each harness's status, version, login and the default, the image and the tasks on an older
+image, with keys that run `atl harness add`/`rm`/`login` and `atl image build` on the terminal,
+set or unset the default (`harness` in `atelier.toml`, its other lines and comments kept; when
+`$ATL_HARNESS` comes from your environment it wins, so change or unset it) and restart the
+stale tasks. `R` asks for the repos dir as at start and saves `repos` the same way (when
+`$ATL_REPOS` comes from your environment it wins, and atl says so instead of restarting). After
+each change, the items it may change show "checking…" until the next check. The checklist is
 computed in the background (docker calls under 10 s; an image's agents are probed once per
-image ID), every 30 s and after each of those keys. `atl doctor` checks the rest.
+image ID), every 30 s and after each change. `atl doctor` checks the rest.
 
 When the TUI starts in a workspace (or `w` switches to one) and its first check finds the task
-image not built (the sandbox on, Docker answering, an image atl builds), `I`'s dialog opens by
-itself, with the same preselection; if another dialog, the filter or an editor has the keyboard
-it waits for it to close (until the next check). `esc` dismisses it until the next start or
-switch; the checklist and `I` stay. With Docker down or `ATL_SANDBOX=off` only the checklist
-shows.
+image not built (the sandbox on, Docker answering, an image atl builds), the Harnesses screen
+opens by itself; if another dialog, the filter or an editor has the keyboard it waits for it
+to close (until the next check). `esc` dismisses it until the next start or switch; the
+checklist and `H` stay. With Docker down or `ATL_SANDBOX=off` only the checklist shows.
 
 ## Moving from a devcontainer box
 

@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/andreujuanc/atelier/internal/harness"
 	"github.com/andreujuanc/atelier/internal/model"
@@ -369,6 +370,7 @@ func TestSelectHarnessValidates(t *testing.T) {
 // asked for before any session exists.
 func TestSandboxHarnessDetection(t *testing.T) {
 	e, fd := sandboxEnv(t)
+	t.Setenv("GEMINI_API_KEY", "test-key") // logged in: ready
 	ctx := context.Background()
 	t.Setenv(harness.EnvVar, "")
 	e.task(t, "boxed", model.StatusActive, true)
@@ -516,5 +518,136 @@ func TestRebuildAgents(t *testing.T) {
 		if got := HarnessList(rebuildAgents(c.avail, c.asked)); got != c.want {
 			t.Errorf("rebuildAgents(%v, %v) = %s, want %s", c.avail, c.asked, got, c.want)
 		}
+	}
+}
+
+// TestNewSessionReadiness: a new session picks among the ready harnesses,
+// installed in the task's container and logged in (as atl harness ls
+// says), asking (AskHarness) whenever several are, the default only
+// preselected; with nobody to ask the default is used. Readiness costs
+// no version probe container.
+func TestNewSessionReadiness(t *testing.T) {
+	e, fd := sandboxEnv(t)
+	ctx := context.Background()
+	t.Setenv(harness.EnvVar, "")
+	t.Setenv("GEMINI_API_KEY", "")
+	t.Setenv("AGY_ADC_AUTH", "")
+	e.task(t, "boxed", model.StatusActive, true)
+	addAgy(t, e)
+	fd.harnesses = "claude\nagy\n"
+	fd.imageAgy = true
+
+	// agy is installed but not logged in: Claude Code is the only ready
+	// one, taken without asking even by a caller that asks.
+	e.app.AskHarness = true
+	s, err := e.app.NewSession(ctx, "boxed", "")
+	if err != nil || s.Harness != "claude" {
+		t.Fatalf("only claude ready: %+v, %v", s, err)
+	}
+	_, err = e.app.NewSession(ctx, "boxed", "agy")
+	if !errors.Is(err, harness.ErrNotLoggedIn) || !strings.Contains(err.Error(), "`atl harness login antigravity`") {
+		t.Fatalf("agy not logged in: %v", err)
+	}
+	// A default not ready does not block a caller that asks: the choice
+	// of the one ready, the default shown as not ready...
+	t.Setenv(harness.EnvVar, "agy")
+	var ce *harness.ChoiceError
+	_, err = e.app.NewSession(ctx, "boxed", "")
+	if !errors.As(err, &ce) || ce.Unavailable != harness.Antigravity || ce.Default != "" ||
+		!reflect.DeepEqual(ce.Available, []harness.Name{harness.Claude}) ||
+		!reflect.DeepEqual(ce.Unready, []harness.Unready{{Name: harness.Antigravity, Why: harness.WhyNotLoggedIn}}) {
+		t.Fatalf("default not ready, asking caller: %v (%+v)", err, ce)
+	}
+	// ...but blocks with nobody to ask.
+	e.app.AskHarness = false
+	if _, err = e.app.NewSession(ctx, "boxed", ""); !errors.Is(err, harness.ErrNotLoggedIn) || errors.As(err, &ce) {
+		t.Fatalf("default not ready, nobody to ask: %v", err)
+	}
+	// Claude Code the default and not logged in: no login check before
+	// the container when the user can be asked past it.
+	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "")
+	t.Setenv("GEMINI_API_KEY", "test-key")
+	t.Setenv(harness.EnvVar, "claude")
+	if _, err = e.app.NewSession(ctx, "boxed", ""); !errors.Is(err, harness.ErrNotLoggedIn) || !strings.Contains(err.Error(), "atl harness login claude") {
+		t.Fatalf("claude default not logged in, nobody to ask: %v", err)
+	}
+	e.app.AskHarness = true
+	if _, err = e.app.NewSession(ctx, "boxed", ""); !errors.As(err, &ce) || ce.Unavailable != harness.Claude ||
+		!reflect.DeepEqual(ce.Available, []harness.Name{harness.Antigravity}) {
+		t.Fatalf("claude default not logged in, asking caller: %v", err)
+	}
+	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", testToken)
+	t.Setenv("GEMINI_API_KEY", "")
+	t.Setenv(harness.EnvVar, "")
+
+	// Both ready: a caller that asks gets the choice, the default
+	// preselected...
+	t.Setenv("GEMINI_API_KEY", "test-key")
+	t.Setenv(harness.EnvVar, "agy")
+	_, err = e.app.NewSession(ctx, "boxed", "")
+	if !errors.As(err, &ce) || ce.Default != harness.Antigravity || !reflect.DeepEqual(ce.Available, []harness.Name{harness.Claude, harness.Antigravity}) {
+		t.Fatalf("asking caller: %v, want a ChoiceError preselecting antigravity", err)
+	}
+	// ...and none without a default.
+	t.Setenv(harness.EnvVar, "")
+	if _, err = e.app.NewSession(ctx, "boxed", ""); !errors.As(err, &ce) || ce.Default != "" {
+		t.Fatalf("asking caller, no default: %v", err)
+	}
+	// Nobody to ask: the default, else an error naming how to set one.
+	e.app.AskHarness = false
+	t.Setenv(harness.EnvVar, "agy")
+	if s, err = e.app.NewSession(ctx, "boxed", ""); err != nil || s.Harness != "antigravity" {
+		t.Fatalf("default with nobody to ask: %+v, %v", s, err)
+	}
+	t.Setenv(harness.EnvVar, "")
+	if _, err = e.app.NewSession(ctx, "boxed", ""); !errors.As(err, &ce) || !strings.Contains(err.Error(), "--harness") {
+		t.Fatalf("no default, nobody to ask: %v", err)
+	}
+	for _, c := range fd.calls {
+		if slices.Contains(c, harnessVersionProbe) {
+			t.Fatalf("a version probe at a session start: %q", c)
+		}
+	}
+}
+
+// TestExpiredTokenReady: a stored Claude Code token over a year old has
+// probably expired, but only Anthropic knows: it still counts as logged in
+// (ready: a new session takes it), and atl harness ls and the session
+// start warn instead.
+func TestExpiredTokenReady(t *testing.T) {
+	e, fd := sandboxEnv(t)
+	ctx := context.Background()
+	t.Setenv(harness.EnvVar, "")
+	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "")
+	e.task(t, "boxed", model.StatusActive, true)
+	fd.harnesses = "claude\n"
+	now := time.Now()
+	for _, c := range []struct {
+		age  time.Duration
+		warn bool
+	}{{10 * 24 * time.Hour, false}, {400 * 24 * time.Hour, true}} {
+		e.app.Now = func() time.Time { return now.Add(-c.age) }
+		if err := e.app.StoreToken(storedTestToken); err != nil {
+			t.Fatal(err)
+		}
+		e.app.Now = func() time.Time { return now }
+		login, ok := e.app.HarnessLogin(harness.Claude)
+		if !ok || strings.Contains(login, "expired?") != c.warn {
+			t.Errorf("age %v: HarnessLogin = %q, %v", c.age, login, ok)
+		}
+		if err := e.app.harnessLoginErr(harness.Claude); err != nil {
+			t.Errorf("age %v: not ready: %v", c.age, err)
+		}
+		if w := e.app.claudeTokenWarning(); (w != "") != c.warn || (c.warn && !strings.Contains(w, "harness login claude")) {
+			t.Errorf("age %v: warning %q", c.age, w)
+		}
+	}
+	var out strings.Builder
+	e.app.Out = &out
+	if s, err := e.app.NewSession(ctx, "boxed", ""); err != nil || s.Harness != "claude" {
+		t.Fatalf("expired token: %+v, %v", s, err)
+	}
+	if !strings.Contains(out.String(), "warning: the Claude Code token stored on") {
+		t.Errorf("no warning at the session start: %q", out.String())
 	}
 }

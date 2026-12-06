@@ -67,7 +67,11 @@ type HarnessInfo struct {
 	LoggedIn bool   `json:"logged_in"`
 	// Login says how it logs in ("stored token (2026-01-02)",
 	// "$GEMINI_API_KEY"), or why not; "" none.
-	Login   string `json:"login"`
+	Login string `json:"login"`
+	// Warning is what may still keep it from logging in although it
+	// counts as logged in (a stored Claude Code token over a year old);
+	// "" none.
+	Warning string `json:"warning,omitempty"`
 	Default bool   `json:"default"`
 }
 
@@ -166,6 +170,9 @@ func (a *App) HarnessReport(ctx context.Context, versions bool) (HarnessReport, 
 		n := h.Name()
 		i := HarnessInfo{Name: n, Enabled: slices.Contains(enabled, n), Installed: slices.Contains(installed, n), Default: n == r.Default}
 		i.Login, i.LoggedIn = a.HarnessLogin(n)
+		if n == harness.Claude && a.Sandbox != nil {
+			i.Warning = a.claudeTokenWarning()
+		}
 		i.State = harnessState(i.Enabled, i.Installed, i.LoggedIn, r.Legacy, r.Managed)
 		r.Harnesses = append(r.Harnesses, i)
 	}
@@ -218,7 +225,9 @@ func (a *App) HarnessLogin(n harness.Name) (string, bool) {
 		case !ok:
 			return "", false
 		case a.now().Sub(st.StoredAt) >= tokenLifetime:
-			return "stored token expired (" + st.StoredAt.Local().Format(time.DateOnly) + ")", false
+			// Over a year old: probably expired, but only Anthropic knows,
+			// so a warning (HarnessInfo.Warning, sandboxAuth), not a block.
+			return "stored token (" + st.StoredAt.Local().Format(time.DateOnly) + ", expired?)", true
 		}
 		return "stored token (" + st.StoredAt.Local().Format(time.DateOnly) + ")", true
 	case harness.Antigravity:
@@ -230,6 +239,24 @@ func (a *App) HarnessLogin(n harness.Name) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// harnessLoginErr is nil when harness n is logged in for new sessions
+// (HarnessLogin), else why not and how to log in: what keeps it from
+// being ready (docs/harness.md). Claude Code with no login at all says
+// what it always said (errNoClaudeAuth).
+func (a *App) harnessLoginErr(n harness.Name) error {
+	login, ok := a.HarnessLogin(n)
+	switch {
+	case ok:
+		return nil
+	case n == harness.Claude && login == "":
+		return errNoClaudeAuth
+	case login == "":
+		login = harness.Product(n) + " is not logged in for task sessions"
+	}
+	return fmt.Errorf("%s: run `%s harness login %s` (or set $%s where atl runs)",
+		login, a.AtlCommand(), n, strings.Join(harness.MustGet(n).LoginEnv(), " or $"))
 }
 
 // harnessVersionProbe is $0 of the script that prints a harness's version

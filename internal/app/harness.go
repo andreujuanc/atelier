@@ -150,21 +150,25 @@ func (a *App) preferredHarness() (name, what string) {
 	return name, "workspace harness (harness in atelier.toml)"
 }
 
-// selectHarness picks the harness of a new session of t (harness.Select):
-// explicit (a --harness flag, a picker's answer) if not "", else the
-// workspace's preference ($ATL_HARNESS), else the one available where the
-// session will run. With the sandbox on that is the task's container,
-// which this starts (ensureSandbox) if needed; an unknown choice or
-// preference is refused before that. Several available and no choice is a
-// *harness.ChoiceError; none, or a choice or preference not available, an
-// error that says where atl looked and what to do: restart the task when
-// its container predates an image that has it (predatesImage), else
-// install it. With the sandbox on, the Docker daemon (and an atl binary
-// for the container) is checked first, then Claude Code's token
-// (claudeAuth) before the container starts when Claude is chosen or
-// preferred, or is the only candidate (the task image has no agy:
-// imageHasAgy, which needs no container), else once it is the one
-// selected.
+// selectHarness picks the harness of a new session of t (harness.Select)
+// among the ready ones: installed where the session will run and logged
+// in (HarnessLogin, as atl harness ls says; cheap: the environment and
+// atl's own files). explicit (a --harness flag, a picker's answer) if not
+// ""; else, when the caller asks (AskHarness) and several are ready, a
+// *harness.ChoiceError preselecting the workspace's default; else the
+// default ($ATL_HARNESS), else the only one ready. With the sandbox on
+// "installed" is in the task's container, which this starts
+// (ensureSandbox) if needed; an unknown choice or preference is refused
+// before that. None installed, or a choice or preference not installed,
+// is an error that says where atl looked and what to do: restart the
+// task when its container predates an image that has it
+// (predatesImage), else install it; one not logged in says how to log
+// in. With the sandbox on, the Docker daemon (and an atl binary for the
+// container) is checked first, then Claude Code's login before the
+// container starts when Claude is chosen (or preferred, with nobody to
+// ask), or is the only candidate (the task image has no agy: imageHasAgy,
+// which needs no container). With AskHarness a default that is not ready
+// is no error: the ready ones are offered (harness.ChoiceError.Unavailable).
 func (a *App) selectHarness(ctx context.Context, t *model.Task, explicit string) (*selection, error) {
 	sel := &selection{}
 	preferred, preferredWhat := a.preferredHarness()
@@ -189,8 +193,11 @@ func (a *App) selectHarness(ctx context.Context, t *model.Task, explicit string)
 		if image, imageFrom, err = a.taskImage(ctx, t); err != nil {
 			return nil, fmt.Errorf("sandbox: %w", err)
 		}
-		claudeOnly := askedH != nil && askedH.Name() == harness.Claude
-		if askedH == nil {
+		// A default the user can be asked past (AskHarness) is not a
+		// commitment: Select offers the ready ones when it is not.
+		committed := askedH != nil && (explicit != "" || !a.AskHarness)
+		claudeOnly := committed && askedH.Name() == harness.Claude
+		if !committed {
 			// An image whose answer docker cannot give is left to
 			// ensureContainer to report.
 			if has, err := a.imageHasAgy(ctx, image, a.projectPath(t)); err == nil && !has {
@@ -198,7 +205,7 @@ func (a *App) selectHarness(ctx context.Context, t *model.Task, explicit string)
 			}
 		}
 		if claudeOnly {
-			if _, err := a.claudeAuth(); err != nil {
+			if err := a.harnessLoginErr(harness.Claude); err != nil {
 				return nil, fmt.Errorf("sandbox: %w", err)
 			}
 		}
@@ -212,11 +219,18 @@ func (a *App) selectHarness(ctx context.Context, t *model.Task, explicit string)
 	if err != nil {
 		return nil, err
 	}
-	sel.harness, err = harness.Select(explicit, preferred, preferredWhat, avail)
+	notLoggedIn := map[harness.Name]error{}
+	for _, n := range avail {
+		if err := a.harnessLoginErr(n); err != nil {
+			notLoggedIn[n] = err
+		}
+	}
+	sel.harness, err = harness.Select(harness.Options{Explicit: explicit, Preferred: preferred, PreferredWhat: preferredWhat,
+		Installed: avail, NotLoggedIn: notLoggedIn, Ask: a.AskHarness})
 	var ce *harness.ChoiceError
 	switch {
 	case errors.As(err, &ce):
-		ce.Workspace = a.Workspace != nil && a.Workspace.Workspace != nil
+		ce.Workspace, ce.Atl = a.appliedWorkspace() != "", a.AtlCommand()
 		return nil, err
 	case errors.Is(err, harness.ErrNone), errors.Is(err, harness.ErrNotAvailable):
 		where, install := "on PATH", "install it there"
@@ -250,11 +264,6 @@ func (a *App) selectHarness(ctx context.Context, t *model.Task, explicit string)
 		return nil, fmt.Errorf("%w; looked %s: %s", err, where, install)
 	case err != nil:
 		return nil, err
-	}
-	if a.Sandbox != nil && sel.harness.Name() == harness.Claude {
-		if _, err := a.claudeAuth(); err != nil {
-			return nil, fmt.Errorf("sandbox: %w", err)
-		}
 	}
 	return sel, nil
 }

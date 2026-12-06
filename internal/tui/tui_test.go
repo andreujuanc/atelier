@@ -80,6 +80,12 @@ type fakeBackend struct {
 	// rmErr, if set, is RemoveRepos' refusal of repo name (force: its
 	// Force), nil to remove it.
 	rmErr func(name string, force bool) error
+	// harnesses is HarnessReport's result (versions: the versions filled
+	// in only when asked for); harnessErr its error; managedErr
+	// CheckManagedImage's. Recorded as calls.
+	harnesses  *app.HarnessReport
+	harnessErr error
+	managedErr error
 }
 
 func (f *fakeBackend) rec(name string, args ...any) { f.calls = append(f.calls, call{name, args}) }
@@ -1844,7 +1850,7 @@ func TestShutdownDoesNotWaitForDirtyCheck(t *testing.T) {
 // Every backend call that may run when the TUI stops (and write to App.Out)
 // goes through the tracker: once it is closed, none reaches the backend
 // (nil here, so an untracked call panics). TaskDir only builds a path;
-// LearnConfig only reads the loaded config.
+// LearnConfig and CheckManagedImage only read the loaded config.
 func TestTrackedBackendTracksEveryCall(t *testing.T) {
 	tr := &tracker{}
 	tr.close()
@@ -1853,7 +1859,7 @@ func TestTrackedBackendTracksEveryCall(t *testing.T) {
 	bt := reflect.TypeOf((*Backend)(nil)).Elem()
 	for i := 0; i < bt.NumMethod(); i++ {
 		name := bt.Method(i).Name
-		if name == "TaskDir" || name == "LearnConfig" {
+		if name == "TaskDir" || name == "LearnConfig" || name == "CheckManagedImage" {
 			continue
 		}
 		fn := tb.MethodByName(name)
@@ -3739,40 +3745,44 @@ func TestExecDoneAndRecovered(t *testing.T) {
 	}
 }
 
-// A new session that needs an agent harness chosen (several installed, no
-// preference) opens the harness picker; enter retries the same action with
-// the highlighted harness, esc cancels it.
+// A new session with several ready harnesses opens the harness picker,
+// the default preselected; enter retries the same action with the
+// highlighted harness, esc cancels it. It has no w: the picker never saves
+// a default.
 func TestHarnessPicker(t *testing.T) {
-	ce := &harness.ChoiceError{Available: []harness.Name{harness.Claude, harness.Antigravity}}
+	ce := &harness.ChoiceError{Available: []harness.Name{harness.Claude, harness.Antigravity}, Default: harness.Antigravity}
 	fb := &fakeBackend{tasks: sampleTasks(), openErr: ce, sessErr: ce}
 	m, _ := newTest(t, fb)
 	selectTask(t, m, "gamma")
 
-	// enter: OpenOrChoose asks; the picker lists the harnesses.
+	// enter: OpenOrChoose asks; the picker lists the harnesses, the
+	// cursor on the default.
 	if next := runOpen(t, m, press(m, "enter")); next != nil || m.mode != modeHarness || m.harnPick == nil {
 		t.Fatalf("enter: mode %v picker %+v status %q", m.mode, m.harnPick, m.status)
 	}
 	v := plainView(m)
-	for _, s := range []string{"Agent harness for gamma", "Claude Code (claude)", "Antigravity (agy)", "enter start", "esc cancel"} {
+	for _, s := range []string{"Agent harness for gamma", "Claude Code (claude)", "Antigravity (agy)  default", "enter start", "esc cancel"} {
 		if !strings.Contains(v, s) {
 			t.Errorf("picker lacks %q:\n%s", s, v)
 		}
 	}
-	if strings.Contains(v, "workspace's harness") {
-		t.Errorf("remember offered without a workspace:\n%s", v)
+	if m.harnPick.picked() != harness.Antigravity {
+		t.Errorf("preselected %q, want the default", m.harnPick.picked())
 	}
-	key(m, "w") // not offered: nothing happens
-	if m.mode != modeHarness {
-		t.Fatalf("w without a workspace: mode %v", m.mode)
+	if strings.Contains(v, "workspace's harness") || strings.Contains(v, "w start") {
+		t.Errorf("remember offered:\n%s", v)
+	}
+	key(m, "w") // no such key: nothing happens
+	if m.mode != modeHarness || fb.count("OpenOrChoose") != 1 {
+		t.Fatalf("w: mode %v", m.mode)
 	}
 	key(m, "esc")
 	if m.mode != modeNormal || m.harnPick != nil || !strings.Contains(m.status, "cancelled") || fb.count("OpenOrChoose") != 1 {
 		t.Fatalf("esc: mode %v status %q calls %+v", m.mode, m.status, fb.calls)
 	}
 
-	// enter on Antigravity retries OpenOrChoose with it and attaches.
+	// enter takes the default: OpenOrChoose again with it, and attaches.
 	runOpen(t, m, press(m, "enter"))
-	key(m, "down")
 	cmd := press(m, "enter")
 	if m.mode != modeNormal || m.busy[3] == "" {
 		t.Fatalf("after pick: mode %v busy %v", m.mode, m.busy)
@@ -3784,11 +3794,12 @@ func TestHarnessPicker(t *testing.T) {
 		t.Fatalf("OpenOrChoose %+v", c)
 	}
 
-	// s: NewSession asks; enter on the first row starts Claude Code.
+	// s: NewSession asks; up, enter starts Claude Code.
 	key(m, "s")
 	if m.mode != modeHarness || m.harnPick.action != harnessSession {
 		t.Fatalf("s: mode %v status %q", m.mode, m.status)
 	}
+	key(m, "up")
 	key(m, "enter")
 	if c := fb.last("NewSession"); c == nil || c.args[1] != "claude" || !strings.Contains(m.status, "started claude-1 in gamma") {
 		t.Fatalf("NewSession %+v, status %q", c, m.status)
@@ -3798,35 +3809,88 @@ func TestHarnessPicker(t *testing.T) {
 	m.setStatus("")
 	m.mode = modeFilter
 	drain(m, func() tea.Msg { return opMsg{id: 3, slug: "gamma", op: "session", err: ce} })
-	if m.mode != modeFilter || m.harnPick != nil || !strings.Contains(m.status, "several agent harnesses are available (claude, antigravity)") ||
-		!strings.Contains(m.status, "press s again to pick one") || strings.Contains(m.status, "atelier.toml") || strings.Contains(m.status, "\n") || !m.statusErr {
+	if m.mode != modeFilter || m.harnPick != nil || !strings.Contains(m.status, "several agent harnesses are ready (claude, antigravity)") ||
+		!strings.Contains(m.status, "press s again to pick one") || strings.Contains(m.status, "\n") || !m.statusErr {
 		t.Fatalf("busy elsewhere: mode %v status %q", m.mode, m.status)
-	}
-	// atelier.toml is named only with a workspace.
-	m.setStatus("")
-	drain(m, func() tea.Msg {
-		return openMsg{id: 3, slug: "gamma", action: harnessOpen, err: &harness.ChoiceError{Available: ce.Available, Workspace: true}}
-	})
-	if !strings.Contains(m.status, `press enter again to pick one, or set harness = "<name>" in atelier.toml`) {
-		t.Fatalf("busy elsewhere, with a workspace: status %q", m.status)
 	}
 }
 
-// The session picker's "New session" asks too, and retries OpenNew; w
-// (offered with a workspace) saves the choice first, and a failure to save
-// is shown while the session still starts.
-func TestHarnessPickerRemember(t *testing.T) {
+// Harnesses that are not ready are shown greyed out after the ready ones,
+// with why and the key of the Harnesses screen; the cursor never reaches
+// them. Without a default the first ready one is preselected.
+func TestHarnessPickerUnready(t *testing.T) {
+	p := newHarnessPicker(3, "gamma", harnessSession, &harness.ChoiceError{Available: []harness.Name{harness.Claude, harness.Antigravity},
+		Unready: []harness.Unready{{Name: "codex", Why: harness.WhyNotLoggedIn}}})
+	if p.picked() != harness.Claude {
+		t.Errorf("no default: preselected %q", p.picked())
+	}
+	for _, k := range []string{"down", "down", "down", "end"} {
+		p.update(keyMsg(k))
+	}
+	if p.picked() != harness.Antigravity {
+		t.Errorf("cursor past the ready rows: %q", p.picked())
+	}
+	got := ansi.Strip(strings.Join(p.dialog(80, 20).lines, "\n"))
+	for _, s := range []string{"codex  not logged in", "not ready: H (the Harnesses screen) sets them up"} {
+		if !strings.Contains(got, s) {
+			t.Errorf("picker lacks %q:\n%s", s, got)
+		}
+	}
+	if strings.Index(got, "codex") < strings.Index(got, "Antigravity") {
+		t.Errorf("not ready before ready:\n%s", got)
+	}
+	// The default not ready: a picker even for one ready harness, saying
+	// so, the default marked among those not ready.
+	p = newHarnessPicker(3, "gamma", harnessSession, &harness.ChoiceError{Available: []harness.Name{harness.Claude},
+		Unready: []harness.Unready{{Name: harness.Antigravity, Why: harness.WhyNotLoggedIn}}, Unavailable: harness.Antigravity})
+	got = ansi.Strip(strings.Join(p.dialog(80, 20).lines, "\n"))
+	for _, s := range []string{"The default, Antigravity, is not ready.", "Antigravity (agy)  not logged in  default", "Claude Code (claude)"} {
+		if !strings.Contains(got, s) {
+			t.Errorf("picker, default not ready, lacks %q:\n%s", s, got)
+		}
+	}
+	if p.picked() != harness.Claude {
+		t.Errorf("default not ready: picked %q", p.picked())
+	}
+	err := harnessChoiceErr(&harness.ChoiceError{Available: []harness.Name{harness.Claude}, Unavailable: harness.Antigravity}, harnessSession)
+	if !strings.Contains(err.Error(), "the default agent harness antigravity is not ready: press s again") {
+		t.Errorf("status, default not ready: %v", err)
+	}
+}
+
+// One ready harness: the backend starts the session, no picker. None
+// ready, or the one asked for not ready: the error points to the
+// Harnesses screen.
+func TestHarnessNoPicker(t *testing.T) {
+	fb := &fakeBackend{tasks: sampleTasks()}
+	m, _ := newTest(t, fb)
+	selectTask(t, m, "gamma")
+	key(m, "s")
+	if m.mode != modeNormal || m.harnPick != nil || !strings.Contains(m.status, "started claude-1 in gamma") {
+		t.Fatalf("one ready: mode %v status %q", m.mode, m.status)
+	}
+	for _, err := range []error{harness.ErrNone, fmt.Errorf("x: %w: y", harness.ErrNotLoggedIn), fmt.Errorf("x: %w: y", harness.ErrNotAvailable)} {
+		fb.sessErr = err
+		key(m, "s")
+		if m.mode != modeNormal || !m.statusErr || !strings.HasSuffix(m.status, "(H: the Harnesses screen)") {
+			t.Errorf("%v: mode %v status %q", err, m.mode, m.status)
+		}
+	}
+	fb.sessErr = nil
+	fb.openErr = harness.ErrNone
+	runOpen(t, m, press(m, "enter"))
+	if !strings.HasPrefix(m.status, "open: no agent harness found") || !strings.HasSuffix(m.status, "(H: the Harnesses screen)") {
+		t.Errorf("enter, none: %q", m.status)
+	}
+}
+
+// The session picker's "New session" asks too, and retries OpenNew.
+func TestHarnessPickerNewSession(t *testing.T) {
 	ce := &harness.ChoiceError{Available: []harness.Name{harness.Claude, harness.Antigravity}}
 	fb := &fakeBackend{tasks: sampleTasks(), newErr: ce, sessErr: ce, choices: map[string][]app.SessionChoice{"gamma": {
 		choice(7, model.StateWaiting, true, "Fix the login redirect", "", 2*time.Minute),
 	}}}
 	m, _ := newTest(t, fb)
-	var saved []string
-	var saveErr error
-	m.saveHarness = func(name string) error {
-		saved = append(saved, name)
-		return saveErr
-	}
 	selectTask(t, m, "gamma")
 
 	runOpen(t, m, press(m, "enter"))
@@ -3834,39 +3898,13 @@ func TestHarnessPickerRemember(t *testing.T) {
 	if next := runOpen(t, m, press(m, "enter")); next != nil || m.mode != modeHarness || m.harnPick.action != harnessOpenNew {
 		t.Fatalf("New session: mode %v status %q", m.mode, m.status)
 	}
-	if v := plainView(m); !strings.Contains(v, "w start, and make it the workspace's harness") {
-		t.Fatalf("remember not offered:\n%s", v)
-	}
 	key(m, "down")
-	cmd := press(m, "w")
-	if m.mode != modeNormal {
-		t.Fatalf("w: mode %v", m.mode)
-	}
-	om, ok := cmd().(openMsg)
-	if !ok || om.note != (harnessNote{text: "antigravity is now the workspace's harness"}) {
-		t.Fatalf("w: %+v", om)
-	}
-	_, next := m.Update(om)
-	if !isExec(next) || len(saved) != 1 || saved[0] != "antigravity" {
-		t.Fatalf("w: exec %v saved %v", isExec(next), saved)
+	cmd := press(m, "enter")
+	if next := runOpen(t, m, cmd); !isExec(next) {
+		t.Fatalf("retry did not attach: status %q", m.status)
 	}
 	if c := fb.last("OpenNew"); c == nil || c.args[1] != "antigravity" {
 		t.Fatalf("OpenNew %+v", c)
-	}
-	drain(m, func() tea.Msg { return execDoneMsg{op: "open", slug: "gamma", note: om.note} })
-	if !strings.Contains(m.status, "attached gamma; antigravity is now the workspace's harness") || m.statusErr {
-		t.Fatalf("after attach: status %q", m.status)
-	}
-
-	// s, w, and the save fails: shown as a warning, the session starts.
-	saveErr = errors.New("permission denied")
-	key(m, "s")
-	key(m, "w")
-	if c := fb.last("NewSession"); c == nil || c.args[1] != "claude" || len(saved) != 2 {
-		t.Fatalf("NewSession %+v saved %v", c, saved)
-	}
-	if !strings.Contains(m.status, "started claude-1 in gamma") || !strings.Contains(m.status, "not saved as the workspace's harness: permission denied") || !m.statusErr {
-		t.Fatalf("save failure: status %q", m.status)
 	}
 }
 
@@ -3889,7 +3927,7 @@ func TestSessionLinesHarness(t *testing.T) {
 // hints (the last first), never the harness rows; with no room even for
 // them it shows the rows around the cursor.
 func TestHarnessPickerShort(t *testing.T) {
-	p := &harnessPicker{slug: "gamma", names: []harness.Name{harness.Claude, harness.Antigravity}, remember: true}
+	p := &harnessPicker{slug: "gamma", names: []harness.Name{harness.Claude, harness.Antigravity}}
 	text := func(h int) string {
 		d := p.dialog(80, h)
 		if len(d.lines) > max(h, 3) {
@@ -3898,8 +3936,8 @@ func TestHarnessPickerShort(t *testing.T) {
 		return ansi.Strip(strings.Join(d.lines, "\n"))
 	}
 	for h, want := range map[int][]string{
-		20: {"Several agent harnesses", "Claude Code (claude)", "Antigravity (agy)", "enter start", "w start", "esc cancel"},
-		6:  {"Claude Code (claude)", "Antigravity (agy)", "enter start", "w start"},
+		20: {"Which agent harness", "Claude Code (claude)", "Antigravity (agy)", "enter start", "esc cancel"},
+		5:  {"Claude Code (claude)", "Antigravity (agy)", "enter start"},
 		4:  {"Claude Code (claude)", "Antigravity (agy)"},
 	} {
 		got := text(h)
@@ -3908,11 +3946,8 @@ func TestHarnessPickerShort(t *testing.T) {
 				t.Errorf("h %d lacks %q:\n%s", h, s, got)
 			}
 		}
-		if h < 20 && strings.Contains(got, "Several agent harnesses") {
+		if h < 20 && strings.Contains(got, "Which agent harness") {
 			t.Errorf("h %d kept the intro:\n%s", h, got)
-		}
-		if h == 6 && strings.Contains(got, "esc cancel") {
-			t.Errorf("h 6 kept esc over the rows:\n%s", got)
 		}
 	}
 	p.cursor = 1
@@ -3929,4 +3964,24 @@ func (f *fakeBackend) SetupStatus(ctx context.Context) (app.SetupStatus, error) 
 	s := *f.setup
 	s.Items = slices.Clone(s.Items)
 	return s, nil
+}
+
+func (f *fakeBackend) HarnessReport(ctx context.Context, versions bool) (app.HarnessReport, error) {
+	f.rec("HarnessReport", versions)
+	if f.harnessErr != nil || f.harnesses == nil {
+		return app.HarnessReport{}, f.harnessErr
+	}
+	r := *f.harnesses
+	r.Harnesses = slices.Clone(r.Harnesses)
+	if !versions {
+		for i := range r.Harnesses {
+			r.Harnesses[i].Version = ""
+		}
+	}
+	return r, nil
+}
+
+func (f *fakeBackend) CheckManagedImage() error {
+	f.rec("CheckManagedImage")
+	return f.managedErr
 }

@@ -655,11 +655,11 @@ func TestWorkspacePickerNewSteps(t *testing.T) {
 	}
 	wsKey(m, "3")
 	v = wsView(m)
-	if m.mode != wsDefault || !strings.Contains(v, "default agent") || !strings.Contains(v, "Ask each time") || len(f.created) != 0 {
+	if m.mode != wsDefault || !strings.Contains(v, "default harness") || !strings.Contains(v, "No default") || len(f.created) != 0 {
 		t.Fatalf("default step: %v\n%s", m.mode, v)
 	}
 	if m.choice.picked() != "" {
-		t.Errorf("default preselected %q, want ask each time", m.choice.picked())
+		t.Errorf("default preselected %q, want no default", m.choice.picked())
 	}
 	if wsKey(m, "2") { // Antigravity
 		t.Fatal("quit before the build question")

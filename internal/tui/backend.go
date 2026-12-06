@@ -99,6 +99,13 @@ type Backend interface {
 	// can start (app.SetupStatus); it only reads, with timeouts. Its error
 	// is only that the TUI stopped.
 	SetupStatus(ctx context.Context) (app.SetupStatus, error)
+	// HarnessReport is every harness's status in the workspace, for the
+	// Harnesses screen (app.HarnessReport; versions: one probe container
+	// per harness installed); it only reads, with timeouts.
+	HarnessReport(ctx context.Context, versions bool) (app.HarnessReport, error)
+	// CheckManagedImage refuses what only the workspace's own image allows
+	// (app.CheckManagedImage: atl harness add, rm); it reads no files.
+	CheckManagedImage() error
 }
 
 // appBackend adapts *app.App to Backend.

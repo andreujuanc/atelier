@@ -519,7 +519,7 @@ func askNewWorkspace(ctx context.Context, in io.Reader, w io.Writer, s stepsFor)
 	for i, a := range agents {
 		options[i] = harness.Label(a)
 	}
-	n, err := ask("Default agent of new sessions (harness in atelier.toml):", append(options, "ask each time"), len(agents)+1)
+	n, err := ask("Default harness, preselected when a new session asks which (harness in atelier.toml):", append(options, "no default"), len(agents)+1)
 	if err != nil {
 		return nil, "", err
 	}

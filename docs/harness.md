@@ -36,51 +36,72 @@ func MustGet(n Name) Harness           // Get for a Name constant; panics on any
 func Of(name string) (Harness, error)  // a session row's harness: "" (rows from before the choice) is claude
 func All() []Harness                   // claude, antigravity
 func Product(n Name) string            // "Claude Code"; Label(n): "Claude Code (claude)"
-func Select(explicit, preferred, preferredWhat string, available []Name) (Harness, error)
+func Select(o Options) (Harness, error) // the harness of a new session among the ready ones (Selection)
 ```
 
 Callers that treat every harness alike iterate `All()`: the task image's build arguments
 (`image.BuildArgs`), the CLI's agent menus (`image.AgentChoices`: each harness, then both),
 doctor's version rows, and the variables passed into containers (`AuthEnv`, `ContainerEnv`).
-The TUI's agent, default and login menus are still fixed lists (phase 4 of
-`docs/HARNESSES.md` replaces them). What differs per harness beyond
+The TUI's picker and Harnesses screen list `All()` too. What differs per harness beyond
 that (generated files, config dirs and their mounts, logins, hook input) lives in
 `internal/gen`, `internal/app` and `internal/hook`, switched on the name: it needs atl's paths
 and state, which `internal/harness` does not import.
 
 ## Selection
 
-A resumed session always runs in the harness it ran in. A new one runs in:
+A resumed session always runs in the harness it ran in. A new one runs in one of the **ready**
+harnesses: installed where the session runs and logged in (the same "logged in" as `atl harness
+ls`: a login variable where atl runs, else what `atl harness login` stored; with the sandbox off
+your own login always counts; a stored Claude Code token over a year old still counts, with a
+warning in `atl harness ls` and at the session start, since only Anthropic knows whether it
+expired). Installed means:
 
-1. the explicit choice: `--harness` (`atl session`, `atl open`), the TUI picker's or the CLI
-   prompt's answer;
-2. else the workspace's preference: `harness` in `atelier.toml` (`ATL_HARNESS`; the variable
-   alone without a workspace, or when the user set it);
-3. else the harness available where the session runs:
-   - sandbox on: one `docker exec` in the task's container (started first if needed) running
-     `command -v` for each binary, with a session's PATH (the project's `PATH` if it sets one,
-     else the image's, after `/run/atl/bin`), bounded by a timeout;
-   - sandbox off: the project's `PATH`, then atl's own. A window atl creates gets the PATH of
-     the tmux client that creates it (atl's), not the tmux server's, so atl's PATH is the
-     window's.
+- sandbox on: one `docker exec` in the task's container (started first if needed) running
+  `command -v` for each binary, with a session's PATH (the project's `PATH` if it sets one, else
+  the image's, after `/run/atl/bin`), bounded by a timeout;
+- sandbox off: the project's `PATH`, then atl's own. A window atl creates gets the PATH of the
+  tmux client that creates it (atl's), not the tmux server's, so atl's PATH is the window's.
 
-None available is `harness.ErrNone`; one is used; several are a `*harness.ChoiceError`: the
-TUI opens a picker, the CLI asks by number on a terminal and fails otherwise, listing them and
-how to choose (`--harness`, and `harness` in `atelier.toml` with a workspace active, else
-`ATL_HARNESS`). A choice or preference that is not available is an error (no fallback); an
-unknown name is refused before any container starts, naming `$ATL_HARNESS` when the value is
-the user's variable rather than `atelier.toml`'s. Both "not found" errors say where atl looked
-(the task's container and its image, or PATH) and what to do: install it (the workspace's own
-image: `atl -w <workspace> harness add <name>`; the shared image without a workspace, or a
-`[sandbox] image`: `atl image build --agents <what it has plus the one asked>`; nothing offered
-for a project's image), or choose another `--harness`. When the container predates the
-image its name has now (another image ID) and that image has the harness, it says so and names
-`atl restart <task>` (TUI `S`) instead of a rebuild.
+The login check only reads the environment and atl's files; no version probe runs at a session
+start. `harness.Select` picks among them (`harness.Options`):
+
+1. the explicit choice: `--harness` (`atl session`, `atl open`), or the answer of the TUI picker
+   or of the CLI prompt;
+2. else, when someone can be asked (the TUI; the CLI with stdin on a terminal:
+   `App.AskHarness`) and two or more are ready, a `*harness.ChoiceError`: the TUI opens its
+   picker, the CLI its numbered prompt, both with the default preselected (enter takes it);
+3. else the default: `$ATL_HARNESS` set in your environment, else `harness` in `atelier.toml`
+   (`atl harness default`; the variable alone without a workspace);
+4. else the only ready one; several ready and no default (nobody to ask) is the
+   `*harness.ChoiceError` as an error that lists them and names `--harness` and `atl harness
+   default <name>` (`$ATL_HARNESS` without a workspace).
+
+The default only preselects: it never hides another ready harness. With one ready harness
+nobody is asked (unless the default is not ready, below). In the TUI picker, harnesses that are
+not ready are listed greyed out after the ready ones, with why (`not installed`, `not logged
+in`), and cannot be chosen; it points to the Harnesses screen (`H`). The CLI prompt lists them
+the same way, under the numbered ones.
+
+A default that is not ready does not block whoever can be asked: the picker or the prompt opens
+even for a single ready harness, says the default is not ready, lists it among those not ready
+with why, and preselects nothing (`harness.ChoiceError.Unavailable`). Otherwise (nobody to ask,
+or an explicit `--harness`) a choice or default that is not ready is an error (no fallback): not
+installed wraps `harness.ErrNotAvailable`, not logged in `harness.ErrNotLoggedIn` (with how to
+log in: `atl harness login <name>`, or the login variables). None installed is
+`harness.ErrNone`; some but none logged in an `ErrNotLoggedIn` error naming each. The TUI adds "(H: the Harnesses screen)"
+to these. An unknown name is refused before any container starts, naming `$ATL_HARNESS` when the
+value is the user's variable rather than `atelier.toml`'s. Both "not found" errors say where
+atl looked (the task's container and its image, or PATH) and what to do: install it (the
+workspace's own image: `atl -w <workspace> harness add <name>`; the shared image without a
+workspace, or a `[sandbox] image`: `atl image build --agents <what it has plus the one asked>`;
+nothing offered for a project's image), or choose another `--harness`. When the container
+predates the image its name has now (another image ID) and that image has the harness, it says
+so and names `atl restart <task>` (TUI `S`) instead of a rebuild.
 
 With the sandbox on, atl checks the Docker daemon and its own binary for the container first.
-Claude Code's token is required only for a Claude session: before the container starts when
-Claude is asked for or the task image has no agy (`imageHasAgy`, no container needed), else
-once the probe picked Claude. An agy-only setup needs no Claude token.
+Claude Code's login is checked before the container starts when Claude is asked for (with
+`--harness`, or as the default when nobody can be asked) or the task image has no agy (`imageHasAgy`, no container needed); otherwise with the others after the
+probe. An agy-only setup needs no Claude token.
 
 A resume, sandboxed, checks that its harness is still in the container; it is refused only on
 a clean "not there" (a probe that fails or times out lets the resume go ahead), naming
@@ -91,19 +112,44 @@ With the sandbox off it does not look: the window runs the binary, or fails and 
 `atl open <task> --harness X` that attaches to a live session or resumes stopped ones starts
 nothing new: it warns that `--harness` was ignored.
 
-### Remembering the choice
+### The default
 
-The TUI picker's `w` (offered with a workspace active) and the CLI's
-`Use <x> for new sessions in workspace <w> from now on (harness in atelier.toml)? [y/N]`
-write `harness = "<x>"` into `atelier.toml` (`workspace.SetHarness`). The rest of the file is
-kept: a top-level `harness` line has its value replaced (its comment kept), else one is added
-before the first key or table, above the comment lines right before it but below the header
-line `atl workspace new` writes. Line endings (CRLF) and a byte order mark are kept, `"""` and
-`'''` strings are skipped, the result must read back, and the file is replaced atomically. A
-failed write is a warning; the session starts. The TUI also sets `ATL_HARNESS` in its own
-process, recorded in `ATL_WORKSPACE_VARS` (`workspace.Applied.SetSetting`), so its next
-sessions use it and an atl run in a window it creates still takes the value as the
-workspace's, following later edits of `atelier.toml`.
+Neither the picker nor the prompt saves a choice (their old `w` key and "from now on?" question
+are gone). The default is set only with `atl harness default <name>|--unset` or `d` on the TUI's
+Harnesses screen; `atl harness add` and `atl workspace new` offer to set it. Both write `harness
+= "<x>"` into `atelier.toml` (`workspace.SetHarness`). The rest of the file is kept: a top-level
+`harness` line has its value replaced (its comment kept), else one is added before the first key
+or table, above the comment lines right before it but below the header line `atl workspace new`
+writes. Line endings (CRLF) and a byte order mark are kept, `"""` and `'''` strings are skipped,
+the result must read back, and the file is replaced atomically. The TUI also sets `ATL_HARNESS`
+in its own process, recorded in `ATL_WORKSPACE_VARS` (`workspace.Applied.SetSetting`), so its
+next sessions preselect it and an atl run in a window it creates still takes the value as the
+workspace's, following later edits of `atelier.toml`; after an `atl harness add` it ran, it
+takes the default `atelier.toml` has then (unless your `$ATL_HARNESS` overrides it).
+
+### The Harnesses screen (TUI `H`)
+
+One screen for what the keys `H` (default), `I` (image) and `T` (token) did before: a row per
+supported harness (`harness.All()`) with its status, installed version (asked second, from
+`App.HarnessReport`: one throwaway container per harness), login and whether it is the default;
+the workspace's image (its own, the shared legacy one, user-managed, or not built); the open
+tasks on an older image. Keys:
+
+| key | does |
+|---|---|
+| `a` | `atl harness add <name>` on the terminal (its rebuild, login, default and restart offers) |
+| `x` | `atl harness rm <name>` on the terminal (its refusals and question) |
+| `l` | `atl harness login <name>` on the terminal |
+| `d` | makes it the default, or removes the default when it is it already |
+| `b` | `atl image build` on the terminal: applies `[harnesses.*]` as edited, moves a legacy workspace |
+| `S` | restarts the tasks on an older image: one through `S`'s own question and wait/force dialog, several (after a question) with `atl restart --stale` on the terminal (busy ones are listed, not waited for) |
+| `r`, `esc` | refresh, close |
+
+`a`, `x` and `b` are refused on the screen, without the terminal, when the app refuses what
+only the workspace's own image allows (`App.CheckManagedImage`: the sandbox off, a `[sandbox]
+image`, no workspace). With the sandbox off only `l`, `d`, `r` and `esc` are offered. When the
+first setup check of a run finds the task image not built, the screen opens by itself (once).
+The `g` checklist's image, default and login items point to it.
 
 ## Workspace harnesses (`atl harness`)
 
@@ -139,7 +185,7 @@ shared `atelier-task`). "Logged in" is a login variable (`LoginEnv`) where atl r
 
 | command | does |
 |---|---|
-| `atl harness ls [--json]` | each harness: status, version in the image (one throwaway container per harness, no network), login, default; the image; the open tasks on an older image (`atl restart --stale`) |
+| `atl harness ls [--json]` | each harness: status, version in the image (one throwaway container per harness, no network), login (a stored Claude Code token over a year old: `expired?` and a warning, still logged in), default; the image; the open tasks on an older image (`atl restart --stale`) |
 | `atl harness add <name>` | adds the table, rebuilds the image (skipped when it has the harness already and the workspace is moved), logs in if needed, offers to make it the default, offers to restart the tasks on the old image; running it twice does nothing more |
 | `atl harness rm <name> [--yes]` | refused while live sessions run it, and for the last enabled harness; stopped sessions with a conversation (which only resume in it) are listed and it asks first (`--yes`); removes the table, clears the default when it was this one, rebuilds without it, offers the restart. A harness not enabled but in the image is rebuilt away; neither is nothing to do |
 | `atl harness login <name> [--paste]` | `atl token`'s flows (`atl token` stays as its older name); with the sandbox on it first checks that the task image has the binary |
@@ -382,8 +428,10 @@ Three ways, which can be combined (the variables win in agy over the stored logi
   `[sandbox] mounts` path. The ADC companions are passed whenever set but count only with
   `AGY_ADC_AUTH`.
 
-With none of them, agy shows its Google login in the window, once per task, and keeps the token
-in that task's config dir.
+With none of them Antigravity is not ready: new sessions neither offer nor start it until you
+run `atl harness login antigravity` (TUI: `l` on the Harnesses screen, `H`) or set one of the
+variables. This holds for setups that used to log agy in once per task, in its window: such a
+per-task login no longer makes Antigravity ready for new sessions.
 
 Whatever agy logs in with is readable by the task's agent (same container), as Claude Code's
 token is: the stored OAuth token is mounted into every task container whose image has agy and
@@ -391,7 +439,7 @@ can act as your Google account within its scope (it includes `cloud-platform`); 
 a mount is readable by every task. For ADC use a dedicated least-privilege service account's
 key, never your own gcloud ADC (a refresh token for all your Google Cloud access). The setup
 checklist's Antigravity item is OK with a stored login or either variable, else "not logged
-in — press T" (required when the workspace's agent is Antigravity, or it has none and Claude
+in — press H" (required when the workspace's agent is Antigravity, or it has none and Claude
 Code is not installed). `atl doctor` shows Antigravity rows only when relevant (`ATL_HARNESS`
 is antigravity, agy credentials are set or stored, agy is on PATH, or the task image is known
 to have it), says where the stored login is (warns without any login), warns whenever

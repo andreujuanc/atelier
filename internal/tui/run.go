@@ -50,24 +50,41 @@ func RunContext(parent context.Context, a *app.App) error {
 	opsCtx, cancelOps := context.WithCancel(ctx)
 	defer cancelOps()
 	tr := &tracker{}
+	// The picker asks for the harness of every new session when several
+	// are ready, the default preselected (App.AskHarness).
+	a.AskHarness = true
 	m := New(opsCtx, &trackedBackend{Backend: NewBackend(a), tr: tr})
 	m.execing = execing
 	if a.Workspace != nil && a.Workspace.Workspace != nil {
 		m.workspace = a.Workspace.Name
 		ws := a.Workspace
-		// name "" removes the setting (H: ask each time).
+		// The Harnesses screen's d (App.SetDefaultHarness, as atl harness
+		// default); name "" removes the setting (no default). Then the
+		// preference as the workspace's settings give it: this atl's next
+		// new sessions use it too, and so do the atl commands run in the
+		// windows it creates; but the user's $ATL_HARNESS stays, and wins.
+		// SetSetting may run in this tea.Cmd's goroutine: it is safe for
+		// concurrent use, and leaves ws.Settings, which others read, as it
+		// is.
 		m.saveHarness = func(name string) error {
-			save := func() error { return workspace.SetHarness(ws.Dir, name) }
-			if name == "" {
-				save = func() error { return workspace.UnsetHarness(ws.Dir) }
-			}
-			if err := save(); err != nil {
+			env, err := a.SetDefaultHarness(name)
+			if err != nil || env {
 				return err
 			}
-			// The preference as the workspace's settings give it: this
-			// atl's next new sessions use it too, and so do the atl
-			// commands run in the windows it creates.
 			return ws.SetSetting(harness.EnvVar, name)
+		}
+		// What atelier.toml says after the screen ran atl harness add or
+		// default in a child atl (which may set the default), unless the
+		// user's $ATL_HARNESS wins.
+		m.syncDefault = func() error {
+			if _, env := a.HarnessEnvOverride(); env {
+				return nil
+			}
+			c, err := workspace.ReadConfig(ws.Dir)
+			if err != nil || c.Harness == os.Getenv(harness.EnvVar) {
+				return err
+			}
+			return ws.SetSetting(harness.EnvVar, c.Harness)
 		}
 		// R: the repos dir, saved in atelier.toml; atl restarts on it.
 		m.validateRepos = func(path string) (string, []string, error) { return workspace.ValidateReposDir(ws.Dir, path) }
@@ -90,8 +107,7 @@ func RunContext(parent context.Context, a *app.App) error {
 		return c
 	}
 	m.learnCmd = func() *exec.Cmd { return exec.Command(bin, "learn") }
-	m.imageCmd = func(list string) *exec.Cmd { return exec.Command(bin, "image", "build", "--agents", list, "--yes") }
-	m.tokenCmd = func(agent string) *exec.Cmd { return exec.Command(bin, tokenArgs(agent)...) }
+	m.atlCmd = func(args ...string) *exec.Cmd { return exec.Command(bin, args...) }
 	p := tea.NewProgram(m, tea.WithContext(ctx))
 
 	// Progress and warnings from the app would corrupt the screen: route
@@ -731,4 +747,13 @@ func (b *trackedBackend) SetupStatus(ctx context.Context) (app.SetupStatus, erro
 		return app.SetupStatus{}, errStopped
 	}
 	return b.Backend.SetupStatus(ctx)
+}
+
+// HarnessReport only reads (docker, files) with timeouts: like
+// SetupStatus it is refused once the TUI stopped but not waited for.
+func (b *trackedBackend) HarnessReport(ctx context.Context, versions bool) (app.HarnessReport, error) {
+	if b.tr.stopped() {
+		return app.HarnessReport{}, errStopped
+	}
+	return b.Backend.HarnessReport(ctx, versions)
 }

@@ -319,6 +319,7 @@ func TestUntaggedImageExistingContainer(t *testing.T) {
 // says how to get it replaced.
 func TestAgyStaleContainerRefused(t *testing.T) {
 	e, fd := sandboxEnv(t)
+	t.Setenv("GEMINI_API_KEY", "test-key") // logged in: ready
 	ctx := context.Background()
 	e.task(t, "boxed", model.StatusActive, true)
 	addAgy(t, e)

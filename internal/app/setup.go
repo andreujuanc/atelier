@@ -354,7 +354,7 @@ func (a *App) setupSandboxed(ctx context.Context, s *SetupStatus) {
 	case s.SharedImage:
 		shown = tag + " (shared)"
 	}
-	item := SetupItem{ID: SetupImage, Name: "Task image", Required: true, Key: "I"}
+	item := SetupItem{ID: SetupImage, Name: "Task image", Required: true, Key: "H"}
 	switch {
 	case err != nil:
 		item.State, item.Text = SetupMissing, "cannot tell whether "+tag+" is built: "+shortLine(err.Error(), 100)
@@ -482,35 +482,36 @@ func (a *App) setupHost(s *SetupStatus) {
 }
 
 // setupHarnessItem is the workspace harness item of s: pref (the raw
-// preference) and prefErr (why it is not a harness).
+// preference) and prefErr (why it is not a harness). Its key is the
+// Harnesses screen's, where the default is set and a harness added.
 func setupHarnessItem(s SetupStatus, pref string, prefErr error) SetupItem {
-	item := SetupItem{ID: SetupHarness, Name: "Default agent", Key: "H"}
-	item.Fix = "set harness = \"claude\" or \"antigravity\" in atelier.toml (H in the TUI), or remove it to be asked"
+	item := SetupItem{ID: SetupHarness, Name: "Default harness", Key: "H"}
+	item.Fix = s.Atl + " harness default <name> (H in the TUI) sets the default, preselected for new sessions"
 	where := "the task image"
 	if !s.Sandbox {
 		where = "PATH"
 	}
+	add := "" // how to install the default, when it is not
 	switch {
 	case prefErr != nil:
 		item.State, item.Required = SetupMissing, true
-		item.Text = shortLine(pref, 30) + " (" + s.PreferredFrom + ") is not an agent: claude or antigravity"
+		item.Text = shortLine(pref, 30) + " (" + s.PreferredFrom + ") is not a harness: claude or antigravity"
 	case s.Preferred != "" && s.Known && !slices.Contains(s.Installed, s.Preferred):
 		item.State, item.Required = SetupMissing, true
 		item.Text = harness.Product(s.Preferred) + " (" + s.PreferredFrom + "), but " + where + " does not have it"
 		if s.Sandbox {
-			item.Key = "I"
-			item.Fix = s.Atl + " image build --agents " + HarnessList(s.BuildHarnesses()) + ", or change the default (H)"
+			add = s.Atl + " image build --agents " + HarnessList(s.BuildHarnesses())
 			if s.Managed {
-				item.Fix = s.Atl + " harness add " + string(s.Preferred) + ", or change the default (H)"
+				add = s.Atl + " harness add " + string(s.Preferred)
 			}
 			if s.CustomImage {
-				item.Key = "H"
-				item.Fix = "add it to the custom image " + s.Image + ", or change the default (H)"
+				add = "add it to the custom image " + s.Image
 			}
+			item.Fix = add + ", or change the default (H in the TUI)"
 		}
 	case s.Preferred != "":
 		item.State = SetupOK
-		item.Text = harness.Product(s.Preferred) + " (" + s.PreferredFrom + ")"
+		item.Text = harness.Product(s.Preferred) + " (" + s.PreferredFrom + "), preselected for new sessions"
 	case len(s.Installed) > 1:
 		item.State = SetupOK
 		item.Text = "none: each new session asks (" + harnessLabels(s.Installed) + " installed)"
@@ -519,16 +520,12 @@ func setupHarnessItem(s SetupStatus, pref string, prefErr error) SetupItem {
 		item.Text = "none: sessions run the one installed, " + harness.Product(s.Installed[0])
 	default:
 		item.State = SetupOK
-		item.Text = "none: sessions run the agent installed (asking when both are)"
+		item.Text = "none: sessions run the harness installed (asking when several are ready)"
 	}
 	if s.PreferredFrom == "$"+harness.EnvVar && pref != "" {
-		// The user's variable wins over atelier.toml (and H's write).
+		// The user's variable wins over atelier.toml (and what H writes).
 		item.Fix = "change or unset $" + harness.EnvVar + " in your environment (it overrides harness in atelier.toml)"
-		if item.Key == "I" {
-			add := s.Atl + " image build --agents " + HarnessList(s.BuildHarnesses())
-			if s.Managed {
-				add = s.Atl + " harness add " + string(s.Preferred)
-			}
+		if add != "" {
 			item.Fix = add + ", or " + item.Fix
 		}
 	}
@@ -540,7 +537,7 @@ func setupHarnessItem(s SetupStatus, pref string, prefErr error) SetupItem {
 // assistant and atl learn need it).
 func (a *App) setupTokenItem(preferred harness.Name, atl string) SetupItem {
 	item := SetupItem{ID: SetupToken, Name: "Claude token", Required: preferred == "" || preferred == harness.Claude,
-		Fix: atl + " harness login claude", Key: "T"}
+		Fix: atl + " harness login claude", Key: "H"}
 	need := "Claude Code sessions need it"
 	if !item.Required {
 		need = "only Claude Code sessions, the assistant and atl learn need it"
@@ -600,11 +597,11 @@ func (a *App) setupAgyAuthItem(s SetupStatus) SetupItem {
 			item.Text = "stored by atl token on " + fi.ModTime().Local().Format(time.DateOnly) + " (mounted read-only into task containers)"
 		}
 	default:
-		item.State, item.Text = SetupMissing, "not logged in — press T"
+		item.State, item.Text = SetupMissing, "not logged in — press H"
 		if !item.Required {
 			item.State = SetupWarn
 		}
-		item.Fix, item.Key = s.Atl+" harness login antigravity", "T"
+		item.Fix, item.Key = s.Atl+" harness login antigravity", "H"
 	}
 	return item
 }

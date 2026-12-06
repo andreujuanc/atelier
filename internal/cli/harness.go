@@ -112,6 +112,11 @@ func (c *cli) printHarnessReport(ap *app.App, r app.HarnessReport) {
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", h.Name, h.State, dash(h.Version), dash(login), dash(def))
 	}
 	tw.Flush()
+	for _, h := range r.Harnesses {
+		if h.Warning != "" {
+			fmt.Fprintf(c.stdout, "warning: %s: %s\n", h.Name, sanitize(h.Warning))
+		}
+	}
 	if r.Default == "" {
 		fmt.Fprintf(c.stdout, "default: none (%s harness default <name> sets one)\n", atl)
 	} else if r.DefaultFrom == "$"+harness.EnvVar {
@@ -336,8 +341,9 @@ func (c *cli) harnessDefaultCmd() *cobra.Command {
 		Use:   "default [<name>|--unset]",
 		Short: "Show, set or unset the workspace's default harness (harness in atelier.toml)",
 		Long: "Show, set (<name>) or unset (--unset) the workspace's default harness, harness in atelier.toml:\n" +
-			"the one new sessions run when none is chosen. $ATL_HARNESS set in your environment overrides it\n" +
-			"(it says so).",
+			"preselected when a new session asks which harness (the TUI's picker, the prompt on a terminal),\n" +
+			"and the one it runs when there is nobody to ask. It never hides the other ready harnesses.\n" +
+			"$ATL_HARNESS set in your environment overrides it (it says so).",
 		Args: args(cobra.MaximumNArgs(1)),
 		RunE: func(cmd *cobra.Command, a []string) error {
 			if unset && len(a) == 1 {

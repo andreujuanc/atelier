@@ -760,9 +760,9 @@ func (m *Model) learnDone(msg execDoneMsg) tea.Cmd {
 // learnExec is a tea.ExecCommand: atl learn on the terminal, then a
 // prompt that waits for enter, so that its output (each task's row, the
 // cost, the new proposals) can be read before the TUI comes back. What it
-// writes to stderr is also kept (its tail) for the status line. The setup
-// keys (I, T) run atl image build and atl token the same way (what names
-// the command; "": atl learn).
+// writes to stderr is also kept (its tail) for the status line. The
+// Harnesses screen runs its atl commands the same way (what names the
+// command; "": atl learn).
 type learnExec struct {
 	cmd    *exec.Cmd
 	what   string

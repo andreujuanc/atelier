@@ -45,7 +45,7 @@ func TestSessionHarnessChoice(t *testing.T) {
 		if code != exitErr || out != "" {
 			t.Errorf("%v: exit %d, out %q", args, code, out)
 		}
-		for _, want := range []string{"several agent harnesses are available (claude, antigravity)", "--harness", "atelier.toml", "1. claude", "2. antigravity"} {
+		for _, want := range []string{"several agent harnesses are ready (claude, antigravity)", "--harness", "harness default <name>", "1. claude", "2. antigravity"} {
 			if !strings.Contains(errs, want) {
 				t.Errorf("%v: stderr %q lacks %q", args, errs, want)
 			}
@@ -78,99 +78,89 @@ func TestSessionHarnessChoice(t *testing.T) {
 	}
 }
 
+// TestAskHarness: the numbered prompt takes a number or a name, asks again
+// on a bad answer, and an empty answer takes the default (none: asks
+// again); there is no "from now on" question any more.
 func TestAskHarness(t *testing.T) {
 	names := harnessNames(t)
-	for in, want := range map[string]string{
-		"2\n":             "antigravity",
-		"1\n":             "claude",
-		"3\nagy\n":        "antigravity",
-		"\n\nclaude-code": "claude",
-	} {
-		var w strings.Builder
-		got, remember, err := askHarness(context.Background(), strings.NewReader(in), &w, names, "")
-		if err != nil || string(got) != want || remember {
-			t.Errorf("%q: %q, %v, %v; want %s", in, got, remember, err, want)
-		}
-		if !strings.Contains(w.String(), "  1. claude\n  2. antigravity\n") || strings.Contains(w.String(), "from now on") {
-			t.Errorf("%q: prompt %q", in, w.String())
-		}
-	}
-	var w strings.Builder
-	if _, _, err := askHarness(context.Background(), strings.NewReader("9\n"), &w, names, ""); err == nil || !strings.Contains(w.String(), `"9" is not one of them`) {
-		t.Errorf("EOF after a bad answer: %v, %q", err, w.String())
-	}
-
-	// With a workspace: a y/N question after the pick (default no).
-	for in, want := range map[string]bool{"2\ny\n": true, "2\nYES\n": true, "2\n\n": false, "2\nn\n": false, "2\n": false, "2\nmaybe\n": false} {
-		var w strings.Builder
-		got, remember, err := askHarness(context.Background(), strings.NewReader(in), &w, names, "me")
-		if err != nil || got != harness.Antigravity || remember != want {
-			t.Errorf("%q: %q, %v, %v; want remember %v", in, got, remember, err, want)
-		}
-		if !strings.Contains(w.String(), "Use antigravity for new sessions in workspace me from now on (harness in atelier.toml)? [y/N] ") {
-			t.Errorf("%q: prompt %q", in, w.String())
-		}
-	}
-}
-
-// TestAskHarnessCancel: Ctrl-C (the context done) ends either question at
-// once with no pick, even though the terminal read is still blocked.
-func TestAskHarnessCancel(t *testing.T) {
-	names := harnessNames(t)
 	for _, c := range []struct {
-		name, typed string
-		workspace   string
+		in   string
+		def  harness.Name
+		want string
 	}{
-		{"harness question", "", ""},
-		{"save question", "2\n", "me"},
+		{"2\n", "", "antigravity"},
+		{"1\n", harness.Antigravity, "claude"},
+		{"3\nagy\n", "", "antigravity"},
+		{"\n\nclaude-code", "", "claude"},
+		{"\n", harness.Antigravity, "antigravity"},
+		{"\n", harness.Claude, "claude"},
+		{"  \n", harness.Antigravity, "antigravity"},
 	} {
-		pr, pw := io.Pipe()
-		defer pw.Close()
-		ctx, cancel := context.WithCancel(context.Background())
-		go func() {
-			if c.typed != "" {
-				pw.Write([]byte(c.typed))
-			}
-			time.Sleep(50 * time.Millisecond)
-			cancel()
-		}()
 		var w strings.Builder
-		done := make(chan struct{})
-		var got harness.Name
-		var remember bool
-		var err error
-		go func() {
-			got, remember, err = askHarness(ctx, pr, &w, names, c.workspace)
-			close(done)
-		}()
-		select {
-		case <-done:
-		case <-time.After(5 * time.Second):
-			t.Fatalf("%s: askHarness ignored the cancel", c.name)
+		got, err := askHarness(context.Background(), strings.NewReader(c.in), &w, &harness.ChoiceError{Available: names, Default: c.def})
+		if err != nil || string(got) != c.want {
+			t.Errorf("%q (default %q): %q, %v; want %s", c.in, c.def, got, err, c.want)
 		}
-		if !errors.Is(err, context.Canceled) || got != "" || remember {
-			t.Errorf("%s: %q, %v, %v; want context.Canceled", c.name, got, remember, err)
+		if strings.Contains(w.String(), "from now on") {
+			t.Errorf("%q: prompt %q", c.in, w.String())
 		}
-		cancel()
-	}
-}
-
-func TestRememberHarness(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "atelier.toml")
-	if err := os.WriteFile(path, []byte("# atelier workspace me\n[sandbox]\nimage = \"i\"\n"), 0o644); err != nil {
-		t.Fatal(err)
 	}
 	var w strings.Builder
-	rememberHarness(&w, dir, harness.Antigravity)
-	got, _ := os.ReadFile(path)
-	if string(got) != "# atelier workspace me\nharness = \"antigravity\"\n[sandbox]\nimage = \"i\"\n" || w.String() != "harness = \"antigravity\" saved in "+path+"\n" {
-		t.Fatalf("file %q, said %q", got, w.String())
+	askHarness(context.Background(), strings.NewReader("1\n"), &w, &harness.ChoiceError{Available: names, Default: harness.Antigravity})
+	if !strings.Contains(w.String(), "  1. claude\n  2. antigravity (default)\n") || !strings.Contains(w.String(), "Harness [1-2, enter = 2]: ") {
+		t.Errorf("prompt with a default %q", w.String())
 	}
 	w.Reset()
-	rememberHarness(&w, t.TempDir(), harness.Claude) // no atelier.toml
-	if !strings.HasPrefix(w.String(), "warning: claude not saved as the workspace's harness: ") {
-		t.Fatalf("failure said %q", w.String())
+	askHarness(context.Background(), strings.NewReader("1\n"), &w, &harness.ChoiceError{Available: names,
+		Unready: []harness.Unready{{Name: "codex", Why: harness.WhyNotLoggedIn}}})
+	if !strings.Contains(w.String(), "  1. claude\n  2. antigravity\n     codex: not logged in (atl harness ls)\nHarness [1-2]: ") {
+		t.Errorf("prompt without a default %q", w.String())
+	}
+	// The default not ready: said, marked among those not ready, the
+	// question asked even of one, the workspace's atl command named.
+	w.Reset()
+	got, err := askHarness(context.Background(), strings.NewReader("1\n"), &w, &harness.ChoiceError{Available: names[:1], Unavailable: harness.Antigravity,
+		Unready: []harness.Unready{{Name: harness.Antigravity, Why: harness.WhyNotLoggedIn}}, Atl: "atl -w me"})
+	if err != nil || got != harness.Claude || !strings.Contains(w.String(), "The default agent harness, antigravity, is not ready.\n") ||
+		!strings.Contains(w.String(), "  1. claude\n     antigravity (default): not logged in (atl -w me harness ls)\nHarness [1-1]: ") {
+		t.Errorf("default not ready: %q, %v, %q", got, err, w.String())
+	}
+	w.Reset()
+	if _, err := askHarness(context.Background(), strings.NewReader("9\n"), &w, &harness.ChoiceError{Available: names}); err == nil || !strings.Contains(w.String(), `"9" is not one of them`) {
+		t.Errorf("EOF after a bad answer: %v, %q", err, w.String())
+	}
+	// EOF on its own (ctrl+d) is no answer, even with a default.
+	if _, err := askHarness(context.Background(), strings.NewReader(""), &w, &harness.ChoiceError{Available: names, Default: harness.Claude}); err == nil {
+		t.Error("EOF took the default")
+	}
+}
+
+// TestAskHarnessCancel: Ctrl-C (the context done) ends the question at
+// once with no pick, even though the terminal read is still blocked.
+func TestAskHarnessCancel(t *testing.T) {
+	pr, pw := io.Pipe()
+	defer pw.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		cancel()
+	}()
+	var w strings.Builder
+	done := make(chan struct{})
+	var got harness.Name
+	var err error
+	go func() {
+		got, err = askHarness(ctx, pr, &w, &harness.ChoiceError{Available: harnessNames(t), Default: harness.Claude})
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("askHarness ignored the cancel")
+	}
+	if !errors.Is(err, context.Canceled) || got != "" {
+		t.Errorf("%q, %v; want context.Canceled", got, err)
 	}
 }
 

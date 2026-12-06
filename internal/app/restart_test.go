@@ -404,6 +404,7 @@ func TestRestartTask(t *testing.T) {
 // container lacks is not dropped silently: the resume's error names it.
 func TestRestartTaskHarnesses(t *testing.T) {
 	e, fd := sandboxEnv(t)
+	t.Setenv("GEMINI_API_KEY", "test-key") // logged in: ready
 	ctx := context.Background()
 	t.Setenv(harness.EnvVar, "")
 	e.task(t, "boxed", model.StatusActive, true)
