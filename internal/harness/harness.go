@@ -34,8 +34,19 @@ type Harness interface {
 	Binary() string
 	// Argv is the command line of a window running the harness, resuming
 	// the conversation resumeID if not "", with access to the ro repos
-	// roPaths.
-	Argv(roPaths []string, resumeID string) []string
+	// roPaths and the settings s (its model and args; s.Env is the
+	// caller's to add to the environment). atl's own options come first,
+	// each complete (none left open for more values: claude's variadic
+	// --add-dir is joined to its value), then the model's, then s.Args:
+	// nothing in Args can be taken as the value of one of atl's options,
+	// nor stop the option parsing before them.
+	Argv(s Settings, roPaths []string, resumeID string) []string
+	// ReservedArgs are the options Settings.Args may not have (CheckSettings),
+	// without their dashes: those that pick or fork the conversation, or
+	// keep it from being saved (atl resumes a session's own), that run a
+	// prompt and exit (a session is interactive), and the model's
+	// (Settings.Model sets it). A fresh slice each call.
+	ReservedArgs() []string
 	// InstructionsFile is the file in the task dir the harness reads its
 	// instructions from ("CLAUDE.md", "AGENTS.md").
 	InstructionsFile() string
@@ -157,19 +168,31 @@ func (claude) ContainerEnv() map[string]string { return nil }
 func (claude) AuthEnv() []string  { return []string{"CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"} }
 func (claude) LoginEnv() []string { return claude{}.AuthEnv() }
 
-// Argv is ["claude", ("--resume=" + id)?, "--add-dir", p...]. The id is
-// joined to --resume, whose value is optional: a separate one that starts
-// with "-" (the id comes from a hook, so from the task) would be a claude
-// option.
-func (claude) Argv(roPaths []string, resumeID string) []string {
+// Argv is ["claude", ("--resume=" + id)?, ("--add-dir=" + p)...,
+// ("--model=" + s.Model)?, s.Args...]. The id is joined to --resume, whose
+// value is optional: a separate one that starts with "-" (the id comes
+// from a hook, so from the task) would be a claude option. Each ro repo is
+// joined to its --add-dir, which takes any number of values: separate, it
+// would take the arguments after it up to the next option too (an arg
+// that is not one).
+func (claude) Argv(s Settings, roPaths []string, resumeID string) []string {
 	argv := []string{"claude"}
 	if resumeID != "" {
 		argv = append(argv, "--resume="+resumeID)
 	}
 	for _, p := range roPaths {
-		argv = append(argv, "--add-dir", p)
+		argv = append(argv, "--add-dir="+p)
 	}
-	return argv
+	return withSettings(argv, s)
+}
+
+// ReservedArgs: --resume, --continue (-r, -c), --session-id, --from-pr
+// and --teleport pick the conversation, --fork-session forks it,
+// --no-session-persistence keeps it from being saved, --print (-p) runs a
+// prompt and exits; --model is Settings.Model's.
+func (claude) ReservedArgs() []string {
+	return []string{"resume", "r", "continue", "c", "session-id", "from-pr", "teleport", "fork-session",
+		"no-session-persistence", "print", "p", "model"}
 }
 
 // antigravity is Google's Antigravity CLI (agy).
@@ -205,8 +228,12 @@ func (antigravity) ContainerEnv() map[string]string {
 	}
 }
 
-// Argv is ["agy", ("--resume", id)?, "--add-dir", p...].
-func (antigravity) Argv(roPaths []string, resumeID string) []string {
+// Argv is ["agy", ("--resume", id)?, ("--add-dir", p)...,
+// ("--model=" + s.Model)?, s.Args...]. agy's options take one value each,
+// the next argument whatever it is: atl's are complete as they are. agy
+// (1.5.25) refuses any positional argument (a prompt goes with -p or -i),
+// so its args must all be options and their values.
+func (antigravity) Argv(s Settings, roPaths []string, resumeID string) []string {
 	argv := []string{"agy"}
 	if resumeID != "" {
 		argv = append(argv, "--resume", resumeID)
@@ -214,7 +241,14 @@ func (antigravity) Argv(roPaths []string, resumeID string) []string {
 	for _, p := range roPaths {
 		argv = append(argv, "--add-dir", p)
 	}
-	return argv
+	return withSettings(argv, s)
+}
+
+// ReservedArgs: --resume, --conversation (-r) and --continue (-c) pick
+// the conversation, --print (--prompt, -p) runs a prompt and exits;
+// --model is Settings.Model's. agy takes an option with one dash or two.
+func (antigravity) ReservedArgs() []string {
+	return []string{"resume", "conversation", "r", "continue", "c", "print", "prompt", "p", "model"}
 }
 
 // EnvVar is the workspace preference (atelier.toml's harness) as atl's

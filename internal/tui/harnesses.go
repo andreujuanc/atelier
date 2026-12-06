@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/andreujuanc/atelier/internal/app"
 	"github.com/andreujuanc/atelier/internal/harness"
@@ -17,10 +18,12 @@ import (
 // workspace's image; the tasks still on an older image. Its keys set the
 // harnesses up: add and remove run atl harness add/rm here, on the
 // terminal (their checks, questions, rebuild and restart offer are the
-// CLI's own), log in runs atl harness login, build atl image build (which
-// applies [harnesses.*] as edited), d sets or unsets the default (harness
-// in atelier.toml) and S restarts the stale tasks. It replaces the keys
-// that once chose the default (H), built the image (I) and logged in (T).
+// CLI's own), log in runs atl harness login, update atl harness update,
+// build atl image build (which applies [harnesses.*] as edited); c edits
+// the harness's settings in a form (harnessconfig.go), d sets or unsets
+// the default (harness in atelier.toml) and S restarts the stale tasks.
+// It replaces the keys that once chose the default (H), built the image
+// (I) and logged in (T).
 
 // harnessesScreen is the open Harnesses screen (modeHarnesses).
 type harnessesScreen struct {
@@ -117,8 +120,9 @@ func (m *Model) harnessReported(msg harnessReportMsg) tea.Cmd {
 	}
 	s.err = ""
 	r := msg.r
-	if !msg.versions && s.report != nil {
-		// The versions a moment ago, until the new ones arrive.
+	if !msg.versions && s.report != nil && s.report.ImageID == r.ImageID {
+		// The versions a moment ago, until the new ones arrive: of the
+		// same image only (after an update they are the old ones).
 		for i, h := range r.Harnesses {
 			if old := s.report.Info(h.Name); h.Installed && old.Installed {
 				r.Harnesses[i].Version = old.Version
@@ -181,6 +185,10 @@ func (m *Model) harnessesKey(key string) tea.Cmd {
 		return m.harnessEdit("image", "build")
 	case "l":
 		return m.execHarness("harness", "login", string(n))
+	case "c":
+		return m.openHarnessConfig(n)
+	case "u":
+		return m.harnessEdit("harness", "update")
 	case "d":
 		return m.toggleDefault(n)
 	case "S":
@@ -189,7 +197,7 @@ func (m *Model) harnessesKey(key string) tea.Cmd {
 	return nil
 }
 
-// harnessEdit runs atl args (harness add/rm, image build: they change the
+// harnessEdit runs atl args (harness add/rm/update, image build: they change the
 // workspace's image) on the terminal, unless the app refuses what only
 // the workspace's own image allows (App.CheckManagedImage: the sandbox
 // off, a custom image, no workspace), which the status line says.
@@ -363,10 +371,12 @@ func (m *Model) harnessesDialog(w, h int) *dialog {
 	if s != nil && r != nil && s.err != "" {
 		add(errStyle.Render("✗ " + clean(s.err)))
 	}
-	out = append(out, "", helpStyled(harnessKeys(r), iw))
+	keys := helpRows(harnessKeys(r), iw, 2)
+	out = append(append(out, ""), keys...)
 	if hh := max(h-2, 1); len(out) > hh {
 		// Keep the keys; cut what is above them.
-		out = append(out[:max(hh-2, 0)], out[len(out)-2:]...)
+		k := len(keys) + 1
+		out = append(out[:max(hh-k, 0)], out[len(out)-k:]...)
 		if len(out) > hh {
 			out = out[len(out)-hh:]
 		}
@@ -383,14 +393,34 @@ func (m *Model) harnessesDialog(w, h int) *dialog {
 
 // harnessKeys are the Harnesses screen's keys for report r (nil: not
 // known yet): with the sandbox off there is no image to change, nor a
-// container to restart. Short enough for the box and the help line at 80
-// columns (TestHarnessesScreen).
+// container to restart. At 80 columns they take two lines, in the box
+// and in the help (helpRows): the harness's own keys first
+// (TestHarnessesScreen).
 func harnessKeys(r *app.HarnessReport) []helpItem {
 	if r != nil && !r.Sandbox {
-		return []helpItem{{"l", "login"}, {"d", "default"}, {"r", "refresh"}, {"esc", "back"}}
+		return []helpItem{{"l", "login"}, {"c", "config"}, {"d", "default"}, {"r", "refresh"}, {"esc", "back"}}
 	}
-	return []helpItem{{"a", "add"}, {"x", "rm"}, {"l", "login"}, {"d", "default"}, {"b", "build"},
-		{"S", "restart"}, {"r", "refresh"}, {"esc", "back"}}
+	return []helpItem{{"a", "add"}, {"x", "rm"}, {"l", "login"}, {"c", "config"}, {"d", "default"}, {"u", "update"},
+		{"b", "build"}, {"S", "restart"}, {"r", "refresh"}, {"esc", "back"}}
+}
+
+// helpRows lays items out in rows of at most w cells, at a two-space gap,
+// as many on each row as fit (at least one), in at most n rows: the last
+// takes the rest, truncated.
+func helpRows(items []helpItem, w, n int) []string {
+	var out []string
+	for len(items) > 0 {
+		k := 1
+		for k < len(items) && ansi.StringWidth(helpPlain(items[:k+1])) <= w {
+			k++
+		}
+		if len(out) == n-1 {
+			k = len(items)
+		}
+		out = append(out, helpStyled(items[:k], w))
+		items = items[k:]
+	}
+	return out
 }
 
 // harnessImageLine says which image the workspace's sessions run in.

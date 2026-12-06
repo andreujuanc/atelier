@@ -42,6 +42,14 @@ atl exports each `atelier.toml` setting as its environment variable (`repos` →
 - `atl doctor` shows each setting, its value and its source (`env`, `atelier.toml`,
   `default`).
 
+`[harnesses.<name>]` tables are not exported: each enables a harness in the workspace's own
+image, and its keys `model` (a string), `args` (an array of strings) and `env` (a table of
+strings) are that harness's settings, read from the file at each session launch (`atl harness
+config` edits them; [harness.md](harness.md#settings)). `env` holds plain settings, never
+secrets: atl refuses a harness's login variables there, as it refuses the variables it sets
+itself (`ATL_*`, `HOME`, `PATH`, ...). An unknown key in a table, a value of the wrong type, or
+two tables for one harness (by its aliases) make the file unreadable, as any unknown key does.
+
 `repos` has **no default**: it is the directory that holds your git repos, each a
 subdirectory (`<repos>/<repo>/.git`). It is set when `atelier.toml` has `repos` (written by
 `atl workspace new --repos`, the TUI's prompt or `R`, or a box's `devcontainer.json` adopted)
@@ -198,7 +206,8 @@ a warning, with its fix:
 `g` ("get started") shows every item with its command (`atl -w <workspace> …`), what is missing
 first. `H` opens the Harnesses screen ([harness.md](harness.md#the-harnesses-screen-tui-h)):
 each harness's status, version, login and the default, the image and the tasks on an older
-image, with keys that run `atl harness add`/`rm`/`login` and `atl image build` on the terminal,
+image, with keys that run `atl harness add`/`rm`/`login`/`update` and `atl image build` on the terminal,
+edit a harness's settings in a form (as `atl harness config`),
 set or unset the default (`harness` in `atelier.toml`, its other lines and comments kept; when
 `$ATL_HARNESS` comes from your environment it wins, so change or unset it) and restart the
 stale tasks. `R` asks for the repos dir as at start and saves `repos` the same way (when

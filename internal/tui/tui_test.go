@@ -86,6 +86,10 @@ type fakeBackend struct {
 	harnesses  *app.HarnessReport
 	harnessErr error
 	managedErr error
+	// settings are HarnessSettings' answers, what SetHarnessSettings
+	// saved; settingsErr its refusal.
+	settings    map[harness.Name]harness.Settings
+	settingsErr error
 }
 
 func (f *fakeBackend) rec(name string, args ...any) { f.calls = append(f.calls, call{name, args}) }
@@ -1850,7 +1854,8 @@ func TestShutdownDoesNotWaitForDirtyCheck(t *testing.T) {
 // Every backend call that may run when the TUI stops (and write to App.Out)
 // goes through the tracker: once it is closed, none reaches the backend
 // (nil here, so an untracked call panics). TaskDir only builds a path;
-// LearnConfig and CheckManagedImage only read the loaded config.
+// LearnConfig and CheckManagedImage only read the loaded config;
+// HarnessSettings only reads atelier.toml.
 func TestTrackedBackendTracksEveryCall(t *testing.T) {
 	tr := &tracker{}
 	tr.close()
@@ -1859,7 +1864,7 @@ func TestTrackedBackendTracksEveryCall(t *testing.T) {
 	bt := reflect.TypeOf((*Backend)(nil)).Elem()
 	for i := 0; i < bt.NumMethod(); i++ {
 		name := bt.Method(i).Name
-		if name == "TaskDir" || name == "LearnConfig" || name == "CheckManagedImage" {
+		if name == "TaskDir" || name == "LearnConfig" || name == "CheckManagedImage" || name == "HarnessSettings" {
 			continue
 		}
 		fn := tb.MethodByName(name)
@@ -3984,4 +3989,21 @@ func (f *fakeBackend) HarnessReport(ctx context.Context, versions bool) (app.Har
 func (f *fakeBackend) CheckManagedImage() error {
 	f.rec("CheckManagedImage")
 	return f.managedErr
+}
+
+func (f *fakeBackend) HarnessSettings(n harness.Name) (harness.Settings, error) {
+	f.rec("HarnessSettings", n)
+	return f.settings[n], nil
+}
+
+func (f *fakeBackend) SetHarnessSettings(ctx context.Context, n harness.Name, s harness.Settings) error {
+	f.rec("SetHarnessSettings", n, s)
+	if f.settingsErr != nil {
+		return f.settingsErr
+	}
+	if f.settings == nil {
+		f.settings = map[harness.Name]harness.Settings{}
+	}
+	f.settings[n] = s
+	return nil
 }

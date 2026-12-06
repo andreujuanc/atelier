@@ -212,7 +212,7 @@ func TestSetupKeysInHelp(t *testing.T) {
 	m, _ := newTest(t, &fakeBackend{})
 	key(m, "?")
 	v := plainView(m)
-	for _, want := range []string{"Setup", "the setup checklist", "harnesses: add, log in, default, image"} {
+	for _, want := range []string{"Setup", "the setup checklist", "harnesses: add, log in, set up, update"} {
 		if !strings.Contains(v, want) {
 			t.Errorf("no %q in\n%s", want, v)
 		}

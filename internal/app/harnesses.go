@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/andreujuanc/atelier/internal/harness"
+	"github.com/andreujuanc/atelier/internal/image"
 	"github.com/andreujuanc/atelier/internal/model"
 	"github.com/andreujuanc/atelier/internal/sandbox"
 	"github.com/andreujuanc/atelier/internal/workspace"
@@ -85,6 +86,9 @@ type HarnessReport struct {
 	// (user-managed: atl harness add/rm refuse). Managed: App.ManagedImage.
 	Image   string `json:"image,omitempty"`
 	Present bool   `json:"present"`
+	// ImageID is Image's ID when Present: the versions are those of that
+	// image (a rebuild changes it).
+	ImageID string `json:"image_id,omitempty"`
 	Legacy  bool   `json:"legacy,omitempty"`
 	Own     string `json:"own,omitempty"`
 	Custom  bool   `json:"custom,omitempty"`
@@ -151,7 +155,7 @@ func (a *App) HarnessReport(ctx context.Context, versions bool) (HarnessReport, 
 				r.Err = cleanLine(err.Error())
 				id = ""
 			default:
-				r.Present = true
+				r.Present, r.ImageID = true, id
 				info, err := imageInfo(ctx, a.docker(), id)
 				if err != nil {
 					r.Err = cleanLine(err.Error())
@@ -295,9 +299,9 @@ func (a *App) harnessVersion(ctx context.Context, image string, h harness.Harnes
 func (a *App) CheckManagedImage() error {
 	switch {
 	case a.Sandbox == nil:
-		return errors.New("the sandbox is off ($ATL_SANDBOX=off): sessions run the harnesses on PATH, there is no task image; install it there")
+		return errors.New("the sandbox is off ($ATL_SANDBOX=off): sessions run the harnesses on PATH, there is no task image; install, update or remove harnesses there")
 	case a.CustomImage() != "":
-		return fmt.Errorf("the workspace's task image %s is a user-managed image ([sandbox] image): atl does not build it; add or remove the harness there", a.CustomImage())
+		return fmt.Errorf("the workspace's task image %s is a user-managed image ([sandbox] image): atl does not build it; install, update or remove harnesses there", a.CustomImage())
 	case !a.ManagedImage():
 		return errors.New("no workspace: the harnesses of a workspace are its [harnesses.*] tables (pass --workspace)")
 	}
@@ -434,4 +438,97 @@ func (a *App) HarnessSessions(ctx context.Context, n harness.Name) (live, stoppe
 		}
 	}
 	return live, stopped, nil
+}
+
+// HarnessSettings are harness n's settings in the workspace: the keys of
+// its [harnesses.<name>] table, read from atelier.toml now (an edit
+// applies to the next launch without restarting atl); none without a
+// workspace or a table.
+func (a *App) HarnessSettings(n harness.Name) (harness.Settings, error) {
+	if a.appliedWorkspace() == "" {
+		return harness.Settings{}, nil
+	}
+	c, err := workspace.ReadConfig(a.Workspace.Dir)
+	if err != nil {
+		return harness.Settings{}, err
+	}
+	return c.Settings(n), nil
+}
+
+// SetHarnessSettings replaces harness n's settings with s
+// (workspace.SetHarnessSettings), once harness.CheckSettings passes them:
+// atl harness config and the Harnesses screen's c. They need its table:
+// with the workspace's own image, n enabled (a workspace still on the
+// shared image with no table first gets those of the harnesses that image
+// has: MigrateHarnesses); without one (the sandbox off, a custom image),
+// whose tables build nothing, the table is added when n is installed
+// there, saying so on Out. Nothing is rebuilt: new sessions use them,
+// running ones on their next resume or restart.
+func (a *App) SetHarnessSettings(ctx context.Context, n harness.Name, s harness.Settings) error {
+	if a.appliedWorkspace() == "" {
+		return errors.New("no workspace: a harness's settings are in the workspace's atelier.toml ([harnesses.<name>]; pass --workspace)")
+	}
+	if err := harness.CheckSettings(harness.MustGet(n), s); err != nil {
+		return err
+	}
+	if err := a.settingsTable(ctx, n); err != nil {
+		return err
+	}
+	return workspace.SetHarnessSettings(a.Workspace.Dir, string(n), s)
+}
+
+// settingsTable makes sure the workspace has a [harnesses.<n>] table for
+// n's settings, or says why it cannot (SetHarnessSettings).
+func (a *App) settingsTable(ctx context.Context, n harness.Name) error {
+	enabled, err := a.EnabledHarnesses()
+	if err != nil || slices.Contains(enabled, n) {
+		return err
+	}
+	if a.CheckManagedImage() == nil {
+		if enabled, err = a.MigrateHarnesses(ctx); err != nil || slices.Contains(enabled, n) {
+			return err
+		}
+		return fmt.Errorf("%s is not enabled in workspace %s: enable it first (%s harness add %s)", harness.Label(n), a.appliedWorkspace(), a.AtlCommand(), n)
+	}
+	r, err := a.HarnessReport(ctx, false)
+	if err != nil {
+		return err
+	}
+	if !r.Info(n).Installed {
+		where := "on PATH"
+		if r.Sandbox {
+			where = "in the image " + r.Image
+		}
+		if r.Err != "" {
+			where += " (" + r.Err + ")"
+		}
+		return fmt.Errorf("%s is not installed %s", harness.Label(n), where)
+	}
+	added, err := workspace.EnableHarness(a.Workspace.Dir, string(n))
+	if added {
+		fmt.Fprintf(a.out(), "==> added [harnesses.%s] to %s for its settings\n", n, workspace.File)
+	}
+	return err
+}
+
+// UpdateHarnesses rebuilds the workspace's own image (CheckManagedImage)
+// with the latest release of each harness it enables (PlannedHarnesses):
+// with Claude Code, a build with image.Options.Update, whose new
+// CLAUDE_REFRESH makes Docker fetch it anew while the layers below it
+// stay cached (without it, a refresh would only rebuild a layer that
+// installs nothing); as every build, it looks up the Antigravity CLI's
+// current version (the cache key of its layer, which comes first: a new
+// one rebuilds Claude Code's too). The old image is removed once no
+// container uses it (CleanImages); the tasks on it are then stale
+// (StaleTasks).
+func (a *App) UpdateHarnesses(ctx context.Context) error {
+	if err := a.CheckManagedImage(); err != nil {
+		return err
+	}
+	enabled, migrate, err := a.PlannedHarnesses(ctx)
+	if err != nil {
+		return err
+	}
+	claude := slices.Contains(enabled, harness.Claude) || slices.Contains(migrate, harness.Claude)
+	return a.BuildImage(ctx, image.Options{Update: claude})
 }

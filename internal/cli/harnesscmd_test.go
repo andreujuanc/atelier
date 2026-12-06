@@ -321,3 +321,169 @@ func TestHarnessAddRebuildsMissing(t *testing.T) {
 		t.Errorf("add: %d %s %s", code, out, errs)
 	}
 }
+
+// TestHarnessConfig: config shows a harness's settings, sets model, env
+// and the args list (a value that starts with a dash taken as --arg's
+// whether joined or not), unsets them, and keeps the rest of atelier.toml;
+// a secret, a variable atl sets, an unknown setting, one both set and
+// unset, and a harness not enabled are refused, nothing written.
+func TestHarnessConfig(t *testing.T) {
+	_, toml := harnessEnv(t)
+	t.Setenv("FAKE_IMAGES", image.LocalBase+" atelier-task-ws")
+	if err := os.WriteFile(toml, []byte("# mine\nharness = \"claude\"\n\n[harnesses.claude] # cc\n\n[sandbox]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errs := atl(t, "harness", "config", "claude")
+	if code != 0 || !strings.Contains(out, "Claude Code (claude) settings ([harnesses.claude] in "+toml+"):\n  model: - (none)\n  args:  - (none)\n  env:   - (none)\n") {
+		t.Fatalf("show none: %d %s %s", code, out, errs)
+	}
+	code, out, errs = atl(t, "harness", "config", "claude-code", "model=opus", "env.DISABLE_TELEMETRY=1", "env.NOTE=a b",
+		"--arg", "--verbose", "--arg=--append-system-prompt", "--arg", "Be brief.")
+	if code != 0 || !strings.Contains(out, "Saved. New Claude Code sessions use them; running ones on their next resume or restart") ||
+		!strings.Contains(out, "  model: opus\n  args:  --verbose --append-system-prompt 'Be brief.'\n  env:   DISABLE_TELEMETRY=1 'NOTE=a b'\n") {
+		t.Fatalf("set: %d %s %s", code, out, errs)
+	}
+	want := "# mine\nharness = \"claude\"\n\n[harnesses.claude] # cc\nmodel = \"opus\"\nargs = [\"--verbose\", \"--append-system-prompt\", \"Be brief.\"]\n" +
+		"env = { DISABLE_TELEMETRY = \"1\", NOTE = \"a b\" }\n\n[sandbox]\n"
+	if got := readTOML(t, toml); got != want {
+		t.Fatalf("atelier.toml:\n%s\nwant\n%s", got, want)
+	}
+	// --arg replaces the list; --unset removes.
+	if code, out, errs := atl(t, "harness", "config", "claude", "--arg", "-x", "--unset", "env.NOTE", "--unset", "model"); code != 0 ||
+		!strings.Contains(out, "  model: - (none)\n  args:  -x\n  env:   DISABLE_TELEMETRY=1\n") {
+		t.Errorf("replace and unset: %d %s %s", code, out, errs)
+	}
+	if code, out, _ := atl(t, "harness", "config", "claude", "--unset", "args", "--unset", "env"); code != 0 ||
+		readTOML(t, toml) != "# mine\nharness = \"claude\"\n\n[harnesses.claude] # cc\n\n[sandbox]\n" || !strings.Contains(out, "  args:  - (none)") {
+		t.Errorf("unset all: %d %s\n%s", code, out, readTOML(t, toml))
+	}
+	if code, out, _ := atl(t, "harness", "config", "claude", "--unset", "model"); code != 0 || !strings.Contains(out, "Nothing changed.") {
+		t.Errorf("no change: %d %s", code, out)
+	}
+
+	before := readTOML(t, toml)
+	for _, c := range []struct {
+		args []string
+		code int
+		want string
+	}{
+		{[]string{"claude", "env.ANTHROPIC_API_KEY=sk"}, 1, "env.ANTHROPIC_API_KEY: part of Claude Code's login, and atelier.toml never holds secrets: log in with `atl harness login claude`"},
+		{[]string{"claude", "env.HOME=/x"}, 1, "env.HOME: atl sets it itself"},
+		{[]string{"claude", "--arg=--resume"}, 1, "args: --resume: atl runs Claude Code's sessions itself"},
+		{[]string{"claude", "env.OPENAI_API_KEY=sk"}, 1, "env.OPENAI_API_KEY: a credential, and atelier.toml never holds secrets"},
+		{[]string{"claude", "--arg", "--model=x"}, 1, "args: --model=x: set the model with model, not in args"},
+		{[]string{"claude", "version=2"}, exitUsage, `"version=2": unknown setting version`},
+		{[]string{"claude", "model"}, exitUsage, `"model": give model=X or env.KEY=VAL`},
+		{[]string{"claude", "model="}, exitUsage, "model=: give a model, or --unset model"},
+		{[]string{"claude", "model=a", "--unset", "model"}, exitUsage, "model: both set and unset"},
+		{[]string{"claude", "env.A=1", "--unset", "env"}, exitUsage, "env.A: both set and unset"},
+		{[]string{"claude", "--arg=-x", "--unset", "args"}, exitUsage, "args: both set and unset"},
+		{[]string{"claude", "--unset", "version"}, exitUsage, "--unset version: give model, args, env or env.KEY"},
+		{[]string{"agy", "model=g"}, 1, "Antigravity (agy) is not enabled in workspace ws: enable it first"},
+	} {
+		code, _, errs := atl(t, append([]string{"harness", "config"}, c.args...)...)
+		if code != c.code || !strings.Contains(errs, c.want) {
+			t.Errorf("%v: %d %s", c.args, code, errs)
+		}
+	}
+	if got := readTOML(t, toml); got != before {
+		t.Errorf("a refusal changed atelier.toml:\n%s", got)
+	}
+	if code, _, errs := atl(t, "harness", "config", "claude", "--help"); code != 0 {
+		t.Errorf("help: %d %s", code, errs)
+	} else if _, out, _ := atl(t, "harness", "config", "--help"); !strings.Contains(out, "--arg=--verbose") {
+		t.Errorf("help lacks --arg=--verbose:\n%s", out)
+	}
+}
+
+// TestHarnessConfigRepair: a setting atl refuses, written in atelier.toml
+// by hand, stops every command that loads the workspace with an error
+// that says to remove it; atl harness config still shows the settings as
+// written and removes it (editing the file as it is), after which the
+// workspace loads again. A repair that leaves the setting, or sets
+// another refused one, is refused.
+func TestHarnessConfigRepair(t *testing.T) {
+	_, toml := harnessEnv(t)
+	t.Setenv("FAKE_IMAGES", image.LocalBase+" atelier-task-ws")
+	bad := "[harnesses.claude]\nmodel = \"opus\"\nenv = { ANTHROPIC_API_KEY = \"sk\", X = \"1\" }\n"
+	if err := os.WriteFile(toml, []byte(bad), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	refused := "[harnesses.claude] env.ANTHROPIC_API_KEY: remove it from " + toml +
+		" (by hand, or with atl harness config claude --unset env.ANTHROPIC_API_KEY): part of Claude Code's login"
+	if code, _, errs := atl(t, "ls"); code != 1 || !strings.Contains(errs, refused) {
+		t.Fatalf("ls: %d %s", code, errs)
+	}
+	if code, out, errs := atl(t, "harness", "config", "claude"); code != 1 || !strings.Contains(errs, refused) ||
+		!strings.Contains(out, "  model: opus\n  args:  - (none)\n  env:   ANTHROPIC_API_KEY=sk X=1\n") {
+		t.Fatalf("show: %d %s %s", code, out, errs)
+	}
+	for _, args := range [][]string{{"model=sonnet"}, {"--unset", "env.X"}, {"--unset", "env.ANTHROPIC_API_KEY", "env.GOOGLE_API_KEY=k"}} {
+		if code, _, errs := atl(t, append([]string{"harness", "config", "claude"}, args...)...); code != 1 || !strings.Contains(errs, "credential") &&
+			!strings.Contains(errs, "part of Claude Code's login") {
+			t.Errorf("%v: %d %s", args, code, errs)
+		}
+	}
+	if got := readTOML(t, toml); got != bad {
+		t.Fatalf("a refused repair changed atelier.toml:\n%s", got)
+	}
+	code, out, errs := atl(t, "harness", "config", "claude", "--unset", "env.ANTHROPIC_API_KEY")
+	if code != 0 || !strings.Contains(out, "Saved.") || !strings.Contains(out, "  env:   X=1\n") {
+		t.Fatalf("repair: %d %s %s", code, out, errs)
+	}
+	if got, want := readTOML(t, toml), "[harnesses.claude]\nmodel = \"opus\"\nenv = { X = \"1\" }\n"; got != want {
+		t.Fatalf("atelier.toml:\n%s\nwant\n%s", got, want)
+	}
+	if code, _, errs := atl(t, "ls"); code != 0 {
+		t.Fatalf("ls after the repair: %d %s", code, errs)
+	}
+}
+
+// TestHarnessUpdate: update rebuilds the workspace's own image fetching
+// Claude Code anew, shows the versions, and, without a terminal, names
+// the restart of the tasks still on the old image; with the same versions
+// and image as before it says there is no new release, and offers
+// nothing. Refused for a custom image and with the sandbox off.
+func TestHarnessUpdate(t *testing.T) {
+	dir, toml := harnessEnv(t)
+	t.Setenv("ATL_SANDBOX", "off")
+	if code, _, errs := atl(t, "new", "old-task", "--repo", "api", "--no-fetch"); code != 0 {
+		t.Fatalf("new: %d %s", code, errs)
+	}
+	t.Setenv("ATL_SANDBOX", "docker")
+	if err := os.WriteFile(toml, []byte("[harnesses.claude]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// No image before: nothing to compare with.
+	t.Setenv("FAKE_IMAGES", image.LocalBase)
+	t.Setenv("FAKE_CONTAINER_IMAGE", "sha256:old")
+	code, out, errs := atl(t, "harness", "update")
+	if code != 0 || !strings.Contains(lastBuild(t, dir), "-t atelier-task-ws ") || !strings.Contains(lastBuild(t, dir), "--build-arg CLAUDE_REFRESH=") ||
+		!strings.Contains(out, "Claude Code (claude): ") ||
+		!strings.Contains(out, "Tasks still on the old image: old-task.\nRestart them onto the new one with: atl -w ") ||
+		!strings.HasSuffix(out, " restart --stale\n") {
+		t.Fatalf("update: %d %s %s", code, out, errs)
+	}
+	if got := readTOML(t, toml); got != "[harnesses.claude]\n" {
+		t.Errorf("atelier.toml: %q", got)
+	}
+	// The same versions before and after (the probe's first line) and the
+	// same image: no new release, no restart offered.
+	t.Setenv("FAKE_IMAGES", image.LocalBase+" atelier-task-ws")
+	code, out, errs = atl(t, "harness", "update")
+	if code != 0 || !strings.HasSuffix(out, "Claude Code (claude): claude\nNo new release: the image is unchanged.\n") {
+		t.Fatalf("no new release: %d %s %s", code, out, errs)
+	}
+	t.Setenv("ATL_SANDBOX_IMAGE", "corp/dev")
+	if code, _, errs := atl(t, "harness", "update"); code != 1 || !strings.Contains(errs, "corp/dev is a user-managed image ([sandbox] image)") {
+		t.Errorf("custom: %d %s", code, errs)
+	}
+	t.Setenv("ATL_SANDBOX_IMAGE", "")
+	t.Setenv("ATL_SANDBOX", "off")
+	if code, _, errs := atl(t, "harness", "update"); code != 1 || !strings.Contains(errs, "the sandbox is off") {
+		t.Errorf("sandbox off: %d %s", code, errs)
+	}
+	if code, _, errs := atl(t, "harness", "update", "claude"); code != exitUsage {
+		t.Errorf("a name: %d %s", code, errs)
+	}
+}

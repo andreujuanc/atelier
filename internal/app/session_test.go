@@ -251,7 +251,7 @@ func TestNewSession(t *testing.T) {
 		t.Errorf("window = %q", name)
 	}
 
-	wantArgv := []string{"--add-dir", e.app.Paths.RepoPath("docs"), "--add-dir", e.app.Paths.RepoPath("lib")}
+	wantArgv := []string{"--add-dir=" + e.app.Paths.RepoPath("docs"), "--add-dir=" + e.app.Paths.RepoPath("lib")}
 	if argv := e.argv(t, s.ID); !reflect.DeepEqual(argv, wantArgv) {
 		t.Errorf("claude argv = %q, want %q", argv, wantArgv)
 	}
@@ -485,7 +485,7 @@ func TestResume(t *testing.T) {
 	if tags[strconv.FormatInt(s1.ID, 10)] != got.TmuxTarget || len(tags) != 1 {
 		t.Errorf("tags = %v", tags)
 	}
-	want := []string{"--resume=cid-1", "--add-dir", e.app.Paths.RepoPath("docs")}
+	want := []string{"--resume=cid-1", "--add-dir=" + e.app.Paths.RepoPath("docs")}
 	if argv := e.argv(t, s1.ID); !reflect.DeepEqual(argv, want) {
 		t.Errorf("resumed argv = %q, want %q", argv, want)
 	}

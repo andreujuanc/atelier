@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"strconv"
 	"sync"
@@ -192,13 +193,15 @@ func (a *App) prepareTaskDir(ctx context.Context, t *model.Task, h harness.Harne
 	return nil
 }
 
-// launchEnv is the environment passed to a Claude window: the project's env
-// (if the task has a project that still loads; otherwise a warning goes to
-// a.Out) overridden by ATL_TASK, ATL_SESSION, ATL_LAUNCH (s.LaunchSeq),
+// launchEnv is the environment passed to a session's window: the project's
+// env (if the task has a project that still loads; otherwise a warning goes
+// to a.Out), then harnessEnv over it (env in the [harnesses.<name>] table
+// of the session's harness, which may set none of atl's own variables:
+// harness.CheckSettings), overridden by ATL_TASK, ATL_SESSION, ATL_LAUNCH (s.LaunchSeq),
 // ATL_PORT_OFFSET and
 // ATL_TASK_DIR; with the sandbox on, also by COMPOSE_PROJECT_NAME (see
 // composeEnv).
-func (a *App) launchEnv(t *model.Task, s *model.Session) map[string]string {
+func (a *App) launchEnv(t *model.Task, s *model.Session, harnessEnv map[string]string) map[string]string {
 	env := map[string]string{}
 	pr, err := a.taskProject(t)
 	if err != nil {
@@ -210,6 +213,7 @@ func (a *App) launchEnv(t *model.Task, s *model.Session) map[string]string {
 			env[k] = v
 		}
 	}
+	maps.Copy(env, harnessEnv)
 	if a.Sandbox != nil {
 		a.composeEnv(t, env)
 	}

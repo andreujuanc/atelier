@@ -45,25 +45,35 @@ func TestAll(t *testing.T) {
 func TestArgv(t *testing.T) {
 	c, _ := Get("claude")
 	a, _ := Get("agy")
+	none := Settings{}
+	set := Settings{Model: "opus", Args: []string{"--verbose", "a prompt"}, Env: map[string]string{"X": "1"}}
 	cases := []struct {
 		h      Harness
+		s      Settings
 		ro     []string
 		resume string
 		want   []string
 	}{
-		{c, nil, "", []string{"claude"}},
-		{c, []string{"/r/a", "/r/b"}, "", []string{"claude", "--add-dir", "/r/a", "--add-dir", "/r/b"}},
-		{c, []string{"/r/a"}, "abc", []string{"claude", "--resume=abc", "--add-dir", "/r/a"}},
+		{c, none, nil, "", []string{"claude"}},
+		{c, none, []string{"/r/a", "/r/b"}, "", []string{"claude", "--add-dir=/r/a", "--add-dir=/r/b"}},
+		{c, none, []string{"/r/a"}, "abc", []string{"claude", "--resume=abc", "--add-dir=/r/a"}},
 		// A stored id that looks like an option stays the value of --resume.
-		{c, nil, "--settings=x", []string{"claude", "--resume=--settings=x"}},
-		{c, []string{"/r/a"}, "--dangerously-skip-permissions", []string{"claude", "--resume=--dangerously-skip-permissions", "--add-dir", "/r/a"}},
-		{a, nil, "", []string{"agy"}},
-		{a, []string{"/r/a"}, "", []string{"agy", "--add-dir", "/r/a"}},
-		{a, []string{"/r/a", "/r/b"}, "conv-1", []string{"agy", "--resume", "conv-1", "--add-dir", "/r/a", "--add-dir", "/r/b"}},
+		{c, none, nil, "--settings=x", []string{"claude", "--resume=--settings=x"}},
+		{c, none, []string{"/r/a"}, "--dangerously-skip-permissions", []string{"claude", "--resume=--dangerously-skip-permissions", "--add-dir=/r/a"}},
+		// Settings: atl's own options first, then the model, then args
+		// (env is not on the command line).
+		{c, set, []string{"/r/a"}, "", []string{"claude", "--add-dir=/r/a", "--model=opus", "--verbose", "a prompt"}},
+		{c, set, []string{"/r/a"}, "abc", []string{"claude", "--resume=abc", "--add-dir=/r/a", "--model=opus", "--verbose", "a prompt"}},
+		{c, Settings{Args: []string{"--x"}}, nil, "", []string{"claude", "--x"}},
+		{a, none, nil, "", []string{"agy"}},
+		{a, none, []string{"/r/a"}, "", []string{"agy", "--add-dir", "/r/a"}},
+		{a, none, []string{"/r/a", "/r/b"}, "conv-1", []string{"agy", "--resume", "conv-1", "--add-dir", "/r/a", "--add-dir", "/r/b"}},
+		{a, set, []string{"/r/a"}, "conv-1", []string{"agy", "--resume", "conv-1", "--add-dir", "/r/a", "--model=opus", "--verbose", "a prompt"}},
+		{a, Settings{Model: "gemini-3-pro"}, nil, "", []string{"agy", "--model=gemini-3-pro"}},
 	}
 	for _, k := range cases {
-		if got := k.h.Argv(k.ro, k.resume); !reflect.DeepEqual(got, k.want) {
-			t.Errorf("%s.Argv(%v, %q) = %v, want %v", k.h.Name(), k.ro, k.resume, got, k.want)
+		if got := k.h.Argv(k.s, k.ro, k.resume); !reflect.DeepEqual(got, k.want) {
+			t.Errorf("%s.Argv(%+v, %v, %q) = %v, want %v", k.h.Name(), k.s, k.ro, k.resume, got, k.want)
 		}
 	}
 }

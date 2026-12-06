@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 
@@ -58,14 +59,9 @@ func TestHarnessesScreen(t *testing.T) {
 		"Claude Code (claude)", "ready  default", "version 2.1.0 (Claude Code) · login stored token (2026-01-02)",
 		"Antigravity (agy)", "not logged in", "version 1.4.2 · login no",
 		"default claude (atelier.toml): preselected for new sessions", "1 task(s) on an older image: gamma  S restarts them",
-		"a add", "x rm", "l login", "d default", "b build", "S restart", "r refresh", "esc back"} {
+		"a add", "x rm", "l login", "c config", "d default", "u update", "b build", "S restart", "r refresh", "esc back"} {
 		if !strings.Contains(v, want) {
 			t.Errorf("no %q in\n%s", want, v)
-		}
-	}
-	for _, gone := range []string{"configure", "update"} {
-		if strings.Contains(v, gone) {
-			t.Errorf("phase 5's %q shown:\n%s", gone, v)
 		}
 	}
 	for _, size := range [][2]int{{80, 24}, {50, 14}, {30, 10}, {12, 6}} {
@@ -73,9 +69,10 @@ func TestHarnessesScreen(t *testing.T) {
 		checkView(t, m, size[0], size[1])
 	}
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
-	// Every key visible at 80 columns: in the box and on the help line.
-	if v := checkView(t, m, 80, 24); strings.Count(v, "r refresh") < 2 || strings.Count(v, "esc back") < 2 ||
-		!strings.Contains(v, "a add  x rm  l login  d default  b build  S restart  r refresh  esc back") || !strings.Contains(v, "Antigravity (agy)") {
+	// Every key visible at 80 columns, on two lines: in the box and in the
+	// help under the status line.
+	if v := checkView(t, m, 80, 24); strings.Count(v, "a add  x rm  l login  c config  d default  u update  b build  S restart") != 2 ||
+		strings.Count(v, "r refresh  esc back") != 2 || !strings.Contains(v, "Antigravity (agy)") || !strings.Contains(v, "gamma  S restarts them") {
 		t.Errorf("80x24:\n%s", v)
 	}
 	key(m, "esc")
@@ -109,8 +106,8 @@ func TestHarnessesScreenStates(t *testing.T) {
 		{"missing", func(r *app.HarnessReport) { r.Present = false },
 			[]string{"image atelier-task-me (not built: b builds it)"}, nil},
 		{"sandbox off", func(r *app.HarnessReport) { *r = app.HarnessReport{Harnesses: r.Harnesses} },
-			[]string{"sandbox off ($ATL_SANDBOX=off): sessions run the harnesses on PATH", "no default: new sessions ask when several are ready", "d default"},
-			[]string{"b build", "x rm", "S restart"}},
+			[]string{"sandbox off ($ATL_SANDBOX=off): sessions run the harnesses on PATH", "no default: new sessions ask when several are ready", "d default", "c config"},
+			[]string{"b build", "x rm", "S restart", "u update"}},
 		{"token warning", func(r *app.HarnessReport) {
 			r.Harnesses[0].Warning = "the Claude Code token stored on 2025-01-02 is over a year old"
 		},
@@ -135,7 +132,7 @@ func TestHarnessesScreenStates(t *testing.T) {
 	}
 }
 
-// TestHarnessesScreenActions: add, remove, build and log in run the atl
+// TestHarnessesScreenActions: add, remove, build, update and log in run the atl
 // commands on the terminal for the harness under the cursor (add,
 // remove and build only when the app allows them: its refusal is shown
 // instead); back from one the screen, the setup and the default are
@@ -145,16 +142,16 @@ func TestHarnessesScreenActions(t *testing.T) {
 	m, ran := harnessesTest(t, fb)
 	synced := 0
 	m.syncDefault = func() error { synced++; return nil }
-	for _, k := range []string{"a", "x", "l", "b"} {
+	for _, k := range []string{"a", "x", "l", "b", "u"} {
 		key(m, k)
 	}
 	key(m, "down")
 	key(m, "a")
 	key(m, "x")
 	key(m, "l")
-	want := []string{"harness add claude", "harness rm claude", "harness login claude", "image build",
+	want := []string{"harness add claude", "harness rm claude", "harness login claude", "image build", "harness update",
 		"harness add antigravity", "harness rm antigravity", "harness login antigravity"}
-	if strings.Join(*ran, "|") != strings.Join(want, "|") || fb.count("CheckManagedImage") != 5 {
+	if strings.Join(*ran, "|") != strings.Join(want, "|") || fb.count("CheckManagedImage") != 6 {
 		t.Fatalf("ran %q, %d checks", *ran, fb.count("CheckManagedImage"))
 	}
 	if m.mode != modeHarnesses {
@@ -174,7 +171,7 @@ func TestHarnessesScreenActions(t *testing.T) {
 	// Refused by the app: said, nothing run; log in is still offered.
 	fb.managedErr = errors.New("the workspace's task image corp/dev is a user-managed image ([sandbox] image)")
 	n := len(*ran)
-	for _, k := range []string{"a", "x", "b"} {
+	for _, k := range []string{"a", "x", "u", "b"} {
 		key(m, k)
 		if len(*ran) != n || !m.statusErr || !strings.Contains(m.status, "user-managed image") {
 			t.Errorf("%s refused: ran %q, status %q", k, *ran, m.status)
@@ -303,5 +300,154 @@ func TestHarnessesScreenCancel(t *testing.T) {
 	key(m, "esc")
 	if second.Err() == nil || m.mode != modeNormal {
 		t.Fatalf("esc: the refresh in flight not cancelled (mode %v)", m.mode)
+	}
+}
+
+// TestHarnessesScreenConfig: c opens the settings form of the harness
+// under the cursor, filled from atelier.toml (args and env shell-quoted);
+// tab and enter move, enter on the last field saves what the fields say
+// (split as a shell would) through the app; a refusal, or a line that
+// does not split, stays in the form; esc leaves it unchanged. It fits
+// 80x24 with its keys.
+func TestHarnessesScreenConfig(t *testing.T) {
+	fb := &fakeBackend{harnesses: harnessReport(), settings: map[harness.Name]harness.Settings{
+		harness.Antigravity: {Model: "gemini-3-pro", Args: []string{"--mode", "plan it"}, Env: map[string]string{"B": "2", "A": "x y"}},
+	}}
+	m, _ := harnessesTest(t, fb)
+	key(m, "down")
+	key(m, "c")
+	f := m.harnConfig
+	if m.mode != modeHarnessConfig || f == nil || f.n != harness.Antigravity || f.inputs[cfgModel].Value() != "gemini-3-pro" ||
+		f.inputs[cfgArgs].Value() != "--mode 'plan it'" || f.inputs[cfgEnv].Value() != "'A=x y' B=2" {
+		t.Fatalf("c: mode %v form %+v", m.mode, f)
+	}
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	v := checkView(t, m, 80, 24)
+	for _, want := range []string{"Settings — Antigravity (agy)", "Model  gemini-3-pro", "Args   --mode 'plan it'", "Env    'A=x y' B=2",
+		"tab/↑/↓ move  enter next/save  ctrl+s save  esc cancel"} {
+		if strings.Count(v, want) < 1 {
+			t.Errorf("no %q in\n%s", want, v)
+		}
+	}
+	key(m, "tab")
+	key(m, "end")
+	typeText(m, " --sandbox")
+	key(m, "enter") // to env
+	key(m, "end")
+	typeText(m, " C='q \"r\"'")
+	key(m, "enter") // saves
+	c := fb.last("SetHarnessSettings")
+	want := harness.Settings{Model: "gemini-3-pro", Args: []string{"--mode", "plan it", "--sandbox"}, Env: map[string]string{"A": "x y", "B": "2", "C": `q "r"`}}
+	if c == nil || c.args[0] != harness.Antigravity || !c.args[1].(harness.Settings).Equal(want) {
+		t.Fatalf("saved %+v", c)
+	}
+	if m.mode != modeHarnesses || m.harnConfig != nil || !m.statusOK || !strings.Contains(m.status, "settings of antigravity saved: new sessions use them") {
+		t.Fatalf("after save: %v %q", m.mode, m.status)
+	}
+
+	// Refused by the app: said in the form, which stays.
+	fb.settingsErr = errors.New("env.GEMINI_API_KEY: part of Antigravity's login, and atelier.toml never holds secrets")
+	key(m, "c")
+	key(m, "ctrl+s")
+	if m.mode != modeHarnessConfig || !strings.Contains(plainView(m), "✗ env.GEMINI_API_KEY: part of Antigravity's login") {
+		t.Errorf("refused:\n%s", plainView(m))
+	}
+	// A line that does not split: said, not saved.
+	saves := fb.count("SetHarnessSettings")
+	key(m, "tab")
+	typeText(m, " 'open")
+	key(m, "ctrl+s")
+	if fb.count("SetHarnessSettings") != saves || !strings.Contains(m.harnConfig.err, "args: an unterminated single quote") {
+		t.Errorf("bad args: %q", m.harnConfig.err)
+	}
+	key(m, "tab")
+	key(m, "end")
+	typeText(m, " NOEQUALS")
+	key(m, "shift+tab")
+	key(m, "end")
+	key(m, "backspace")
+	key(m, "backspace")
+	key(m, "backspace")
+	key(m, "backspace")
+	key(m, "backspace")
+	key(m, "backspace")
+	key(m, "ctrl+s")
+	if fb.count("SetHarnessSettings") != saves || !strings.Contains(m.harnConfig.err, `env: "NOEQUALS" is not KEY=VALUE`) {
+		t.Errorf("bad env: %q", m.harnConfig.err)
+	}
+	key(m, "esc")
+	if m.mode != modeHarnesses || m.harnConfig != nil || !strings.Contains(m.status, "settings of antigravity unchanged") {
+		t.Errorf("esc: %v %q", m.mode, m.status)
+	}
+}
+
+// TestHarnessesScreenConfigLossless: a field a one-line input cannot hold
+// (a newline or tab in its text, or over cfgCharLimit characters) is
+// shown, not edited, and saved as the file has it; a field left as it
+// opened is saved as the file has it too, not as its text reads back.
+func TestHarnessesScreenConfigLossless(t *testing.T) {
+	long := strings.Repeat("x", cfgCharLimit+1)
+	orig := harness.Settings{Model: " opus ", Args: []string{"--append-system-prompt", "line one\nline two"},
+		Env: map[string]string{"LONG": long, "T": "a\tb"}}
+	fb := &fakeBackend{harnesses: harnessReport(), settings: map[harness.Name]harness.Settings{harness.Claude: orig}}
+	m, _ := harnessesTest(t, fb)
+	key(m, "c")
+	f := m.harnConfig
+	if f == nil || f.n != harness.Claude || f.locked != [numCfgFields]bool{false, true, true} || f.focus != cfgModel {
+		t.Fatalf("c: %+v", f)
+	}
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	v := plainView(m)
+	for _, want := range []string{"Args   kept as written: change it with atl harness config or in atelier.toml",
+		"has a newline, tab or other control character"} {
+		if !strings.Contains(v, want) {
+			t.Errorf("no %q in\n%s", want, v)
+		}
+	}
+	// tab skips the shown fields; typing there does nothing.
+	key(m, "tab")
+	if f.focus != cfgModel {
+		t.Errorf("tab: focus %d", f.focus)
+	}
+	key(m, "ctrl+s") // nothing edited: the file's, model spaces and all
+	if c := fb.last("SetHarnessSettings"); c == nil || !c.args[1].(harness.Settings).Equal(orig) {
+		t.Fatalf("saved %+v", c)
+	}
+	key(m, "c")
+	key(m, "end")
+	typeText(m, "x")
+	key(m, "enter") // the only field: saves
+	want := orig
+	want.Model = "opus x" // trimmed, once edited
+	if c := fb.last("SetHarnessSettings"); c == nil || !c.args[1].(harness.Settings).Equal(want) {
+		t.Fatalf("saved %+v", c)
+	}
+}
+
+// TestHarnessesScreenFreshVersions: the quick report keeps the versions
+// shown until the probed ones arrive, but only of the same image: after
+// an update (a new image ID) the old ones are not shown.
+func TestHarnessesScreenFreshVersions(t *testing.T) {
+	fb := &fakeBackend{harnesses: harnessReport()}
+	fb.harnesses.ImageID = "sha256:old"
+	m, _ := harnessesTest(t, fb)
+	s := m.harnesses
+	quick := func(id string) {
+		r := *harnessReport()
+		r.ImageID = id
+		r.Harnesses = slices.Clone(r.Harnesses)
+		for i := range r.Harnesses {
+			r.Harnesses[i].Version = ""
+		}
+		s.seq++
+		m.Update(harnessReportMsg{seq: s.seq, r: r}) // the versions it asks for are not run
+	}
+	quick("sha256:old")
+	if v := s.report.Info(harness.Claude).Version; v != "2.1.0 (Claude Code)" {
+		t.Errorf("same image: %q", v)
+	}
+	quick("sha256:new")
+	if v := s.report.Info(harness.Claude).Version; v != "" || !strings.Contains(plainView(m), "version … · login") {
+		t.Errorf("new image: %q\n%s", v, plainView(m))
 	}
 }

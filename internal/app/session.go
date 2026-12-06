@@ -99,7 +99,13 @@ func (a *App) launch(ctx context.Context, t *model.Task, s *model.Session, dir, 
 	if err := a.prepareTaskDir(ctx, t, h); err != nil {
 		return "", fmt.Errorf("prepare task dir: %w", err)
 	}
-	env := a.launchEnv(t, s)
+	// Its settings as atelier.toml has them now: an edit (atl harness
+	// config) applies to the next launch, a resume included.
+	settings, err := a.HarnessSettings(h.Name())
+	if err != nil {
+		return "", err
+	}
+	env := a.launchEnv(t, s, settings.Env)
 	ro := a.roPaths(t)
 	if h.Name() == harness.Antigravity {
 		// agy runs its commands in the first of its workspace dirs in
@@ -107,7 +113,7 @@ func (a *App) launch(ctx context.Context, t *model.Task, s *model.Session, dir, 
 		// (syncROLinks), which sort after it.
 		ro = a.agyROPaths(t)
 	}
-	argv := h.Argv(ro, resumeID)
+	argv := h.Argv(settings, ro, resumeID)
 	if h.Name() == harness.Antigravity {
 		// agy reports no end of its own: the window does once it exits 0.
 		argv = agyEndArgv(a.hookBin(), argv)

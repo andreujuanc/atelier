@@ -363,7 +363,7 @@ func TestOpenSessionResumesEnded(t *testing.T) {
 	if !reflect.DeepEqual(cmd.Args, wantArgs) {
 		t.Errorf("attach cmd = %v", cmd.Args)
 	}
-	want := []string{"--resume=cid-e", "--add-dir", e.app.Paths.RepoPath("docs")}
+	want := []string{"--resume=cid-e", "--add-dir=" + e.app.Paths.RepoPath("docs")}
 	if argv := e.argv(t, ended.ID); !reflect.DeepEqual(argv, want) {
 		t.Errorf("argv = %q, want %q", argv, want)
 	}
@@ -406,7 +406,7 @@ func TestOpenSessionResumesEnded(t *testing.T) {
 	if newest.ID <= other.ID || newest.State != model.StateIdle || e.activeWindow(t, "atl-t") != newest.TmuxTarget {
 		t.Errorf("OpenNew session %+v, active %s", newest, e.activeWindow(t, "atl-t"))
 	}
-	if argv := e.argv(t, newest.ID); len(argv) != 2 || argv[0] != "--add-dir" {
+	if argv := e.argv(t, newest.ID); len(argv) != 1 || !strings.HasPrefix(argv[0], "--add-dir=") {
 		t.Errorf("OpenNew argv = %q", argv)
 	}
 }

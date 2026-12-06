@@ -120,7 +120,7 @@ func TestAddReposRestartsSandboxedSessions(t *testing.T) {
 	if len(fd.find("rm")) != 1 {
 		t.Fatalf("container not replaced: %v", fd.changes())
 	}
-	if argv := e.argv(t, s.ID); !slices.Equal(argv, []string{"--resume=cid-1", "--add-dir", p.RepoPath("docs")}) {
+	if argv := e.argv(t, s.ID); !slices.Equal(argv, []string{"--resume=cid-1", "--add-dir=" + p.RepoPath("docs")}) {
 		t.Fatalf("resumed argv %q", argv)
 	}
 	if got := e.session(t, s.ID); got.TmuxTarget == oldTarget || !got.State.Live() {
@@ -137,7 +137,7 @@ func TestAddReposRestartsSandboxedSessions(t *testing.T) {
 	if err != nil || len(res.Added) != 1 || res.Restarted != 1 {
 		t.Fatalf("AddRepos forced = %+v, %v", res, err)
 	}
-	if argv := e.argv(t, s.ID); !slices.Contains(argv, p.RepoPath("web")) {
+	if argv := e.argv(t, s.ID); !slices.Contains(argv, "--add-dir="+p.RepoPath("web")) {
 		t.Fatalf("resumed argv %q lacks web", argv)
 	}
 
@@ -165,7 +165,7 @@ func TestAddReposRestartsSandboxedSessions(t *testing.T) {
 	if err != nil || len(res.Added) != 1 || res.Restarted != 1 {
 		t.Fatalf("AddRepos interrupted = %+v, %v", res, err)
 	}
-	if argv := e.argv(t, s.ID); !slices.Contains(argv, p.RepoPath("lib")) {
+	if argv := e.argv(t, s.ID); !slices.Contains(argv, "--add-dir="+p.RepoPath("lib")) {
 		t.Fatalf("resumed argv %q lacks lib", argv)
 	}
 
@@ -224,7 +224,7 @@ func TestAddReposWithoutSandbox(t *testing.T) {
 	if err != nil || res.Restarted != 1 {
 		t.Fatalf("ro idle = %+v, %v", res, err)
 	}
-	if argv := e.argv(t, s.ID); !slices.Equal(argv, []string{"--resume=cid-2", "--add-dir", p.RepoPath("docs")}) {
+	if argv := e.argv(t, s.ID); !slices.Equal(argv, []string{"--resume=cid-2", "--add-dir=" + p.RepoPath("docs")}) {
 		t.Fatalf("resumed argv %q", argv)
 	}
 }

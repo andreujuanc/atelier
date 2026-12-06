@@ -932,10 +932,19 @@ func helpStyled(items []helpItem, w int) string {
 }
 
 // helpLines is the help under the status line: one line, but the task
-// list's keys wrap onto a second one when they do not fit the width (and
-// the terminal has 8 lines or more), at a two-space gap between keys. The
-// legend (see legends) follows the keys on their last line when it fits.
+// list's keys, and the Harnesses screen's, wrap onto a second one when they
+// do not fit the width (and the terminal has 8 lines or more), at a
+// two-space gap between keys. The legend (see legends) follows the task
+// list's keys on their last line when it fits.
 func (m *Model) helpLines(w int) []string {
+	if m.mode == modeHarnesses && m.height >= 8 {
+		// Its keys wrap too, as they do in its box.
+		var r *app.HarnessReport
+		if m.harnesses != nil {
+			r = m.harnesses.report
+		}
+		return helpRows(harnessKeys(r), w, 2)
+	}
 	if m.mode != modeNormal || m.height < 8 || ansi.StringWidth(listKeys) <= w {
 		return []string{m.helpLine(w)}
 	}
@@ -1033,6 +1042,8 @@ func (m *Model) helpLine(w int) string {
 			r = m.harnesses.report
 		}
 		items = harnessKeys(r) // no room for ↑/↓ at 80 columns
+	case modeHarnessConfig:
+		items = harnessConfigHelp
 	case modeAsk:
 		yes := ""
 		if m.ask != nil {
@@ -1081,6 +1092,8 @@ func (m *Model) overlay(w, h int) *dialog {
 		return m.ask.dialog(w, h)
 	case m.mode == modeHarnesses:
 		return m.harnessesDialog(w, h)
+	case m.mode == modeHarnessConfig && m.harnConfig != nil:
+		return m.harnessConfigDialog(w, h)
 	case m.mode == modeSetup:
 		return m.setupDialog(w, h)
 	case m.mode == modeRepos && m.reposAsk != nil:
@@ -1193,7 +1206,7 @@ var helpSections = []helpSection{
 		{"q", "quit"}}},
 	// Last: a short screen cuts the end, and these are for the first run.
 	{"Setup", []helpItem{{"g", "get started: the setup checklist"},
-		{"H", "harnesses: add, log in, default, image"}, {"R", "the repos dir (where your git repos are)"}}},
+		{"H", "harnesses: add, log in, set up, update"}, {"R", "the repos dir (where your git repos are)"}}},
 }
 
 // listHelpSections is helpSections without S (restart onto a new

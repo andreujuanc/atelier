@@ -253,7 +253,7 @@ each change made there. `atl workspace new` prints the same steps as commands
 | `w` | switch workspace |
 | `U` | update atl (shown in the top bar when a newer release exists) |
 | `g` | get started: the setup checklist, what is missing before sessions can start and how to fix it |
-| `H` | the Harnesses screen: each harness's status, version, login and the default, the image, the tasks on an older image; `a` add, `x` remove, `l` log in (`atl harness add/rm/login` on the terminal), `d` set or unset the default, `b` build the image, `S` restart the stale tasks ([docs/harness.md](docs/harness.md#the-harnesses-screen-tui-h)) |
+| `H` | the Harnesses screen: each harness's status, version, login and the default, the image, the tasks on an older image; `a` add, `x` remove, `l` log in, `u` update (`atl harness add/rm/login/update` on the terminal), `c` its settings (model, args, env) in a form, `d` set or unset the default, `b` build the image, `S` restart the stale tasks ([docs/harness.md](docs/harness.md#the-harnesses-screen-tui-h)) |
 | `R` | the repos dir: where your git repos are (checked, saved as `repos` in `atelier.toml`; atl restarts on it) |
 | `?` | every key, with what it does (any key closes it) |
 | `q` | quit (waits for running operations; `ctrl+c` again forces) |
@@ -313,7 +313,9 @@ atl harness ls [--json]              # each harness: status, version, login, def
 atl harness add <name>               # enable it ([harnesses.<name>]), rebuild, log in, offer default and restart
 atl harness rm <name> [--yes]        # disable it and rebuild (refused while live sessions run it)
 atl harness login <name> [--paste]   # log in for task sessions (claude: setup-token; antigravity: Google login)
+atl harness config <name> [model=X] [env.KEY=VAL]... [--arg=A]... [--unset model|args|env|env.KEY]...   # show or set its settings (applied at launch)
 atl harness default [<name>|--unset] # the default harness (harness in atelier.toml)
+atl harness update                   # rebuild the image with the latest releases, offer the restart
 atl token [--agent NAME] [--paste]   # older name of atl harness login
 atl image build [--agents LIST] [--base REF] [--update] [--force] [--yes]   # build the workspace's task image from [harnesses.*] (--agents: enables those)
 atl image status [--json]            # the task image: present, ID, agent CLIs in it, base image
@@ -367,7 +369,19 @@ atl harness ls                 # status, version, login, default; tasks still on
 atl harness add antigravity    # add the table, rebuild, log in, offer default and restart
 atl harness rm antigravity     # refused while live sessions run it; asks about stopped ones (--yes)
 atl harness default claude     # or --unset; $ATL_HARNESS in your environment wins (it warns)
+atl harness config claude model=opus env.DISABLE_TELEMETRY=1 --arg=--verbose   # settings, no rebuild
+atl harness update             # latest Claude Code and agy; shows the versions; offers the restart
 ```
+
+A harness's settings, `model`, `args` and `env` in its table, apply when a session launches, new
+or resumed (running sessions on their next resume or restart): `--model=<model>` and `args` come
+after atl's own options (agy takes no positional argument: its `args` must be options), `env`
+goes into the session's environment. `env` holds plain settings: secrets (login variables,
+known credentials, names ending in `_API_KEY`, `_PASSWORD`, ...) and the variables atl sets
+itself are refused, and so are the options that pick the conversation
+([docs/harness.md](docs/harness.md#settings)). A refused setting written by hand stops atl
+until it is removed: the error says how (`atl harness config <name> --unset <setting>` works
+then). `atl harness update` says "no new release" when the versions and the image are the same.
 
 Editing the tables by hand works too: `atl image build` applies them. `state/agents` is no
 longer used. A session whose harness was removed resumes only after `atl harness add` again.
@@ -460,6 +474,7 @@ Strict TOML: every key optional, unknown keys are an error. `~/` expands in `rep
 | `harness` | none: the one installed (asked when several are) | agent CLI new sessions run in: `claude` or `antigravity` ([docs/harness.md](docs/harness.md)); `--harness` on `atl session`/`atl open` wins |
 | `[sandbox] image` | unset: the workspace's own image `atelier-task-<name>`, built by atl from `[harnesses.*]` | task container image (a project's `image` wins) |
 | `[harnesses.<name>]` | none | enables harness `claude` or `antigravity` in the workspace's own image (`atl harness add`/`rm`; [docs/harness.md](docs/harness.md#workspace-harnesses-atl-harness)) |
+| `[harnesses.<name>] model`, `args`, `env` | none: the harness's own | its settings, applied when a session launches: `--model=<model>`, more arguments, variables for its sessions (no secrets; `atl harness config`, [docs/harness.md](docs/harness.md#settings)) |
 | `[sandbox] mounts` | none | host paths every task gets read-only ([docs/sandbox.md](docs/sandbox.md#host-files-for-every-task)) |
 | `[sandbox] context` | none | text added to sandboxed sessions' start context (max 1000 bytes) |
 | `[sandbox] registries` | none | registries tasks may pull from besides Docker Hub, ghcr.io, quay.io, mcr.microsoft.com, gcr.io, registry.k8s.io, public.ecr.aws (`"localhost:5000"`, `"*.pkg.dev"`; [docs/sandbox.md](docs/sandbox.md#registries-tasks-may-pull-from)) |

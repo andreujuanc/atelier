@@ -757,3 +757,13 @@ func (b *trackedBackend) HarnessReport(ctx context.Context, versions bool) (app.
 	}
 	return b.Backend.HarnessReport(ctx, versions)
 }
+
+// SetHarnessSettings writes atelier.toml (and may say so on App.Out): it
+// is tracked like every call that changes something.
+func (b *trackedBackend) SetHarnessSettings(ctx context.Context, n harness.Name, s harness.Settings) error {
+	if !b.tr.begin() {
+		return errStopped
+	}
+	defer b.tr.end()
+	return b.Backend.SetHarnessSettings(ctx, n, s)
+}

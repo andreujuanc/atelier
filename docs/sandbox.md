@@ -172,7 +172,11 @@ Claude Code, 2 Antigravity, 3 both), its default (and the choice without a termi
 `--yes`) the agent CLIs the image has plus the default harness, Claude Code when neither says
 anything. Docker caches each layer: `--update` passes
 `CLAUDE_REFRESH` so that Claude Code is fetched again (the Antigravity CLI's layer is keyed by
-its current version, looked up on every build). Existing task containers move onto the new
+its current version, looked up on every build); `atl harness update` is that build of the
+workspace's own image, then the versions and the restart offer ([harness.md](harness.md#updates)).
+A harness's settings (`model`, `args`, `env` in its `[harnesses.<name>]` table) need no
+rebuild: they apply at each session launch, `env` passed by name like the token
+([harness.md](harness.md#settings)). Existing task containers move onto the new
 image at a session start once nothing runs in them, or with `atl restart`
 ([Lifecycle](#lifecycle)); the build ends with what is left: `Next: atl harness login <name>`
 for a harness not logged in, `atl restart --stale` for the tasks on an older image.

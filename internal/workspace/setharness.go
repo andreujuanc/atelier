@@ -1,7 +1,9 @@
 package workspace
 
 import (
+	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -457,4 +459,242 @@ func escaped(s string, j int) bool {
 		n++
 	}
 	return n%2 == 1
+}
+
+// harnessKeys are the keys of a [harnesses.<name>] table, in the order
+// SetHarnessSettings adds them.
+var harnessKeys = []string{"model", "args", "env"}
+
+// SetHarnessSettings sets harness name's settings (a name or alias) to s
+// in its [harnesses.<name>] table in dir's atelier.toml, which must be
+// there (EnableHarness adds it). Each of model, args and env that changes
+// is replaced where it is (its line, or the lines of a value over
+// several), added after the table's last key when new, and removed when s
+// has none (a comment on its line goes with it, those above it stay); a
+// key that does not change, the table's comments and the rest of the file
+// are kept as SetKey keeps them. A value is written on one line:
+// model = "…", args = ["…", …], env = { KEY = "…", … } (sorted). Left to
+// edit by hand: a table that is not a [harnesses.<name>] header line of
+// its own (an inline table, dotted keys), two by its aliases, and a key
+// set elsewhere than on lines of its own in it (env as a
+// [harnesses.<name>.env] table or env.KEY dotted keys).
+func SetHarnessSettings(dir, name string, s harness.Settings) error {
+	h, err := harness.Get(name)
+	if err != nil {
+		return err
+	}
+	n := h.Name()
+	return rewriteTOML(dir, "set the settings of [harnesses."+string(n)+"] there",
+		func(c *Config) bool { return slices.Contains(c.Enabled(), n) && c.Settings(n).Equal(s) },
+		func(path string, cur map[string]any, lines []string, eol string) ([]string, error) {
+			if !slices.Contains(enabledIn(cur), n) {
+				return nil, fmt.Errorf("%s: no [harnesses.%s] table: enable %s first", path, n, harness.Label(n))
+			}
+			heads := harnessHeaderLines(lines, n)
+			switch {
+			case len(heads) == 0:
+				return nil, fmt.Errorf("%s: harness %s is set without a [harnesses.%s] header line of its own; edit its settings by hand", path, n, n)
+			case len(heads) > 1:
+				return nil, fmt.Errorf("%s: %d tables for %s ([harnesses.<name>] by its aliases); keep one", path, len(heads), n)
+			}
+			i := heads[0]
+			j := nextHeaderLine(lines, i+1)
+			var all, own Config
+			if _, err := toml.Decode(strings.Join(lines, ""), &all); err != nil {
+				return nil, fmt.Errorf("parse %s: %w", path, err)
+			}
+			if _, err := toml.Decode(strings.Join(lines[i:j], ""), &own); err != nil {
+				return nil, fmt.Errorf("%s: the settings of [harnesses.%s] are not where atl can edit them (%v); edit them by hand", path, n, err)
+			}
+			old := all.Settings(n)
+			if !own.Settings(n).Equal(old) {
+				return nil, fmt.Errorf("%s: some settings of [harnesses.%s] are set outside its table (a [harnesses.%s.env] table?); edit them by hand", path, n, n)
+			}
+			if old.Equal(s) {
+				return nil, nil
+			}
+			// Whether the table sets each key now.
+			had := map[string]bool{"model": old.Model != "", "args": len(old.Args) > 0, "env": len(old.Env) > 0}
+			want := map[string]string{} // the new value of each key that changes ("": none)
+			if s.Model != old.Model {
+				want["model"] = ""
+				if s.Model != "" {
+					want["model"] = tomlString(s.Model)
+				}
+			}
+			if !slices.Equal(s.Args, old.Args) {
+				want["args"] = ""
+				if len(s.Args) > 0 {
+					want["args"] = tomlArray(s.Args)
+				}
+			}
+			if !maps.Equal(s.Env, old.Env) {
+				want["env"] = ""
+				if len(s.Env) > 0 {
+					want["env"] = tomlInlineTable(s.Env)
+				}
+			}
+			var adds []string
+			type span struct {
+				key      string
+				from, to int
+			}
+			var spans []span
+			for _, k := range harnessKeys {
+				if _, ok := want[k]; !ok {
+					continue
+				}
+				from, to, err := keyLines(lines, i+1, j, k)
+				switch {
+				case err != nil:
+					return nil, fmt.Errorf("%s: [harnesses.%s] %s: %v; edit it by hand", path, n, k, err)
+				case from >= 0:
+					spans = append(spans, span{k, from, to})
+				case had[k]:
+					return nil, fmt.Errorf("%s: [harnesses.%s] %s: cannot find the line that sets it (dotted keys?); edit it by hand", path, n, k)
+				case want[k] != "":
+					adds = append(adds, k+" = "+want[k]+eol)
+				}
+			}
+			end := tableEnd(lines, i, j)
+			if len(adds) > 0 {
+				if !strings.HasSuffix(lines[end-1], "\n") {
+					lines[end-1] += eol
+				}
+				lines = slices.Insert(lines, end, adds...)
+			}
+			// Bottom up (all of them are above end), so that the indexes of
+			// what is above stay.
+			slices.SortFunc(spans, func(a, b span) int { return b.from - a.from })
+			for _, sp := range spans {
+				k := sp.key
+				if want[k] == "" {
+					lines = slices.Delete(lines, sp.from, sp.to)
+					continue
+				}
+				first, last := lines[sp.from], lines[sp.to-1]
+				eq := strings.Index(first, "=")
+				line := strings.TrimRight(first[:eq], " \t") + " = " + want[k]
+				if c := commentAt(last); c >= 0 {
+					line += " " + strings.TrimRight(last[c:], "\r\n")
+				}
+				if strings.HasSuffix(last, "\n") {
+					line += eol
+				}
+				lines = slices.Replace(lines, sp.from, sp.to, line)
+			}
+			return lines, nil
+		})
+}
+
+// keyLines returns the lines [from, to) of lines[start:end] (a table's
+// keys, newlines kept) that set key: the line it starts on and those its
+// value goes on over; from is -1 when no line sets it. A value that does
+// not end within them is an error.
+func keyLines(lines []string, start, end int, key string) (from, to int, err error) {
+	re := regexp.MustCompile(`^\s*(` + regexp.QuoteMeta(key) + `|"` + regexp.QuoteMeta(key) + `"|'` + regexp.QuoteMeta(key) + `')\s*=`)
+	open := ""
+	for i := start; i < end; i++ {
+		if open == "" && re.MatchString(lines[i]) {
+			// The value ends on the first line through which the lines
+			// read as TOML.
+			for k := i + 1; k <= end; k++ {
+				var v map[string]any
+				if _, err := toml.Decode(strings.Join(lines[i:k], ""), &v); err == nil {
+					return i, k, nil
+				}
+			}
+			return -1, -1, errors.New("cannot tell where its value ends")
+		}
+		open = multiLineOpen(lines[i], open)
+	}
+	return -1, -1, nil
+}
+
+// tableEnd returns where a key added to the table whose header is line i
+// (and the next header line j) goes: after its last line that is not
+// blank or a comment, so that the comments before the next table stay
+// with it; right after the header when it has no key.
+func tableEnd(lines []string, i, j int) int {
+	end := i + 1
+	open := ""
+	for k := i + 1; k < j; k++ {
+		t := strings.TrimSpace(lines[k])
+		if open != "" || (t != "" && !strings.HasPrefix(t, "#")) {
+			end = k + 1
+		}
+		open = multiLineOpen(lines[k], open)
+	}
+	return end
+}
+
+// commentAt returns where the comment of TOML line l starts (strings
+// skipped), or -1.
+func commentAt(l string) int {
+	for i := 0; i < len(l); {
+		switch c := l[i]; {
+		case c == '#':
+			return i
+		case strings.HasPrefix(l[i:], `"""`), strings.HasPrefix(l[i:], `'''`):
+			j := strings.Index(l[i+3:], l[i:i+3])
+			if j < 0 {
+				return -1
+			}
+			i += j + 6
+		case c == '"' || c == '\'':
+			n := stringLen(l[i:])
+			if n == 0 {
+				return -1
+			}
+			i += n
+		default:
+			i++
+		}
+	}
+	return -1
+}
+
+// tomlString is s as a TOML basic string: quotes, backslashes and control
+// characters escaped, the rest as it is.
+func tomlString(s string) string {
+	var b strings.Builder
+	b.WriteByte('"')
+	for _, r := range s {
+		switch {
+		case r == '"' || r == '\\':
+			b.WriteByte('\\')
+			b.WriteRune(r)
+		case r == '\n':
+			b.WriteString(`\n`)
+		case r == '\t':
+			b.WriteString(`\t`)
+		case r == '\r':
+			b.WriteString(`\r`)
+		case r < 0x20 || r == 0x7f:
+			fmt.Fprintf(&b, `\u%04x`, r)
+		default:
+			b.WriteRune(r)
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
+}
+
+// tomlArray is ss as a one-line TOML array of strings.
+func tomlArray(ss []string) string {
+	q := make([]string, len(ss))
+	for i, s := range ss {
+		q[i] = tomlString(s)
+	}
+	return "[" + strings.Join(q, ", ") + "]"
+}
+
+// tomlInlineTable is m as a one-line TOML inline table of strings, its
+// keys (variable names: bare keys) sorted.
+func tomlInlineTable(m map[string]string) string {
+	var kv []string
+	for _, k := range slices.Sorted(maps.Keys(m)) {
+		kv = append(kv, k+" = "+tomlString(m[k]))
+	}
+	return "{ " + strings.Join(kv, ", ") + " }"
 }

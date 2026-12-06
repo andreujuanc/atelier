@@ -7,6 +7,7 @@ import (
 	"os/exec"
 
 	"github.com/andreujuanc/atelier/internal/app"
+	"github.com/andreujuanc/atelier/internal/harness"
 	"github.com/andreujuanc/atelier/internal/learn"
 	"github.com/andreujuanc/atelier/internal/model"
 	"github.com/andreujuanc/atelier/internal/project"
@@ -106,6 +107,12 @@ type Backend interface {
 	// CheckManagedImage refuses what only the workspace's own image allows
 	// (app.CheckManagedImage: atl harness add, rm); it reads no files.
 	CheckManagedImage() error
+	// HarnessSettings are harness n's settings in the workspace
+	// (app.HarnessSettings); it only reads atelier.toml.
+	HarnessSettings(n harness.Name) (harness.Settings, error)
+	// SetHarnessSettings replaces them (app.SetHarnessSettings, as atl
+	// harness config): refused when atl would not apply them.
+	SetHarnessSettings(ctx context.Context, n harness.Name, s harness.Settings) error
 }
 
 // appBackend adapts *app.App to Backend.

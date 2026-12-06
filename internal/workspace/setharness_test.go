@@ -1,11 +1,14 @@
 package workspace
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/andreujuanc/atelier/internal/harness"
 )
 
 func TestSetHarness(t *testing.T) {
@@ -330,5 +333,164 @@ func TestDisableHarness(t *testing.T) {
 	}
 	if got, _ := os.ReadFile(filepath.Join(dir, File)); string(got) != in {
 		t.Errorf("two tables changed: %q", got)
+	}
+}
+
+// TestSetHarnessSettings: each setting that changes is replaced where it
+// is (over several lines too, its comment kept), added after the table's
+// last key when new (the comments before the next table stay there), and
+// removed when unset; what does not change, the other tables, comments,
+// CRLF and a BOM are kept. Values are written on one line, quoted as TOML.
+func TestSetHarnessSettings(t *testing.T) {
+	type S = harness.Settings
+	cases := []struct {
+		name, in string
+		s        S
+		want     string
+	}{
+		{"added to an empty table", "repos = \"r\"\n\n[harnesses.claude]\n",
+			S{Model: "opus", Args: []string{"--verbose"}, Env: map[string]string{"B": "2", "A": "x \"y\"\\"}},
+			"repos = \"r\"\n\n[harnesses.claude]\nmodel = \"opus\"\nargs = [\"--verbose\"]\nenv = { A = \"x \\\"y\\\"\\\\\", B = \"2\" }\n"},
+		{"no newline at the end", "[harnesses.claude]", S{Model: "m"}, "[harnesses.claude]\nmodel = \"m\"\n"},
+		{"after the last key, before the next table's comment",
+			"[harnesses.claude]\n# the model\nmodel = \"a\"\n\n# agy\n[harnesses.antigravity]\n",
+			S{Model: "a", Args: []string{"-x"}},
+			"[harnesses.claude]\n# the model\nmodel = \"a\"\nargs = [\"-x\"]\n\n# agy\n[harnesses.antigravity]\n"},
+		{"replaced in place, comment kept",
+			"[harnesses.claude]\n  model = 'a'   # mine\nargs = [\"-x\"]\n",
+			S{Model: "b", Args: []string{"-x"}},
+			"[harnesses.claude]\n  model = \"b\" # mine\nargs = [\"-x\"]\n"},
+		{"a value over lines replaced",
+			"[harnesses.claude]\nargs = [\n  \"--a\", # one\n  \"--b\",\n] # end\nmodel = \"m\"\n",
+			S{Model: "m", Args: []string{"--cc"}},
+			"[harnesses.claude]\nargs = [\"--cc\"] # end\nmodel = \"m\"\n"},
+		{"removed, the comment above stays",
+			"[harnesses.claude]\n# opus for this one\nmodel = \"opus\" # x\nenv = { A = \"1\" }\n[learn]\n",
+			S{Env: map[string]string{"A": "1"}},
+			"[harnesses.claude]\n# opus for this one\nenv = { A = \"1\" }\n[learn]\n"},
+		{"everything removed: the table stays",
+			"[harnesses.claude]\nmodel = \"m\"\nargs = [\n\"-x\",\n]\nenv = { A = \"1\" }\n", S{}, "[harnesses.claude]\n"},
+		{"order in the file kept, several changes",
+			"[harnesses.claude]\nenv = { A = \"1\" }\nargs = [\"-x\"]\nmodel = \"m\"\n",
+			S{Model: "n", Env: map[string]string{"A": "2"}},
+			"[harnesses.claude]\nenv = { A = \"2\" }\nmodel = \"n\"\n"},
+		{"by alias, the other harness untouched",
+			"[harnesses.agy]\nmodel = \"g\"\n\n[harnesses.claude-code]\n", S{Model: "opus"},
+			"[harnesses.agy]\nmodel = \"g\"\n\n[harnesses.claude-code]\nmodel = \"opus\"\n"},
+		{"a key in a multi-line string is no key",
+			"[harnesses.claude]\nenv = { NOTE = \"\"\"\nmodel = \"x\"\n\"\"\" }\n", S{Model: "m", Env: map[string]string{"NOTE": "model = \"x\"\n"}},
+			"[harnesses.claude]\nenv = { NOTE = \"\"\"\nmodel = \"x\"\n\"\"\" }\nmodel = \"m\"\n"},
+		{"control characters escaped", "[harnesses.claude]\n", S{Env: map[string]string{"A": "a\tb\nc\x01"}},
+			"[harnesses.claude]\nenv = { A = \"a\\tb\\nc\\u0001\" }\n"},
+		{"CRLF", "[harnesses.claude]\r\nmodel = \"a\"\r\n\r\n[learn]\r\n", S{Model: "b", Args: []string{"-x"}},
+			"[harnesses.claude]\r\nmodel = \"b\"\r\nargs = [\"-x\"]\r\n\r\n[learn]\r\n"},
+		{"BOM", "\ufeff[harnesses.claude]\n", S{Model: "m"}, "\ufeff[harnesses.claude]\nmodel = \"m\"\n"},
+		{"no change", "[harnesses.claude]\nmodel   =   \"m\"\n", S{Model: "m"}, "[harnesses.claude]\nmodel   =   \"m\"\n"},
+	}
+	for _, c := range cases {
+		dir := t.TempDir()
+		path := filepath.Join(dir, File)
+		if err := os.WriteFile(path, []byte(c.in), 0o640); err != nil {
+			t.Fatal(err)
+		}
+		if err := SetHarnessSettings(dir, "claude", c.s); err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		got, _ := os.ReadFile(path)
+		if string(got) != c.want {
+			t.Errorf("%s:\n%q\nwant\n%q", c.name, got, c.want)
+		}
+		if fi, _ := os.Stat(path); fi.Mode().Perm() != 0o640 {
+			t.Errorf("%s: mode %v", c.name, fi.Mode())
+		}
+		cfg, err := ReadConfig(dir)
+		if err != nil || !cfg.Settings(harness.Claude).Equal(c.s) {
+			t.Errorf("%s: reads back %+v, %v", c.name, cfg.Settings(harness.Claude), err)
+		}
+	}
+	// Shapes atl does not edit: a clear error, nothing changed.
+	for _, c := range []struct{ name, in, want string }{
+		{"no table", "[harnesses.antigravity]\n", "no [harnesses.claude] table: enable Claude Code (claude) first"},
+		{"inline table", "[harnesses]\nclaude = { model = \"a\" }\n", "without a [harnesses.claude] header line of its own; edit its settings by hand"},
+		{"env table of its own", "[harnesses.claude]\n[harnesses.claude.env]\nA = \"1\"\n", "set outside its table"},
+		{"dotted env keys", "[harnesses.claude]\nenv.A = \"1\"\n", "[harnesses.claude] env: cannot find the line that sets it (dotted keys?)"},
+		{"two tables", "[harnesses.claude]\n[harnesses.claude-code]\n", "2 tables for claude"},
+	} {
+		dir := t.TempDir()
+		path := filepath.Join(dir, File)
+		if err := os.WriteFile(path, []byte(c.in), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		err := SetHarnessSettings(dir, "claude", harness.Settings{Model: "b", Env: map[string]string{"B": "2"}})
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v", c.name, err)
+		}
+		if got, _ := os.ReadFile(path); string(got) != c.in {
+			t.Errorf("%s: changed: %q", c.name, got)
+		}
+	}
+}
+
+// TestConfigHarnessSettings: ReadConfig reads each table's settings and
+// refuses what atl would not apply (harness.CheckSettings), a key it does
+// not know, a value of the wrong type, and two tables for one harness.
+func TestConfigHarnessSettings(t *testing.T) {
+	dir := t.TempDir()
+	write := func(s string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, File), []byte(s), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("[harnesses.claude]\nmodel = \"opus\"\nargs = [\"--verbose\"]\n[harnesses.claude.env]\nX = \"1\"\n[harnesses.agy]\nmodel = \"g\"\n")
+	c, err := ReadConfig(dir)
+	want := harness.Settings{Model: "opus", Args: []string{"--verbose"}, Env: map[string]string{"X": "1"}}
+	if err != nil || !c.Settings(harness.Claude).Equal(want) || c.Settings(harness.Antigravity).Model != "g" {
+		t.Fatalf("%+v %v", c.Harnesses, err)
+	}
+	for in, msg := range map[string]string{
+		// Removing it comes first: the reason, and what to do instead,
+		// after.
+		"[harnesses.claude]\nenv = { ANTHROPIC_API_KEY = \"sk\" }\n": "[harnesses.claude] env.ANTHROPIC_API_KEY: remove it from " + filepath.Join(dir, File) +
+			" (by hand, or with atl harness config claude --unset env.ANTHROPIC_API_KEY): part of Claude Code's login",
+		"[harnesses.agy]\nenv = { ATL_X = \"1\" }\n":    "[harnesses.agy] env.ATL_X: remove it from",
+		"[harnesses.claude]\nargs = [\"--resume\"]\n":   "[harnesses.claude] args: remove it from " + filepath.Join(dir, File) + " (by hand, or with atl harness config claude --unset args): --resume",
+		"[harnesses.claude]\nversion = \"1\"\n":         "unknown keys: harnesses.claude.version",
+		"[harnesses.claude]\nargs = \"--verbose\"\n":    "harnesses.claude.args",
+		"[harnesses.claude]\n[harnesses.claude-code]\n": "[harnesses.claude] and [harnesses.claude-code] are both Claude Code (claude): keep one",
+	} {
+		write(in)
+		if _, err := ReadConfig(dir); err == nil || !strings.Contains(err.Error(), msg) {
+			t.Errorf("%q: %v, want %q", in, err, msg)
+		}
+	}
+}
+
+// TestSettingsError: a setting ReadConfig refuses is a *SettingsError
+// naming the workspace, the table and the setting; UncheckedSettings
+// still reads it, and SetHarnessSettings (which does not check) removes
+// it, after which the file reads again.
+func TestSettingsError(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, File)
+	if err := os.WriteFile(path, []byte("[harnesses.claude-code]\nmodel = \"opus\"\nenv = { ANTHROPIC_API_KEY = \"sk\", X = \"1\" }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := ReadConfig(dir)
+	var se *SettingsError
+	if !errors.As(err, &se) || se.Dir != dir || se.Path != path || se.Table != "claude-code" || se.Setting != "env.ANTHROPIC_API_KEY" {
+		t.Fatalf("%#v", err)
+	}
+	s, err := UncheckedSettings(dir, harness.Claude)
+	if err != nil || s.Env["ANTHROPIC_API_KEY"] != "sk" {
+		t.Fatalf("%+v %v", s, err)
+	}
+	delete(s.Env, "ANTHROPIC_API_KEY")
+	if err := SetHarnessSettings(dir, "claude", s); err != nil {
+		t.Fatal(err)
+	}
+	c, err := ReadConfig(dir)
+	if want := (harness.Settings{Model: "opus", Env: map[string]string{"X": "1"}}); err != nil || !c.Settings(harness.Claude).Equal(want) {
+		t.Fatalf("%+v %v", c.Harnesses, err)
 	}
 }

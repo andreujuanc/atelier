@@ -9,9 +9,11 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -132,9 +134,22 @@ type Config struct {
 	Harnesses map[string]HarnessConfig `toml:"harnesses,omitempty"`
 }
 
-// HarnessConfig is one [harnesses.<name>] table. It has no keys yet: its
-// presence is what counts.
-type HarnessConfig struct{}
+// HarnessConfig is one [harnesses.<name>] table: its presence enables the
+// harness, its keys (model, args, env) are the harness's settings, applied
+// when a session launches (harness.Settings).
+type HarnessConfig = harness.Settings
+
+// Settings returns harness n's settings, its [harnesses.<name>] table's
+// keys (by any alias: ReadConfig refuses two tables for one harness);
+// none without a table.
+func (c Config) Settings(n harness.Name) harness.Settings {
+	for k, s := range c.Harnesses {
+		if h, err := harness.Get(k); err == nil && h.Name() == n {
+			return s
+		}
+	}
+	return harness.Settings{}
+}
 
 // Enabled returns the harnesses c's [harnesses.*] tables enable, in
 // harness.All's order (an alias counts as its harness); nil for none.
@@ -262,9 +277,22 @@ func ReadConfig(dir string) (Config, error) {
 			return c, fmt.Errorf("%s: harness: %v", path, err)
 		}
 	}
-	for k := range c.Harnesses {
-		if _, err := harness.Get(k); err != nil {
+	seen := map[harness.Name]string{}
+	for _, k := range slices.Sorted(maps.Keys(c.Harnesses)) {
+		h, err := harness.Get(k)
+		if err != nil {
 			return c, fmt.Errorf("%s: [harnesses.%s]: %v", path, k, err)
+		}
+		if other, ok := seen[h.Name()]; ok {
+			return c, fmt.Errorf("%s: [harnesses.%s] and [harnesses.%s] are both %s: keep one", path, other, k, harness.Label(h.Name()))
+		}
+		seen[h.Name()] = k
+		if err := harness.CheckSettings(h, c.Harnesses[k]); err != nil {
+			se := &SettingsError{Dir: dir, Path: path, Table: k}
+			if !errors.As(err, &se.SettingError) {
+				return c, fmt.Errorf("%s: [harnesses.%s]: %v", path, k, err)
+			}
+			return c, se
 		}
 	}
 	if c.Sandbox != nil {
@@ -285,6 +313,39 @@ func ReadConfig(dir string) (Config, error) {
 		}
 	}
 	return c, nil
+}
+
+// SettingsError is ReadConfig's (and so Load's) refusal of a harness
+// setting written in the file by hand, atl harness config having refused
+// it. As every atl command reads the file, it says how to remove it
+// first; atl harness config itself edits the file without ReadConfig then
+// (UncheckedSettings), so that atl can repair what it refuses.
+type SettingsError struct {
+	Dir, Path string // the workspace and its atelier.toml
+	Table     string // the [harnesses.<Table>] it is in (a harness name or alias)
+	*harness.SettingError
+}
+
+func (e *SettingsError) Error() string {
+	return fmt.Sprintf("[harnesses.%s] %s: remove it from %s (by hand, or with atl harness config %s --unset %s): %v",
+		e.Table, e.Setting, e.Path, e.Table, e.Setting, e.Err)
+}
+
+// UncheckedSettings returns harness n's settings in dir/atelier.toml as
+// they are written, without ReadConfig's checks (but the file's syntax):
+// what atl harness config edits when ReadConfig refuses one of them
+// (SettingsError).
+func UncheckedSettings(dir string, n harness.Name) (harness.Settings, error) {
+	path := filepath.Join(dir, File)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return harness.Settings{}, err
+	}
+	var c Config
+	if _, err := toml.Decode(string(data), &c); err != nil {
+		return harness.Settings{}, fmt.Errorf("parse %s: %w", path, err)
+	}
+	return c.Settings(n), nil
 }
 
 // Source says where a setting's value came from.

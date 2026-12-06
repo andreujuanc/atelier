@@ -21,7 +21,8 @@ type Harness interface {
     Name() Name
     Product() string                                 // "Claude Code", "Antigravity"
     Binary() string                                  // "claude", "agy"
-    Argv(roPaths []string, resumeID string) []string
+    Argv(s Settings, roPaths []string, resumeID string) []string // atl's own options, then --model=<s.Model>, then s.Args
+    ReservedArgs() []string                          // options Settings.Args may not have: the conversation's, the model's
     InstructionsFile() string                        // "CLAUDE.md", "AGENTS.md"
     WindowPrefix() string                            // "claude", "agy"
     BuildArg() string                                // task.Dockerfile's install switch: "INSTALL_CLAUDE", "INSTALL_ANTIGRAVITY"
@@ -37,6 +38,7 @@ func Of(name string) (Harness, error)  // a session row's harness: "" (rows from
 func All() []Harness                   // claude, antigravity
 func Product(n Name) string            // "Claude Code"; Label(n): "Claude Code (claude)"
 func Select(o Options) (Harness, error) // the harness of a new session among the ready ones (Selection)
+func CheckSettings(h Harness, s Settings) error // refuses settings atl would not apply (Settings)
 ```
 
 Callers that treat every harness alike iterate `All()`: the task image's build arguments
@@ -140,14 +142,19 @@ tasks on an older image. Keys:
 | `a` | `atl harness add <name>` on the terminal (its rebuild, login, default and restart offers) |
 | `x` | `atl harness rm <name>` on the terminal (its refusals and question) |
 | `l` | `atl harness login <name>` on the terminal |
+| `c` | a form of its [settings](#settings) (the model, the args as one shell-quoted line, env as `KEY=VALUE` words quoted the same way): saved with `App.SetHarnessSettings`, as `atl harness config` saves them, its refusals shown in the form. A field left as it opened saves what the file has; one a single-line input cannot hold (a newline, tab or other control character, or over 4000 characters) is shown as kept, not edited (`atl harness config` or the file changes it) |
 | `d` | makes it the default, or removes the default when it is it already |
+| `u` | `atl harness update` on the terminal (rebuild with the latest releases, versions, restart offer) |
 | `b` | `atl image build` on the terminal: applies `[harnesses.*]` as edited, moves a legacy workspace |
 | `S` | restarts the tasks on an older image: one through `S`'s own question and wait/force dialog, several (after a question) with `atl restart --stale` on the terminal (busy ones are listed, not waited for) |
 | `r`, `esc` | refresh, close |
 
-`a`, `x` and `b` are refused on the screen, without the terminal, when the app refuses what
-only the workspace's own image allows (`App.CheckManagedImage`: the sandbox off, a `[sandbox]
-image`, no workspace). With the sandbox off only `l`, `d`, `r` and `esc` are offered. When the
+`a`, `x`, `u` and `b` are refused on the screen, without the terminal, when the app refuses
+what only the workspace's own image allows (`App.CheckManagedImage`: the sandbox off, a
+`[sandbox] image`, no workspace). With the sandbox off only `l`, `c`, `d`, `r` and `esc` are
+offered. At 80 columns the keys take two lines, in the box and in the help under the status
+line. While a refresh probes the versions anew, the rows keep the last ones only when the
+image ID is the same (after an update they would be the old image's). When the
 first setup check of a run finds the task image not built, the screen opens by itself (once).
 The `g` checklist's image, default and login items point to it.
 
@@ -189,7 +196,9 @@ shared `atelier-task`). "Logged in" is a login variable (`LoginEnv`) where atl r
 | `atl harness add <name>` | adds the table, rebuilds the image (skipped when it has the harness already and the workspace is moved), logs in if needed, offers to make it the default, offers to restart the tasks on the old image; running it twice does nothing more |
 | `atl harness rm <name> [--yes]` | refused while live sessions run it, and for the last enabled harness; stopped sessions with a conversation (which only resume in it) are listed and it asks first (`--yes`); removes the table, clears the default when it was this one, rebuilds without it, offers the restart. A harness not enabled but in the image is rebuilt away; neither is nothing to do |
 | `atl harness login <name> [--paste]` | `atl token`'s flows (`atl token` stays as its older name); with the sandbox on it first checks that the task image has the binary |
+| `atl harness config <name> [model=X] [env.KEY=VAL]... [--arg=A]... [--unset model\|args\|env\|env.KEY]...` | shows (nothing given) or sets its [settings](#settings) |
 | `atl harness default [<name>\|--unset]` | shows, sets or unsets `harness` in `atelier.toml`; warns when `$ATL_HARNESS` in your environment overrides it, and when the harness is not enabled |
+| `atl harness update` | rebuilds the workspace's own image with the latest release of each harness it enables, shows the versions installed, removes the old image once no container uses it, and offers to restart the tasks on it (without a terminal it prints `atl restart --stale`); see [Updates](#updates) |
 
 Questions are asked only on a terminal; otherwise add and rm print what is left to run (the
 login, `atl harness default <name>`, `atl restart --stale`), and rm needs `--yes` to orphan
@@ -202,6 +211,100 @@ So on a workspace not yet moved and without tables, add, rm and `atl image build
 write the tables for what the shared image has, then make their own change (otherwise their
 table would drop the shared image's other harnesses). `atl workspace new` and the TUI selector
 write the chosen tables and never migrate.
+
+### Settings
+
+A harness's table holds its settings, all optional:
+
+```toml
+[harnesses.claude]
+model = "opus"                                  # passed as --model=opus
+args = ["--append-system-prompt", "Be brief."]  # more arguments
+env = { DISABLE_TELEMETRY = "1" }               # added to its sessions' environment
+```
+
+They apply when a session launches, new or resumed (`App.HarnessSettings` reads
+`atelier.toml` at each launch): no rebuild. New sessions use an edit at once, running ones on
+their next resume or restart (`atl restart <task>`). The command line is the harness's own
+options first, then the model's, then `args` (`Harness.Argv`):
+
+- `claude [--resume=<id>] [--add-dir=<ro repo>]... [--model=<model>] [args]...`
+- `agy [--resume <id>] [--add-dir <ro repo>]... [--model=<model>] [args]...`
+
+atl's options come first and complete, so nothing in `args` can take one of them as its value
+(an option of yours left waiting for a value gets the next of yours, or nothing) or stop the
+option parsing before them. That is why Claude Code's `--add-dir`, which takes any number of
+values, is joined to its value. agy (1.5.25) refuses any positional argument (a prompt goes
+with `-p` or `-i`): its `args` must all be options and their values. Both harnesses take
+`--model` (agy since at least 1.5.25: `agy models` lists its models). `env` goes into the
+session's environment over the project's `env` and under atl's own variables: with the
+sandbox off into the window; with it on into the window's environment on the host too, where
+its command (`docker exec`) runs, which passes each to the task container by name (`-e KEY`:
+no value on the window's command line).
+
+Refused when written (`atl harness config`, the screen's `c`) and when `atelier.toml` is read
+(`harness.CheckSettings`; an unknown key or a value of the wrong type is refused too, and so
+are two tables for one harness by its aliases), naming the setting:
+
+- `model` over several lines;
+- an empty argument, or one of the options atl's sessions cannot take (`Harness.ReservedArgs`):
+  those that pick the conversation (atl starts a new one, or resumes the session's own: Claude
+  Code's `--resume`, `-r`, `--continue`, `-c`, `--session-id`, `--from-pr`, `--teleport`;
+  agy's `--resume`, `--conversation`, `-r`, `--continue`, `-c`), fork it or keep it from being
+  saved (Claude Code's `--fork-session`, `--no-session-persistence`), run a prompt and exit
+  (`--print`, `-p`; agy's `--prompt` too: a session is interactive), or the model's `--model`
+  (use `model`); with one dash or two, the value joined or not (combined short options are not
+  looked into);
+- a variable that is not a name, or that atl sets itself (`ATL_*`, `DOCKER_*`, `HOME`, `PATH`,
+  `SHELL`, `TERM`, `CLAUDE_CONFIG_DIR`, `COMPOSE_PROJECT_NAME`, `GIT_CONFIG_GLOBAL`,
+  `WAYLAND_DISPLAY`, a harness's `ContainerEnv`);
+- a secret, whichever harness's table it is in: any harness's login variable (`LoginEnv`:
+  `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `AGY_ADC_AUTH`), a
+  well-known credential (`ANTHROPIC_AUTH_TOKEN`, `AWS_BEARER_TOKEN_BEDROCK`,
+  `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `GOOGLE_API_KEY`), or a name ending in
+  `_API_KEY`, `_AUTH_TOKEN`, `_SECRET`, `_SECRET_KEY`, `_PASSWORD` or `_ACCESS_TOKEN` (not
+  `_TOKENS`: `MAX_THINKING_TOKENS` is a setting). `atelier.toml` never holds secrets: `atl
+  harness login`, or the variable set where atl runs. `env` never counts as logged in;
+- one of the harness's own `AuthEnv` (agy's `GOOGLE_CLOUD_LOCATION`, ...): atl passes those
+  by name from where it runs, and the message says to set it there. Another harness's that is
+  no secret is a setting like any other (`GOOGLE_CLOUD_LOCATION` for Claude Code on Vertex AI).
+
+A refused setting written in `atelier.toml` by hand stops every command that reads the file;
+the error (`workspace.SettingsError`) says first to remove it from the file, by hand or with
+`atl harness config <name> --unset <setting>`, then why. `atl harness config` still works
+then: it shows the settings as written, and sets or unsets on the file as it is
+(`workspace.UncheckedSettings`, then the same edit), the harness's new settings having to
+pass; the table must already be there.
+
+`atl harness config <name>` with no settings shows them. `model=X` and `env.KEY=VAL` set one;
+`--arg` (repeatable) replaces the args list (`--arg --verbose` works too: the next argument is
+`--arg`'s value whatever it starts with; the help writes `--arg=--verbose`); `--unset model`,
+`args`, `env` (all of it) or `env.KEY` removes one; a setting both set and unset is a usage
+error. The harness must be enabled; a workspace still on the shared image with no table first
+gets the tables of what that image has (as add does). With a user-managed image or the sandbox
+off, whose tables build nothing, the table is added when the harness is installed there (on
+PATH). Such a table counts as any other: should the workspace later run on the shared image,
+it has tables, so its first build migrates nothing and enables only what they name. The edit
+(`workspace.SetHarnessSettings`) keeps the rest of the file as the other
+edits do: a key that changes is replaced where it is (over several lines too; a comment on its
+last line kept), a new one goes after the table's last key, an unset one goes with the comment
+on its line; values are written on one line. A table that is no header line of its own, or
+`env` set as a `[harnesses.<name>.env]` table or as dotted keys, are left to edit by hand.
+
+### Updates
+
+`atl harness update` takes no name: it is a build of the workspace's own image, with
+`image.Options.Update` (as `atl image build --update`) when it has Claude Code. Its new
+`CLAUDE_REFRESH` makes Docker run Claude Code's installer again; agy's current release is
+looked up as on every build (`ANTIGRAVITY_VERSION`, its layer's cache key), and since agy
+installs first, a new one rebuilds Claude Code's layer too. The base image is pulled as on
+every build (a release pins it by digest: it changes with atl), and the user layer stays
+cached: no `--no-cache`. The versions it then shows, like `atl harness ls` and the Harnesses
+screen, are probed in the new image by its ID, never remembered across images. It probes them
+in the image before the build too: the same versions and the same image ID is "no new
+release", and it stops there. The same versions in a new image (a layer rebuilt all the same)
+says so, without a new release; then, as after any new image, it lists the tasks still on the
+old one and offers to restart them.
 
 ## Storage
 
@@ -216,7 +319,8 @@ Verified against agy 1.5.21 (the login and its read-only mount: 1.5.22).
 
 ### Launch
 
-`agy [--resume <conversationId>] [--add-dir <path>]...`, wrapped (see Session end). In a task
+`agy [--resume <conversationId>] [--add-dir <path>]... [--model=<model>] [args]...` (the last two
+from its [settings](#settings)), wrapped (see Session end). In a task
 container `AGY_CLI_DISABLE_AUTO_UPDATE=true` and `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true`. A
 resume id starting with `-` is refused (it would be an option). `AGENTS.md` has CLAUDE.md's
 content, with neutral tool wording and the links below.

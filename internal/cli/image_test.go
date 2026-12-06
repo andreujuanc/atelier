@@ -41,6 +41,9 @@ image)
 run) printf '%b' "$FAKE_PROBE" ;;
 build) cat > "` + dir + `/stdin"; printf '%s\n' "$3" >> "` + dir + `/built"; echo "Successfully built" ;;
 pull) echo pulled ;;
+inspect) for a; do last=$a; done
+	[ -n "$FAKE_CONTAINER_IMAGE" ] || { echo "Error: No such container: $last" >&2; exit 1; }
+	printf "%064d true %s {\"atelier.agent\":\"%s\"}\n" 0 "$FAKE_CONTAINER_IMAGE" "${last#atl-}" ;;
 *) echo "unexpected docker $*" >&2; exit 1 ;;
 esac
 `

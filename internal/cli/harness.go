@@ -24,16 +24,17 @@ import (
 )
 
 // harnessCmd manages the workspace's harnesses (agent CLIs): which its
-// image has ([harnesses.*] in atelier.toml), their logins and the
-// default. See docs/harness.md.
+// image has ([harnesses.*] in atelier.toml), their logins, settings and
+// updates, and the default. See docs/harness.md.
 func (c *cli) harnessCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "harness",
-		Short: "List, add, remove, log in and choose the default of the workspace's harnesses (agent CLIs)",
+		Short: "List, add, remove, log in, configure, update and choose the default of the workspace's harnesses (agent CLIs)",
 		Args:  args(cobra.NoArgs),
 		RunE:  func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 	}
-	cmd.AddCommand(c.harnessLsCmd(), c.harnessAddCmd(), c.harnessRmCmd(), c.harnessLoginCmd(), c.harnessDefaultCmd())
+	cmd.AddCommand(c.harnessLsCmd(), c.harnessAddCmd(), c.harnessRmCmd(), c.harnessLoginCmd(), c.harnessConfigCmd(), c.harnessDefaultCmd(),
+		c.harnessUpdateCmd())
 	return cmd
 }
 

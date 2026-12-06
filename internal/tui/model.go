@@ -62,6 +62,9 @@ const (
 	modeRepos
 	// modeHarnesses: the Harnesses screen (H) is open (Model.harnesses).
 	modeHarnesses
+	// modeHarnessConfig: the Harnesses screen's settings form (c) is open
+	// (Model.harnConfig).
+	modeHarnessConfig
 )
 
 // confirmState is the done/cancel dialog: confirming (space ticks the box,
@@ -281,6 +284,9 @@ type Model struct {
 	// the terminal.
 	harnesses  *harnessesScreen
 	harnessRun string
+	// harnConfig is the Harnesses screen's settings form (c;
+	// modeHarnessConfig).
+	harnConfig *harnessConfigForm
 	// R, the repos prompt (reposAsk, back to reposBack): validateRepos
 	// checks a typed path (workspace.ValidateReposDir), saveRepos saves it
 	// in reposFile (the workspace's atelier.toml), both nil without a
@@ -886,6 +892,8 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 		return m.harnessSet(msg)
 	case harnessReportMsg:
 		return m.harnessReported(msg)
+	case harnessConfigMsg:
+		return m.harnessConfigured(msg)
 
 	case updateTickMsg:
 		// Not rescheduled here: the check's updateCheckMsg arms the next.
@@ -1346,6 +1354,8 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 		return m.setupViewKey(key)
 	case modeHarnesses:
 		return m.harnessesKey(key)
+	case modeHarnessConfig:
+		return m.harnessConfigKey(msg)
 	case modeHelp:
 		// Any key closes the key reference; it never acts on a task.
 		// Back where it was opened (the task list or the learnings view).
