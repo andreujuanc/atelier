@@ -453,7 +453,7 @@ As built:
   dir (and pick the Gemini provider while `GEMINI_API_KEY` is passed), the first-run screens
   marked done and copies of the project files of the login `atl token --agent antigravity`
   stored; the token file of that login is mounted read-only on top, as in task containers
-  (`agyContainerEnv`: file token storage, no self-update). It needs that login (or
+  (agy's `Harness.ContainerEnv`: file token storage, no self-update). It needs that login (or
   `GEMINI_API_KEY` / `AGY_ADC_AUTH` where atl runs, passed by name): without, `atl learn`
   says "run `atl token --agent antigravity`". An image without `agy` is an error that
   says so. agy keeps its conversations in that dir; they go with it.

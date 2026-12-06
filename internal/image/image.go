@@ -27,8 +27,9 @@ import (
 )
 
 // TaskDockerfile is the task layer: built with BASE (the base image), the
-// user (USERNAME, UID, GID) and the harnesses (INSTALL_CLAUDE,
-// INSTALL_ANTIGRAVITY), and no build context.
+// user (USERNAME, UID, GID) and the harnesses (each one's
+// Harness.BuildArg: INSTALL_CLAUDE, INSTALL_ANTIGRAVITY), and no build
+// context.
 //
 //go:embed task.Dockerfile
 var TaskDockerfile string
@@ -98,40 +99,82 @@ func ParseAgents(s string) ([]harness.Name, error) {
 		}
 	}
 	if len(out) == 0 {
-		return nil, errors.New("no agent CLI given (claude, antigravity or all)")
+		return nil, errors.New("no agent CLI given (" + agentsHint() + ")")
 	}
 	return out, nil
 }
 
-// agentChoices are AskAgents' numbered answers.
-var agentChoices = [][]harness.Name{{harness.Claude}, {harness.Antigravity}, {harness.Claude, harness.Antigravity}}
+// agentsHint is what --agents takes, for a message: every harness's name,
+// or all ("claude, antigravity or all").
+func agentsHint() string {
+	var s []string
+	for _, h := range harness.All() {
+		s = append(s, string(h.Name()))
+	}
+	return orList(append(s, "all"))
+}
+
+// orList joins s as a sentence does: "a", "a or b", "a, b or c".
+func orList(s []string) string {
+	if len(s) < 2 {
+		return strings.Join(s, "")
+	}
+	return strings.Join(s[:len(s)-1], ", ") + " or " + s[len(s)-1]
+}
+
+// AgentChoice is one of AskAgents' numbered answers (and of the same
+// question `atl workspace new` asks with the sandbox off).
+type AgentChoice struct {
+	// Label is what the menu shows: the harness's harness.Label, or
+	// "both" for both harnesses.
+	Label string
+	// Harnesses are the agent CLIs it picks, in harness.All's order.
+	Harnesses []harness.Name
+}
+
+// AgentChoices are AskAgents' numbered answers, from harness.All: each
+// harness on its own, in its order, then both ("both").
+func AgentChoices() []AgentChoice {
+	var out []AgentChoice
+	var both []harness.Name
+	for _, h := range harness.All() {
+		out = append(out, AgentChoice{Label: harness.Label(h.Name()), Harnesses: []harness.Name{h.Name()}})
+		both = append(both, h.Name())
+	}
+	return append(out, AgentChoice{Label: "both", Harnesses: both})
+}
 
 // AskAgents asks on out which agent CLIs the task image gets, reading the
-// answer from in: 1 Claude Code, 2 Antigravity, 3 both (or names, as
-// ParseAgents reads them); Enter is preselect (Claude Code when empty). It
-// asks again (at most three times) on another answer. It returns ctx's
-// error as soon as ctx is done (the line being read is then dropped), and
-// an error at EOF.
+// answer from in: a number of AgentChoices (1 Claude Code, 2 Antigravity,
+// 3 both), or names as ParseAgents reads them; Enter is preselect (the
+// first choice, Claude Code, when empty). It asks again (at most three
+// times) on another answer. It returns ctx's error as soon as ctx is done
+// (the line being read is then dropped), and an error at EOF.
 func AskAgents(ctx context.Context, in io.Reader, out io.Writer, preselect []harness.Name) ([]harness.Name, error) {
+	choices := AgentChoices()
 	def := 1
 	if len(preselect) > 0 {
 		if p, err := ParseAgents(joinAgents(preselect, ",")); err == nil {
-			for i, c := range agentChoices {
-				if slices.Equal(c, p) {
+			for i, c := range choices {
+				if slices.Equal(c.Harnesses, p) {
 					def = i + 1
 				}
 			}
 		}
 	}
+	numbers := make([]string, len(choices))
 	fmt.Fprintln(out, "Which agent CLIs should the task image have?")
-	fmt.Fprintf(out, "  1) %s\n  2) %s\n  3) both\n", harness.Label(harness.Claude), harness.Label(harness.Antigravity))
+	for i, c := range choices {
+		numbers[i] = strconv.Itoa(i + 1)
+		fmt.Fprintf(out, "  %d) %s\n", i+1, c.Label)
+	}
 	r := newLineReader(in)
 	type answer struct {
 		line string
 		err  error
 	}
 	for range 3 {
-		fmt.Fprintf(out, "Choose 1, 2 or 3 [%d]: ", def)
+		fmt.Fprintf(out, "Choose %s [%d]: ", orList(numbers), def)
 		ch := make(chan answer, 1)
 		go func() {
 			l, err := r.line()
@@ -148,22 +191,22 @@ func AskAgents(ctx context.Context, in io.Reader, out io.Writer, preselect []har
 		if a.err != nil && line == "" {
 			if errors.Is(a.err, io.EOF) {
 				fmt.Fprintln(out)
-				return nil, errors.New("no answer: pass --agents (claude, antigravity or all)")
+				return nil, errors.New("no answer: pass --agents (" + agentsHint() + ")")
 			}
 			return nil, a.err
 		}
 		if line == "" {
-			return agentChoices[def-1], nil
+			return choices[def-1].Harnesses, nil
 		}
-		if n, err := strconv.Atoi(line); err == nil && n >= 1 && n <= len(agentChoices) {
-			return agentChoices[n-1], nil
+		if n, err := strconv.Atoi(line); err == nil && n >= 1 && n <= len(choices) {
+			return choices[n-1].Harnesses, nil
 		}
 		if hs, err := ParseAgents(line); err == nil {
 			return hs, nil
 		}
-		fmt.Fprintf(out, "%q is not 1, 2 or 3.\n", line)
+		fmt.Fprintf(out, "%q is not %s.\n", line, orList(numbers))
 	}
-	return nil, errors.New("no valid answer: pass --agents (claude, antigravity or all)")
+	return nil, errors.New("no valid answer: pass --agents (" + agentsHint() + ")")
 }
 
 // joinAgents joins names with sep.
@@ -389,23 +432,23 @@ func hasRegistry(ref string) bool {
 }
 
 // BuildArgs is the docker build command line of the task image: the task
-// layer from stdin ("-", no context), for user, with the harnesses.
-// agyVersion is the Antigravity CLI's current version (when it is in
-// harnesses), refresh CLAUDE_REFRESH ("" for none).
+// layer from stdin ("-", no context), for user, with the harnesses (each
+// harness's Harness.BuildArg, in harness.All's order: 1 if in
+// o.Harnesses, else 0). agyVersion is the Antigravity CLI's current
+// version (when it is in harnesses), refresh CLAUDE_REFRESH ("" for none).
 func BuildArgs(o Options, base, agyVersion, refresh string) []string {
-	has := func(n harness.Name) string {
-		if slices.Contains(o.Harnesses, n) {
-			return "1"
-		}
-		return "0"
-	}
 	args := []string{"build", "-t", o.Tag,
 		"--build-arg", "BASE=" + base,
 		"--build-arg", "USERNAME=" + o.User.Name,
 		"--build-arg", "UID=" + strconv.Itoa(o.User.UID),
 		"--build-arg", "GID=" + strconv.Itoa(o.User.GID),
-		"--build-arg", "INSTALL_CLAUDE=" + has(harness.Claude),
-		"--build-arg", "INSTALL_ANTIGRAVITY=" + has(harness.Antigravity),
+	}
+	for _, h := range harness.All() {
+		install := "0"
+		if slices.Contains(o.Harnesses, h.Name()) {
+			install = "1"
+		}
+		args = append(args, "--build-arg", h.BuildArg()+"="+install)
 	}
 	if agyVersion != "" {
 		args = append(args, "--build-arg", "ANTIGRAVITY_VERSION="+agyVersion)

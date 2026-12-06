@@ -3,6 +3,7 @@ package harness
 import (
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -163,4 +164,59 @@ func TestOfAndWindowName(t *testing.T) {
 			t.Errorf("WindowName(%q, 7) = %q, want %q", name, got, want)
 		}
 	}
+}
+
+// TestDescriptors pins what callers outside the package build on: the
+// task layer's build arguments, the version probe and the variables
+// passed into containers (internal/image, internal/app).
+func TestDescriptors(t *testing.T) {
+	cases := []struct {
+		n                 Name
+		product, buildArg string
+		version           []string
+		auth, login       []string
+		env               map[string]string
+	}{
+		{Claude, "Claude Code", "INSTALL_CLAUDE", []string{"claude", "--version"},
+			[]string{"CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"}, []string{"CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"}, nil},
+		{Antigravity, "Antigravity", "INSTALL_ANTIGRAVITY", []string{"agy", "--version"},
+			[]string{"GEMINI_API_KEY", "AGY_ADC_AUTH", "GOOGLE_CLOUD_QUOTA_PROJECT", "GOOGLE_CLOUD_LOCATION", "GOOGLE_APPLICATION_CREDENTIALS"},
+			[]string{"GEMINI_API_KEY", "AGY_ADC_AUTH"},
+			map[string]string{"AGY_CLI_DISABLE_AUTO_UPDATE": "true", "AGY_CLI_FORCE_FILE_TOKEN_STORAGE": "true"}},
+	}
+	for _, k := range cases {
+		h := MustGet(k.n)
+		if h.Product() != k.product || h.BuildArg() != k.buildArg || !reflect.DeepEqual(h.VersionArgv(), k.version) ||
+			!reflect.DeepEqual(h.AuthEnv(), k.auth) || !reflect.DeepEqual(h.LoginEnv(), k.login) || !reflect.DeepEqual(h.ContainerEnv(), k.env) {
+			t.Errorf("%s: %q %q %v %v %v %v", k.n, h.Product(), h.BuildArg(), h.VersionArgv(), h.AuthEnv(), h.LoginEnv(), h.ContainerEnv())
+		}
+		if h.VersionArgv()[0] != h.Binary() {
+			t.Errorf("%s: VersionArgv %v does not run %s", k.n, h.VersionArgv(), h.Binary())
+		}
+		for _, v := range h.LoginEnv() {
+			if !slices.Contains(h.AuthEnv(), v) {
+				t.Errorf("%s: LoginEnv %s is not in AuthEnv", k.n, v)
+			}
+		}
+		// Fresh each call: a caller changing its copy changes nothing here.
+		h.AuthEnv()[0] = "x"
+		if env := h.ContainerEnv(); env != nil {
+			env["x"] = "y"
+		}
+		if h.AuthEnv()[0] == "x" || h.ContainerEnv()["x"] != "" {
+			t.Errorf("%s: AuthEnv or ContainerEnv is shared", k.n)
+		}
+	}
+}
+
+func TestMustGet(t *testing.T) {
+	if MustGet("agy").Name() != Antigravity {
+		t.Error(`MustGet("agy") is not antigravity`)
+	}
+	defer func() {
+		if recover() == nil {
+			t.Error(`MustGet("gemini") did not panic`)
+		}
+	}()
+	MustGet("gemini")
 }

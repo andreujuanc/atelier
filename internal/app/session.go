@@ -149,9 +149,11 @@ func (a *App) launch(ctx context.Context, t *model.Task, s *model.Session, dir, 
 			// Its config dir is mounted at ~/.gemini (sandboxSpecFor); its
 			// credentials, if atl has any, go by name like Claude's token.
 			auth = agyAuth()
-			for k, v := range agyContainerEnv {
-				env[k] = v
-			}
+		}
+		// What the harness needs in a container (agy: its login in a
+		// file, no self-update).
+		for k, v := range h.ContainerEnv() {
+			env[k] = v
 		}
 		// The window takes the token from the tmux server's global
 		// environment: set from atl's own (current) one, or the stored

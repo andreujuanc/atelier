@@ -374,12 +374,10 @@ func (a *App) learnerAuth(agent harness.Name) (map[string]string, error) {
 // whose variables each call gets by name (docker exec -e). With the
 // sandbox off ($ATL_SANDBOX=off), as the assistant there: the agent from
 // the host, with the user's config (Claude's, ~/.gemini), in a new empty
-// dir that stop removes.
+// dir that stop removes. agent is a harness (learn.Config.Learner makes it
+// Claude Code or Antigravity).
 func (a *App) startLearner(ctx context.Context, agent harness.Name) (learnerRun, func(), error) {
-	bin := "claude"
-	if agent == harness.Antigravity {
-		bin = "agy"
-	}
+	bin := harness.MustGet(agent).Binary()
 	if a.Sandbox == nil {
 		if _, err := exec.LookPath(bin); err != nil {
 			return nil, nil, fmt.Errorf("%s is not on PATH", bin)
@@ -519,7 +517,8 @@ func (a *App) learnerID() string { return sandbox.LearnerID(a.Paths.LearnerClaud
 // $CLAUDE_CONFIG_DIR; for Antigravity Paths.LearnerAgyDir at ~/.gemini,
 // with the token file of the login `atl token --agent antigravity` stored,
 // if any, read-only on top (as a task container has it, see
-// sandboxSpecFor), and agy's settings for a container (agyContainerEnv).
+// sandboxSpecFor). Either gets its Harness.ContainerEnv (agy's settings
+// for a container).
 // No task dir, repo, run dir (no gate, no atl binary, no Docker), other
 // part of the workspace, nor $ATL_SANDBOX_MOUNTS. It works in
 // learnerWorkdir, an empty dir. What it reads comes on stdin, what it says
@@ -552,9 +551,6 @@ func (a *App) learnerSpec(agent harness.Name) (sandbox.Spec, error) {
 		if tok := a.agyAuthToken(); tok != "" {
 			spec.Mounts = append(spec.Mounts, sandbox.Mount{Src: tok, Dst: filepath.Join(gemini, filepath.FromSlash(agyTokenRel)), RO: true})
 		}
-		for k, v := range agyContainerEnv {
-			spec.Env[k] = v
-		}
 	} else {
 		claude := a.Paths.LearnerClaudeDir()
 		if err := os.MkdirAll(claude, 0o700); err != nil {
@@ -562,6 +558,9 @@ func (a *App) learnerSpec(agent harness.Name) (sandbox.Spec, error) {
 		}
 		spec.Env["CLAUDE_CONFIG_DIR"] = claude
 		spec.Mounts = []sandbox.Mount{{Src: claude, Dst: claude}}
+	}
+	for k, v := range harness.MustGet(agent).ContainerEnv() {
+		spec.Env[k] = v
 	}
 	for _, k := range []string{"LANG", "LC_ALL", "TZ"} {
 		if v := os.Getenv(k); v != "" {

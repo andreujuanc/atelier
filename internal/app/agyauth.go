@@ -146,18 +146,19 @@ read -r _`
 // --rm -it --pull=never`, as the user running atl), with the scratch home
 // home mounted at its own path as $HOME and no other mount, and no
 // variable but TERM, LANG, HOME and agy's settings for a container
-// (agyContainerEnv: its login in a file, no self-update).
+// (its Harness.ContainerEnv: its login in a file, no self-update).
 func (a *App) agyLoginArgv(name, home string) []string {
 	argv := []string{"sh", "-c", agyLoginScript, "atl-agy-login",
 		"docker", "run", "--rm", "-it", "--pull=never", "--name", name, "--user", sandboxUser(),
 		"-e", "TERM", "-e", "LANG", "-e", "HOME=" + home}
-	keys := make([]string, 0, len(agyContainerEnv))
-	for k := range agyContainerEnv {
+	env := harness.MustGet(harness.Antigravity).ContainerEnv()
+	keys := make([]string, 0, len(env))
+	for k := range env {
 		keys = append(keys, k)
 	}
 	slices.Sort(keys)
 	for _, k := range keys {
-		argv = append(argv, "-e", k+"="+agyContainerEnv[k])
+		argv = append(argv, "-e", k+"="+env[k])
 	}
 	return append(argv, "--mount", "type=bind,src="+home+",dst="+home, "--workdir", filepath.Join(home, "work"),
 		a.Sandbox.Image, "agy")

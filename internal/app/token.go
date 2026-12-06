@@ -27,8 +27,9 @@ import (
 // stores it in (Paths.ClaudeToken), which only the box side can read.
 
 // claudeAuthVars are the variables that authenticate Claude Code in a task
-// container: a token from `claude setup-token`, or an API key.
-var claudeAuthVars = []string{"CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"}
+// container (its Harness.AuthEnv): a token from `claude setup-token`, or an
+// API key.
+var claudeAuthVars = harness.MustGet(harness.Claude).AuthEnv()
 
 // errNoClaudeAuth is what starting a sandboxed session without a token says.
 var errNoClaudeAuth = errors.New("task sessions run in the task's own container and need a Claude Code token there: run `atl token --agent claude` " +

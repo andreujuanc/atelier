@@ -43,17 +43,23 @@ func fail(name, detail string) Check { return Check{Name: name, Detail: detail} 
 // It does not use a.Store (it opens the database itself), so it works on an
 // App whose store failed to open.
 func (a *App) Doctor(ctx context.Context) []Check {
-	tools := []struct {
+	type tool struct {
 		name string
 		args []string
 		ver  func(out string) Check
-	}{
+	}
+	tools := []tool{
 		{"git", []string{"--version"}, nil},
 		{"tmux", []string{"-V"}, checkTmuxVersion},
-		{"claude", []string{"--version"}, nil},
-		{"agy", []string{"--version"}, nil},
-		{"gh", []string{"--version"}, nil},
 	}
+	// A row per harness, named by its binary: its version probe
+	// (VersionArgv, after the binary).
+	row := map[harness.Name]int{}
+	for _, h := range harness.All() {
+		row[h.Name()] = len(tools)
+		tools = append(tools, tool{h.Binary(), h.VersionArgv()[1:], nil})
+	}
+	tools = append(tools, tool{"gh", []string{"--version"}, nil})
 	checks := make([]Check, len(tools))
 	var wg sync.WaitGroup
 	for i, tl := range tools {
@@ -64,15 +70,7 @@ func (a *App) Doctor(ctx context.Context) []Check {
 		}()
 	}
 	wg.Wait()
-	claude, agy := -1, -1
-	for i, tl := range tools {
-		switch tl.name {
-		case "claude":
-			claude = i
-		case "agy":
-			agy = i
-		}
-	}
+	claude, agy := row[harness.Claude], row[harness.Antigravity]
 	// Antigravity rows only for those who may use it (agyRelevant): a
 	// Claude-only setup hears nothing of it.
 	showAgy := a.agyRelevant(checks[agy].OK && !checks[agy].Warn)
@@ -213,7 +211,7 @@ func agyPreferred() bool {
 // agy are set or stored (atl token), agy is found where atl runs (found), or the task image is
 // known to have it (imageHasAgy's remembered answer: no docker call).
 func (a *App) agyRelevant(found bool) bool {
-	if found || agyPreferred() || os.Getenv("GEMINI_API_KEY") != "" || os.Getenv("AGY_ADC_AUTH") != "" || a.agyAuthToken() != "" {
+	if found || agyPreferred() || agyLoginSet(agyAuth()) || a.agyAuthToken() != "" {
 		return true
 	}
 	sb, err := sandbox.FromEnv()
@@ -254,7 +252,7 @@ func checkAgyAuth(mounts []string, stored string) Check {
 			names = append(names, "$"+k)
 		}
 	}
-	if vars["GEMINI_API_KEY"] == "" && vars["AGY_ADC_AUTH"] == "" {
+	if !agyLoginSet(vars) {
 		var detail string
 		if stored != "" {
 			detail = "from " + stored + ": stored by `atl token --agent antigravity`"

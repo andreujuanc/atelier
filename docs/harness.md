@@ -19,20 +19,34 @@ type Name string // "claude", "antigravity"
 
 type Harness interface {
     Name() Name
+    Product() string                                 // "Claude Code", "Antigravity"
     Binary() string                                  // "claude", "agy"
     Argv(roPaths []string, resumeID string) []string
     InstructionsFile() string                        // "CLAUDE.md", "AGENTS.md"
     WindowPrefix() string                            // "claude", "agy"
+    BuildArg() string                                // task.Dockerfile's install switch: "INSTALL_CLAUDE", "INSTALL_ANTIGRAVITY"
+    VersionArgv() []string                           // ["claude", "--version"], ["agy", "--version"]
+    AuthEnv() []string                               // variables passed by name into a task container to authenticate it
+    LoginEnv() []string                              // those of AuthEnv that log it in on their own
+    ContainerEnv() map[string]string                 // fixed settings in a container atl makes (agy: no self-update, file token storage)
 }
 
 func Get(name string) (Harness, error) // aliases, any case; unknown: an error listing the known names
+func MustGet(n Name) Harness           // Get for a Name constant; panics on any other
 func Of(name string) (Harness, error)  // a session row's harness: "" (rows from before the choice) is claude
 func All() []Harness                   // claude, antigravity
+func Product(n Name) string            // "Claude Code"; Label(n): "Claude Code (claude)"
 func Select(explicit, preferred, preferredWhat string, available []Name) (Harness, error)
 ```
 
-What differs per harness beyond that (generated files, config dirs, hook input) lives in
-`internal/gen`, `internal/app` and `internal/hook`, switched on the name.
+Callers that treat every harness alike iterate `All()`: the task image's build arguments
+(`image.BuildArgs`), the CLI's agent menus (`image.AgentChoices`: each harness, then both),
+doctor's version rows, and the variables passed into containers (`AuthEnv`, `ContainerEnv`).
+The TUI's agent, default and login menus and `atl image build`'s "Next:" hint are still fixed
+lists (phases 3 and 4 of `docs/HARNESSES.md` replace them). What differs per harness beyond
+that (generated files, config dirs and their mounts, logins, hook input) lives in
+`internal/gen`, `internal/app` and `internal/hook`, switched on the name: it needs atl's paths
+and state, which `internal/harness` does not import.
 
 ## Selection
 

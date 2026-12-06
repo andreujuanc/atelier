@@ -451,7 +451,7 @@ func (s stepsFor) imageText() string {
 // askNewWorkspace asks, on w, which agents workspace s.name gets
 // (image.AskAgents: those of its task image, preselecting those the image
 // has; with the sandbox off, those the user will run on this machine)
-// and, when both, which one new sessions run ("": ask each time), reading
+// and, when several, which one new sessions run ("": ask each time), reading
 // numbered answers from in (an empty answer takes the default, a bad one
 // asks again). Once ctx is done (Ctrl-C) or in ends, it returns an error
 // and nothing is created.
@@ -484,14 +484,18 @@ func askNewWorkspace(ctx context.Context, in io.Reader, w io.Writer, s stepsFor)
 			fmt.Fprintf(w, "%q is not one of them.\n", answer)
 		}
 	}
-	claude, agy := harness.Label(harness.Claude), harness.Label(harness.Antigravity)
 	if s.hostOnly {
+		choices := image.AgentChoices()
+		labels := make([]string, len(choices))
+		for i, c := range choices {
+			labels[i] = c.Label
+		}
 		n, err := ask("Which agents will you use in workspace "+s.name+"? (install them on this machine: the sandbox is off, sessions run the agent CLIs on PATH)",
-			[]string{claude, agy, "both"}, 1)
+			labels, 1)
 		if err != nil {
 			return nil, "", err
 		}
-		agents = [][]harness.Name{{harness.Claude}, {harness.Antigravity}, {harness.Claude, harness.Antigravity}}[n-1]
+		agents = choices[n-1].Harnesses
 	} else {
 		fmt.Fprintf(w, "Workspace %s: task sessions run in containers made from %s.\n", s.name, s.imageText())
 		if len(s.inImage) > 0 {
@@ -511,15 +515,16 @@ func askNewWorkspace(ctx context.Context, in io.Reader, w io.Writer, s stepsFor)
 	if len(agents) < 2 {
 		return agents, "", nil
 	}
-	n, err := ask("Default agent of new sessions (harness in atelier.toml):", []string{claude, agy, "ask each time"}, 3)
+	options := make([]string, len(agents), len(agents)+1)
+	for i, a := range agents {
+		options[i] = harness.Label(a)
+	}
+	n, err := ask("Default agent of new sessions (harness in atelier.toml):", append(options, "ask each time"), len(agents)+1)
 	if err != nil {
 		return nil, "", err
 	}
-	switch n {
-	case 1:
-		def = harness.Claude
-	case 2:
-		def = harness.Antigravity
+	if n <= len(agents) {
+		def = agents[n-1]
 	}
 	return agents, def, nil
 }
