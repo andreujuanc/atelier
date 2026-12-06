@@ -115,7 +115,7 @@ func TestSandboxAntigravityOnly(t *testing.T) {
 
 	// Claude Code in the image, and no token: no session.
 	fd.harnesses = "claude"
-	if _, err := e.app.NewSession(ctx, "boxed", ""); err == nil || !strings.Contains(err.Error(), "atl token") {
+	if _, err := e.app.NewSession(ctx, "boxed", ""); err == nil || !strings.Contains(err.Error(), "atl harness login") {
 		t.Fatalf("claude without a token: %v", err)
 	}
 	if ss, _ := e.app.Store.ListSessions(ctx, task.ID); len(ss) != 1 {
@@ -746,7 +746,7 @@ func TestDoctorAgyAuth(t *testing.T) {
 	if agyPreferred() {
 		t.Error("Antigravity preferred with nothing set")
 	}
-	if c := checkAgyAuth(nil, ""); !c.Warn || !strings.Contains(c.Detail, "not logged in: run `atl token --agent antigravity`") {
+	if c := checkAgyAuth(nil, ""); !c.Warn || !strings.Contains(c.Detail, "not logged in: run `atl harness login antigravity`") {
 		t.Errorf("no credentials: %+v", c)
 	}
 	// The login atl token stored: where, never what.
@@ -754,7 +754,7 @@ func TestDoctorAgyAuth(t *testing.T) {
 	if err := os.WriteFile(stored, []byte(`{"token":{"refresh_token":"secret-refresh"}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if c := checkAgyAuth(nil, stored); !c.OK || c.Warn || !strings.Contains(c.Detail, "from "+stored+": stored by `atl token --agent antigravity` on ") ||
+	if c := checkAgyAuth(nil, stored); !c.OK || c.Warn || !strings.Contains(c.Detail, "from "+stored+": stored by `atl harness login antigravity` on ") ||
 		!strings.Contains(c.Detail, "read-only") || strings.Contains(c.Detail, "secret-refresh") {
 		t.Errorf("stored login: %+v", c)
 	}

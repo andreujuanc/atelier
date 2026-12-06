@@ -59,6 +59,10 @@ func (m *Model) handlePaste(msg tea.PasteMsg) tea.Cmd {
 		if m.reposAsk != nil {
 			return m.reposAsk.paste(msg)
 		}
+	case modeHarnessConfig:
+		if m.harnConfig != nil {
+			return m.harnConfig.paste(msg)
+		}
 	case modeNotes:
 		e := m.notes
 		switch {
@@ -131,6 +135,11 @@ func (m *Model) restyleInputs() {
 	styleInput(&m.renameInput)
 	if m.reposAsk != nil {
 		styleInput(&m.reposAsk.input)
+	}
+	if m.harnConfig != nil {
+		for i := range m.harnConfig.inputs {
+			styleInput(&m.harnConfig.inputs[i])
+		}
 	}
 	for _, f := range []*newForm{m.form, m.lastForm} {
 		if f != nil {

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/andreujuanc/atelier/internal/gitx"
+	"github.com/andreujuanc/atelier/internal/harness"
 	"github.com/andreujuanc/atelier/internal/hook"
 	"github.com/andreujuanc/atelier/internal/model"
 	"github.com/andreujuanc/atelier/internal/project"
@@ -71,7 +72,10 @@ func outsideSandbox(what string) error {
 // passed to each session by name (see sandboxArgv), and the file `atl
 // token` stores it in (Paths.ClaudeToken) is in no mount.
 func (a *App) sandboxSpec(ctx context.Context, t *model.Task) (sandbox.Spec, error) {
-	image, _ := a.taskImage(t)
+	image, _, err := a.taskImage(ctx, t)
+	if err != nil {
+		return sandbox.Spec{}, err
+	}
 	return a.sandboxSpecFor(ctx, t, image)
 }
 
@@ -84,10 +88,11 @@ func (a *App) sandboxSpecFor(ctx context.Context, t *model.Task, image string) (
 	dir := a.Paths.TaskDir(t.Slug)
 	id := a.sandboxID(t)
 	spec := sandbox.Spec{
-		ID:      id,
-		Image:   image,
-		User:    sandboxUser(),
-		Workdir: dir,
+		ID:          id,
+		Image:       image,
+		User:        sandboxUser(),
+		Workdir:     dir,
+		PriorImages: a.priorImages(image),
 		Env: map[string]string{
 			"HOME":            home,
 			"DOCKER_HOST":     "unix://" + sandbox.InSocket,
@@ -167,7 +172,7 @@ func (a *App) sandboxSpecFor(ctx context.Context, t *model.Task, image string) (
 			return sandbox.Spec{}, err
 		}
 		spec.Mounts = append(spec.Mounts, sandbox.Mount{Src: agy, Dst: filepath.Join(home, ".gemini")})
-		// The login `atl token --agent antigravity` stored, read-only on
+		// The login `atl harness login antigravity` stored, read-only on
 		// top, at agy's place for it: the task can neither change nor
 		// replace it, and atl never reads the task's copy. Only while
 		// there is one, so the spec (and the container) changes once
@@ -215,18 +220,21 @@ func (a *App) composeEnv(t *model.Task, env map[string]string) {
 }
 
 // taskImage returns the image of the task's container and where its name
-// comes from: the task's project, else the sandbox setting
-// ($ATL_SANDBOX_IMAGE or sandbox.DefaultImage).
-func (a *App) taskImage(t *model.Task) (image, from string) {
+// comes from: the task's project, else the workspace's (WorkspaceImage:
+// $ATL_SANDBOX_IMAGE, else its own image, or the shared one while it has
+// none). err: docker cannot tell which (WorkspaceImage): nothing may be
+// made or replaced on a guess.
+func (a *App) taskImage(ctx context.Context, t *model.Task) (image, from string, err error) {
 	if pr, err := a.taskProject(t); err != nil {
 		a.warnf("%v; using the default task image", err)
 	} else if pr != nil && pr.Image != "" {
-		return pr.Image, "project " + t.Project
+		return pr.Image, "project " + t.Project, nil
 	}
-	if a.Sandbox.Image == sandbox.DefaultImage {
-		return a.Sandbox.Image, "default"
+	if c := a.CustomImage(); c != "" {
+		return c, "$ATL_SANDBOX_IMAGE", nil
 	}
-	return a.Sandbox.Image, "$ATL_SANDBOX_IMAGE"
+	image, err = a.sandboxImage(ctx)
+	return image, "default", err
 }
 
 // missingImage is the one line that says image is not on the Docker
@@ -237,7 +245,7 @@ func missingImage(image, from string) error {
 }
 
 func missingImageDetail(image, from string) string {
-	if image == sandbox.DefaultImage {
+	if sandbox.AtlImage(image) {
 		return image + " is not on the Docker daemon (each task's sessions run in a container made from it); " +
 			"build it with: " + sandbox.BuildImage
 	}
@@ -349,7 +357,10 @@ func (a *App) ensureContainer(ctx context.Context, t *model.Task) (string, error
 	if err := startGate(a.AtlBin, t.Slug, t.ID, runDir, a.gateLog(t), a.Sandbox.Mounts); err != nil {
 		return "", err
 	}
-	image, from := a.taskImage(t)
+	image, from, err := a.taskImage(ctx, t)
+	if err != nil {
+		return "", err
+	}
 	// The spec asks the image whether it has agy (imageHasAgy), pulling it
 	// first if docker run would.
 	spec, err := a.sandboxSpecFor(ctx, t, image)
@@ -363,21 +374,39 @@ func (a *App) ensureContainer(ctx context.Context, t *model.Task) (string, error
 	if err != nil {
 		return "", err
 	}
-	busy := func() bool {
+	// A container that predates a change is in use while sessions run in
+	// it. One that only predates a rebuilt image (every rebuild makes them
+	// so, unasked) is in use too while anything runs in it (taskActivity,
+	// as atl restart asks): a dev server a closed session left running is
+	// not ended unasked.
+	busy := func(imageOnly bool) bool {
 		live, err := a.hasLiveWindow(ctx, t, tmux.SessionName(t.Slug))
-		return err != nil || live
+		if err != nil || live || !imageOnly {
+			return err != nil || live
+		}
+		running, err := a.taskActivity(ctx, t)
+		return err != nil || len(running) > 0
 	}
-	// A new container needs its image: the default one is never pulled (it
-	// is built for the user), others docker may pull.
+	// A new container needs its image: atl's are never pulled (they are
+	// built for the user), others docker may pull. One made in place of an
+	// old one (Ensure removed it) may leave an old image of the workspace
+	// unused: removed once the new one runs (CleanImages).
+	replaced := false
+	run := func(ctx context.Context, args ...string) (string, error) {
+		if len(args) > 0 && args[0] == "rm" {
+			replaced = true
+		}
+		return a.docker()(ctx, args...)
+	}
 	fresh := func() error {
-		if spec.Image == sandbox.DefaultImage {
+		if sandbox.AtlImage(spec.Image) {
 			if missing, err := sandbox.ImageMissing(ctx, a.docker(), spec.Image); err == nil && missing {
 				return missingImage(spec.Image, "default")
 			}
 		}
 		return a.seedClaudeDir(t)
 	}
-	container, stale, err := sandbox.Ensure(ctx, a.docker(), spec, busy, fresh)
+	container, stale, err := sandbox.Ensure(ctx, run, spec, busy, fresh)
 	if err != nil {
 		if errors.Is(err, sandbox.ErrNotAgent) {
 			return "", err
@@ -387,11 +416,48 @@ func (a *App) ensureContainer(ctx context.Context, t *model.Task) (string, error
 		}
 		return "", fmt.Errorf("task container (image %s): %w", spec.Image, err)
 	}
+	if replaced {
+		a.CleanImages(ctx)
+	}
 	if stale {
-		a.warnf("task %s: its container predates a change (repos, image, atl paths or environment, or $%s); it is replaced once the task has no running sessions",
-			t.Slug, sandbox.MountsVar)
+		a.warnf("task %s: its container predates a change (repos, a rebuilt image, atl paths or environment, or $%s); it is replaced at a later session start once nothing runs in it, or now (restarting its sessions) with %s",
+			t.Slug, sandbox.MountsVar, a.restartHint(t))
 	}
 	return container, nil
+}
+
+// restartHint names how to restart t onto a new container now
+// (RestartTask): the command, and the TUI's key.
+func (a *App) restartHint(t *model.Task) string {
+	return "`" + a.AtlCommand() + " restart " + t.Slug + "` (S in the TUI)"
+}
+
+// predatesImage reports whether t's container (container, its full ID)
+// predates the image it would be made from now (image, taskImage) and
+// that image has want ("": any harness) on a session's PATH: then a
+// harness missing from the container is the old image's doing, and
+// restarting the task (restartHint) is the fix, not a rebuild. False
+// whenever docker cannot tell.
+func (a *App) predatesImage(ctx context.Context, t *model.Task, container, image string, want harness.Name) bool {
+	c, err := sandbox.Agent(ctx, a.docker(), a.sandboxID(t))
+	if err != nil || c.ID != container || c.Image == "" {
+		return false
+	}
+	cur, err := a.imageID(ctx, image)
+	if err != nil || cur == c.Image {
+		return false
+	}
+	pctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	out, err := a.docker()(pctx, imageHarnessProbeArgs(cur, a.projectPath(t))...)
+	if err != nil {
+		return false
+	}
+	has := parseHarnessProbe(out)
+	if want == "" {
+		return len(has) > 0
+	}
+	return slices.Contains(has, want)
 }
 
 func (a *App) gateLog(t *model.Task) string {

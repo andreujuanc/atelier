@@ -45,7 +45,7 @@ At the same paths as on the host:
 - the task's own Claude config dir (`<workspace>/run/claude/<hash>`, as `CLAUDE_CONFIG_DIR`);
 - the task's own Antigravity config dir (`<workspace>/run/agy/<hash>`) at the container user's
   `~/.gemini`, only when the task image has agy ([harness.md](harness.md)), and on top of it,
-  read-only, the token file of the Antigravity login `atl token --agent antigravity` stored
+  read-only, the token file of the Antigravity login `atl harness login antigravity` stored
   (`<workspace>/run/agy/auth/antigravity-oauth-token` at
   `~/.gemini/antigravity-cli/antigravity-oauth-token`), only while there is one;
 - the paths in `[sandbox] mounts`, read-only.
@@ -57,15 +57,25 @@ or Antigravity config dir, atelier's database, state dir (logs) or config dir (p
 
 - Created on the task's first session, or for the project's setup; reused by later ones
   (installed tools persist); restarted after a reboot; removed by `atl done`/`atl cancel`.
-- Replaced when the task's repos, image name, mounts or environment change, at the next session
-  start (or project script) while no other session runs in it. The container's spec names the
-  image, not its ID: rebuilding the image under the same name (`atl image build`, with or
-  without `--update`) leaves existing containers on the old image. Only a rebuild that adds or
-  drops agy replaces them by itself (the Antigravity config dir is mounted only when the image
-  has agy). To move a task onto the new image, end its sessions, remove its container
-  (`docker ps --filter label=atelier.agent` lists them, `docker rm -f <name>`) and start a
-  session: a new container is made from the image. What was installed in the old container
-  is lost. A running container cannot get a new mount, so adding a repo
+- Replaced when the task's repos, image, mounts or environment change, at the next session
+  start (or project script) while no other session runs in it. A rebuilt image (`atl image
+  build`, with or without `--update`) counts: the container's image ID (`docker inspect`) is
+  compared with the one its image name has now, so containers made by any atl version are
+  caught; so does a workspace's move from the shared `atelier-task` to its own image. Every
+  rebuild makes them stale, so when the image is all that changed the container is replaced
+  only once nothing at all runs in it (the check `atl restart` makes: a dev server
+  a closed session left running counts). One kept gets a warning naming `atl restart <task>`.
+- `atl restart <task>... [--force-restart]` (TUI `S`, which asks first) moves tasks onto a
+  new container now: live sessions are closed, the container removed and the same
+  conversations resumed, each in its own harness; a task with no live session only loses its
+  container, and one with neither is left alone (it says so). A current container is
+  replaced all the same. `--stale` restarts every open task whose container is on an older
+  image than its image name has now. It never waits: a task where things run (as for `atl add`
+  below) is listed with the command to run later, unless `--force-restart`; the TUI waits in
+  its "Restart task" dialog (checks every 2s, or a ticked "Force restart"). A task that cannot
+  be found or restarted does not stop the others (exit 1). What was installed in the old
+  container is lost. With the sandbox off there is no container: refused.
+- A running container cannot get a new mount, so adding a repo
   (`atl add`, TUI `a`) to a task with live sessions restarts them: their windows close, the
   container is removed and the same conversations are resumed (`claude --resume`) in a new
   one that has the repo. While things run in the task (Claude mid-turn, background work an
@@ -107,10 +117,18 @@ they run on the host, with atl's environment.
 
 ## Image and tools
 
-Image: the project's `image`, else `ATL_SANDBOX_IMAGE` / `[sandbox] image`, else
-`atelier-task`. A missing `atelier-task` fails with the build command (`atl image build`);
-another missing image is pulled for a task, never for the assistant or `atl token`
-(`--pull=never`: they run the image's `claude` with your token).
+Image: the project's `image`, else `ATL_SANDBOX_IMAGE` / `[sandbox] image`, else the
+workspace's own `atelier-task-<workspace>`. That tag holds the workspace name as is when the
+workspace is a directory of the workspaces root (`$ATL_WORKSPACES`) and the name is a valid
+Docker path component (lowercase letters and digits, single `.`, `_`, `__` or `-` runs
+between them); otherwise (`foo-`, `My_WS`, a workspace by path) it is
+`atelier-task-<name sanitised>-<6 hex digits of the directory's hash>`, so two workspaces
+never share a tag. A workspace whose own image is not built yet runs on the shared
+`atelier-task` (legacy: `atl doctor`, `atl image status`, `atl harness ls` and the setup
+checklist say "shared legacy image, rebuild to move"); atl without a workspace uses
+`atelier-task`. A missing atl-built image fails with the build
+command (`atl image build`); another missing image is pulled for a task, never for the
+assistant or `atl harness login` (`--pull=never`: they run the image's `claude` with your token).
 
 The task image is two layers:
 
@@ -126,26 +144,55 @@ The task image is two layers:
   `PATH`, `npm install -g` goes there, corepack fetches pnpm and yarn without asking.
 
 `atl image build [--agents claude,antigravity|all] [--base REF] [--update] [--force] [--yes]`
-builds the workspace's task image: its `[sandbox] image` (`$ATL_SANDBOX_IMAGE`), else
-`atelier-task`, which is shared: every workspace without `[sandbox] image` runs it, and a build
-in any of them rebuilds it for all. It refuses an image of that name that it did not build (no
-`dev.atelier.task-layer` label: a custom image) unless `--force`; an `atelier-task` from before
-the label is replaced. It refuses to build for root (UID 0) or for a user name the image's
+builds the workspace's task image: its `[sandbox] image` (`$ATL_SANDBOX_IMAGE`), else its own
+`atelier-task-<workspace>`, with the harnesses its `[harnesses.*]` tables enable
+([harness.md](harness.md#workspace-harnesses-atl-harness)); this fixes hand edits of them. The
+first build of a workspace still on the shared `atelier-task` moves it: with no table at all it
+first adds one for each harness that image has (tables are the user's choice: never extended),
+then builds its own image; the old
+containers are then on another image name, so they are replaced like after any rebuild. With
+no table and nothing to move from, it asks which harnesses on a terminal (else the default
+harness, else Claude Code). `--agents` enables those harnesses too (it never disables one;
+without tables, after the move's).
+The workspace name goes in as `--build-arg WORKSPACE`, a label at the end of the task layer,
+so workspaces with the same harnesses share Docker's layer cache. Without a workspace it builds
+the shared `atelier-task`, and a `[sandbox] image` is built with what `--agents` says. It
+refuses an image of that name that it did not build (no `dev.atelier.task-layer` label: a
+custom image) unless `--force`; an `atelier-task` from before the label is replaced. It
+refuses to build for root (UID 0) or for a user name the image's
 `useradd` would not take; a name or UID the base already has for someone else (a host user
 named `daemon`) fails in the first layer, before the downloads. It pulls the base (a release of
 atl names the one built with it by digest; a local build uses `atelier-base` from
 `./build-images`, or `--base`; never a floating tag no one asked for), then runs `docker build`
 of the task layer from stdin with no context (Docker's legacy builder works too), its output
 shown as it comes, and checks that the image is on the daemon afterwards (a buildx
-`docker-container` builder keeps it to itself: `docker buildx use default`). Without
-`--agents` it asks on a terminal (1 Claude Code, 2 Antigravity, 3 both), its default (and the
-choice without a terminal or with `--yes`) the agent CLIs the image has plus the workspace's
-`harness`, Claude Code when neither says anything. Docker caches each layer: `--update` passes
+`docker-container` builder keeps it to itself: `docker buildx use default`). For the shared
+image without a workspace or a `[sandbox] image`, without `--agents` it asks on a terminal (1
+Claude Code, 2 Antigravity, 3 both), its default (and the choice without a terminal or with
+`--yes`) the agent CLIs the image has plus the default harness, Claude Code when neither says
+anything. Docker caches each layer: `--update` passes
 `CLAUDE_REFRESH` so that Claude Code is fetched again (the Antigravity CLI's layer is keyed by
-its current version, looked up on every build). Existing task containers keep the image they
-were made from ([Lifecycle](#lifecycle)). `atl image status [--json]` shows the image's name,
-whether it is there, its ID, whether atl built it (`atl_built`), the agent CLIs on a session's
-PATH in it (a throwaway container of it, no network) and the base atl would use.
+its current version, looked up on every build); `atl harness update` is that build of the
+workspace's own image, then the versions and the restart offer ([harness.md](harness.md#updates)).
+A harness's settings (`model`, `args`, `env` in its `[harnesses.<name>]` table) need no
+rebuild: they apply at each session launch, `env` passed by name like the token
+([harness.md](harness.md#settings)). Existing task containers move onto the new
+image at a session start once nothing runs in them, or with `atl restart`
+([Lifecycle](#lifecycle)); the build ends with what is left: `Next: atl harness login <name>`
+for a harness not logged in, `atl restart --stale` for the tasks on an older image.
+
+After a build of a workspace's own image, and after atl replaces a task container (`atl
+restart`, or a session start that replaces a stale one; not a first container), atl removes
+the workspace's old images: only untagged (dangling) ones with atl's
+`dev.atelier.task-layer=1` and the workspace's `dev.atelier.workspace` label (the suffix of
+its image tag) that no container (running or not) was made from, with `docker
+image rm` (no `-f`). Never a tagged image (the shared `atelier-task`, a custom one), nor
+another workspace's, nor a foreign image.
+
+`atl image status [--json]` shows the image's name, whether it is there, its ID, whether atl
+built it (`atl_built`), the agent CLIs on a session's PATH in it (a throwaway container of it, no
+network), the base atl would use, the harnesses the workspace enables, and whether it still
+runs on the shared legacy image.
 
 From a clone, `./build-images` builds the base `atelier-base` from source (the Dockerfile's
 `base` stage; docker build arguments are passed on), the path for changing the base; then
@@ -181,7 +228,7 @@ The session's start context tells Claude all of this.
 | a mount of `/var/run/docker.sock` becomes the gate's socket | testcontainers/localstack stay under the same rules |
 | refused: privileged, host network/PID/IPC, added capabilities, devices, security options, other runtimes, volume driver options, log drivers other than `json-file`/`local`/`none`, unknown container settings | each is a way out of the container |
 | images: pull and build allowed, remove refused; build from a remote URL refused; a pull (also `/distribution`) only from an [allowed registry](#registries-tasks-may-pull-from) | images are shared; the daemon fetches from the host's network, with host credentials |
-| a pull or build may not name a tag atl's own containers run from (`atelier-task`, `atelier`, `atelier-base`, the workspace's and every project's image, in any spelling); a build may only tag in the task's namespace (`atl_4a2f21`, `atl_4a2f21-api`, `atl_4a2f21_x`, `atl_4a2f21/x`, with any `:tag`; no registry, no digest: compose's `<project>-<service>` names are in it), nor pull (`--pull`, `--platform`: pull the base image first); builds get the task's label; pulling all tags, tag, import, load, commit refused | a task could swap what later tasks, the assistant and `atl token` run, or what a host-side `docker run` or compose project runs (`shop-api`, an unpulled `postgres:16`), or another task's images |
+| a pull or build may not name a tag atl's own containers run from (`atelier-task`, every `atelier-task-<workspace>`, `atelier`, `atelier-base`, the workspace's and every project's image, in any spelling); a build may only tag in the task's namespace (`atl_4a2f21`, `atl_4a2f21-api`, `atl_4a2f21_x`, `atl_4a2f21/x`, with any `:tag`; no registry, no digest: compose's `<project>-<service>` names are in it), nor pull (`--pull`, `--platform`: pull the base image first); builds get the task's label; pulling all tags, tag, import, load, commit refused | a task could swap what later tasks, the assistant and `atl harness login` run, or what a host-side `docker run` or compose project runs (`shop-api`, an unpulled `postgres:16`), or another task's images |
 | BuildKit refused (`DOCKER_BUILDKIT=0` is set) | the gate cannot inspect BuildKit sessions |
 | a build's Dockerfile may not have `ONBUILD`, nor `ADD` from a URL or with a variable in a source (use `COPY`, or download in a `RUN` step); it must be a regular file in the context, sent uncompressed or gzipped | the daemon fetches an `ADD` URL from the host's network (its loopback services, a cloud's metadata address) |
 | a build's base images (each `FROM` image, each `COPY --from` that is no earlier stage) must be here already (`docker pull` them first), from an allowed registry, without `ONBUILD` triggers; the daemon gets the Dockerfile naming each by its ID | the builder would pull a missing one from any registry; triggers run in the build, unchecked (an `ADD` URL in one is fetched from the host's network); a tag moved during the build changes nothing |
@@ -257,13 +304,15 @@ Your Claude login, if any, stays on the host. Task sessions and the assistant lo
 token:
 
 ```bash
-atl token            # the default agent's login; Claude Code: claude setup-token in a tmux window
-atl token --agent antigravity   # agy's Google login in a throwaway container; /quit when signed in
-atl token --paste    # store a token you already have (no echo, or from stdin)
+atl harness login claude        # claude setup-token in a tmux window
+atl harness login antigravity   # agy's Google login in a throwaway container; /quit when signed in
+atl harness login claude --paste  # store a token you already have (no echo, or from stdin)
 ```
 
-`atl token --agent claude` runs `claude setup-token` in a throwaway container of the task image
-(`docker run --rm -it --pull=never`, as your user, no mounts, only `TERM`, `LANG` and
+`atl token [--agent X] [--paste]` is the older name (without `--agent`: the default harness's
+login). `atl harness login claude` checks that the task image has `claude` (else it names
+`atl harness add claude`), then runs `claude setup-token` in a throwaway container of the
+task image (`docker run --rm -it --pull=never`, as your user, no mounts, only `TERM`, `LANG` and
 `HOME=/tmp`); with `ATL_SANDBOX=off`, on the host. The token is minted by that image's own
 `claude`, so the image is never pulled for it: a missing image (also a custom
 `[sandbox] image`) is an error.
@@ -271,19 +320,23 @@ atl token --paste    # store a token you already have (no echo, or from stdin)
 It is stored in `<workspace>/run/claude-token.json` (mode 0600), which no container sees.
 `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY` in atl's environment win over the stored token.
 
-- It lasts a year: `atl doctor` warns 30 days before, fails after. Run `atl token --agent claude` again.
+- It lasts a year: `atl doctor` warns 30 days before, fails after. Run `atl harness login claude` again.
+  An old token still counts as logged in (only Anthropic knows whether it expired): `atl harness
+  ls` and each session start warn instead ([harness.md](harness.md#selection)).
 - Passed to each session by name (`docker exec -e`): never on a command line or in the
   container's config. A new token reaches the next session without a new container.
 - Token sessions can only make model requests: no claude.ai connectors, no Remote Control.
 
 Antigravity sessions need no Claude token. They log in with your Google login, kept by
-`atl token --agent antigravity` (agy in a throwaway container of the task image with a scratch
+`atl harness login antigravity` (agy in a throwaway container of the task image with a scratch
 home: sign in, paste the code back, `/quit`; atl keeps agy's OAuth token and default project in
 `<workspace>/run/agy/auth/`, which no container sees, and mounts the token file read-only into
 each task container); or with `GEMINI_API_KEY`, or `AGY_ADC_AUTH` with
 `GOOGLE_CLOUD_QUOTA_PROJECT`, `GOOGLE_CLOUD_LOCATION` and `GOOGLE_APPLICATION_CREDENTIALS` (a
 file in a `[sandbox] mounts` path), from atl's environment and passed by name the same way.
-With none, agy's own Google login in its window, stored in the task's Antigravity config dir.
+Without any of these Antigravity is not ready: new sessions neither offer nor start it until it
+is logged in (`atl harness login antigravity`, or `l` on the TUI's Harnesses screen `H`), even
+if you used to log agy in once per task in its window.
 Whatever agy logs in with is readable by the task's agent: the stored token can act as your
 Google account within its scope in every task ([harness.md](harness.md#authentication)).
 Your agy look-and-behaviour settings (an allow-list: no permissions, modes, proxies or scripts),

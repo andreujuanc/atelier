@@ -167,8 +167,8 @@ func (a *App) assistantGateLog() string {
 }
 
 // assistantSpec describes the assistant's container: one per workspace,
-// made from the workspace's task image ($ATL_SANDBOX_IMAGE, else the
-// default; never a project's). It sees, at the same paths as here, the
+// made from the workspace's task image (WorkspaceImage; never a
+// project's). It sees, at the same paths as here, the
 // assistant dir and its own Claude config dir (Paths.AssistantClaudeDir,
 // as $CLAUDE_CONFIG_DIR), and its run dir (the atl binary, its gate's
 // sockets) at sandbox.RunMount, read-only; nothing else: no tasks, no repos,
@@ -180,8 +180,12 @@ func (a *App) assistantGateLog() string {
 // image is never pulled (--pull=never): the assistant runs the image's
 // claude with its token, so the image must be one the user built or
 // pulled, not whatever a registry has under that name.
-func (a *App) assistantSpec() (sandbox.Spec, error) {
+func (a *App) assistantSpec(ctx context.Context) (sandbox.Spec, error) {
 	home, err := os.UserHomeDir()
+	if err != nil {
+		return sandbox.Spec{}, err
+	}
+	img, err := a.sandboxImage(ctx)
 	if err != nil {
 		return sandbox.Spec{}, err
 	}
@@ -190,7 +194,7 @@ func (a *App) assistantSpec() (sandbox.Spec, error) {
 	claude := a.Paths.AssistantClaudeDir()
 	spec := sandbox.Spec{
 		ID:      id,
-		Image:   a.Sandbox.Image,
+		Image:   img,
 		User:    fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()),
 		Workdir: dir,
 		NoPull:  true,
@@ -251,7 +255,7 @@ func (a *App) ensureAssistantSandbox(ctx context.Context, busy bool) (string, er
 	if err := startGate(a.AtlBin, a.Paths.Workspace, runDir, a.assistantGateLog()); err != nil {
 		return "", err
 	}
-	spec, err := a.assistantSpec()
+	spec, err := a.assistantSpec(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -269,7 +273,7 @@ func (a *App) ensureAssistantSandbox(ctx context.Context, busy bool) (string, er
 		}
 		return a.seedClaudeDirAt(a.Paths.AssistantClaudeDir(), []string{a.Paths.AssistantDir()}, "the assistant")
 	}
-	container, stale, err := sandbox.Ensure(ctx, a.docker(), spec, func() bool { return busy }, fresh)
+	container, stale, err := sandbox.Ensure(ctx, a.docker(), spec, func(bool) bool { return busy }, fresh)
 	if err != nil {
 		if errors.Is(err, sandbox.ErrNotAgent) {
 			return "", err
@@ -293,7 +297,7 @@ func assistantImageMissing(image string) error { return unpulledImageMissing(ima
 // image is not on the Docker daemon, which atl does not pull for who (it
 // runs the image's claude with the token).
 func unpulledImageMissing(image, who string) error {
-	if image == sandbox.DefaultImage {
+	if sandbox.AtlImage(image) {
 		return missingImage(image, "default")
 	}
 	return errors.New("task image " + image + " (from $ATL_SANDBOX_IMAGE) is not on the Docker daemon, and atl does not pull it for " + who + " " +

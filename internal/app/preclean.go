@@ -342,7 +342,7 @@ type learnerRun func(ctx context.Context, argv []string, stdin []byte) (stdout, 
 // errNoAgyLearnAuth is what starting a sandboxed learner of Antigravity
 // without a login says.
 var errNoAgyLearnAuth = errors.New("atl learn's analysis agent is Antigravity, which runs in atl learn's container and needs " +
-	"an Antigravity login there: run `atl token --agent antigravity` (or set GEMINI_API_KEY or AGY_ADC_AUTH where atl runs)")
+	"an Antigravity login there: run `atl harness login antigravity` (or set GEMINI_API_KEY or AGY_ADC_AUTH where atl runs)")
 
 // learnerAuth returns the variables that authenticate agent's calls in the
 // learner's container, which each call gets by name: Claude Code's token
@@ -374,12 +374,10 @@ func (a *App) learnerAuth(agent harness.Name) (map[string]string, error) {
 // whose variables each call gets by name (docker exec -e). With the
 // sandbox off ($ATL_SANDBOX=off), as the assistant there: the agent from
 // the host, with the user's config (Claude's, ~/.gemini), in a new empty
-// dir that stop removes.
+// dir that stop removes. agent is a harness (learn.Config.Learner makes it
+// Claude Code or Antigravity).
 func (a *App) startLearner(ctx context.Context, agent harness.Name) (learnerRun, func(), error) {
-	bin := "claude"
-	if agent == harness.Antigravity {
-		bin = "agy"
-	}
+	bin := harness.MustGet(agent).Binary()
 	if a.Sandbox == nil {
 		if _, err := exec.LookPath(bin); err != nil {
 			return nil, nil, fmt.Errorf("%s is not on PATH", bin)
@@ -415,7 +413,7 @@ func (a *App) startLearner(ctx context.Context, agent harness.Name) (learnerRun,
 			a.warnf("learn: remove the learner's container %s: %v", sandbox.ContainerName(a.learnerID()), err)
 		}
 	}
-	spec, err := a.learnerSpec(agent)
+	spec, err := a.learnerSpec(ctx, agent)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -513,26 +511,30 @@ const learnerWorkdir = "/tmp/atl-learner"
 func (a *App) learnerID() string { return sandbox.LearnerID(a.Paths.LearnerClaudeDir()) }
 
 // learnerSpec describes the learner's container for agent: from the
-// workspace's task image ($ATL_SANDBOX_IMAGE, else the default; never a
-// project's), never pulled. It mounts its agent's own config dir and
-// nothing else: for Claude Code Paths.LearnerClaudeDir, as
+// workspace's task image (WorkspaceImage; never a project's), never
+// pulled. It mounts its agent's own config dir and nothing else: for Claude Code Paths.LearnerClaudeDir, as
 // $CLAUDE_CONFIG_DIR; for Antigravity Paths.LearnerAgyDir at ~/.gemini,
-// with the token file of the login `atl token --agent antigravity` stored,
+// with the token file of the login `atl harness login antigravity` stored,
 // if any, read-only on top (as a task container has it, see
-// sandboxSpecFor), and agy's settings for a container (agyContainerEnv).
+// sandboxSpecFor). Either gets its Harness.ContainerEnv (agy's settings
+// for a container).
 // No task dir, repo, run dir (no gate, no atl binary, no Docker), other
 // part of the workspace, nor $ATL_SANDBOX_MOUNTS. It works in
 // learnerWorkdir, an empty dir. What it reads comes on stdin, what it says
 // goes to stdout.
-func (a *App) learnerSpec(agent harness.Name) (sandbox.Spec, error) {
+func (a *App) learnerSpec(ctx context.Context, agent harness.Name) (sandbox.Spec, error) {
 	home, err := os.UserHomeDir()
+	if err != nil {
+		return sandbox.Spec{}, err
+	}
+	img, err := a.sandboxImage(ctx)
 	if err != nil {
 		return sandbox.Spec{}, err
 	}
 	id := a.learnerID()
 	spec := sandbox.Spec{
 		ID:      id,
-		Image:   a.Sandbox.Image,
+		Image:   img,
 		User:    sandboxUser(),
 		Workdir: learnerWorkdir,
 		NoPull:  true,
@@ -552,9 +554,6 @@ func (a *App) learnerSpec(agent harness.Name) (sandbox.Spec, error) {
 		if tok := a.agyAuthToken(); tok != "" {
 			spec.Mounts = append(spec.Mounts, sandbox.Mount{Src: tok, Dst: filepath.Join(gemini, filepath.FromSlash(agyTokenRel)), RO: true})
 		}
-		for k, v := range agyContainerEnv {
-			spec.Env[k] = v
-		}
 	} else {
 		claude := a.Paths.LearnerClaudeDir()
 		if err := os.MkdirAll(claude, 0o700); err != nil {
@@ -562,6 +561,9 @@ func (a *App) learnerSpec(agent harness.Name) (sandbox.Spec, error) {
 		}
 		spec.Env["CLAUDE_CONFIG_DIR"] = claude
 		spec.Mounts = []sandbox.Mount{{Src: claude, Dst: claude}}
+	}
+	for k, v := range harness.MustGet(agent).ContainerEnv() {
+		spec.Env[k] = v
 	}
 	for _, k := range []string{"LANG", "LC_ALL", "TZ"} {
 		if v := os.Getenv(k); v != "" {

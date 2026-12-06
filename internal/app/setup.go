@@ -66,18 +66,23 @@ type SetupStatus struct {
 	// Known: Installed could be told (the image is there and answered).
 	Known bool
 	// Image is the workspace's task image (WorkspaceImage; sandbox on);
-	// SharedImage: it is sandbox.DefaultImage, the one every workspace
-	// without [sandbox] image uses; CustomImage: another one, on the daemon but
-	// atl did not build it (atl image build does not rebuild it).
+	// SharedImage: it is the shared sandbox.DefaultImage (atl without a
+	// workspace, or Legacy); Legacy: the workspace has no own image yet
+	// and runs on the shared one (its first build moves it to OwnImage);
+	// Managed: the workspace's harnesses are its [harnesses.*] tables
+	// (App.ManagedImage); CustomImage: another one, on the daemon but atl
+	// did not build it (atl image build does not rebuild it).
 	Image       string
 	SharedImage bool
+	Legacy      bool
+	Managed     bool
 	CustomImage bool
 	// ImageMissing: Docker answered and the task image is not on it (atl
 	// image build makes it); false when that could not be told.
 	ImageMissing bool
-	// Recorded are the agents chosen for the workspace when it was made
-	// (workspace.Agents: the selector's n, atl workspace new); nil none.
-	Recorded []harness.Name
+	// Enabled are the harnesses the workspace's [harnesses.*] tables
+	// enable (App.EnabledHarnesses); nil none.
+	Enabled []harness.Name
 	// Atl is how the fixes start a command for this workspace: "atl -w
 	// <name>", or "atl" when no workspace is active.
 	Atl string
@@ -114,10 +119,10 @@ func (s SetupStatus) Pending() []SetupItem {
 }
 
 // BuildHarnesses are the agents to build the task image with when the
-// user has not said: those it has (Installed), those chosen for the
-// workspace (Recorded) and the preferred one, else Claude Code.
+// user has not said: those it has (Installed), those the workspace
+// enables (Enabled) and the preferred one, else Claude Code.
 func (s SetupStatus) BuildHarnesses() []harness.Name {
-	out := UnionAgents(s.Installed, s.Recorded)
+	out := UnionAgents(s.Installed, s.Enabled)
 	if s.Preferred != "" {
 		out = UnionAgents(out, []harness.Name{s.Preferred})
 	}
@@ -128,10 +133,15 @@ func (s SetupStatus) BuildHarnesses() []harness.Name {
 }
 
 // ImageName names the task image for a sentence: its tag, and for the
-// shared one that every workspace without [sandbox] image uses.
+// shared one, the legacy one, the workspace's own or a [sandbox] image.
 func (s SetupStatus) ImageName() string {
-	if s.SharedImage {
-		return "the task image " + s.Image + " (shared by workspaces without [sandbox] image)"
+	switch {
+	case s.Legacy:
+		return "the shared task image " + s.Image + " (this workspace has no own image yet)"
+	case s.SharedImage:
+		return "the task image " + s.Image + " (shared: no workspace)"
+	case s.Managed:
+		return "the workspace's task image " + s.Image
 	}
 	return "the task image " + s.Image + " ([sandbox] image)"
 }
@@ -222,7 +232,7 @@ func imageInfo(ctx context.Context, run sandbox.Runner, tag string) (ImageInfo, 
 		return info, err
 	}
 	info.Custom = !built && tag != sandbox.DefaultImage
-	out, err := a.docker()(ctx, imageHarnessProbeArgs(id)...)
+	out, err := a.docker()(ctx, imageHarnessProbeArgs(id, "")...)
 	if err != nil {
 		return info, errors.New("ask the image for its agent CLIs: " + cleanLine(err.Error()))
 	}
@@ -269,9 +279,8 @@ func (a *App) SetupStatus(ctx context.Context) SetupStatus {
 	}
 	s.Sandbox = a.Sandbox != nil
 	s.Atl = a.AtlCommand()
-	if a.Paths.StateDir != "" {
-		s.Recorded = workspace.Agents(a.Paths.StateDir)
-	}
+	s.Managed = a.ManagedImage()
+	s.Enabled, _ = a.EnabledHarnesses() // an unreadable atelier.toml stopped atl before
 	s.Items = append(s.Items, a.setupReposItem())
 	if s.Sandbox {
 		a.setupSandboxed(ctx, &s)
@@ -334,15 +343,18 @@ func (a *App) setupSandboxed(ctx context.Context, s *SetupStatus) {
 	st, err := a.setupImage(ctx)
 	tag := st.Tag
 	if tag == "" {
-		tag = a.WorkspaceImage()
+		tag = a.BuildTag()
 	}
-	s.Image, s.SharedImage = tag, tag == sandbox.DefaultImage
-	s.CustomImage = err == nil && st.Present && st.Err == "" && !st.AtlBuilt && !s.SharedImage
+	s.Image, s.SharedImage, s.Legacy = tag, tag == sandbox.DefaultImage, st.Legacy
+	s.CustomImage = err == nil && st.Present && st.Err == "" && !st.AtlBuilt && !sandbox.AtlImage(tag)
 	shown := tag
-	if s.SharedImage {
+	switch {
+	case s.Legacy:
+		shown = tag + " (shared legacy image, rebuild to move to " + a.OwnImage() + ")"
+	case s.SharedImage:
 		shown = tag + " (shared)"
 	}
-	item := SetupItem{ID: SetupImage, Name: "Task image", Required: true, Key: "I"}
+	item := SetupItem{ID: SetupImage, Name: "Task image", Required: true, Key: "H"}
 	switch {
 	case err != nil:
 		item.State, item.Text = SetupMissing, "cannot tell whether "+tag+" is built: "+shortLine(err.Error(), 100)
@@ -363,11 +375,26 @@ func (a *App) setupSandboxed(ctx context.Context, s *SetupStatus) {
 		} else {
 			item.Text = shown + ": " + harnessLabels(st.Harnesses)
 		}
+		if missing := notIn(s.Enabled, st.Harnesses); s.Managed && !s.Legacy && len(missing) > 0 && item.State == SetupOK {
+			item.State, item.Text = SetupWarn, item.Text+"; "+harnessLabels(missing)+" enabled, rebuild needed"
+		}
+		if s.Legacy && item.State == SetupOK {
+			item.State = SetupWarn // works, but should move
+		}
 	}
-	list := HarnessList(s.BuildHarnesses())
-	item.Fix = s.Atl + " image build --agents " + list
-	if item.State == SetupOK {
-		item.Fix += " (to rebuild or change its agents)"
+	switch {
+	case s.Managed:
+		item.Fix = s.Atl + " image build"
+		if s.Legacy {
+			item.Fix += " (moves the workspace to " + a.OwnImage() + ", keeping the harnesses it has)"
+		} else if item.State == SetupOK {
+			item.Fix += " (rebuilds what [harnesses.*] enables; " + s.Atl + " harness add/rm changes that)"
+		}
+	default:
+		item.Fix = s.Atl + " image build --agents " + HarnessList(s.BuildHarnesses())
+		if item.State == SetupOK {
+			item.Fix += " (to rebuild or change its agents)"
+		}
 	}
 	if s.CustomImage {
 		// Not atl's to rebuild: whoever built it adds an agent.
@@ -379,6 +406,17 @@ func (a *App) setupSandboxed(ctx context.Context, s *SetupStatus) {
 		item.Fix = "rebuild " + tag + " the way it was built, or remove [sandbox] image to use atl's"
 	}
 	s.Items = append(s.Items, item)
+}
+
+// notIn are the names of a that are not in b.
+func notIn(a, b []harness.Name) []harness.Name {
+	var out []harness.Name
+	for _, n := range a {
+		if !slices.Contains(b, n) {
+			out = append(out, n)
+		}
+	}
+	return out
 }
 
 // setupImageInfo is what setupImages remembers of a task image.
@@ -397,7 +435,10 @@ var setupImages sync.Map // image ID → setupImageInfo
 // (one docker image inspect) is one already asked, not built when there
 // is none, else ImageStatus.
 func (a *App) setupImage(ctx context.Context) (ImageStatus, error) {
-	tag := a.WorkspaceImage()
+	tag, legacy, err := a.WorkspaceImage(ctx)
+	if err != nil {
+		return ImageStatus{Tag: tag}, err
+	}
 	id, err := a.imageID(ctx, tag)
 	if sandbox.IsNoSuch(err) {
 		return ImageStatus{Tag: tag}, nil
@@ -405,7 +446,7 @@ func (a *App) setupImage(ctx context.Context) (ImageStatus, error) {
 	if err == nil {
 		if v, ok := setupImages.Load(id); ok {
 			info := v.(setupImageInfo)
-			return ImageStatus{Tag: tag, Present: true, ID: id, Harnesses: slices.Clone(info.harnesses), AtlBuilt: info.atlBuilt}, nil
+			return ImageStatus{Tag: tag, Legacy: legacy, Present: true, ID: id, Harnesses: slices.Clone(info.harnesses), AtlBuilt: info.atlBuilt}, nil
 		}
 	}
 	st, err := imageStatus(a, ctx)
@@ -441,32 +482,36 @@ func (a *App) setupHost(s *SetupStatus) {
 }
 
 // setupHarnessItem is the workspace harness item of s: pref (the raw
-// preference) and prefErr (why it is not a harness).
+// preference) and prefErr (why it is not a harness). Its key is the
+// Harnesses screen's, where the default is set and a harness added.
 func setupHarnessItem(s SetupStatus, pref string, prefErr error) SetupItem {
-	item := SetupItem{ID: SetupHarness, Name: "Default agent", Key: "H"}
-	item.Fix = "set harness = \"claude\" or \"antigravity\" in atelier.toml (H in the TUI), or remove it to be asked"
+	item := SetupItem{ID: SetupHarness, Name: "Default harness", Key: "H"}
+	item.Fix = s.Atl + " harness default <name> (H in the TUI) sets the default, preselected for new sessions"
 	where := "the task image"
 	if !s.Sandbox {
 		where = "PATH"
 	}
+	add := "" // how to install the default, when it is not
 	switch {
 	case prefErr != nil:
 		item.State, item.Required = SetupMissing, true
-		item.Text = shortLine(pref, 30) + " (" + s.PreferredFrom + ") is not an agent: claude or antigravity"
+		item.Text = shortLine(pref, 30) + " (" + s.PreferredFrom + ") is not a harness: claude or antigravity"
 	case s.Preferred != "" && s.Known && !slices.Contains(s.Installed, s.Preferred):
 		item.State, item.Required = SetupMissing, true
 		item.Text = harness.Product(s.Preferred) + " (" + s.PreferredFrom + "), but " + where + " does not have it"
 		if s.Sandbox {
-			item.Key = "I"
-			item.Fix = s.Atl + " image build --agents " + HarnessList(s.BuildHarnesses()) + ", or change the default (H)"
-			if s.CustomImage {
-				item.Key = "H"
-				item.Fix = "add it to the custom image " + s.Image + ", or change the default (H)"
+			add = s.Atl + " image build --agents " + HarnessList(s.BuildHarnesses())
+			if s.Managed {
+				add = s.Atl + " harness add " + string(s.Preferred)
 			}
+			if s.CustomImage {
+				add = "add it to the custom image " + s.Image
+			}
+			item.Fix = add + ", or change the default (H in the TUI)"
 		}
 	case s.Preferred != "":
 		item.State = SetupOK
-		item.Text = harness.Product(s.Preferred) + " (" + s.PreferredFrom + ")"
+		item.Text = harness.Product(s.Preferred) + " (" + s.PreferredFrom + "), preselected for new sessions"
 	case len(s.Installed) > 1:
 		item.State = SetupOK
 		item.Text = "none: each new session asks (" + harnessLabels(s.Installed) + " installed)"
@@ -475,13 +520,13 @@ func setupHarnessItem(s SetupStatus, pref string, prefErr error) SetupItem {
 		item.Text = "none: sessions run the one installed, " + harness.Product(s.Installed[0])
 	default:
 		item.State = SetupOK
-		item.Text = "none: sessions run the agent installed (asking when both are)"
+		item.Text = "none: sessions run the harness installed (asking when several are ready)"
 	}
 	if s.PreferredFrom == "$"+harness.EnvVar && pref != "" {
-		// The user's variable wins over atelier.toml (and H's write).
+		// The user's variable wins over atelier.toml (and what H writes).
 		item.Fix = "change or unset $" + harness.EnvVar + " in your environment (it overrides harness in atelier.toml)"
-		if item.Key == "I" {
-			item.Fix = s.Atl + " image build --agents " + HarnessList(s.BuildHarnesses()) + ", or " + item.Fix
+		if add != "" {
+			item.Fix = add + ", or " + item.Fix
 		}
 	}
 	return item
@@ -492,7 +537,7 @@ func setupHarnessItem(s SetupStatus, pref string, prefErr error) SetupItem {
 // assistant and atl learn need it).
 func (a *App) setupTokenItem(preferred harness.Name, atl string) SetupItem {
 	item := SetupItem{ID: SetupToken, Name: "Claude token", Required: preferred == "" || preferred == harness.Claude,
-		Fix: atl + " token --agent claude", Key: "T"}
+		Fix: atl + " harness login claude", Key: "H"}
 	need := "Claude Code sessions need it"
 	if !item.Required {
 		need = "only Claude Code sessions, the assistant and atl learn need it"
@@ -534,7 +579,7 @@ func (a *App) setupTokenItem(preferred harness.Name, atl string) SetupItem {
 }
 
 // setupAgyAuthItem says how Antigravity sessions log in: a key in the
-// environment, or the login `atl token --agent antigravity` stored. Without
+// environment, or the login `atl harness login antigravity` stored. Without
 // either it is missing (agy would ask for a Google login in each task's
 // window): required when the workspace prefers Antigravity, or prefers
 // none and Claude Code is not installed (s.Claude), else a warning.
@@ -552,11 +597,11 @@ func (a *App) setupAgyAuthItem(s SetupStatus) SetupItem {
 			item.Text = "stored by atl token on " + fi.ModTime().Local().Format(time.DateOnly) + " (mounted read-only into task containers)"
 		}
 	default:
-		item.State, item.Text = SetupMissing, "not logged in — press T"
+		item.State, item.Text = SetupMissing, "not logged in — press H"
 		if !item.Required {
 			item.State = SetupWarn
 		}
-		item.Fix, item.Key = s.Atl+" token --agent antigravity", "T"
+		item.Fix, item.Key = s.Atl+" harness login antigravity", "H"
 	}
 	return item
 }

@@ -233,10 +233,10 @@ func checkBranchPushed(ctx context.Context, t *model.Task, name, repo string) er
 
 // RemoveRepos removes repos names from the open task ref (see RemoveRepo),
 // one after the other, under the task's lock, restarting the task's
-// sessions around the removals when they would go on seeing a repo (the
-// rule of AddRepos: addNeedsRestart). A running container keeps its
-// mounts, and Claude keeps the ro repos it got with --add-dir: the
-// sessions' windows are closed and the container removed (which ends
+// sessions around the removals (restartTask) when they would go on seeing
+// a repo (the rule of AddRepos: addNeedsRestart). A running container
+// keeps its mounts, and Claude keeps the ro repos it got with --add-dir:
+// the sessions' windows are closed and the container removed (which ends
 // whatever runs in it), the repos removed, and the same conversations
 // resumed in a new container made without them.
 //
@@ -245,7 +245,7 @@ func checkBranchPushed(ctx context.Context, t *model.Task, name, repo string) er
 // whole call; then each repo is checked (checkRemove), and one that fails
 // is in the result's Failed and is not removed; when none is left nothing
 // is restarted. Then, unless o.ForceRestart, a task where things run
-// (taskActivity) is refused with a *BusyError, before anything changes.
+// (busyLines) is refused with a *BusyError, before anything changes.
 // Once the sessions are closed the rest runs to its end even if ctx is
 // cancelled, and they are resumed even if every removal failed.
 func (a *App) RemoveRepos(ctx context.Context, ref string, names []string, o RemoveOpts) (*RemoveResult, error) {
@@ -309,45 +309,31 @@ func (a *App) RemoveRepos(ctx context.Context, ref string, names []string, o Rem
 	if err != nil {
 		return nil, err
 	}
-	var stopped []int64
-	if need {
-		if !o.ForceRestart {
-			running, err := a.taskActivity(ctx, t)
+	remove := func(ctx context.Context) {
+		for _, r := range args {
+			nt, err := a.removeRepoLocked(ctx, t.ID, r.Name, o.Force)
 			if err != nil {
-				running = []string{"cannot tell what runs in it: " + cleanLine(err.Error())}
+				res.Failed = append(res.Failed, fmt.Errorf("%s: %w", r.Name, err))
+				continue
 			}
-			if len(running) > 0 {
-				return nil, &BusyError{Slug: t.Slug, Running: running, Verb: "remove"}
-			}
+			res.Task = nt
+			res.Removed = append(res.Removed, r)
 		}
-		if stopped, err = a.stopSessions(ctx, t); err != nil {
-			return nil, err
-		}
-		// The sessions are down: nothing may cut the rest short.
-		ctx = context.WithoutCancel(ctx)
 	}
-	for _, r := range args {
-		nt, err := a.removeRepoLocked(ctx, t.ID, r.Name, o.Force)
-		if err != nil {
-			res.Failed = append(res.Failed, fmt.Errorf("%s: %w", r.Name, err))
-			continue
-		}
-		res.Task = nt
-		res.Removed = append(res.Removed, r)
+	if !need {
+		remove(ctx)
+		return res, nil
 	}
-	if len(stopped) > 0 {
-		n, err := a.resumeSessions(ctx, t, stopped)
-		res.Restarted = n
-		if err != nil {
-			return res, fmt.Errorf("task %s: resume its sessions (r resumes them, or atl resume): %w", t.Slug, err)
-		}
-		fmt.Fprintf(a.out(), "restarted %d session(s) of %s\n", n, t.Slug)
+	n, removed, err := a.restartTask(ctx, t, o.ForceRestart, "remove", remove)
+	if err != nil && !removed {
+		return nil, err
 	}
-	return res, nil
+	res.Restarted = n
+	return res, err
 }
 
 // RemoveCheck is what a RemoveRepos of names on task ref without
-// ForceRestart would find running in the task (see taskActivity), changing
+// ForceRestart would find running in the task (see busyLines), changing
 // nothing: empty when it would go on (nothing runs, or no restart is
 // needed). Not knowing what runs is a line too. A name the task does not
 // have counts as nothing.
@@ -369,9 +355,5 @@ func (a *App) RemoveCheck(ctx context.Context, ref string, names []string) ([]st
 	if err != nil || !need {
 		return nil, err
 	}
-	running, err := a.taskActivity(ctx, t)
-	if err != nil {
-		running = []string{"cannot tell what runs in it: " + cleanLine(err.Error())}
-	}
-	return running, nil
+	return a.busyLines(ctx, t), nil
 }

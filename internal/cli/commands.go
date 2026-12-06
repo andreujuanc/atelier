@@ -221,6 +221,93 @@ func (c *cli) rmCmd() *cobra.Command {
 	return cmd
 }
 
+func (c *cli) restartCmd() *cobra.Command {
+	var stale, forceRestart bool
+	cmd := &cobra.Command{
+		Use:   "restart [<task>...] [--stale] [--force-restart]",
+		Short: "Restart tasks onto a new container (their image as it is now), resuming their sessions; prints slug and count",
+		Long: "Restart open tasks onto a new container, made from their image as it is now (after atl image build) and\n" +
+			"their current repos and settings; prints slug and the number of sessions resumed per task restarted.\n\n" +
+			"Live sessions are closed, the container removed and the same conversations resumed, each in its own\n" +
+			"harness; a task with no live session only loses its container (its next session makes the new one). A\n" +
+			"task whose container is current is restarted all the same. What was installed in the old container is lost.\n\n" +
+			"--stale restarts every open task whose container was made from an older image than its image name has now.\n\n" +
+			"It never waits: a task where things run (an agent working or waiting for a permission answer, commands,\n" +
+			"background processes, shells) is not restarted but listed, with the command to run once they finish,\n" +
+			"unless --force-restart, which ends them. A task that cannot be found or restarted does not stop the others;\n" +
+			"any of them makes it exit 1.",
+		RunE: func(cmd *cobra.Command, a []string) error {
+			if stale == (len(a) > 0) {
+				return usagef("give the tasks to restart, or --stale for every task whose container is on an old image (not both)")
+			}
+			ap, err := c.App()
+			if err != nil {
+				return err
+			}
+			if ap.Sandbox == nil {
+				return app.ErrNoContainers
+			}
+			ctx := cmd.Context()
+			var slugs []string
+			var errs []error
+			if stale {
+				tasks, err := ap.StaleTasks(ctx)
+				if err != nil {
+					errs = append(errs, err) // what docker could not say; the stale ones found go on
+				}
+				if len(tasks) == 0 && err == nil {
+					fmt.Fprintln(c.stderr, "no task's container is on an old image")
+					return nil
+				}
+				for _, t := range tasks {
+					slugs = append(slugs, t.Slug)
+				}
+			} else {
+				// Each task once, however it was named.
+				seen := map[int64]bool{}
+				for _, ref := range a {
+					t, err := ap.Store.ResolveTask(ctx, ref)
+					if err != nil {
+						errs = append(errs, err)
+						continue
+					}
+					if !seen[t.ID] {
+						seen[t.ID] = true
+						slugs = append(slugs, t.Slug)
+					}
+				}
+			}
+			// Restarting a task's sessions kills their windows: run from
+			// one of them, this process gets its SIGHUP (as atl rm).
+			hup := make(chan os.Signal, 1)
+			signal.Notify(hup, syscall.SIGHUP)
+			defer signal.Stop(hup)
+			var busy []string
+			for _, slug := range slugs {
+				res, err := ap.RestartTask(ctx, slug, forceRestart)
+				var b *app.BusyError
+				switch {
+				case errors.As(err, &b):
+					busy = append(busy, b.Slug)
+					errs = append(errs, err)
+				case err != nil:
+					errs = append(errs, err)
+				default:
+					fmt.Fprintf(c.stdout, "%s\t%d\n", slug, res.Resumed)
+				}
+			}
+			if len(busy) > 0 {
+				errs = append(errs, fmt.Errorf("restart once they finish: %s restart %s (or pass --force-restart to end them)",
+					ap.AtlCommand(), strings.Join(busy, " ")))
+			}
+			return errors.Join(errs...)
+		},
+	}
+	cmd.Flags().BoolVar(&stale, "stale", false, "every open task whose container was made from an older image than its image name has now")
+	cmd.Flags().BoolVar(&forceRestart, "force-restart", false, "restart even while things run in a task (ends them)")
+	return cmd
+}
+
 func (c *cli) reposCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "repos",
@@ -448,9 +535,10 @@ func (c *cli) openCmd() *cobra.Command {
 			"window is selected, an ended or stopped one is resumed in the harness it ran in if it can\n" +
 			"be found from the task dir); --new starts a new session. Either way the window is\n" +
 			"selected before attaching.\n\n" +
-			"A new session runs in the agent harness --harness names (claude or antigravity), else\n" +
-			"the workspace's (harness in atelier.toml), else the one installed; when several are\n" +
-			"and none is chosen, atl asks on a terminal and fails otherwise.",
+			"A new session runs in the agent harness --harness names (claude or antigravity). Otherwise,\n" +
+			"when several are ready (installed and logged in), atl asks on a terminal, the default\n" +
+			"preselected; without one it takes the default (atl harness default), else the only one\n" +
+			"ready, and fails when several are and none is the default.",
 		Args: args(cobra.ExactArgs(1)),
 		RunE: func(cmd *cobra.Command, a []string) error {
 			hasSession := cmd.Flags().Changed("session")
@@ -472,12 +560,12 @@ func (c *cli) openCmd() *cobra.Command {
 			case hasSession:
 				attach, err = ap.OpenSession(cmd.Context(), a[0], sessionID)
 			case newSession:
-				err = c.withHarness(cmd, harnessName, func(h string) (err error) {
+				err = c.withHarness(cmd, ap, harnessName, func(h string) (err error) {
 					attach, err = ap.OpenNew(cmd.Context(), a[0], h)
 					return err
 				})
 			default:
-				err = c.withHarness(cmd, harnessName, func(h string) (err error) {
+				err = c.withHarness(cmd, ap, harnessName, func(h string) (err error) {
 					attach, err = ap.Open(cmd.Context(), a[0], h)
 					return err
 				})
@@ -549,7 +637,7 @@ func (c *cli) sessionCmd() *cobra.Command {
 				return err
 			}
 			var s *model.Session
-			err = c.withHarness(cmd, harnessName, func(h string) (err error) {
+			err = c.withHarness(cmd, ap, harnessName, func(h string) (err error) {
 				s, err = ap.NewSession(cmd.Context(), a[0], h)
 				return err
 			})
@@ -565,111 +653,100 @@ func (c *cli) sessionCmd() *cobra.Command {
 }
 
 // harnessFlagUsage is the help of --harness.
-const harnessFlagUsage = "the agent harness of a new session: claude or antigravity (default: harness in atelier.toml, " +
-	"else the one installed; asked on a terminal when several are)"
+const harnessFlagUsage = "the agent harness of a new session: claude or antigravity (default: asked on a terminal when several " +
+	"are ready, the default preselected; else the default, `atl harness default`, or the only one ready)"
 
-// withHarness runs start, which starts a new session, with the harness
-// choice choice ("": none). When start needs a choice (a
-// *harness.ChoiceError) and stdin is a terminal it lists the harnesses,
-// reads the user's pick and runs start again with it; with a workspace
-// active it also offers to make the pick the workspace's harness
-// (atelier.toml). Otherwise that error (which lists them and says how to
-// choose) is returned.
-func (c *cli) withHarness(cmd *cobra.Command, choice string, start func(harnessName string) error) error {
+// withHarness runs start, which starts a new session in ap, with the
+// harness choice choice ("": none). On a terminal (stdin) ap asks
+// (App.AskHarness): when several harnesses are ready start returns a
+// *harness.ChoiceError, even with a default set; then the ready ones are
+// listed, the default preselected (enter takes it), and start runs again
+// with the user's pick. Without a terminal there is nobody to ask: ap
+// takes the default, else the only one ready, else that error (which
+// lists them and says how to choose) is returned.
+func (c *cli) withHarness(cmd *cobra.Command, ap *app.App, choice string, start func(harnessName string) error) error {
 	if choice != "" {
 		if _, err := harness.Get(choice); err != nil {
 			return usageError{fmt.Errorf("--harness: %w", err)}
 		}
 	}
+	in := cmd.InOrStdin()
+	ap.AskHarness = isTerminal(in)
 	err := start(choice)
 	var ce *harness.ChoiceError
-	if !errors.As(err, &ce) || len(ce.Available) == 0 {
+	if !ap.AskHarness || !errors.As(err, &ce) || len(ce.Available) == 0 {
 		return err
 	}
-	in := cmd.InOrStdin()
-	if !isTerminal(in) {
-		return err
-	}
-	var ws *workspace.Workspace
-	if c.app != nil && c.app.Workspace != nil {
-		ws = c.app.Workspace.Workspace
-	}
-	wsName := ""
-	if ws != nil {
-		wsName = ws.Name
-	}
-	pick, remember, perr := askHarness(cmd.Context(), in, c.stderr, ce.Available, wsName)
+	pick, perr := askHarness(cmd.Context(), in, c.stderr, ce)
 	if perr != nil {
 		return perr
-	}
-	if remember && ws != nil {
-		rememberHarness(c.stderr, ws.Dir, pick)
 	}
 	return start(string(pick))
 }
 
-// rememberHarness makes name the harness of the workspace in dir (its
-// atelier.toml), saying so on w; a failure is only a warning there (the
-// session starts anyway).
-func rememberHarness(w io.Writer, dir string, name harness.Name) {
-	if err := workspace.SetHarness(dir, string(name)); err != nil {
-		fmt.Fprintf(w, "warning: %s not saved as the workspace's harness: %v\n", name, err)
-		return
+// askHarness prints ce's ready harnesses to w, numbered, the default
+// marked (and those not ready, with why), and reads from in the number
+// (or the name) of one of them, asking again on a bad answer; an empty
+// answer takes the default (if any). Once ctx is done (Ctrl-C) it
+// returns ctx's error and no pick.
+func askHarness(ctx context.Context, in io.Reader, w io.Writer, ce *harness.ChoiceError) (harness.Name, error) {
+	names := ce.Available
+	if ce.Unavailable != "" {
+		fmt.Fprintf(w, "The default agent harness, %s, is not ready.\n", ce.Unavailable)
 	}
-	fmt.Fprintf(w, "harness = %q saved in %s\n", string(name), filepath.Join(dir, workspace.File))
-}
-
-// askHarness prints the numbered list of names to w and reads, from in, the
-// number (or the name) of one of them, asking again on a bad answer. With
-// workspace not "" it then asks whether to use the pick for that
-// workspace's new sessions from now on (remember; default no). Once ctx is
-// done (Ctrl-C at either question) it returns ctx's error and no pick.
-func askHarness(ctx context.Context, in io.Reader, w io.Writer, names []harness.Name, workspace string) (pick harness.Name, remember bool, err error) {
-	fmt.Fprintln(w, "Several agent harnesses are available for the new session:")
+	fmt.Fprintln(w, "Agent harness for the new session:")
+	def := 0 // the default's number; 0 none
 	for i, n := range names {
-		fmt.Fprintf(w, "  %d. %s\n", i+1, n)
+		mark := ""
+		if n == ce.Default {
+			def, mark = i+1, " (default)"
+		}
+		fmt.Fprintf(w, "  %d. %s%s\n", i+1, n, mark)
+	}
+	atl := ce.Atl
+	if atl == "" {
+		atl = "atl"
+	}
+	for _, u := range ce.Unready {
+		mark := ""
+		if u.Name == ce.Unavailable {
+			mark = " (default)"
+		}
+		fmt.Fprintf(w, "     %s%s: %s (%s harness ls)\n", u.Name, mark, u.Why, atl)
+	}
+	prompt := fmt.Sprintf("Harness [1-%d]: ", len(names))
+	if def > 0 {
+		prompt = fmt.Sprintf("Harness [1-%d, enter = %d]: ", len(names), def)
 	}
 	r := bufio.NewReader(in)
-	for pick == "" {
-		fmt.Fprintf(w, "Harness [1-%d]: ", len(names))
+	for {
+		fmt.Fprint(w, prompt)
 		line, rerr := readLine(ctx, r)
 		if ctx.Err() != nil {
 			fmt.Fprintln(w)
-			return "", false, ctx.Err()
+			return "", ctx.Err()
 		}
 		answer := strings.TrimSpace(line)
-		if answer != "" {
+		switch {
+		case answer == "" && def > 0 && (rerr == nil || line != ""):
+			return names[def-1], nil
+		case answer != "":
 			if i, aerr := strconv.Atoi(answer); aerr == nil && i >= 1 && i <= len(names) {
-				pick = names[i-1]
-				break
+				return names[i-1], nil
 			}
 			if h, herr := harness.Get(answer); herr == nil && slices.Contains(names, h.Name()) {
-				pick = h.Name()
-				break
+				return h.Name(), nil
 			}
 			fmt.Fprintf(w, "%q is not one of them.\n", answer)
 		}
 		if rerr != nil {
 			if errors.Is(rerr, io.EOF) {
-				return "", false, errors.New("no agent harness chosen")
+				fmt.Fprintln(w)
+				return "", errors.New("no agent harness chosen")
 			}
-			return "", false, rerr
+			return "", rerr
 		}
 	}
-	if workspace == "" {
-		return pick, false, nil
-	}
-	fmt.Fprintf(w, "Use %s for new sessions in workspace %s from now on (harness in atelier.toml)? [y/N] ", pick, workspace)
-	line, _ := readLine(ctx, r)
-	if ctx.Err() != nil {
-		fmt.Fprintln(w)
-		return "", false, ctx.Err()
-	}
-	switch strings.ToLower(strings.TrimSpace(line)) {
-	case "y", "yes":
-		remember = true
-	}
-	return pick, remember, nil
 }
 
 // readLine is r.ReadString('\n') that gives up when ctx is done: atl
@@ -1075,8 +1152,8 @@ func (c *cli) taskGate(ctx context.Context, p config.Paths, slug string, taskID 
 }
 
 // reservedImages is a task gate's sandbox.Gate.Reserved: the image names
-// atl runs its own containers from, besides the default task image and
-// box image. The task image and box image the gate was started with (its
+// atl runs its own containers from, besides the default task image, every
+// workspace's own (sandbox.WorkspaceImageName) and the box image. The task image and box image the gate was started with (its
 // environment is atl's, the workspace applied) are fixed; the workspace's
 // sandbox.image and every project's image are read again on each call, so
 // a name the user sets while the gate runs is reserved at once. A file

@@ -43,17 +43,23 @@ func fail(name, detail string) Check { return Check{Name: name, Detail: detail} 
 // It does not use a.Store (it opens the database itself), so it works on an
 // App whose store failed to open.
 func (a *App) Doctor(ctx context.Context) []Check {
-	tools := []struct {
+	type tool struct {
 		name string
 		args []string
 		ver  func(out string) Check
-	}{
+	}
+	tools := []tool{
 		{"git", []string{"--version"}, nil},
 		{"tmux", []string{"-V"}, checkTmuxVersion},
-		{"claude", []string{"--version"}, nil},
-		{"agy", []string{"--version"}, nil},
-		{"gh", []string{"--version"}, nil},
 	}
+	// A row per harness, named by its binary: its version probe
+	// (VersionArgv, after the binary).
+	row := map[harness.Name]int{}
+	for _, h := range harness.All() {
+		row[h.Name()] = len(tools)
+		tools = append(tools, tool{h.Binary(), h.VersionArgv()[1:], nil})
+	}
+	tools = append(tools, tool{"gh", []string{"--version"}, nil})
 	checks := make([]Check, len(tools))
 	var wg sync.WaitGroup
 	for i, tl := range tools {
@@ -64,15 +70,7 @@ func (a *App) Doctor(ctx context.Context) []Check {
 		}()
 	}
 	wg.Wait()
-	claude, agy := -1, -1
-	for i, tl := range tools {
-		switch tl.name {
-		case "claude":
-			claude = i
-		case "agy":
-			agy = i
-		}
-	}
+	claude, agy := row[harness.Claude], row[harness.Antigravity]
 	// Antigravity rows only for those who may use it (agyRelevant): a
 	// Claude-only setup hears nothing of it.
 	showAgy := a.agyRelevant(checks[agy].OK && !checks[agy].Warn)
@@ -146,15 +144,20 @@ func (a *App) checkSandbox(ctx context.Context) []Check {
 		checks = append(checks, fail("docker", err.Error()))
 	} else {
 		checks = append(checks, pass("docker", "daemon "+ver+" via "+sandbox.UpstreamSocket()))
-		switch missing, err := sandbox.ImageMissing(ctx, a.docker(), sb.Image); {
+		tag, legacy, werr := a.WorkspaceImage(ctx)
+		switch missing, err := sandbox.ImageMissing(ctx, a.docker(), tag); {
+		case werr != nil:
+			checks = append(checks, warn("task image", werr.Error()))
 		case err != nil:
 			checks = append(checks, warn("task image", err.Error()))
-		case missing && sb.Image == sandbox.DefaultImage:
-			checks = append(checks, fail("task image", missingImageDetail(sb.Image, "default")))
+		case missing && sandbox.AtlImage(tag):
+			checks = append(checks, fail("task image", missingImageDetail(tag, "default")))
 		case missing:
-			checks = append(checks, warn("task image", sb.Image+" (from $ATL_SANDBOX_IMAGE) is not on the Docker daemon (docker will try to pull it); build it with "+sandbox.BuildImage+", or pull it"))
+			checks = append(checks, warn("task image", tag+" (from $ATL_SANDBOX_IMAGE) is not on the Docker daemon (docker will try to pull it); build it with "+sandbox.BuildImage+", or pull it"))
+		case legacy:
+			checks = append(checks, warn("task image", tag+": the shared legacy image; this workspace has no own image yet: rebuild to move to "+a.OwnImage()+" with `"+a.AtlCommand()+" image build`"))
 		default:
-			checks = append(checks, pass("task image", sb.Image))
+			checks = append(checks, pass("task image", tag))
 		}
 	}
 	tok := a.checkClaudeToken()
@@ -213,17 +216,20 @@ func agyPreferred() bool {
 // agy are set or stored (atl token), agy is found where atl runs (found), or the task image is
 // known to have it (imageHasAgy's remembered answer: no docker call).
 func (a *App) agyRelevant(found bool) bool {
-	if found || agyPreferred() || os.Getenv("GEMINI_API_KEY") != "" || os.Getenv("AGY_ADC_AUTH") != "" || a.agyAuthToken() != "" {
+	if found || agyPreferred() || agyLoginSet(agyAuth()) || a.agyAuthToken() != "" {
 		return true
 	}
 	sb, err := sandbox.FromEnv()
 	if err != nil || sb == nil {
 		return false
 	}
-	ref := "ref:" + sb.Image
-	for k, v := range a.readAgyImages() {
-		if v && (k == ref || strings.HasPrefix(k, ref+"|")) {
-			return true
+	// The workspace's image, or the shared one it may still run on.
+	for _, img := range []string{a.BuildTag(), sandbox.DefaultImage} {
+		ref := "ref:" + img
+		for k, v := range a.readAgyImages() {
+			if v && (k == ref || strings.HasPrefix(k, ref+"|")) {
+				return true
+			}
 		}
 	}
 	return false
@@ -234,7 +240,7 @@ const agyAuthCheck = "antigravity auth"
 
 // checkAgyAuth says how Antigravity sessions authenticate in task
 // containers: the agyAuthVars set where atl runs (passed by name), else the
-// login `atl token --agent antigravity` stored (stored, its token file: ""
+// login `atl harness login antigravity` stored (stored, its token file: ""
 // none), else none (a warning: agy asks for a Google login in each task's
 // window). It never shows a value.
 // Only $GEMINI_API_KEY and $AGY_ADC_AUTH authenticate agy: the variables
@@ -254,16 +260,16 @@ func checkAgyAuth(mounts []string, stored string) Check {
 			names = append(names, "$"+k)
 		}
 	}
-	if vars["GEMINI_API_KEY"] == "" && vars["AGY_ADC_AUTH"] == "" {
+	if !agyLoginSet(vars) {
 		var detail string
 		if stored != "" {
-			detail = "from " + stored + ": stored by `atl token --agent antigravity`"
+			detail = "from " + stored + ": stored by `atl harness login antigravity`"
 			if fi, err := os.Stat(stored); err == nil {
 				detail += " on " + fi.ModTime().Local().Format(time.DateOnly)
 			}
 			detail += ", mounted read-only into task containers (their agent can read it and act as your Google account within its scope)"
 		} else {
-			detail = "not logged in: run `atl token --agent antigravity` (or set $GEMINI_API_KEY); without it agy asks for a Google login " +
+			detail = "not logged in: run `atl harness login antigravity` (or set $GEMINI_API_KEY); without it agy asks for a Google login " +
 				"in each task's window"
 		}
 		if len(names) > 0 {
@@ -323,9 +329,9 @@ func (a *App) checkClaudeToken() Check {
 	on := auth.storedAt.Local().Format(time.DateOnly)
 	switch {
 	case age >= tokenLifetime:
-		return fail(name, fmt.Sprintf("the token stored by `atl token` on %s is %d days old and has expired (they last a year): run `atl token --agent claude` again", on, days))
+		return fail(name, fmt.Sprintf("the token stored by `atl token` on %s is %d days old and has expired (they last a year): run `atl harness login claude` again", on, days))
 	case age >= tokenLifetime-tokenWarnBefore:
-		return warn(name, fmt.Sprintf("the token stored by `atl token` on %s is %d days old and expires by %s (they last a year): run `atl token --agent claude` again",
+		return warn(name, fmt.Sprintf("the token stored by `atl token` on %s is %d days old and expires by %s (they last a year): run `atl harness login claude` again",
 			on, days, auth.storedAt.Add(tokenLifetime).Local().Format(time.DateOnly)))
 	}
 	return pass(name, fmt.Sprintf("from %s: stored by `atl token` on %s, %d days old (passed to task sessions by name)",

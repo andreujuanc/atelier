@@ -107,6 +107,12 @@ func TestTaskDockerfile(t *testing.T) {
 	if user < 0 || agyAt < user || userSwitch < agyAt || claudeAt < userSwitch {
 		t.Errorf("the task layer does not add the user, then agy as root, then Claude Code as the user (at %d, %d, %d, %d)", user, agyAt, userSwitch, claudeAt)
 	}
+	// BuildArgs sets each harness's install argument: the layer declares it.
+	for _, h := range harness.All() {
+		if !slices.ContainsFunc(ins, func(in string) bool { return strings.HasPrefix(in, "ARG "+h.BuildArg()+"=") }) {
+			t.Errorf("the task layer lacks ARG %s", h.BuildArg())
+		}
+	}
 	if !slices.Contains(ins, "LABEL "+TaskLayerLabel+"=1") {
 		t.Errorf("the task layer lacks LABEL %s=1", TaskLayerLabel)
 	}
@@ -403,7 +409,7 @@ func TestBuild(t *testing.T) {
 			t.Errorf("fetched %q", urls)
 		}
 		for _, w := range []string{"==> docker pull " + digestRef, "[docker pull]", "Antigravity CLI 1.5.21", "[docker build]", "==> built atelier-task",
-			"atelier-task is the task image of every workspace without [sandbox] image"} {
+			"atelier-task is the shared task image: of atl without a workspace"} {
 			if !strings.Contains(out.String(), w) {
 				t.Errorf("output lacks %q:\n%s", w, out.String())
 			}

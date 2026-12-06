@@ -314,6 +314,13 @@ type fakeDocker struct {
 	imageErr error
 	// probeErr: what the image probe fails with, if not nil.
 	probeErr error
+	// oldImage: the container was made from another image (sha256:old)
+	// than the one every image name has now (sha256:0123), as after a
+	// rebuild. docker run makes one of the current image.
+	oldImage bool
+	// imageHarnesses is what the image harness probe (imageHarnessProbeArgs)
+	// prints: the harness binaries in the current image.
+	imageHarnesses string
 }
 
 // fakeContainerID is the full ID of fakeDocker's container.
@@ -343,7 +350,11 @@ func (f *fakeDocker) run(_ context.Context, args ...string) (string, error) {
 			labels["atelier.task"] = f.task
 		}
 		b, _ := json.Marshal(labels)
-		return fakeContainerID + " true " + string(b), nil
+		image := "sha256:0123"
+		if f.oldImage {
+			image = "sha256:old"
+		}
+		return fakeContainerID + " true " + image + " " + string(b), nil
 	case "image":
 		if f.imageErr != nil {
 			return "", f.imageErr
@@ -362,6 +373,9 @@ func (f *fakeDocker) run(_ context.Context, args ...string) (string, error) {
 			}
 			return "no\n", nil
 		}
+		if slices.Contains(args, imageHarnessProbe) {
+			return f.imageHarnesses, nil
+		}
 		if image := args[len(args)-3]; f.missing[image] { // image sleep infinity
 			return "", errors.New("docker run: Unable to find image '" + image + ":latest' locally\n" +
 				"docker: Error response from daemon: pull access denied for " + image + ", repository does not exist")
@@ -374,6 +388,7 @@ func (f *fakeDocker) run(_ context.Context, args ...string) (string, error) {
 				f.agent = strings.TrimPrefix(args[i+1], "atelier.agent=")
 			}
 		}
+		f.oldImage = false
 		return fakeContainerID, nil
 	case "pull":
 		if image := args[len(args)-1]; f.missing[image] {
@@ -494,7 +509,7 @@ func TestSandboxSessionRunsInTaskContainer(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Claude ran through `docker exec` with its usual arguments.
-	if got, want := e.argv(t, s.ID), []string{"--add-dir", p.RepoPath("docs")}; !slices.Equal(got, want) {
+	if got, want := e.argv(t, s.ID), []string{"--add-dir=" + p.RepoPath("docs")}; !slices.Equal(got, want) {
 		t.Errorf("claude argv = %q, want %q", got, want)
 	}
 
@@ -879,7 +894,7 @@ func TestSandboxClaudeToken(t *testing.T) {
 	task := e.task(t, "boxed", model.StatusActive, true)
 	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "")
 	_, err := e.app.NewSession(ctx, "boxed", "")
-	if err == nil || !strings.Contains(err.Error(), "atl token") || !strings.Contains(err.Error(), "CLAUDE_CODE_OAUTH_TOKEN") {
+	if err == nil || !strings.Contains(err.Error(), "atl harness login") || !strings.Contains(err.Error(), "CLAUDE_CODE_OAUTH_TOKEN") {
 		t.Fatalf("NewSession without a token: %v", err)
 	}
 	if len(fd.changes()) != 0 || exists(e.app.Paths.RunDir("boxed")) {
@@ -957,11 +972,11 @@ func TestSandboxTaskImage(t *testing.T) {
 	task := e.task(t, "boxed", model.StatusActive, true)
 
 	e.app.Sandbox = &sandbox.Config{Image: sandbox.DefaultImage}
-	if img, from := e.app.taskImage(task); img != "atelier-task" || from != "default" {
+	if img, from, _ := e.app.taskImage(ctx, task); img != "atelier-task" || from != "default" {
 		t.Errorf("default: %s from %s", img, from)
 	}
 	e.app.Sandbox = &sandbox.Config{Image: "mine:1"}
-	if img, from := e.app.taskImage(task); img != "mine:1" || from != "$ATL_SANDBOX_IMAGE" {
+	if img, from, _ := e.app.taskImage(ctx, task); img != "mine:1" || from != "$ATL_SANDBOX_IMAGE" {
 		t.Errorf("setting: %s from %s", img, from)
 	}
 	pf := e.app.Paths.ProjectFile("shop")
@@ -972,7 +987,7 @@ func TestSandboxTaskImage(t *testing.T) {
 		t.Fatal(err)
 	}
 	task.Project = "shop"
-	if img, from := e.app.taskImage(task); img != "shop-image:2" || from != "project shop" {
+	if img, from, _ := e.app.taskImage(ctx, task); img != "shop-image:2" || from != "project shop" {
 		t.Errorf("project: %s from %s", img, from)
 	}
 	if spec, err := e.app.sandboxSpec(ctx, task); err != nil || spec.Image != "shop-image:2" {
@@ -1042,6 +1057,7 @@ func TestDoctorTaskImage(t *testing.T) {
 		return Check{}
 	}
 	t.Setenv("ATL_SANDBOX_IMAGE", "")
+	e.app.Sandbox.Image = sandbox.DefaultImage // as atl sets it from the environment
 	fd.missing = map[string]bool{sandbox.DefaultImage: true}
 	if c := check(); c.Level() != "FAIL" || !strings.Contains(c.Detail, sandbox.BuildImage) || strings.Contains(c.Detail, "\n") {
 		t.Errorf("missing default: %s %q", c.Level(), c.Detail)
@@ -1051,6 +1067,7 @@ func TestDoctorTaskImage(t *testing.T) {
 		t.Errorf("default there: %s %q", c.Level(), c.Detail)
 	}
 	t.Setenv("ATL_SANDBOX_IMAGE", "mine:1")
+	e.app.Sandbox.Image = "mine:1"
 	fd.missing = map[string]bool{"mine:1": true}
 	if c := check(); c.Level() != "warn" || !strings.Contains(c.Detail, "mine:1") {
 		t.Errorf("missing other: %s %q", c.Level(), c.Detail)
@@ -1066,6 +1083,7 @@ func TestDoctorSandboxMode(t *testing.T) {
 	e, fd := sandboxEnv(t)
 	ctx := context.Background()
 	t.Setenv("ATL_SANDBOX_IMAGE", "")
+	e.app.Sandbox.Image = sandbox.DefaultImage // as atl sets it from the environment
 	checks := func() map[string]Check {
 		t.Helper()
 		m := map[string]Check{}
@@ -1142,7 +1160,7 @@ func TestSandboxDockerUnreachable(t *testing.T) {
 	// Docker is back: the next missing thing is Claude Code's token, then
 	// the image.
 	fd.down = false
-	if _, err := e.app.NewSession(ctx, "boxed", ""); err == nil || !strings.Contains(err.Error(), "atl token") ||
+	if _, err := e.app.NewSession(ctx, "boxed", ""); err == nil || !strings.Contains(err.Error(), "atl harness login") ||
 		strings.Contains(err.Error(), "ATL_SANDBOX") {
 		t.Errorf("without a token: %v", err)
 	}
@@ -1536,11 +1554,11 @@ func TestSandboxComposeProject(t *testing.T) {
 	// Sandbox off: the project's.
 	e.app.Sandbox = nil
 	e.app.Out.(*bytes.Buffer).Reset()
-	if env := e.app.launchEnv(task, &model.Session{ID: 9}); env["COMPOSE_PROJECT_NAME"] != "shop" {
+	if env := e.app.launchEnv(task, &model.Session{ID: 9}, nil); env["COMPOSE_PROJECT_NAME"] != "shop" {
 		t.Errorf("without the sandbox: COMPOSE_PROJECT_NAME=%q, want the project's", env["COMPOSE_PROJECT_NAME"])
 	}
 	task.Project = ""
-	if env := e.app.launchEnv(task, &model.Session{ID: 9}); env["COMPOSE_PROJECT_NAME"] != "" {
+	if env := e.app.launchEnv(task, &model.Session{ID: 9}, nil); env["COMPOSE_PROJECT_NAME"] != "" {
 		t.Errorf("without the sandbox or a project: COMPOSE_PROJECT_NAME=%q", env["COMPOSE_PROJECT_NAME"])
 	}
 	if out := e.app.Out.(*bytes.Buffer).String(); out != "" {

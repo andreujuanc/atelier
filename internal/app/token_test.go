@@ -157,7 +157,7 @@ func TestStoreToken(t *testing.T) {
 	}
 	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "")
 	t.Setenv("ANTHROPIC_API_KEY", "")
-	if _, err := a.claudeAuth(); err == nil || !strings.Contains(err.Error(), "atl token") {
+	if _, err := a.claudeAuth(); err == nil || !strings.Contains(err.Error(), "atl harness login") {
 		t.Errorf("claudeAuth with a broken file: %v", err)
 	}
 }
@@ -173,7 +173,7 @@ func TestSandboxStoredToken(t *testing.T) {
 	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "")
 
 	_, err := e.app.NewSession(ctx, "boxed", "")
-	if err == nil || !strings.Contains(err.Error(), "run `atl token --agent claude`") || strings.Contains(err.Error(), "\n") {
+	if err == nil || !strings.Contains(err.Error(), "run `atl harness login claude`") || strings.Contains(err.Error(), "\n") {
 		t.Fatalf("NewSession without any token: %v", err)
 	}
 	if len(fd.changes()) != 0 {
@@ -277,7 +277,7 @@ func TestDoctorClaudeToken(t *testing.T) {
 
 	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "")
 	c := a.checkClaudeToken()
-	if c.OK || !strings.Contains(c.Detail, "atl token") {
+	if c.OK || !strings.Contains(c.Detail, "atl harness login") {
 		t.Errorf("no token: %+v", c)
 	}
 
@@ -518,11 +518,11 @@ func TestTokenRefusedInsideSandbox(t *testing.T) {
 // as the user, with no mount and no variable but TERM, LANG and HOME=/tmp.
 func TestTokenArgv(t *testing.T) {
 	a := &App{}
-	if got := a.tokenArgv("atl-token-abc123"); !slices.Equal(got, []string{"sh", "-c", tokenScript}) {
+	if got := a.tokenArgv("task-image", "atl-token-abc123"); !slices.Equal(got, []string{"sh", "-c", tokenScript}) {
 		t.Errorf("sandbox off: %q", got)
 	}
 	a.Sandbox = &sandbox.Config{Image: "task-image"}
-	got := a.tokenArgv("atl-token-abc123")
+	got := a.tokenArgv("task-image", "atl-token-abc123")
 	if len(got) < 4 || !slices.Equal(got[:4], []string{"sh", "-c", tokenContainerScript, "atl-token"}) {
 		t.Fatalf("sandbox on: %q", got)
 	}

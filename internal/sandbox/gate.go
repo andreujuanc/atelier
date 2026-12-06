@@ -62,8 +62,9 @@ type Gate struct {
 	// dir, which the gate stops without; Upstream is not used).
 	NoDocker bool
 	// Reserved returns the image names atl runs its own containers from,
-	// besides DefaultImage, BoxImage and BaseImage: the workspace's task image and
-	// every project's. A task may not create or move these tags (see
+	// besides DefaultImage, every workspace's own DefaultImage-<workspace>
+	// (WorkspaceImageName), BoxImage and BaseImage: the workspace's
+	// [sandbox] image and every project's. A task may not create or move these tags (see
 	// checkTag); an error refuses every request that would.
 	Reserved func() ([]string, error)
 	// Registries returns the registries a task may pull from (docker

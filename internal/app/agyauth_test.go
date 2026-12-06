@@ -99,7 +99,7 @@ func TestTokenAgent(t *testing.T) {
 	} {
 		st = c.st
 		if _, err := pick(""); err == nil || !strings.Contains(err.Error(), c.want) ||
-			!strings.Contains(err.Error(), "set a default agent (H in the TUI, harness in atelier.toml) or pass --agent claude|antigravity") {
+			!strings.Contains(err.Error(), "set a default harness (atl harness default <name>, H in the TUI) or pass --agent claude|antigravity") {
 			t.Errorf("%s: %v", c.name, err)
 		}
 	}
@@ -278,7 +278,7 @@ func TestAgyLogin(t *testing.T) {
 	e := newEnv(t)
 	root := filepath.Dir(e.out)
 	argsFile := filepath.Join(root, "docker-args")
-	fd := &fakeDocker{}
+	fd := &fakeDocker{imageHarnesses: "claude"}
 	e.app.Docker = fd.run
 	e.app.Sandbox = &sandbox.Config{Image: "task-image"}
 	run := e.app.Paths.RunRoot()
@@ -287,6 +287,13 @@ func TestAgyLogin(t *testing.T) {
 		t.Fatal(err)
 	}
 	scratch := func() []string { m, _ := filepath.Glob(filepath.Join(run, agyScratchPrefix+"*")); return m }
+
+	// The image has no agy: refused before any login window, with how to
+	// get it there.
+	if err := e.app.AgyLogin(context.Background(), userAtLogin(t, e)); err == nil || !strings.Contains(err.Error(), "Antigravity (agy) is not in the task image task-image") {
+		t.Fatalf("agy not in the image: %v", err)
+	}
+	fd.imageHarnesses = "claude\nagy"
 
 	// agy quit without a login: nothing stored, no scratch home left.
 	agyLoginStub(t, filepath.Join(root, "bin"), argsFile, false)

@@ -548,11 +548,15 @@ type agentDaemon struct {
 	winner  *container // the container another atl made when run fails with a name conflict
 	rootErr error      // what docker exec fails with
 	execs   [][]string // the docker exec calls
+	image   string     // the ID of the image the spec names; "": not on the daemon
 }
 
 const (
 	oldID = "0000000000000000000000000000000000000000000000000000000000000001"
 	newID = "0000000000000000000000000000000000000000000000000000000000000002"
+	// Image IDs: what atlsContainer was made from, and a rebuild under the same name.
+	oldImage = "sha256:0a"
+	newImage = "sha256:0b"
 )
 
 func (d *agentDaemon) run(_ context.Context, args ...string) (string, error) {
@@ -568,7 +572,7 @@ func (d *agentDaemon) run(_ context.Context, args ...string) (string, error) {
 			d.c = d.winner
 			return "", d.runErr
 		}
-		d.c = &container{Id: newID}
+		d.c = &container{Id: newID, Image: d.image}
 		d.c.State.Running = true
 		d.c.Config.Labels = map[string]string{}
 		for i, a := range args {
@@ -589,6 +593,8 @@ func (d *agentDaemon) run(_ context.Context, args ...string) (string, error) {
 	case "exec":
 		d.execs = append(d.execs, args)
 		return "", d.rootErr
+	case "image":
+		return d.image, nil
 	}
 	return "", nil
 }
@@ -602,9 +608,10 @@ func (d *agentDaemon) verbs() string {
 	return strings.Join(v, " ")
 }
 
-// atlsContainer is a container atl made for spec, with spec label hash.
+// atlsContainer is a container atl made for spec from image oldImage, with
+// spec label hash.
 func atlsContainer(spec Spec, running bool, hash string) *container {
-	c := &container{Id: oldID}
+	c := &container{Id: oldID, Image: oldImage}
 	c.State.Running = running
 	c.Config.Labels = map[string]string{LabelAgent: spec.ID, labelSpec: hash}
 	return c
@@ -613,31 +620,48 @@ func atlsContainer(spec Spec, running bool, hash string) *container {
 func TestEnsure(t *testing.T) {
 	spec := testSpec()
 	ctx := context.Background()
-	busy := func() bool { return true }
-	idle := func() bool { return false }
+	var imageOnly []bool // what busy was told, per call
+	busy := func(only bool) bool { imageOnly = append(imageOnly, only); return true }
+	idle := func(only bool) bool { imageOnly = append(imageOnly, only); return false }
 
+	// The image the spec names is oldImage unless a case says otherwise:
+	// newImage when it was rebuilt since the container was made (which
+	// atlsContainer's labels, all a container made before atl asked has,
+	// do not tell), "" when it is not on the daemon.
 	for _, tc := range []struct {
 		name      string
 		c         *container
-		busy      func() bool
+		image     string
+		busy      func(bool) bool
 		want      string
 		wantID    string
 		wantStale bool
 	}{
-		{"missing: create", nil, idle, "inspect run", newID, false},
-		{"running, same spec: nothing", atlsContainer(spec, true, spec.Hash()), busy, "inspect", oldID, false},
-		{"stopped, same spec: start", atlsContainer(spec, false, spec.Hash()), idle, "inspect start", oldID, false},
-		{"other spec, idle: replace", atlsContainer(spec, true, "old"), idle, "inspect rm run", newID, false},
-		{"other spec, sessions running: keep", atlsContainer(spec, true, "old"), busy, "inspect", oldID, true},
-		{"other spec but stopped: replace", atlsContainer(spec, false, "old"), busy, "inspect rm run", newID, false},
+		{"missing: create", nil, oldImage, idle, "inspect run", newID, false},
+		{"running, same spec: nothing", atlsContainer(spec, true, spec.Hash()), oldImage, busy, "inspect image", oldID, false},
+		{"stopped, same spec: start", atlsContainer(spec, false, spec.Hash()), oldImage, idle, "inspect image start", oldID, false},
+		{"other spec, idle: replace", atlsContainer(spec, true, "old"), oldImage, idle, "inspect rm run", newID, false},
+		{"other spec, sessions running: keep", atlsContainer(spec, true, "old"), oldImage, busy, "inspect", oldID, true},
+		{"other spec but stopped: replace", atlsContainer(spec, false, "old"), oldImage, busy, "inspect rm run", newID, false},
+		{"image rebuilt, idle: replace", atlsContainer(spec, true, spec.Hash()), newImage, idle, "inspect image rm run", newID, false},
+		{"image rebuilt, sessions running: keep", atlsContainer(spec, true, spec.Hash()), newImage, busy, "inspect image", oldID, true},
+		{"image rebuilt but stopped: replace", atlsContainer(spec, false, spec.Hash()), newImage, busy, "inspect image rm run", newID, false},
+		{"image not on the daemon: the spec decides", atlsContainer(spec, true, spec.Hash()), "", idle, "inspect image", oldID, false},
 	} {
-		d := &agentDaemon{t: t, c: tc.c}
+		d := &agentDaemon{t: t, c: tc.c, image: tc.image}
 		// fresh runs right before each docker run, after any docker rm.
 		fresh := func() error {
 			d.calls = append(d.calls, "fresh")
 			return nil
 		}
+		imageOnly = nil
 		id, stale, err := Ensure(ctx, d.run, spec, tc.busy, fresh)
+		// busy is told when the image is all that changed.
+		for _, only := range imageOnly {
+			if only != strings.HasPrefix(tc.name, "image rebuilt") {
+				t.Errorf("%s: busy told imageOnly %v", tc.name, only)
+			}
+		}
 		want := strings.ReplaceAll(tc.want, "run", "fresh run")
 		if err != nil || stale != tc.wantStale || d.verbs() != want || id != tc.wantID {
 			t.Errorf("%s: calls %q stale %v id %.4s… err %v; want %q stale %v id %.4s…", tc.name, d.verbs(), stale, id, err, want, tc.wantStale, tc.wantID)
@@ -673,6 +697,28 @@ func TestEnsure(t *testing.T) {
 	}
 }
 
+// TestEnsurePriorImage: a container whose spec differs only by the image's
+// former name (PriorImages: the shared image a workspace's own replaced)
+// is stale for its image alone: busy is told imageOnly, so what runs in it
+// is looked at. Without PriorImages the same container is a changed spec.
+func TestEnsurePriorImage(t *testing.T) {
+	ctx := context.Background()
+	spec := testSpec()
+	prior := spec
+	prior.Image = "atelier-task"
+	spec.Image = "atelier-task-ws"
+	for _, priors := range [][]string{{"atelier-task"}, nil} {
+		spec.PriorImages = priors
+		var told []bool
+		busy := func(only bool) bool { told = append(told, only); return true }
+		d := &agentDaemon{t: t, c: atlsContainer(prior, true, prior.Hash()), image: newImage}
+		id, stale, err := Ensure(ctx, d.run, spec, busy, nil)
+		if err != nil || !stale || id != oldID || len(told) != 1 || told[0] != (priors != nil) {
+			t.Errorf("priors %v: stale %v id %.4s err %v, busy told %v", priors, stale, id, err, told)
+		}
+	}
+}
+
 // TestEnsureMakesHome: $HOME is the home dir of the user running atl,
 // which the image has only when built for that path (atelier's images put
 // it in /home/<user>; a host may have it in /var/home/<user>). Ensure runs
@@ -681,14 +727,15 @@ func TestEnsure(t *testing.T) {
 // makes it again); in the winner's of a name race (kept if that fails, it is
 // theirs); and in one it reuses, once per process (it may predate makeHome,
 // or its creator may have died first), kept if that fails and checked again
-// next time. Not in one kept although it predates a change.
+// next time. Not in one kept although its spec changed (its mounts are not
+// the spec's); in one kept for its image alone.
 func TestEnsureMakesHome(t *testing.T) {
 	spec := testSpec()
 	spec.Env["HOME"] = "/var/home/u"
 	spec.Mounts = append(spec.Mounts, Mount{Src: "/var/home/u/ws/t", Dst: "/var/home/u/ws/t"})
 	ctx := context.Background()
-	idle := func() bool { return false }
-	busy := func() bool { return true }
+	idle := func(bool) bool { return false }
+	busy := func(bool) bool { return true }
 	failed := errors.New("docker exec: chown: not permitted")
 	conflict := errors.New(`docker run: Conflict. The container name "/atl-t-abc123" is already in use`)
 	wantExec := func(name string, d *agentDaemon, id string) {
@@ -702,7 +749,7 @@ func TestEnsureMakesHome(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		d       *agentDaemon
-		busy    func() bool
+		busy    func(bool) bool
 		want    string // the calls
 		exec    string // the container the home is made in; "" none
 		wantErr bool
@@ -714,11 +761,12 @@ func TestEnsureMakesHome(t *testing.T) {
 			"inspect run inspect exec", oldID, false, true},
 		{"name race, home not made", &agentDaemon{runErr: conflict, winner: atlsContainer(spec, false, spec.Hash()), rootErr: failed}, idle,
 			"inspect run inspect start exec", oldID, true, true},
-		{"reused, running", &agentDaemon{c: atlsContainer(spec, true, spec.Hash())}, busy, "inspect exec", oldID, false, true},
-		{"reused, stopped", &agentDaemon{c: atlsContainer(spec, false, spec.Hash())}, idle, "inspect start exec", oldID, false, true},
+		{"reused, running", &agentDaemon{c: atlsContainer(spec, true, spec.Hash())}, busy, "inspect image exec", oldID, false, true},
+		{"reused, stopped", &agentDaemon{c: atlsContainer(spec, false, spec.Hash())}, idle, "inspect image start exec", oldID, false, true},
 		{"reused, home not made", &agentDaemon{c: atlsContainer(spec, true, spec.Hash()), rootErr: failed}, idle,
-			"inspect exec", oldID, true, true},
+			"inspect image exec", oldID, true, true},
 		{"kept, predates a change", &agentDaemon{c: atlsContainer(spec, true, "old")}, busy, "inspect", "", false, true},
+		{"kept, image rebuilt (its mounts are right)", &agentDaemon{c: atlsContainer(spec, true, spec.Hash()), image: newImage}, busy, "inspect image exec", oldID, false, true},
 	} {
 		homesMade.Clear()
 		d := tc.d
@@ -839,6 +887,7 @@ func fileExists(p string) bool {
 // docker inspect --format as Docker does.
 type container struct {
 	Id     string
+	Image  string
 	State  struct{ Running bool }
 	Config struct{ Labels map[string]string }
 }
@@ -891,7 +940,7 @@ func TestEnsureAdoptsOnlyItsOwn(t *testing.T) {
 			}
 			return "", nil
 		}
-		got, _, err := Ensure(context.Background(), run, spec, func() bool { return false }, nil)
+		got, _, err := Ensure(context.Background(), run, spec, func(bool) bool { return false }, nil)
 		if err == nil || got != "" {
 			t.Errorf("%s: adopted (%q, %v)", name, got, err)
 			continue
@@ -921,7 +970,7 @@ func TestEnsureAdoptsOnlyItsOwn(t *testing.T) {
 }
 
 func TestCleanup(t *testing.T) {
-	inspect := "inspect --type container --format {{.Id}} {{.State.Running}} {{json .Config.Labels}} atl-t-abc123"
+	inspect := "inspect --type container --format {{.Id}} {{.State.Running}} {{.Image}} {{json .Config.Labels}} atl-t-abc123"
 	rest := []string{
 		"ps -aq --filter label=atelier.task=t-abc123",
 		"rm -f -v c1 c2",
@@ -935,11 +984,11 @@ func TestCleanup(t *testing.T) {
 		want      []string
 		wantErr   bool
 	}{
-		{"atl's container", oldID + ` true {"atelier.agent":"t-abc123","atelier.spec":"x"}`, nil,
+		{"atl's container", oldID + ` true sha256:0a {"atelier.agent":"t-abc123","atelier.spec":"x"}`, nil,
 			append([]string{inspect, "rm -f " + oldID}, rest...), false},
 		{"none", "", errors.New("docker inspect: Error: No such container: atl-t-abc123"), append([]string{inspect}, rest...), false},
 		// One that merely has the name is not atl's to remove: left, and reported.
-		{"another's of that name", oldID + ` true {"atelier.agent":"t-abc123","atelier.task":"t-other1"}`, nil,
+		{"another's of that name", oldID + ` true sha256:0a {"atelier.agent":"t-abc123","atelier.task":"t-other1"}`, nil,
 			append([]string{inspect}, rest...), true},
 	} {
 		s := &script{}

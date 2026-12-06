@@ -932,10 +932,19 @@ func helpStyled(items []helpItem, w int) string {
 }
 
 // helpLines is the help under the status line: one line, but the task
-// list's keys wrap onto a second one when they do not fit the width (and
-// the terminal has 8 lines or more), at a two-space gap between keys. The
-// legend (see legends) follows the keys on their last line when it fits.
+// list's keys, and the Harnesses screen's, wrap onto a second one when they
+// do not fit the width (and the terminal has 8 lines or more), at a
+// two-space gap between keys. The legend (see legends) follows the task
+// list's keys on their last line when it fits.
 func (m *Model) helpLines(w int) []string {
+	if m.mode == modeHarnesses && m.height >= 8 {
+		// Its keys wrap too, as they do in its box.
+		var r *app.HarnessReport
+		if m.harnesses != nil {
+			r = m.harnesses.report
+		}
+		return helpRows(harnessKeys(r), w, 2)
+	}
 	if m.mode != modeNormal || m.height < 8 || ansi.StringWidth(listKeys) <= w {
 		return []string{m.helpLine(w)}
 	}
@@ -978,11 +987,7 @@ func (m *Model) helpLine(w int) string {
 	case modeSessions:
 		items = []helpItem{{"↑/↓", "move"}, {"enter", "open (live: attach, past: resume)"}, {"esc", "cancel"}}
 	case modeHarness:
-		items = []helpItem{{"↑/↓", "move"}, {"enter", "start with it"}}
-		if m.harnPick != nil && m.harnPick.remember {
-			items = append(items, helpItem{"w", "start, and make it the workspace's harness"})
-		}
-		items = append(items, helpItem{"esc", "cancel"})
+		items = []helpItem{{"↑/↓", "move"}, {"enter", "start with it"}, {"esc", "cancel"}}
 	case modeFilter:
 		items = []helpItem{{"", "type to filter"}, {"enter", "apply"}, {"esc", "clear"}, {"↑/↓", "move"}}
 	case modeHelp:
@@ -1027,15 +1032,18 @@ func (m *Model) helpLine(w int) string {
 			break
 		}
 		items = []helpItem{{"", "editing the learning:"}, {"enter/ctrl+s", "save"}, {"esc", "cancel"}, {"", "one line, at most " + strconv.Itoa(learn.MaxLearningText) + " characters"}}
-	case modeChoice:
-		items = []helpItem{{"↑/↓", "move"}, {"enter", "choose"}, {"1-3", "choose by number"}, {"esc", "cancel"}}
 	case modeRepos:
 		items = []helpItem{{"enter", "check and save"}, {"esc", "leave"}}
 	case modeSetup:
-		if m.setup == nil || m.setup.Sandbox {
-			items = append(items, helpItem{"I", "build the task image"})
+		items = []helpItem{{"H", "harnesses: image, logins, default"}, {"R", "repos dir"}, {"r", "refresh"}, {"esc/g", "close"}}
+	case modeHarnesses:
+		var r *app.HarnessReport
+		if m.harnesses != nil {
+			r = m.harnesses.report
 		}
-		items = append(items, helpItem{"T", "Claude Code token"}, helpItem{"H", "default agent"}, helpItem{"R", "repos dir"}, helpItem{"r", "refresh"}, helpItem{"esc/S", "close"})
+		items = harnessKeys(r) // no room for ↑/↓ at 80 columns
+	case modeHarnessConfig:
+		items = harnessConfigHelp
 	case modeAsk:
 		yes := ""
 		if m.ask != nil {
@@ -1079,11 +1087,13 @@ func (m *Model) overlay(w, h int) *dialog {
 		if m.learn != nil {
 			return helpDialog(learnHelpSections, false, w, h)
 		}
-		return helpDialog(helpSections, true, w, h)
+		return helpDialog(m.listHelpSections(), true, w, h)
 	case m.mode == modeAsk && m.ask != nil:
 		return m.ask.dialog(w, h)
-	case m.mode == modeChoice && m.choice != nil:
-		return m.choice.dialog(w, h)
+	case m.mode == modeHarnesses:
+		return m.harnessesDialog(w, h)
+	case m.mode == modeHarnessConfig && m.harnConfig != nil:
+		return m.harnessConfigDialog(w, h)
 	case m.mode == modeSetup:
 		return m.setupDialog(w, h)
 	case m.mode == modeRepos && m.reposAsk != nil:
@@ -1190,14 +1200,31 @@ var helpSections = []helpSection{
 		{"m", "edit the notes"}, {"p", "open pull requests"}, {"D", "diff in a pager"}}},
 	{"Learning", []helpItem{{"L", "review learnings"}, {"l", "run atl learn (asks first)"}}},
 	{"Sessions", []helpItem{{"enter", "open (attach or pick)"}, {"s", "new session"}, {"r", "resume stopped sessions"},
-		{"A", "the atelier assistant"}}},
-	{"Moving", []helpItem{{"↑/↓ j/k", "move"}, {"pgup/pgdn", "page"}, {"/", "filter by slug or title"},
-		{"esc", "clear the filter"}, {"w", "switch workspace"}, {"U", "update atl (when the top bar offers it)"},
+		{"S", "restart onto a new container (the image as it is now)"}, {"A", "the atelier assistant"}}},
+	{"Moving", []helpItem{{"↑/↓ j/k", "move"}, {"pgup/pgdn", "page"}, {"/", "filter by slug or title (esc clears)"},
+		{"w", "switch workspace"}, {"U", "update atl (when the top bar offers it)"},
 		{"q", "quit"}}},
 	// Last: a short screen cuts the end, and these are for the first run.
 	{"Setup", []helpItem{{"g", "get started: the setup checklist"},
-		{"I", "build the task image (asks agents)"}, {"T", "log in an agent (atl token; asks which when both need it)"},
-		{"H", "the default agent"}, {"R", "the repos dir (where your git repos are)"}}},
+		{"H", "harnesses: add, log in, set up, update"}, {"R", "the repos dir (where your git repos are)"}}},
+}
+
+// listHelpSections is helpSections without S (restart onto a new
+// container) when the sandbox is off: there is no container.
+func (m *Model) listHelpSections() []helpSection {
+	if m.setup == nil || m.setup.Sandbox {
+		return helpSections
+	}
+	out := make([]helpSection, len(helpSections))
+	for i, s := range helpSections {
+		out[i] = helpSection{title: s.title}
+		for _, it := range s.items {
+			if it.key != "S" {
+				out[i].items = append(out[i].items, it)
+			}
+		}
+	}
+	return out
 }
 
 // helpColumn renders sections at width w, a blank line between them.
@@ -1417,7 +1444,7 @@ func welcomeLines(w int, agents string) []string {
 		item("n", "create a task: its own worktrees, on branch atl/<slug>"),
 		item("enter", "open it: its agent in tmux, one window per session"),
 		item("A", "ask the atelier assistant"),
-		item("g", "get started: Docker, task image, agents, token"),
+		item("g", "get started: Docker, task image, harnesses, logins"),
 		item("?", "every key"),
 	)
 }

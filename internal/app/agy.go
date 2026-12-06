@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/andreujuanc/atelier/internal/gen"
+	"github.com/andreujuanc/atelier/internal/harness"
 	"github.com/andreujuanc/atelier/internal/model"
 	"github.com/andreujuanc/atelier/internal/nofollow"
 )
@@ -22,25 +23,14 @@ import (
 // With the sandbox off agy uses the user's own, which atl does not touch.
 // See docs/harness.md.
 
-// agyAuthVars are the variables that authenticate agy in a task container,
-// passed by name like claudeAuthVars: a Gemini API key, or Google
-// Application Default Credentials (AGY_ADC_AUTH) with their project and
-// location and, for credentials from a file, its path (the file itself
-// must be in a [sandbox] mount). Those that go with ADC are passed
-// whatever is set, but authenticate nothing without $AGY_ADC_AUTH. With
-// neither $GEMINI_API_KEY nor $AGY_ADC_AUTH, agy uses the login `atl token
-// --agent antigravity` stored (mounted read-only), else asks for a Google
-// login in its window, once per task (each task has its own config dir).
-var agyAuthVars = []string{"GEMINI_API_KEY", "AGY_ADC_AUTH", "GOOGLE_CLOUD_QUOTA_PROJECT", "GOOGLE_CLOUD_LOCATION",
-	"GOOGLE_APPLICATION_CREDENTIALS"}
-
-// agyContainerEnv are the settings of agy in a task container: no
-// self-update (the image provides it), and its login in a file in its
-// config dir (there is no keyring).
-var agyContainerEnv = map[string]string{
-	"AGY_CLI_DISABLE_AUTO_UPDATE":      "true",
-	"AGY_CLI_FORCE_FILE_TOKEN_STORAGE": "true",
-}
+// agyAuthVars are the variables that authenticate agy in a task container
+// (its Harness.AuthEnv), passed by name like claudeAuthVars: a Gemini API
+// key, or Google Application Default Credentials with what goes with them.
+// With neither $GEMINI_API_KEY nor $AGY_ADC_AUTH (its Harness.LoginEnv),
+// agy uses the login `atl harness login antigravity` stored (mounted
+// read-only), else asks for a Google login in its window, once per task
+// (each task has its own config dir).
+var agyAuthVars = harness.MustGet(harness.Antigravity).AuthEnv()
 
 // agyOnboarding is agy's record of its first-run screens, all done.
 const agyOnboarding = `{"consumerOnboardingComplete":true,"enterpriseOnboardingComplete":false,"onboardingComplete":true}` + "\n"
@@ -105,6 +95,13 @@ func agyAuth() map[string]string {
 		}
 	}
 	return vars
+}
+
+// agyLoginSet reports whether vars (agyAuth's) has one of agy's
+// Harness.LoginEnv, which logs it in on its own: unlike the variables that
+// count only with $AGY_ADC_AUTH.
+func agyLoginSet(vars map[string]string) bool {
+	return slices.ContainsFunc(harness.MustGet(harness.Antigravity).LoginEnv(), func(k string) bool { return vars[k] != "" })
 }
 
 // agyConfigDirFor is the agy config dir the task's sessions use: the

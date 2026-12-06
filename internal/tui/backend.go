@@ -7,6 +7,7 @@ import (
 	"os/exec"
 
 	"github.com/andreujuanc/atelier/internal/app"
+	"github.com/andreujuanc/atelier/internal/harness"
 	"github.com/andreujuanc/atelier/internal/learn"
 	"github.com/andreujuanc/atelier/internal/model"
 	"github.com/andreujuanc/atelier/internal/project"
@@ -55,6 +56,12 @@ type Backend interface {
 	// RemoveCheck is what RemoveRepos without ForceRestart would find
 	// running there (app.RemoveCheck); it changes nothing.
 	RemoveCheck(ctx context.Context, ref string, names []string) ([]string, error)
+	// RestartTask restarts the task onto a new container, resuming its
+	// sessions (app.RestartTask); *app.BusyError while things run there.
+	RestartTask(ctx context.Context, ref string, force bool) (app.RestartResult, error)
+	// RestartCheck is what RestartTask without force would find running
+	// there (app.RestartCheck); it changes nothing.
+	RestartCheck(ctx context.Context, ref string) ([]string, error)
 	// GetNotes returns the task's notes text.
 	GetNotes(ctx context.Context, ref string) (string, error)
 	// SetNotes replaces the task's notes with text if they are still base
@@ -93,6 +100,19 @@ type Backend interface {
 	// can start (app.SetupStatus); it only reads, with timeouts. Its error
 	// is only that the TUI stopped.
 	SetupStatus(ctx context.Context) (app.SetupStatus, error)
+	// HarnessReport is every harness's status in the workspace, for the
+	// Harnesses screen (app.HarnessReport; versions: one probe container
+	// per harness installed); it only reads, with timeouts.
+	HarnessReport(ctx context.Context, versions bool) (app.HarnessReport, error)
+	// CheckManagedImage refuses what only the workspace's own image allows
+	// (app.CheckManagedImage: atl harness add, rm); it reads no files.
+	CheckManagedImage() error
+	// HarnessSettings are harness n's settings in the workspace
+	// (app.HarnessSettings); it only reads atelier.toml.
+	HarnessSettings(n harness.Name) (harness.Settings, error)
+	// SetHarnessSettings replaces them (app.SetHarnessSettings, as atl
+	// harness config): refused when atl would not apply them.
+	SetHarnessSettings(ctx context.Context, n harness.Name, s harness.Settings) error
 }
 
 // appBackend adapts *app.App to Backend.

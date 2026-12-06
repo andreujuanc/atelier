@@ -452,7 +452,7 @@ func TestRemoveReposRestartsSessions(t *testing.T) {
 	if err != nil || len(res.Removed) != 1 || res.Restarted != 1 {
 		t.Fatalf("idle = %+v, %v", res, err)
 	}
-	if argv := e.argv(t, s.ID); !slices.Equal(argv, []string{"--resume=cid-1", "--add-dir", p.RepoPath("lib")}) {
+	if argv := e.argv(t, s.ID); !slices.Equal(argv, []string{"--resume=cid-1", "--add-dir=" + p.RepoPath("lib")}) {
 		t.Fatalf("resumed argv %q", argv)
 	}
 }

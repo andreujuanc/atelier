@@ -243,7 +243,7 @@ func TestSandboxDockerAndTokenOrder(t *testing.T) {
 	e2, fd2 := sandboxEnv(t)
 	e2.task(t, "fresh", model.StatusActive, true)
 	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "")
-	if _, err := e2.app.NewSession(ctx, "fresh", ""); err == nil || !strings.Contains(err.Error(), "atl token") {
+	if _, err := e2.app.NewSession(ctx, "fresh", ""); err == nil || !strings.Contains(err.Error(), "atl harness login") {
 		t.Fatalf("no token: %v", err)
 	}
 	if len(fd2.changes()) != 0 || exists(e2.app.Paths.RunDir("fresh")) {
@@ -319,6 +319,7 @@ func TestUntaggedImageExistingContainer(t *testing.T) {
 // says how to get it replaced.
 func TestAgyStaleContainerRefused(t *testing.T) {
 	e, fd := sandboxEnv(t)
+	t.Setenv("GEMINI_API_KEY", "test-key") // logged in: ready
 	ctx := context.Background()
 	e.task(t, "boxed", model.StatusActive, true)
 	addAgy(t, e)
@@ -333,7 +334,7 @@ func TestAgyStaleContainerRefused(t *testing.T) {
 		return fd.run(ctx, args...)
 	}
 	_, err := e.app.NewSession(ctx, "boxed", "agy")
-	if err == nil || !strings.Contains(err.Error(), "~/.gemini") || !strings.Contains(err.Error(), "quit the task's running sessions") {
+	if err == nil || !strings.Contains(err.Error(), "~/.gemini") || !strings.Contains(err.Error(), "`atl restart ") || !strings.Contains(err.Error(), "quit its running sessions") {
 		t.Fatalf("container without the mount: %v", err)
 	}
 	mounts = `[{"Type":"bind","Source":"` + e.app.Paths.AgyDir("boxed") + `","Destination":"` + filepath.Join(home, ".gemini") + `"}]`

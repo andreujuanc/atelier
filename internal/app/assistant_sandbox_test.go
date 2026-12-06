@@ -181,7 +181,7 @@ func TestSandboxAssistantFails(t *testing.T) {
 	}
 	fd.missing = nil
 	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "")
-	if _, _, err := e.app.Assistant(ctx, ""); err == nil || !strings.Contains(err.Error(), "atl token") {
+	if _, _, err := e.app.Assistant(ctx, ""); err == nil || !strings.Contains(err.Error(), "atl harness login") {
 		t.Errorf("no token: %v", err)
 	}
 	if n := len(fd.find("run")); n != 0 {
@@ -255,7 +255,7 @@ func TestSandboxAssistantReattachWarns(t *testing.T) {
 		t.Errorf("reattach without a token: %v", err)
 	}
 	e.tmux(t, "kill-session", "-t", "="+AssistantSession)
-	if _, _, err := e.app.Assistant(ctx, ""); err == nil || !strings.Contains(err.Error(), "atl token") {
+	if _, _, err := e.app.Assistant(ctx, ""); err == nil || !strings.Contains(err.Error(), "atl harness login") {
 		t.Errorf("new window without a token: %v", err)
 	}
 }

@@ -5,8 +5,10 @@
 // It is on by default; $ATL_SANDBOX=off switches it off for a workspace
 // (a way out while it is new, going away). The image comes
 // from the task's project (`image = "..."`), else $ATL_SANDBOX_IMAGE, else
-// DefaultImage; it needs `claude` and a shell, and should have the same user
-// as the one running atl (atelier's images do).
+// the workspace's own DefaultImage-<workspace> (DefaultImage while that
+// is not built, and without a workspace); it needs a harness and a shell,
+// and should have the same user as the one running atl (atelier's images
+// do).
 package sandbox
 
 import (
@@ -29,15 +31,24 @@ import (
 	"sync/atomic"
 )
 
-// DefaultImage is the task image when neither the project nor
-// $ATL_SANDBOX_IMAGE names one: atelier's task image, which `atl image
-// build` (BuildImage) builds for the user (internal/image).
+// DefaultImage is atelier's shared task image, which `atl image build`
+// (BuildImage) builds for the user (internal/image): the task image
+// without a workspace, and of a workspace whose own DefaultImage-<workspace>
+// is not built yet (workspace.Image).
 const DefaultImage = "atelier-task"
 
-// BuildImage is the command that builds the workspace's task image
-// (DefaultImage unless $ATL_SANDBOX_IMAGE names another) for the user
-// running it, on atelier's published base image, with the agent CLIs they
-// pick: no checkout needed.
+// AtlImage reports whether image is a name `atl image build` builds for the
+// user, which is never pulled: DefaultImage, or a workspace's own
+// DefaultImage-<workspace> (workspace.Image).
+func AtlImage(image string) bool {
+	rest, ok := strings.CutPrefix(image, DefaultImage+"-")
+	return image == DefaultImage || (ok && rest != "" && !strings.ContainsAny(rest, ":/@"))
+}
+
+// BuildImage is the command that builds the workspace's task image (its
+// own DefaultImage-<workspace>, with the harnesses its [harnesses.*] tables
+// enable, unless $ATL_SANDBOX_IMAGE names another) for the user running
+// it, on atelier's published base image: no checkout needed.
 const BuildImage = "atl image build"
 
 // ImageMissing reports whether image is not on the Docker daemon.
@@ -170,6 +181,11 @@ type Spec struct {
 	// NoPull: docker run never pulls the image (--pull=never); it must be
 	// on the daemon already, built or pulled by the user.
 	NoPull bool
+	// PriorImages are names the same image had before (a workspace's own
+	// image replacing the shared one): a container whose spec differs only
+	// by one is stale for its image alone (Ensure: busy(true)). Not part of
+	// the hash.
+	PriorImages []string
 }
 
 // Hash identifies the spec; it is stored on the container (label
@@ -489,6 +505,35 @@ type AgentContainer struct {
 	ID      string // full ID: what atl addresses it by once checked
 	Running bool
 	Hash    string // its atelier.spec label (see Spec.Hash)
+	// Image is the ID of the image it was made from (docker inspect's
+	// .Image). The spec names the image, not its ID, so this is what tells
+	// that the image was rebuilt under that name since (OnOldImage).
+	Image string
+}
+
+// OnOldImage reports whether c was made from another image than the one
+// named image is now: it was rebuilt (or pulled anew) under that name
+// since. Docker has the ID for every container, so this also tells for
+// those made before atl asked. Not when either ID cannot be told (the
+// image is not on the daemon, docker fails): then only the spec decides.
+func (c AgentContainer) OnOldImage(ctx context.Context, run Runner, image string) bool {
+	if c.Image == "" {
+		return false
+	}
+	cur, err := ImageID(ctx, run, image)
+	return err == nil && c.OlderThan(cur)
+}
+
+// OlderThan reports whether c was made from another image than the one
+// with ID current (ImageID); not when either is unknown ("").
+func (c AgentContainer) OlderThan(current string) bool {
+	return c.Image != "" && current != "" && current != c.Image
+}
+
+// ImageID returns the ID of the image named image (docker image inspect),
+// docker's "No such" error (IsNoSuch) when it is not on the daemon.
+func ImageID(ctx context.Context, run Runner, image string) (string, error) {
+	return run(ctx, "image", "inspect", "--format", "{{.Id}}", image)
 }
 
 // ErrNotAgent wraps the error of Agent for a container that has the task
@@ -507,20 +552,20 @@ var ErrNotAgent = errors.New("not atl's")
 func Agent(ctx context.Context, run Runner, id string) (AgentContainer, error) {
 	name := ContainerName(id)
 	out, err := run(ctx, "inspect", "--type", "container", "--format",
-		`{{.Id}} {{.State.Running}} {{json .Config.Labels}}`, name)
+		`{{.Id}} {{.State.Running}} {{.Image}} {{json .Config.Labels}}`, name)
 	if err != nil {
 		return AgentContainer{}, err
 	}
-	fields := strings.SplitN(out, " ", 3)
+	fields := strings.SplitN(out, " ", 4)
 	var labels map[string]string
-	if len(fields) != 3 || json.Unmarshal([]byte(fields[2]), &labels) != nil || !fullID(fields[0]) {
+	if len(fields) != 4 || json.Unmarshal([]byte(fields[3]), &labels) != nil || !fullID(fields[0]) {
 		return AgentContainer{}, fmt.Errorf("docker inspect %s: unexpected answer", name)
 	}
 	if _, isTasks := labels[LabelTask]; labels[LabelAgent] != id || isTasks {
 		return AgentContainer{}, fmt.Errorf("container %s (%.12s) is %w: it lacks the label %s=%s or has a label %s; "+
 			"atl neither uses nor removes it: remove or rename it yourself", name, fields[0], ErrNotAgent, LabelAgent, id, LabelTask)
 	}
-	return AgentContainer{ID: fields[0], Running: fields[1] == "true", Hash: labels[labelSpec]}, nil
+	return AgentContainer{ID: fields[0], Running: fields[1] == "true", Image: fields[2], Hash: labels[labelSpec]}, nil
 }
 
 // fullID reports whether s is a full Docker object ID: 64 hex digits.
@@ -538,8 +583,13 @@ func IsNoSuch(err error) bool { return noSuch(err) }
 
 // Ensure makes the task container exist and run, and returns its full ID.
 // A container made from another spec (the task's repos or the atl paths
-// changed since) is replaced unless busy reports that sessions are running
-// in it; then it is kept and stale is true.
+// changed since), or from an older image of the spec's image name (it was
+// rebuilt since: OnOldImage; also from a spec that differs only by one of
+// its PriorImages), is replaced unless busy reports that it is in use;
+// then it is kept and stale is true. busy is told whether the
+// image is all that changed (imageOnly), for which a caller may look
+// harder: every rebuild makes such a container stale, its mounts are
+// still right, and whatever runs in it would be lost.
 //
 // Only atl's own container is used, replaced or started (see Agent): a
 // container that merely has the name is an error, and left alone.
@@ -552,9 +602,9 @@ func IsNoSuch(err error) bool { return noSuch(err) }
 // The container returned has a usable $HOME (makeHome): made when the
 // container is created, and checked once per atl process when it is
 // reused, since it may predate makeHome or its creator may have died first.
-// Not in a container kept although it predates a change: its mounts are
-// not the spec's.
-func Ensure(ctx context.Context, run Runner, spec Spec, busy func() bool, fresh func() error) (container string, stale bool, err error) {
+// Not in a container kept although its spec changed: its mounts are not
+// the spec's (one kept for its image alone has them, and gets it).
+func Ensure(ctx context.Context, run Runner, spec Spec, busy func(imageOnly bool) bool, fresh func() error) (container string, stale bool, err error) {
 	create := func() (string, error) {
 		if fresh != nil {
 			if err := fresh(); err != nil {
@@ -611,8 +661,21 @@ func Ensure(ctx context.Context, run Runner, spec Spec, busy func() bool, fresh 
 	case err != nil:
 		return "", false, err
 	}
-	if c.Hash != spec.Hash() {
-		if c.Running && busy != nil && busy() {
+	specStale := c.Hash != spec.Hash()
+	for _, img := range spec.PriorImages {
+		prior := spec
+		prior.Image = img
+		if specStale && c.Hash == prior.Hash() {
+			specStale = false // only the image's name changed: OnOldImage below
+		}
+	}
+	if specStale || c.OnOldImage(ctx, run, spec.Image) {
+		if c.Running && busy != nil && busy(!specStale) {
+			if !specStale {
+				if err := spec.makeHomeOnce(ctx, run, c.ID); err != nil {
+					return "", false, err
+				}
+			}
 			return c.ID, true, nil
 		}
 		if _, err := run(ctx, "rm", "-f", c.ID); err != nil && !noSuch(err) {

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/andreujuanc/atelier/internal/harness"
 	"github.com/andreujuanc/atelier/internal/model"
 )
 
@@ -119,7 +120,7 @@ func TestAddReposRestartsSandboxedSessions(t *testing.T) {
 	if len(fd.find("rm")) != 1 {
 		t.Fatalf("container not replaced: %v", fd.changes())
 	}
-	if argv := e.argv(t, s.ID); !slices.Equal(argv, []string{"--resume=cid-1", "--add-dir", p.RepoPath("docs")}) {
+	if argv := e.argv(t, s.ID); !slices.Equal(argv, []string{"--resume=cid-1", "--add-dir=" + p.RepoPath("docs")}) {
 		t.Fatalf("resumed argv %q", argv)
 	}
 	if got := e.session(t, s.ID); got.TmuxTarget == oldTarget || !got.State.Live() {
@@ -136,7 +137,7 @@ func TestAddReposRestartsSandboxedSessions(t *testing.T) {
 	if err != nil || len(res.Added) != 1 || res.Restarted != 1 {
 		t.Fatalf("AddRepos forced = %+v, %v", res, err)
 	}
-	if argv := e.argv(t, s.ID); !slices.Contains(argv, p.RepoPath("web")) {
+	if argv := e.argv(t, s.ID); !slices.Contains(argv, "--add-dir="+p.RepoPath("web")) {
 		t.Fatalf("resumed argv %q lacks web", argv)
 	}
 
@@ -164,7 +165,7 @@ func TestAddReposRestartsSandboxedSessions(t *testing.T) {
 	if err != nil || len(res.Added) != 1 || res.Restarted != 1 {
 		t.Fatalf("AddRepos interrupted = %+v, %v", res, err)
 	}
-	if argv := e.argv(t, s.ID); !slices.Contains(argv, p.RepoPath("lib")) {
+	if argv := e.argv(t, s.ID); !slices.Contains(argv, "--add-dir="+p.RepoPath("lib")) {
 		t.Fatalf("resumed argv %q lacks lib", argv)
 	}
 
@@ -223,7 +224,7 @@ func TestAddReposWithoutSandbox(t *testing.T) {
 	if err != nil || res.Restarted != 1 {
 		t.Fatalf("ro idle = %+v, %v", res, err)
 	}
-	if argv := e.argv(t, s.ID); !slices.Equal(argv, []string{"--resume=cid-2", "--add-dir", p.RepoPath("docs")}) {
+	if argv := e.argv(t, s.ID); !slices.Equal(argv, []string{"--resume=cid-2", "--add-dir=" + p.RepoPath("docs")}) {
 		t.Fatalf("resumed argv %q", argv)
 	}
 }
@@ -269,5 +270,229 @@ func TestAddReposForcedEndsUnreportedSession(t *testing.T) {
 	}
 	if live, err := e.app.liveSessions(ctx, s2task(t, e, "plain")); err != nil || len(live) != 0 {
 		t.Fatalf("live sessions after the restart: %v, %v", live, err)
+	}
+}
+
+// RestartTask moves a task onto a new container: refused while things run
+// (nothing changed), else, or forced, its live sessions are closed, the
+// container replaced and the same conversations resumed. StaleTasks finds
+// the tasks whose container was made from an older image than its image
+// name has now (fakeDocker.oldImage: a container made before atl asked,
+// as any has the image ID), which the warning of a kept container names.
+func TestRestartTask(t *testing.T) {
+	e, fd := sandboxEnv(t)
+	ctx := context.Background()
+	task := e.task(t, "boxed", model.StatusActive, true)
+	e.task(t, "bare", model.StatusActive, true) // no container of its own
+	s, err := e.app.NewSession(ctx, "boxed", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.argv(t, s.ID)
+	if err := e.app.Store.SetClaudeSessionID(ctx, s.ID, "cid-1", e.app.now()); err != nil {
+		t.Fatal(err)
+	}
+	sid := fmt.Sprint(s.ID)
+	idle := "1\t0\t\t/sbin/docker-init -- sleep infinity\n8\t0\t" + sid + "\tclaude --resume x\n"
+	fd.ps = idle
+	stale := func() []string {
+		t.Helper()
+		ts, err := e.app.StaleTasks(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var slugs []string
+		for _, x := range ts {
+			slugs = append(slugs, x.Slug)
+		}
+		return slugs
+	}
+	if got := stale(); len(got) != 0 {
+		t.Fatalf("stale before a rebuild: %v", got)
+	}
+
+	// The image is rebuilt: the container is kept for the live session,
+	// with a warning that names the restart.
+	fd.oldImage = true
+	if got := stale(); !slices.Equal(got, []string{"boxed"}) {
+		t.Fatalf("stale after a rebuild: %v", got)
+	}
+	if _, err := e.app.ensureSandbox(ctx, task); err != nil {
+		t.Fatal(err)
+	}
+	if out := e.app.Out.(*bytes.Buffer).String(); !fd.oldImage || !strings.Contains(out, "or now (restarting its sessions) with `atl restart boxed` (S in the TUI)") {
+		t.Fatalf("kept container: replaced %v, output:\n%s", !fd.oldImage, out)
+	}
+
+	// Busy: refused, nothing changed.
+	if err := e.app.Store.SetSessionState(ctx, s.ID, model.StateRunning, e.app.now()); err != nil {
+		t.Fatal(err)
+	}
+	oldTarget := e.session(t, s.ID).TmuxTarget
+	_, err = e.app.RestartTask(ctx, "boxed", false)
+	var busy *BusyError
+	if !errors.As(err, &busy) || busy.Verb != "restart" || !strings.HasPrefix(err.Error(), "cannot restart task boxed now: things are running in it: session claude-"+sid+": the agent is working") {
+		t.Fatalf("RestartTask while things run: %v", err)
+	}
+	if len(fd.find("rm")) != 0 || e.session(t, s.ID).TmuxTarget != oldTarget {
+		t.Fatalf("a refused restart changed things: %q", fd.find("rm"))
+	}
+	if running, err := e.app.RestartCheck(ctx, "boxed"); err != nil || len(running) != 1 {
+		t.Fatalf("RestartCheck = %q, %v", running, err)
+	}
+
+	// Idle: restarted onto the current image.
+	if err := e.app.Store.SetIdle(ctx, s.ID, "", e.app.now()); err != nil {
+		t.Fatal(err)
+	}
+	if running, err := e.app.RestartCheck(ctx, "boxed"); err != nil || len(running) != 0 {
+		t.Fatalf("RestartCheck idle = %q, %v", running, err)
+	}
+	os.Remove(filepath.Join(e.out, "argv-"+sid))
+	if res, err := e.app.RestartTask(ctx, "boxed", false); err != nil || res != (RestartResult{Removed: true, Resumed: 1}) {
+		t.Fatalf("RestartTask idle = %+v, %v", res, err)
+	}
+	if len(fd.find("rm")) != 1 || fd.oldImage {
+		t.Fatalf("container not replaced: %q", fd.changes())
+	}
+	if argv := e.argv(t, s.ID); !slices.Equal(argv, []string{"--resume=cid-1"}) {
+		t.Fatalf("resumed argv %q", argv)
+	}
+	if got := e.session(t, s.ID); got.TmuxTarget == oldTarget || !got.State.Live() {
+		t.Fatalf("session not resumed: %+v", got)
+	}
+	if got := stale(); len(got) != 0 {
+		t.Fatalf("stale after the restart: %v", got)
+	}
+
+	// Forced: things run, the restart goes on; a current container is
+	// replaced all the same.
+	if err := e.app.Store.SetSessionState(ctx, s.ID, model.StateRunning, e.app.now()); err != nil {
+		t.Fatal(err)
+	}
+	os.Remove(filepath.Join(e.out, "argv-"+sid))
+	if res, err := e.app.RestartTask(ctx, "boxed", true); err != nil || res.Resumed != 1 {
+		t.Fatalf("RestartTask forced = %+v, %v", res, err)
+	}
+	if len(fd.find("rm")) != 2 {
+		t.Fatalf("container not replaced: %q", fd.changes())
+	}
+	e.argv(t, s.ID)
+
+	// A Docker daemon that does not answer is said as such, not as busy.
+	fd.down = true
+	if _, err := e.app.RestartTask(ctx, "boxed", false); err == nil || errors.As(err, new(*BusyError)) || !strings.Contains(err.Error(), "cannot reach Docker") {
+		t.Fatalf("RestartTask, Docker down: %v", err)
+	}
+	fd.down = false
+
+	// No container with the sandbox off; none in a closed task.
+	sb := e.app.Sandbox
+	e.app.Sandbox = nil
+	if _, err := e.app.RestartTask(ctx, "boxed", false); err == nil || !strings.Contains(err.Error(), "sandbox is off") {
+		t.Fatalf("RestartTask with the sandbox off: %v", err)
+	}
+	e.app.Sandbox = sb
+	e.task(t, "closed", model.StatusDone, false)
+	if _, err := e.app.RestartTask(ctx, "closed", false); err == nil || !strings.Contains(err.Error(), "only open tasks") {
+		t.Fatalf("RestartTask of a closed task: %v", err)
+	}
+}
+
+// A restart resumes each session in the harness it was started in (an
+// Antigravity session with agy --resume); a session whose harness the new
+// container lacks is not dropped silently: the resume's error names it.
+func TestRestartTaskHarnesses(t *testing.T) {
+	e, fd := sandboxEnv(t)
+	t.Setenv("GEMINI_API_KEY", "test-key") // logged in: ready
+	ctx := context.Background()
+	t.Setenv(harness.EnvVar, "")
+	e.task(t, "boxed", model.StatusActive, true)
+	addAgy(t, e)
+	fd.harnesses = "claude\nagy\n"
+	cs, err := e.app.NewSession(ctx, "boxed", "claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	as, err := e.app.NewSession(ctx, "boxed", "antigravity")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.argv(t, cs.ID)
+	e.argv(t, as.ID)
+	for id, conv := range map[int64]string{cs.ID: "cid-1", as.ID: "conv-2"} {
+		if err := e.app.Store.SetClaudeSessionID(ctx, id, conv, e.app.now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	putAgyConversation(t, e.app.Paths.AgyDir("boxed"), "conv-2")
+	fd.ps = fmt.Sprintf("1\t0\t\t/sbin/docker-init -- sleep infinity\n8\t0\t%d\tclaude\n9\t0\t%d\tagy\n", cs.ID, as.ID)
+	clear := func() {
+		for _, id := range []int64{cs.ID, as.ID} {
+			os.Remove(filepath.Join(e.out, fmt.Sprintf("argv-%d", id)))
+		}
+	}
+
+	clear()
+	if res, err := e.app.RestartTask(ctx, "boxed", false); err != nil || res != (RestartResult{Removed: true, Resumed: 2}) {
+		t.Fatalf("RestartTask = %+v, %v", res, err)
+	}
+	if argv := e.argv(t, cs.ID); !slices.Equal(argv, []string{"--resume=cid-1"}) {
+		t.Errorf("claude resumed with %q", argv)
+	}
+	if argv := e.argv(t, as.ID); !slices.Equal(argv, []string{"--resume", "conv-2"}) {
+		t.Errorf("agy resumed with %q", argv)
+	}
+	if got := e.session(t, as.ID); got.Harness != "antigravity" || !got.State.Live() {
+		t.Fatalf("agy session after the restart: %+v", got)
+	}
+
+	// The image the new container is made from has no agy any more.
+	fd.harnesses = "claude"
+	clear()
+	res, err := e.app.RestartTask(ctx, "boxed", true)
+	if res.Resumed != 1 || err == nil || !strings.Contains(err.Error(), "resume its sessions") ||
+		!strings.Contains(err.Error(), fmt.Sprintf("resume session %d: ", as.ID)) || !strings.Contains(err.Error(), "agent harness antigravity") {
+		t.Fatalf("RestartTask without agy in the image = %+v, %v", res, err)
+	}
+	if got := e.session(t, as.ID); got.State.Live() {
+		t.Fatalf("agy session live without agy: %+v", got)
+	}
+}
+
+// A container that only predates a rebuilt image (same spec) is replaced
+// at a session start only once nothing runs in it at all, as atl restart
+// asks (a dev server a closed session left running counts); one whose spec
+// changed keeps today's rule (no live session).
+func TestSandboxImageOnlyStaleWaitsForActivity(t *testing.T) {
+	e, fd := sandboxEnv(t)
+	ctx := context.Background()
+	task := e.task(t, "boxed", model.StatusActive, true)
+	if _, err := e.app.ensureSandbox(ctx, task); err != nil {
+		t.Fatal(err)
+	}
+	const idle = "1\t0\t\t/sbin/docker-init -- sleep infinity\n7\t1\t\tsleep infinity\n"
+	fd.oldImage, fd.ps = true, idle+"30\t1\t9\tpython3 -m http.server\n" // left by closed session 9
+	if _, err := e.app.ensureSandbox(ctx, task); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(fd.find("rm")); n != 0 || !fd.oldImage || !strings.Contains(e.app.Out.(*bytes.Buffer).String(), "predates a change") {
+		t.Fatalf("replaced under a running dev server: %d rm, output:\n%s", n, e.app.Out.(*bytes.Buffer).String())
+	}
+	fd.ps = idle
+	if _, err := e.app.ensureSandbox(ctx, task); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(fd.find("rm")); n != 1 || fd.oldImage {
+		t.Fatalf("not replaced once nothing runs: %d rm", n)
+	}
+
+	// Its spec changed: no live session is enough, as before.
+	fd.label, fd.ps = "other", idle+"30\t1\t9\tpython3 -m http.server\n"
+	if _, err := e.app.ensureSandbox(ctx, task); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(fd.find("rm")); n != 2 {
+		t.Fatalf("spec change not replaced: %d rm", n)
 	}
 }

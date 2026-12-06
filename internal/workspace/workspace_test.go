@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 
@@ -934,4 +935,38 @@ func TestCreateHarness(t *testing.T) {
 	if _, err := Prepare(root, "bad", Config{Repos: srcRepos(t), Harness: "gemini"}); err == nil || !strings.Contains(err.Error(), `harness (from --harness): unknown agent harness "gemini"`) {
 		t.Errorf("unknown harness: %v", err)
 	}
+}
+
+// TestSetSettingConcurrent: the TUI may save settings from goroutines
+// (its tea.Cmds) while another save or Undo runs: no record in
+// $ATL_WORKSPACE_VARS is lost, and (under -race) no data race.
+func TestSetSettingConcurrent(t *testing.T) {
+	root := env(t)
+	dir := mk(t, root, "alpha", "")
+	ws, _ := Load(dir)
+	a, err := Apply(ws, ByFlag)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := []string{"ATL_HARNESS", "ATL_TEST_ONE", "ATL_TEST_TWO", "ATL_TEST_THREE"}
+	for _, k := range keys {
+		t.Setenv(k, "")
+	}
+	var wg sync.WaitGroup
+	for _, k := range keys {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := a.SetSetting(k, "v-"+k); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	wg.Wait()
+	for _, k := range keys {
+		if !AtlSet(k) {
+			t.Errorf("%s not recorded: %q", k, os.Getenv(VarsVar))
+		}
+	}
+	a.Undo()
 }

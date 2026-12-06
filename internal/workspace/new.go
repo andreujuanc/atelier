@@ -154,8 +154,9 @@ type Plan struct {
 	// it); ReposFound are the git repos found in it.
 	ReposDir   string
 	ReposFound []string
-	// Agents, when not nil, are the agent CLIs chosen for the workspace:
-	// Write records them in its state directory (SaveAgents).
+	// Agents are the agent CLIs chosen for the workspace: Write enables
+	// them, a [harnesses.<name>] table each (with those of
+	// Config.Harnesses).
 	Agents []harness.Name
 
 	keepTmux bool
@@ -371,13 +372,21 @@ func abbrevHome(p, home string) string {
 }
 
 // Write makes the workspace p plans: atelier.toml (refused if one exists
-// by now), tasks/, data/, config/, state/ and, with Agents, the record of
-// them (SaveAgents).
+// by now), with a [harnesses.<name>] table for each of Agents, and
+// tasks/, data/, config/, state/.
 func (p *Plan) Write() error {
 	var buf bytes.Buffer
 	buf.WriteString("# atelier workspace " + p.Name + " (see `atl workspace` in atelier's README)\n")
-	if err := toml.NewEncoder(&buf).Encode(p.Config); err != nil {
+	cfg := p.Config
+	enabled := cfg.Enabled()
+	cfg.Harnesses = nil // written below, one header line each (no [harnesses] parent)
+	if err := toml.NewEncoder(&buf).Encode(cfg); err != nil {
 		return err
+	}
+	for _, h := range harness.All() {
+		if slices.Contains(enabled, h.Name()) || slices.Contains(p.Agents, h.Name()) {
+			buf.WriteString("\n[harnesses." + string(h.Name()) + "]\n")
+		}
 	}
 	if p.keepTmux {
 		out := strings.Replace(buf.String(), "tmux_socket = \"default\"\n", tmuxDefaultComment+"tmux_socket = \"default\"\n", 1)
@@ -433,9 +442,6 @@ func (p *Plan) Write() error {
 		for _, f := range old {
 			os.Remove(f)
 		}
-	}
-	if p.Agents != nil {
-		return SaveAgents(filepath.Join(p.Dir, "state"), p.Agents)
 	}
 	return nil
 }

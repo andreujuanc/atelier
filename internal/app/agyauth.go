@@ -142,25 +142,26 @@ printf '\n%s ' 'Press Enter to go back to atl (it keeps the login agy saved).'
 read -r _`
 
 // agyLoginArgv is the command of the login window: agyLoginScript running
-// agy in a throwaway container named name of the task image (`docker run
+// agy in a throwaway container named name of the task image image (`docker run
 // --rm -it --pull=never`, as the user running atl), with the scratch home
 // home mounted at its own path as $HOME and no other mount, and no
 // variable but TERM, LANG, HOME and agy's settings for a container
-// (agyContainerEnv: its login in a file, no self-update).
-func (a *App) agyLoginArgv(name, home string) []string {
+// (its Harness.ContainerEnv: its login in a file, no self-update).
+func (a *App) agyLoginArgv(image, name, home string) []string {
 	argv := []string{"sh", "-c", agyLoginScript, "atl-agy-login",
 		"docker", "run", "--rm", "-it", "--pull=never", "--name", name, "--user", sandboxUser(),
 		"-e", "TERM", "-e", "LANG", "-e", "HOME=" + home}
-	keys := make([]string, 0, len(agyContainerEnv))
-	for k := range agyContainerEnv {
+	env := harness.MustGet(harness.Antigravity).ContainerEnv()
+	keys := make([]string, 0, len(env))
+	for k := range env {
 		keys = append(keys, k)
 	}
 	slices.Sort(keys)
 	for _, k := range keys {
-		argv = append(argv, "-e", k+"="+agyContainerEnv[k])
+		argv = append(argv, "-e", k+"="+env[k])
 	}
 	return append(argv, "--mount", "type=bind,src="+home+",dst="+home, "--workdir", filepath.Join(home, "work"),
-		a.Sandbox.Image, "agy")
+		image, "agy")
 }
 
 // AgyLogin logs Antigravity in for sandboxed sessions: it runs agy
@@ -176,7 +177,8 @@ func (a *App) AgyLogin(ctx context.Context, attach func(*exec.Cmd) error) error 
 	if a.Sandbox == nil {
 		return errors.New("with the sandbox off, Antigravity sessions run your own agy with your own ~/.gemini: log in there (run agy)")
 	}
-	if err := a.checkTokenImage(ctx, "its agy makes the login"); err != nil {
+	image, err := a.checkTokenImage(ctx, harness.MustGet(harness.Antigravity), "its agy makes the login")
+	if err != nil {
 		return err
 	}
 	root := a.Paths.RunRoot()
@@ -212,7 +214,7 @@ func (a *App) AgyLogin(ctx context.Context, attach func(*exec.Cmd) error) error 
 	if err := os.WriteFile(filepath.Join(home, ".gemini", filepath.FromSlash(agySettingsRel)), settings, 0o600); err != nil {
 		return err
 	}
-	if _, _, err := a.runTokenWindow(ctx, lock, attach, agyLoginWindow, func(name string) []string { return a.agyLoginArgv(name, home) }); err != nil {
+	if _, _, err := a.runTokenWindow(ctx, lock, attach, agyLoginWindow, func(name string) []string { return a.agyLoginArgv(image, name, home) }); err != nil {
 		return err
 	}
 	return a.storeAgyLogin(home)
@@ -251,7 +253,7 @@ func (a *App) storeAgyLogin(home string) error {
 		case errors.Is(err, fs.ErrNotExist) && f.rel == agyTokenRel:
 			return errNoAgyLogin
 		case errors.Is(err, fs.ErrNotExist):
-			return fmt.Errorf("agy saved a login but not ~/.gemini/%s, which it needs too; nothing stored: run atl token --agent antigravity again", f.rel)
+			return fmt.Errorf("agy saved a login but not ~/.gemini/%s, which it needs too; nothing stored: run atl harness login antigravity again", f.rel)
 		case err != nil:
 			return fmt.Errorf("agy's ~/.gemini/%s: %w; nothing stored", f.rel, err)
 		}
@@ -280,7 +282,7 @@ func (a *App) storeAgyLogin(home string) error {
 	return nil
 }
 
-// agyAuthToken returns the token file `atl token --agent antigravity`
+// agyAuthToken returns the token file `atl harness login antigravity`
 // stored (Paths.AgyAuthToken), "" when there is none (or it is not a
 // regular file).
 func (a *App) agyAuthToken() string {

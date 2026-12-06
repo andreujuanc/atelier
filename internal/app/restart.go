@@ -19,21 +19,227 @@ import (
 // on seeing the one removed (RemoveRepos restarts them).
 var ErrRestartNeeded = errors.New("its sessions would not see the repo until they are restarted; add it with atl add, which restarts them")
 
-// BusyError is AddRepos' (and RemoveRepos') refusal to restart a task's
-// sessions while things run in it (see taskActivity). Nothing was changed.
+// BusyError is a task restart's refusal (restartTask: RestartTask,
+// AddRepos, RemoveRepos) while things run in the task (see taskActivity).
+// Nothing was changed.
 type BusyError struct {
 	Slug    string
 	Running []string // one line each: what runs
-	Verb    string   // what was refused: "add" ("" too) or "remove"
+	// Verb is what was refused: "add" ("" too) or "remove" a repo, or
+	// "restart" the task itself.
+	Verb string
 }
 
 func (e *BusyError) Error() string {
+	running := strings.Join(e.Running, "; ")
 	verb := e.Verb
-	if verb == "" {
+	switch verb {
+	case "restart":
+		return fmt.Sprintf("cannot restart task %s now: things are running in it: %s", e.Slug, running)
+	case "":
 		verb = "add"
 	}
-	return fmt.Sprintf("cannot restart task %s's sessions to %s the repo: things are running in it: %s",
-		e.Slug, verb, strings.Join(e.Running, "; "))
+	return fmt.Sprintf("cannot restart task %s's sessions to %s the repo: things are running in it: %s", e.Slug, verb, running)
+}
+
+// ErrNoContainers is RestartTask's and StaleTasks' refusal with the
+// sandbox off.
+var ErrNoContainers = errors.New("the sandbox is off ($ATL_SANDBOX=off): sessions run without a task container, so there is none to restart")
+
+// RestartResult is what RestartTask did.
+type RestartResult struct {
+	// Removed: the task had a container, which was removed (its next
+	// launch, or the first resume, makes a new one).
+	Removed bool
+	Resumed int // sessions resumed in the new container
+}
+
+// RestartTask restarts the open task ref onto a new container, made from
+// the image its image name has now and its current spec: what `atl
+// restart` and the TUI's S do for a container that predates a rebuilt
+// image (sandbox.AgentContainer.OnOldImage) or another change, which
+// otherwise waits until nothing runs in the task. Under the task's locks,
+// as AddRepos: the Docker daemon is checked first (one that does not
+// answer is its error, not something running); then, unless force, a
+// task where things run is refused with a *BusyError, changing nothing
+// (it never waits: the TUI checks again with RestartCheck); then
+// restartTask closes its live sessions, removes the container and resumes
+// the same conversations, each in its own harness, in a new one. A task
+// with no live session only loses its container: its next session makes
+// the new one. A container that is current is replaced all the same; a
+// task with neither container nor live session is left as it is. With
+// the sandbox off there is no container: refused.
+func (a *App) RestartTask(ctx context.Context, ref string, force bool) (RestartResult, error) {
+	var res RestartResult
+	if err := outsideSandbox("restart a task"); err != nil {
+		return res, err
+	}
+	if a.Sandbox == nil {
+		return res, ErrNoContainers
+	}
+	if _, err := a.checkDocker(ctx); err != nil {
+		return res, err
+	}
+	t, err := a.Store.ResolveTask(ctx, ref)
+	if err != nil {
+		return res, err
+	}
+	unlock, err := a.lockTask(ctx, t.ID)
+	if err != nil {
+		return res, err
+	}
+	defer unlock()
+	// A launch under way would use the container being removed: it ends
+	// first, and none starts until the restart is done (see lockLaunches).
+	unlockLaunches, err := a.lockLaunches(ctx, t.ID)
+	if err != nil {
+		return res, err
+	}
+	defer unlockLaunches()
+	if t, err = a.Store.GetTask(ctx, t.ID); err != nil {
+		return res, err
+	}
+	if !t.Status.Open() {
+		return res, fmt.Errorf("task %s is %s; only open tasks have a container to restart", t.Slug, t.Status)
+	}
+	c, err := a.agentContainer(ctx, t)
+	if err != nil {
+		return res, fmt.Errorf("task %s: %w", t.Slug, err)
+	}
+	n, ran, err := a.restartTask(ctx, t, force, "restart", nil)
+	res.Removed, res.Resumed = ran && c != nil, n
+	if res.Removed {
+		a.CleanImages(ctx) // the old container may have held the last use of an old image
+	}
+	if err == nil && n == 0 {
+		if res.Removed {
+			fmt.Fprintf(a.out(), "removed the container of %s (no live session); its next session starts in a new one\n", t.Slug)
+		} else {
+			fmt.Fprintf(a.out(), "%s has no container nor live session: nothing to restart\n", t.Slug)
+		}
+	}
+	return res, err
+}
+
+// RestartCheck is what a RestartTask of ref without force would find
+// running in the task (busyLines), changing nothing: empty when it would
+// go on.
+func (a *App) RestartCheck(ctx context.Context, ref string) ([]string, error) {
+	t, err := a.Store.ResolveTask(ctx, ref)
+	if err != nil {
+		return nil, err
+	}
+	return a.busyLines(ctx, t), nil
+}
+
+// StaleTasks returns the open tasks whose container was made from an
+// older image than the one its image name (taskImage) has now
+// (sandbox.AgentContainer.OlderThan): `atl restart --stale`. A task with
+// no container, or one not atl's (sandbox.Agent), is not stale; nor is
+// one whose container only predates another change of its spec (its
+// repos, mounts, environment), which the next session start, or
+// RestartTask by name, takes care of. Each project's image, and each
+// image's ID, is asked once. What docker could not answer for a task (or
+// an image) is in the error, joined, next to the tasks found stale. With
+// the sandbox off: refused, as RestartTask.
+func (a *App) StaleTasks(ctx context.Context) ([]model.Task, error) {
+	if a.Sandbox == nil {
+		return nil, ErrNoContainers
+	}
+	if _, err := a.checkDocker(ctx); err != nil {
+		return nil, err
+	}
+	tasks, err := a.Store.ListTasks(ctx, model.StatusBacklog, model.StatusActive, model.StatusReview)
+	if err != nil {
+		return nil, err
+	}
+	images := map[string]string{} // project → its tasks' image
+	ids := map[string]string{}    // image → its ID ("": not on the daemon, or docker failed)
+	var stale []model.Task
+	var errs []error
+	for _, t := range tasks {
+		c, err := sandbox.Agent(ctx, a.docker(), a.sandboxID(&t))
+		switch {
+		case sandbox.IsNoSuch(err), errors.Is(err, sandbox.ErrNotAgent):
+			continue // none, or not atl's: nothing atl would restart
+		case err != nil:
+			errs = append(errs, fmt.Errorf("task %s: %s", t.Slug, cleanLine(err.Error())))
+			continue
+		}
+		image, ok := images[t.Project]
+		if !ok {
+			var ierr error
+			if image, _, ierr = a.taskImage(ctx, &t); ierr != nil { // warns once per project
+				errs = append(errs, ierr)
+			}
+			images[t.Project] = image
+		}
+		id, ok := ids[image]
+		if !ok {
+			if id, err = sandbox.ImageID(ctx, a.docker(), image); err != nil {
+				if !sandbox.IsNoSuch(err) {
+					errs = append(errs, fmt.Errorf("image %s: %s", image, cleanLine(err.Error())))
+				}
+				id = ""
+			}
+			ids[image] = id
+		}
+		if c.OlderThan(id) {
+			stale = append(stale, t)
+		}
+	}
+	return stale, errors.Join(errs...)
+}
+
+// restartTask restarts the sessions of the open task t, under its task
+// and launch locks, around change (nil: none), which runs with the
+// sessions closed and the container gone: unless force, a task where
+// things run (busyLines) is refused with a *BusyError (verb names what
+// was refused) before anything changes; then stopSessions closes the live
+// sessions and removes the container (which ends whatever runs in it),
+// change runs, and resumeSessions resumes the same conversations, each in
+// the harness it was started in, in a new container (made by the first
+// resume, as any launch makes it). Once the sessions are closed the rest
+// runs to its end even if ctx is cancelled (an interrupt must not leave
+// them closed), and they are resumed whatever change did.
+//
+// It returns how many sessions it resumed and whether change ran: an
+// error before that (the refusal, a failed stop) changed nothing, one
+// after is the resume's.
+func (a *App) restartTask(ctx context.Context, t *model.Task, force bool, verb string, change func(context.Context)) (int, bool, error) {
+	if !force {
+		if running := a.busyLines(ctx, t); len(running) > 0 {
+			return 0, false, &BusyError{Slug: t.Slug, Running: running, Verb: verb}
+		}
+	}
+	stopped, err := a.stopSessions(ctx, t)
+	if err != nil {
+		return 0, false, err
+	}
+	// The sessions are down: nothing may cut the rest short.
+	ctx = context.WithoutCancel(ctx)
+	if change != nil {
+		change(ctx)
+	}
+	if len(stopped) == 0 {
+		return 0, true, nil
+	}
+	n, err := a.resumeSessions(ctx, t, stopped)
+	if err != nil {
+		return n, true, fmt.Errorf("task %s: resume its sessions (r resumes them, or atl resume): %w", t.Slug, err)
+	}
+	fmt.Fprintf(a.out(), "restarted %d session(s) of %s\n", n, t.Slug)
+	return n, true, nil
+}
+
+// busyLines is taskActivity for a restart's refusal: not knowing what
+// runs is a line too (only a forced restart goes on).
+func (a *App) busyLines(ctx context.Context, t *model.Task) []string {
+	running, err := a.taskActivity(ctx, t)
+	if err != nil {
+		return []string{"cannot tell what runs in it: " + cleanLine(err.Error())}
+	}
+	return running
 }
 
 // AddOpts are the options of AddRepos.
@@ -57,16 +263,16 @@ type AddResult struct {
 // other, under the task's lock. A repo never reaches a session that runs
 // already when the session runs in the task's container (which cannot get
 // a new mount) nor, for ro, at all (Claude gets it with --add-dir at
-// launch): then the task's sessions are restarted around the adds. Their
-// windows are closed and the container removed (which ends whatever runs
-// in it), the repos added, and the same Claude conversations resumed
-// (claude --resume), in a new container that has the repos.
+// launch): then the task's sessions are restarted around the adds
+// (restartTask). Their windows are closed and the container removed
+// (which ends whatever runs in it), the repos added, and the same
+// conversations resumed, in a new container that has the repos.
 //
 // What can fail on its own comes first, while the sessions still run: each
 // repo is checked (checkAdd) and, for rw unless o.NoFetch, fetched; a repo
 // that fails is in the result's Failed and is not added, and when none is
 // left nothing is restarted. Then, unless o.Force, a task where things run
-// (taskActivity) is refused with a *BusyError, before anything changes.
+// (busyLines) is refused with a *BusyError, before anything changes.
 // Once the sessions are closed, the rest runs to its end even if ctx is
 // cancelled (an interrupt must not leave them closed), and they are
 // resumed even if every add failed.
@@ -159,42 +365,27 @@ func (a *App) AddRepos(ctx context.Context, ref string, repos []RepoArg, o AddOp
 	if err != nil {
 		return nil, err
 	}
-	var stopped []int64
-	if need {
-		if !o.Force {
-			running, err := a.taskActivity(ctx, t)
+	add := func(ctx context.Context) {
+		for _, w := range ok {
+			nt, err := a.addRepoLocked(ctx, t.ID, w.name, w.mode, true) // fetched above
 			if err != nil {
-				// Not knowing is not idle: only a forced restart goes on.
-				running = []string{"cannot tell what runs in it: " + cleanLine(err.Error())}
+				res.Failed = append(res.Failed, fmt.Errorf("%s: %w", w.name, err))
+				continue
 			}
-			if len(running) > 0 {
-				return nil, &BusyError{Slug: t.Slug, Running: running}
-			}
+			res.Task = nt
+			res.Added = append(res.Added, RepoArg{Name: w.name, Mode: w.mode})
 		}
-		if stopped, err = a.stopSessions(ctx, t); err != nil {
-			return nil, err
-		}
-		// The sessions are down: nothing may cut the rest short.
-		ctx = context.WithoutCancel(ctx)
 	}
-	for _, w := range ok {
-		nt, err := a.addRepoLocked(ctx, t.ID, w.name, w.mode, true) // fetched above
-		if err != nil {
-			res.Failed = append(res.Failed, fmt.Errorf("%s: %w", w.name, err))
-			continue
-		}
-		res.Task = nt
-		res.Added = append(res.Added, RepoArg{Name: w.name, Mode: w.mode})
+	if !need {
+		add(ctx)
+		return res, nil
 	}
-	if len(stopped) > 0 {
-		n, err := a.resumeSessions(ctx, t, stopped)
-		res.Restarted = n
-		if err != nil {
-			return res, fmt.Errorf("task %s: resume its sessions (r resumes them, or atl resume): %w", t.Slug, err)
-		}
-		fmt.Fprintf(a.out(), "restarted %d session(s) of %s\n", n, t.Slug)
+	n, added, err := a.restartTask(ctx, t, o.Force, "add", add)
+	if err != nil && !added {
+		return nil, err
 	}
-	return res, nil
+	res.Restarted = n
+	return res, err
 }
 
 // AddCheck is what an AddRepos of repos on task ref without force would
@@ -210,11 +401,7 @@ func (a *App) AddCheck(ctx context.Context, ref string, repos []RepoArg) ([]stri
 	if err != nil || !need {
 		return nil, err
 	}
-	running, err := a.taskActivity(ctx, t)
-	if err != nil {
-		running = []string{"cannot tell what runs in it: " + cleanLine(err.Error())}
-	}
-	return running, nil
+	return a.busyLines(ctx, t), nil
 }
 
 // addNeedsRestart reports whether adding repos to t needs its sessions

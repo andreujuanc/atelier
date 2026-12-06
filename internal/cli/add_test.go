@@ -131,3 +131,119 @@ func TestRm(t *testing.T) {
 		}
 	}
 }
+
+// TestRestartUsage: atl restart takes tasks or --stale, one of them; with
+// the sandbox off (TestMain) there is no container to restart.
+func TestRestartUsage(t *testing.T) {
+	setup(t)
+	if code, _, errs := atl(t, "new", "Fix", "--repo", "api", "--no-fetch"); code != 0 {
+		t.Fatalf("new: %d %s", code, errs)
+	}
+	for _, a := range [][]string{{"restart"}, {"restart", "fix", "--stale"}, {"restart", "fix", "--bogus"}} {
+		if code, _, errs := atl(t, a...); code != 2 {
+			t.Errorf("%v: exit %d %s", a, code, errs)
+		}
+	}
+	if code, out, errs := atl(t, "restart", "fix"); code != 1 || out != "" || !strings.Contains(errs, "the sandbox is off") {
+		t.Errorf("restart with the sandbox off: %d %q %s", code, out, errs)
+	}
+	if code, out, errs := atl(t, "restart", "--stale"); code != 1 || out != "" || !strings.Contains(errs, "the sandbox is off") {
+		t.Errorf("restart --stale with the sandbox off: %d %q %s", code, out, errs)
+	}
+}
+
+// fakeRestartDocker puts a docker on PATH for atl restart, logging its
+// arguments to dir/log. Task containers are files in dir: c-<slug> holds
+// the ID of the image the container was made from (every image name has
+// sha256:new now); busy-<slug> makes the activity probe find a dev server
+// left running; docker rm leaves rm-<slug>. A container's ID is the
+// sha256 of its slug.
+func fakeRestartDocker(t *testing.T) (dir string) {
+	t.Helper()
+	dir = t.TempDir()
+	script := `#!/bin/sh
+d="` + dir + `"
+printf '%s\n' "$*" >> "$d/log"
+cid() { printf '%s' "$1" | sha256sum | cut -c1-64; }
+for a; do last=$a; done
+case $1 in
+version) echo 29.0.0 ;;
+inspect)
+	agent=${last#atl-}
+	slug=${agent%-*}
+	if [ ! -e "$d/c-$slug" ] || [ -e "$d/rm-$slug" ]; then echo "Error: No such container: $last" >&2; exit 1; fi
+	echo "$(cid "$slug") true $(cat "$d/c-$slug") {\"atelier.agent\":\"$agent\"}" ;;
+image) echo sha256:new ;;
+exec|rm)
+	for f in "$d"/c-*; do
+		slug=${f##*/c-}
+		[ "$(cid "$slug")" = "$2" ] || [ "$(cid "$slug")" = "$last" ] || continue
+		if [ "$1" = rm ]; then touch "$d/rm-$slug"
+		elif [ -e "$d/busy-$slug" ]; then printf '1\t0\t\t/sbin/docker-init -- sleep infinity\n30\t1\t\tpython3 -m http.server\n'
+		fi
+	done ;;
+*) echo "unexpected docker $*" >&2; exit 1 ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return dir
+}
+
+// TestRestartSandbox: atl restart with the sandbox on prints slug and
+// sessions resumed per task restarted; lists the busy ones with the
+// command to run later, and exits 1, restarting the rest; --stale takes the
+// tasks whose container is on an older image; a bad ref does not stop
+// the others, and a task named twice restarts once.
+func TestRestartSandbox(t *testing.T) {
+	setup(t)
+	for _, title := range []string{"alpha", "beta", "gamma", "delta"} {
+		if code, _, errs := atl(t, "new", title, "--repo", "api", "--no-fetch"); code != 0 {
+			t.Fatalf("new %s: %d %s", title, code, errs)
+		}
+	}
+	dir := fakeRestartDocker(t)
+	t.Setenv("ATL_SANDBOX", "")
+	t.Setenv("ATL_SANDBOX_ID", "")
+	put := func(name, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("c-alpha", "sha256:old") // stale, idle
+	put("c-beta", "sha256:old")  // stale, a dev server runs
+	put("busy-beta", "")
+	put("c-gamma", "sha256:new") // current; delta has none
+	removed := func(slug string) bool {
+		_, err := os.Stat(filepath.Join(dir, "rm-"+slug))
+		return err == nil
+	}
+
+	code, out, errs := atl(t, "restart", "--stale")
+	if code != 1 || out != "alpha\t0\n" || !strings.Contains(errs, "cannot restart task beta now: things are running in it: process 30: python3 -m http.server") ||
+		!strings.Contains(errs, " restart beta (or pass --force-restart to end them)") {
+		t.Fatalf("restart --stale: %d %q\n%s", code, out, errs)
+	}
+	if !removed("alpha") || removed("beta") || removed("gamma") {
+		t.Fatalf("removed: alpha %v beta %v gamma %v", removed("alpha"), removed("beta"), removed("gamma"))
+	}
+
+	code, out, errs = atl(t, "restart", "gamma", "nope", "gam", "delta")
+	if code != 1 || out != "gamma\t0\ndelta\t0\n" || !strings.Contains(errs, "nope") || !strings.Contains(errs, "delta has no container nor live session: nothing to restart") {
+		t.Fatalf("restart gamma nope gam delta: %d %q\n%s", code, out, errs)
+	}
+	log, _ := os.ReadFile(filepath.Join(dir, "log"))
+	if n := strings.Count(string(log), "\nrm -f "); !removed("gamma") || n != 2 { // alpha's, gamma's once
+		t.Fatalf("gamma removed %v, %d docker rm:\n%s", removed("gamma"), n, log)
+	}
+
+	if code, out, errs := atl(t, "restart", "beta", "--force-restart"); code != 0 || out != "beta\t0\n" || !removed("beta") {
+		t.Fatalf("restart beta --force-restart: %d %q\n%s", code, out, errs)
+	}
+	if code, out, errs := atl(t, "restart", "--stale"); code != 0 || out != "" || !strings.Contains(errs, "no task's container is on an old image") {
+		t.Fatalf("restart --stale, none left: %d %q\n%s", code, out, errs)
+	}
+}

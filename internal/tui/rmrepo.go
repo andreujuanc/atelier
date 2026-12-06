@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -123,26 +122,13 @@ func (m *Model) rmDone(msg rmDoneMsg) tea.Cmd {
 	q := msg.req
 	delete(m.busy, q.id)
 	r := m.dialogFor(q.id)
-	if r != nil && (!r.adding || r.rm == nil) {
+	if r != nil && (!r.adding || r.kind() != "remove") {
 		r = nil // not this dialog's call
 	}
-	var busy *app.BusyError
-	if errors.As(msg.err, &busy) && !msg.forceRestart {
-		switch {
-		case r != nil: // something started since the check: wait again
-			r.adding, r.running = false, busy.Running
-			if r.force {
-				return m.dialogAdd(r)
-			}
-			return m.restartTick(r)
-		case !m.canTakeOver():
-			m.setStatusErr(firstLine("remove from "+q.slug+" not done: "+busy.Error()), true)
-			return nil
-		}
-		m.restart = &restartState{id: q.id, slug: q.slug, repos: q.repos, running: busy.Running,
-			rm: &q, discard: msg.discard}
-		m.mode = modeRestart
-		return m.restartTick(m.restart)
+	if cmd, ok := m.restartBusy(r, msg.err, msg.forceRestart, "remove from "+q.slug, func(running []string) *restartState {
+		return &restartState{id: q.id, slug: q.slug, repos: q.repos, running: running, rm: &q, discard: msg.discard}
+	}); ok {
+		return cmd
 	}
 	if r != nil {
 		m.closeRestart()

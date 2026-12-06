@@ -421,8 +421,8 @@ type TaskView struct { Task model.Task; Sessions []model.Session; RepoStatus []R
 type RepoStatus struct { Name string; Mode model.Mode; Path string; Dirty bool; Err string }
 
 // M3 session.go
-// the session's harness builds its command line: harness.Harness.Argv(roPaths, resumeID),
-// ["claude", ("--resume="+id)?, "--add-dir", p...] or ["agy", ("--resume", id)?, "--add-dir", p...] (docs/harness.md)
+// the session's harness builds its command line: harness.Harness.Argv(settings, roPaths, resumeID),
+// ["claude", ("--resume="+id)?, ("--add-dir="+p)..., ("--model="+m)?, args...] or ["agy", ("--resume", id)?, "--add-dir", p..., ("--model="+m)?, args...] (docs/harness.md)
 func (a *App) NewSession(ctx, ref, harness string) (*model.Session, error) // select harness → row (state idle) → tmux window → save target
 func (a *App) Resume(ctx, ref string) (int, error)  // Recover, then relaunch every stopped session with a conversation id, in its harness; stopped w/o id → ended
 func (a *App) Open(ctx, ref, harness string) (*exec.Cmd, error) // ensure tmux session (resume stopped, else NewSession with harness; ignored with a warning otherwise), return AttachCmd (plain `atl open`)
@@ -453,7 +453,7 @@ func (a *App) Recover(ctx) (int, error) // live sessions whose tagged window is 
 
 Tmux window launch details (NewSession/Resume): session `atl-<slug>`, window name `<harness prefix>-<sessions.id>`
 (`claude-3`, `agy-4`), dir = task dir, tag = sessions.id, env = project env + `ATL_TASK=<slug>`, `ATL_SESSION=<id>`,
-`ATL_PORT_OFFSET=<n>`, `ATL_TASK_DIR=<dir>`; argv = the harness's `Argv(roPaths, resumeID)` (roPaths: the ro canonical paths; agy: their `.atl-ro` links). Before launching,
+`ATL_PORT_OFFSET=<n>`, `ATL_TASK_DIR=<dir>` (the harness's settings' `env` between the project's and atl's own); argv = the harness's `Argv(settings, roPaths, resumeID)` (settings: `[harnesses.<name>]` read at each launch, `App.HarnessSettings`; atl's own options, then `--model=`, then `args`; roPaths: the ro canonical paths; agy: their `.atl-ro` links). Before launching,
 the harness's hooks file is re-written (`gen.WriteSettings`, `gen.WriteAgyHooks`: keeps the atl path current); its
 instructions file (`CLAUDE.md`, `AGENTS.md`) is written only if missing.
 
@@ -493,8 +493,9 @@ func ResolveBase(ctx, run, override string) (Base, error) // --base > BaseRef > 
 func (b *Builder) Build(ctx, o Options) error // user check → label check (no --force) → pull → agy version → docker build - → image present
 ```
 
-`App.ImageStatus` (present, ID, `AtlBuilt`, agent CLIs by probe, base) and `App.BuildImage`
-(workspace image, user from `App.ImageUser`); `App.DefaultImageAgents` is the `--agents` default
+`App.ImageStatus` (present, ID, `AtlBuilt`, agent CLIs by probe, base, legacy) and `App.BuildImage`
+(workspace image: its own `atelier-task-<workspace>` from `[harnesses.*]` after `App.MigrateHarnesses`,
+`App.BuildImageAsEnabled` without it; then `App.CleanImages`; user from `App.ImageUser`); `App.DefaultImageAgents` is the `--agents` default
 (what the image has ∪ the workspace's harness, else Claude Code).
 
 ## 4. CLI surface (`internal/cli`, cobra)
@@ -508,6 +509,7 @@ Task reference `<task>` = slug, numeric id, or unique slug prefix. Exit codes: 0
 | `atl ls [--status S[,S...]\|all] [--json]` | default: open statuses. Text columns: `ID SLUG STATUS PROJECT SESSIONS TITLE` (sessions like `2 (1 waiting)`) |
 | `atl add <task> <name>[:rw\|ro]... [--no-fetch] [--force-restart]` | add repos to an open task (`App.AddRepos`); `:rw` on a repo the task has as ro upgrades it (worktree, same row via `Store.UpgradeTaskRepo`); any other repeat is refused; prints `slug\trepo\tmode\tpath` per repo added. Live sessions that would not see a repo (sandboxed, or ro) are restarted around the adds; refused (`BusyError`, nothing changed) while things run unless `--force-restart`; `App.AddRepo` alone refuses under such sessions (`ErrRestartNeeded`) |
 | `atl rm <task> <name>... [--force] [--force-restart]` | remove repos from an open task (`App.RemoveRepos`, `App.RemoveRepo` alone refuses under live sessions with `ErrRestartNeeded`): ro leaves the task; rw gets done's worktree checks (`closeWorktrees` scoped to the repo) plus a refusal, even forced, of task-branch commits no other ref has, then its teardown, worktree removal and `cleanupBranch`. `CLAUDE.md`/`AGENTS.md`/`.atl-ro` rewritten, then the row deleted (`Store.RemoveTaskRepo`), so a rerun finishes a killed one. Never the last repo. Prints `slug\trepo\tmode` per repo removed; restarts live sessions as `atl add` |
+| `atl restart [<task>...] [--stale] [--force-restart]` | `App.RestartTask` per task (`--stale`: `App.StaleTasks`, open tasks whose container image ID differs from its image name's now): close live sessions, remove the container, resume them in a new one (`restartTask`, shared with add/rm). Never waits: busy tasks (`BusyError`) are listed with the command to rerun, unless `--force-restart`; prints `slug\tcount` per task restarted; bad refs and failures do not stop the rest (exit 1); refs deduped by task ID |
 | `atl repos` | list repos available under `$ATL_REPOS` |
 | `atl open <task> [--session ID \| --new] [--harness NAME]` | `App.Open` (no flags), `App.OpenSession` (`--session`) or `App.OpenNew` (`--new`), then run attach cmd with stdio attached. `--session` excludes `--new` and `--harness` (the harness of a new session) (usage error) |
 | `atl session <task> [--harness NAME]` | new session (does not attach; prints window) |
@@ -523,9 +525,16 @@ Task reference `<task>` = slug, numeric id, or unique slug prefix. Exit codes: 0
 | `atl hook <event>` | internal; handled before cobra in main.go |
 | `atl statusline` | internal (hidden): Claude Code status line for task sessions, see §3 `internal/hook`; handled before cobra |
 | `atl doctor` | checks: git, tmux, claude, gh on PATH (+version), Tasks dir, DB opens + migrated, hook log dir writable, `ATL_CONTEXT` (when set) ≤1000 bytes after sanitising. `$ATL_REPOS` (default ~/repos) missing → **warning** (not a failure). Exit 1 if any check fails (warnings don't) |
-| `atl image build [--agents LIST] [--base REF] [--update] [--force] [--yes]` | `App.BuildImage`: the workspace's task image (`[sandbox] image`, else the shared `atelier-task`) on the published base; asks on a terminal (preselecting `App.DefaultImageAgents`), else builds that default; refuses an image without the task-layer label unless `--force` (but `atelier-task`) |
-| `atl image status [--json]` | `App.ImageStatus`; exit 1 when missing or on error |
-| `atl workspace new <name> [--repos DIR] [--mount PATH]... [--image IMAGE] [--agents LIST] [--harness NAME]` | creates the workspace, prints the next steps (build the image, token); the TUI's selector does the same step by step, then a setup checklist (docs/workspaces.md) |
+| `atl image build [--agents LIST] [--base REF] [--update] [--force] [--yes]` | `App.BuildImage`: the workspace's task image on the published base. Own image (`App.ManagedImage`: a workspace, no `[sandbox] image`) `atelier-task-<workspace>` (`--build-arg WORKSPACE`, label last): builds `[harnesses.*]`; first `App.MigrateHarnesses` (legacy: own missing, shared there, and no table at all → tables for what the shared one has; tables are never extended); `--agents` enables; nothing at all → asks on a terminal, else `App.DefaultImageAgents`; then `App.CleanImages`. `[sandbox] image` or no workspace (shared `atelier-task`): `--agents`, else asks / default as before. Refuses an image without the task-layer label unless `--force` (but `atelier-task`). Ends with `Next:` logins not done and `atl restart --stale` |
+| `atl image status [--json]` | `App.ImageStatus` (also `legacy`, `own`, `enabled`); exit 1 when missing or on error |
+| `atl harness ls [--json]` | `App.HarnessReport`: per harness `app.HarnessState`, version (`VersionArgv` in a throwaway container), login (`App.HarnessLogin`), default; image, legacy, stale tasks |
+| `atl harness add <name>` | `App.CheckManagedImage` (refuses sandbox off, no workspace, `[sandbox] image`: "user-managed image"), `App.MigrateHarnesses`, `App.EnableHarness`, rebuild unless the image has it and is the own one, login (terminal) or `Next:`, offer default, offer `App.RestartTask` of `App.StaleTasks` (terminal) or print `atl restart --stale` |
+| `atl harness rm <name> [--yes]` | `App.CheckManagedImage`, `App.MigrateHarnesses`, `App.CheckRemovable` (last one refused), `App.HarnessSessions`: live → refused; stopped with a conversation → listed, needs `--yes` or a terminal yes; `App.DisableHarness` (clears the default), `App.BuildImageAsEnabled`, offer restart |
+| `atl harness login <name> [--paste]` | `atl token`'s flows (`checkTokenImage`: the image has the binary); `atl token` stays as the older name |
+| `atl harness config <name> [model=X] [env.KEY=VAL]... [--arg=A]... [--unset model\|args\|env\|env.KEY]...` | no settings: `App.HarnessSettings` shown; else `App.SetHarnessSettings` (`harness.CheckSettings`: no secrets, none of atl's variables or conversation options; the table: enabled, or migrated in legacy, or added for a custom image / sandbox off when installed; `workspace.SetHarnessSettings` keeps the rest of the file). No rebuild. When the workspace does not load for a refused setting (`workspace.SettingsError`), the file as it is (`workspace.UncheckedSettings`, then `workspace.SetHarnessSettings`), without the app |
+| `atl harness default [<name>\|--unset]` | `App.SetDefaultHarness`; warns when `$ATL_HARNESS` from the environment overrides it, and when the harness is not enabled; no argument shows it |
+| `atl harness update` | `App.CheckHarnessEdit`, the versions before (`App.HarnessReport`), `App.UpdateHarnesses` (`App.BuildImage`, with `Update` when Claude Code is planned: `CLAUDE_REFRESH`; agy's current version; then `App.CleanImages`), the versions after; the same versions and image ID: "no new release", done; else offer restart as add does |
+| `atl workspace new <name> [--repos DIR] [--mount PATH]... [--image IMAGE] [--agents LIST] [--harness NAME]` | creates the workspace (`--agents` → `[harnesses.*]`; `state/agents` no longer used), prints the next steps (build the image, logins); the TUI's selector does the same step by step, then a setup checklist (docs/workspaces.md) |
 
 `atl ls --json` → array of:
 ```json
@@ -578,6 +587,14 @@ Task reference `<task>` = slug, numeric id, or unique slug prefix. Exit codes: 0
   state, age, title (transcript: newest `custom-title`, else newest `ai-title`/`summary`, else first user prompt, else window
   name; head+tail 1 MiB of a large transcript), window name and last prompt if they fit. ↑/↓ (ctrl+p/n, j/k, pgup/pgdown,
   home/end) move, enter → `App.OpenSession` / `App.OpenNew` then ExecProcess, esc cancels. Same look as the repo picker.
+- Harness picker (`App.AskHarness`: a new session with two or more ready harnesses is a `*harness.ChoiceError`): the
+  ready ones, the default preselected, those not ready greyed out (a default not ready: shown there, nothing preselected,
+  the picker opens even for one ready harness: `ChoiceError.Unavailable`); enter retries the action with the pick; saves
+  nothing.
+  `H`, the Harnesses screen (`App.HarnessReport`, versions asked second, kept meanwhile only for the same image ID):
+  `a`/`x`/`l`/`u` run `atl harness add/rm/login/update`, `b` `atl image build` on the terminal (`a`/`x`/`u`/`b` refused
+  first by `App.CheckManagedImage`), `c` a settings form (model, args and env lines, `App.SetHarnessSettings`), `d` sets/unsets the default,
+  `S` restarts the stale tasks (one: `S`'s dialog; several: `atl restart --stale`). docs/harness.md.
 - Ticks: reload from DB every 1s (`App.List`; dirty status via `App.Get` for selected task only, at most every 3s);
   `App.Recover` every 5s. Errors shown in a status line, never crash.
 - Model logic (update/selection/grouping/filter) unit-tested without a terminal.

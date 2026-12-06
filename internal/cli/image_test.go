@@ -15,29 +15,35 @@ import (
 // fakeImageDocker puts a docker on PATH that logs its arguments (and the
 // stdin of docker build) to dir/log and answers: version, image inspect
 // (the images named in $FAKE_IMAGES, space-separated, and those it built;
-// the label image.TaskLayerLabel: $FAKE_LABEL, "1" for those it built),
-// run (the harness probe: $FAKE_PROBE), pull and build. It replaces the
-// user atl builds for (imageUser).
+// the label image.TaskLayerLabel: $FAKE_LABEL, "1" for those it built; the
+// ID $FAKE_ID, else sha256:1234), run (the harness probe: $FAKE_PROBE),
+// pull and build; image ls lists no image. It replaces the user atl
+// builds for (imageUser).
 func fakeImageDocker(t *testing.T) (dir string) {
 	t.Helper()
 	dir = t.TempDir()
 	script := `#!/bin/sh
 printf '%s\n' "$*" >> "` + dir + `/log"
 case $1 in
-version) echo 29.0 ;;
+version) [ -n "$FAKE_DOWN" ] && { echo "Cannot connect to the Docker daemon" >&2; exit 1; }; echo 29.0 ;;
 image)
+	[ -n "$FAKE_INSPECT_ERR" ] && { echo "Error response from daemon: $FAKE_INSPECT_ERR" >&2; exit 1; }
+	[ "$2" = ls ] && exit 0
 	for a; do last=$a; done
 	for i in $FAKE_IMAGES; do [ "$i" = "$last" ] && found=1; done
-	[ "$last" = sha256:1234 ] && [ -n "$FAKE_IMAGES" ] && found=1
+	[ "$last" = "${FAKE_ID:-sha256:1234}" ] && [ -n "$FAKE_IMAGES" ] && found=1
 	grep -qxF -- "$last" "` + dir + `/built" 2> /dev/null && found=2
 	[ -n "$found" ] || { echo "Error response from daemon: No such image: $last" >&2; exit 1; }
 	case $4 in
 	*` + image.TaskLayerLabel + `*) if [ "$found" = 2 ]; then echo 1; else echo "$FAKE_LABEL"; fi ;;
-	*) echo "sha256:1234" ;;
+	*) echo "${FAKE_ID:-sha256:1234}" ;;
 	esac ;;
 run) printf '%b' "$FAKE_PROBE" ;;
 build) cat > "` + dir + `/stdin"; printf '%s\n' "$3" >> "` + dir + `/built"; echo "Successfully built" ;;
 pull) echo pulled ;;
+inspect) for a; do last=$a; done
+	[ -n "$FAKE_CONTAINER_IMAGE" ] || { echo "Error: No such container: $last" >&2; exit 1; }
+	printf "%064d true %s {\"atelier.agent\":\"%s\"}\n" 0 "$FAKE_CONTAINER_IMAGE" "${last#atl-}" ;;
 *) echo "unexpected docker $*" >&2; exit 1 ;;
 esac
 `
@@ -69,7 +75,9 @@ func lastBuild(t *testing.T, dir string) string {
 
 func TestImageBuildCmd(t *testing.T) {
 	setup(t)
+	wsInRoot(t)
 	dir := fakeImageDocker(t)
+	t.Setenv("ATL_SANDBOX", "docker") // the logins task sessions need
 	t.Setenv("ATL_SANDBOX_IMAGE", "my-task")
 	t.Setenv("FAKE_IMAGES", image.LocalBase)
 	old := image.BaseRef
@@ -93,12 +101,12 @@ func TestImageBuildCmd(t *testing.T) {
 	if stdin, _ := os.ReadFile(filepath.Join(dir, "stdin")); string(stdin) != image.TaskDockerfile {
 		t.Error("docker build did not get the task layer")
 	}
-	for _, want := range []string{"==> base image atelier-base", "Successfully built", "==> built my-task", " token --agent claude (a Claude Code token"} {
+	for _, want := range []string{"==> base image atelier-base", "Successfully built", "==> built my-task", "Next: atl -w ws harness login claude (Claude Code is not logged in for task sessions)."} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output lacks %q:\n%s", want, out)
 		}
 	}
-	if !strings.Contains(out, "Next: atl") || strings.Contains(out, "--agent antigravity") {
+	if strings.Contains(out, "antigravity") {
 		t.Errorf("next steps not just Claude Code's login:\n%s", out)
 	}
 
@@ -137,10 +145,19 @@ func TestImageBuildCmd(t *testing.T) {
 		t.Errorf("custom image, --force: exit %d: %s %s", code, out, errs)
 	}
 
-	// The shared default image says so.
+	// The workspace's own image: the tables say (--agents enables), with
+	// its label; the shared image is not there to move from.
 	t.Setenv("ATL_SANDBOX_IMAGE", "")
-	if code, out, errs := atl(t, "image", "build", "--agents", "claude"); code != 0 || !strings.Contains(out, "atelier-task is the task image of every workspace without [sandbox] image") {
-		t.Errorf("default image: exit %d: %s %s", code, out, errs)
+	if code, out, errs := atl(t, "image", "build", "--agents", "claude"); code != 0 || !strings.Contains(out, "==> enabled Claude Code (claude): [harnesses.claude] in atelier.toml") ||
+		!strings.Contains(lastBuild(t, dir), "-t atelier-task-ws ") || !strings.Contains(lastBuild(t, dir), "--build-arg WORKSPACE=ws -") {
+		t.Errorf("own image: exit %d: %s %s", code, out, errs)
+	}
+	if data, _ := os.ReadFile(filepath.Join(os.Getenv("ATL_WORKSPACE"), "atelier.toml")); string(data) != "[harnesses.claude]\n" {
+		t.Errorf("atelier.toml: %q", data)
+	}
+	// Again, without --agents and no terminal: the same, asked nothing.
+	if code, out, errs := atl(t, "image", "build"); code != 0 || strings.Contains(out, "enabled") || !strings.Contains(lastBuild(t, dir), "INSTALL_CLAUDE=1 --build-arg INSTALL_ANTIGRAVITY=0 ") {
+		t.Errorf("own image again: exit %d: %s %s", code, out, errs)
 	}
 
 	// A dev build with no base image: what to do.

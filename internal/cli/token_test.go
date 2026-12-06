@@ -24,13 +24,13 @@ func TestTokenPasteAndDoctor(t *testing.T) {
 
 	_, out, errs := atl(t, "doctor")
 	all.WriteString(out + errs)
-	if !strings.Contains(out, "claude token") || !strings.Contains(out, "run `atl token --agent claude`") {
+	if !strings.Contains(out, "claude token") || !strings.Contains(out, "run `atl harness login claude`") {
 		t.Errorf("doctor without a token:\n%s", out)
 	}
 
 	// Without a terminal atl token cannot run claude setup-token.
 	code, out, errs := atl(t, "token")
-	if code != 1 || !strings.Contains(errs, "atl token --paste") {
+	if code != 1 || !strings.Contains(errs, "atl harness login claude --paste") {
 		t.Errorf("token without a terminal: %d %q %q", code, out, errs)
 	}
 
