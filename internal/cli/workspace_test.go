@@ -594,16 +594,18 @@ func TestWorkspaceNewNextSteps(t *testing.T) {
 	t.Setenv("ATL_WORKSPACE", "")
 	t.Setenv("ATL_SANDBOX", "")
 	os.Unsetenv("ATL_SANDBOX")
-	recorded := func(name string) []harness.Name { return workspace.Agents(filepath.Join(wsRoot, name, "state")) }
+	recorded := func(name string) []harness.Name {
+		c, _ := workspace.ReadConfig(filepath.Join(wsRoot, name))
+		return c.Enabled()
+	}
 
 	code, out, errs := atl(t, "workspace", "new", "both", "--agents", "claude,agy", "--harness", "agy")
 	if code != 0 || out != "both\t"+filepath.Join(wsRoot, "both")+"\n" {
 		t.Fatalf("new both: %d %q %q", code, out, errs)
 	}
 	for _, want := range []string{"atl: harness = antigravity (from --harness)\n", "\nNext steps:\n",
-		"  1. atl -w both image build --agents claude,antigravity", "# the task image, shared by workspaces without [sandbox] image",
-		"  2. atl -w both token ",
-		"  2. atl -w both token --agent claude ", "  3. atl -w both token --agent antigravity ", "# Antigravity's Google login for task sessions (once)",
+		"  1. atl -w both image build ", "# its own task image atelier-task-both, with claude,antigravity",
+		"  2. atl -w both harness login claude ", "  3. atl -w both harness login antigravity ", "# Antigravity's Google login for task sessions (once)",
 		"  4. atl -w both ", "g shows what is left to set up"} {
 		if !strings.Contains(errs, want) {
 			t.Errorf("both: no %q in\n%s", want, errs)
@@ -618,20 +620,20 @@ func TestWorkspaceNewNextSteps(t *testing.T) {
 
 	// --agents only: no harness written; no Claude Code token step without it, Antigravity's login instead.
 	code, _, errs = atl(t, "workspace", "new", "agy-only", "--agents", "antigravity")
-	if code != 0 || !strings.Contains(errs, "image build --agents antigravity ") || strings.Contains(errs, "Claude Code's login") || !strings.Contains(errs, "agy-only token --agent antigravity ") ||
+	if code != 0 || !strings.Contains(errs, "image build ") || !strings.Contains(errs, "with antigravity\n") || strings.Contains(errs, "Claude Code's login") || !strings.Contains(errs, "agy-only harness login antigravity ") ||
 		strings.Contains(errs, "harness =") || strings.Contains(errs, "GEMINI_API_KEY") {
 		t.Errorf("agy-only: %d\n%s", code, errs)
 	}
 	// --harness only: its agent.
 	if code, _, errs = atl(t, "workspace", "new", "cc", "--harness", "claude-code"); code != 0 ||
-		!strings.Contains(errs, "image build --agents claude ") || !strings.Contains(errs, "atl -w cc token") || strings.Contains(errs, "GEMINI") ||
+		!strings.Contains(errs, "with claude\n") || !strings.Contains(errs, "atl -w cc harness login claude") || strings.Contains(errs, "GEMINI") ||
 		!slices.Equal(recorded("cc"), []harness.Name{harness.Claude}) {
 		t.Errorf("cc: %d\n%s", code, errs)
 	}
 	// Neither, no terminal: no question; Claude Code, saying how to add
 	// Antigravity; nothing recorded.
 	if code, _, errs = atl(t, "workspace", "new", "plain"); code != 0 || strings.Contains(errs, "Choose") ||
-		!strings.Contains(errs, "image build --agents claude ") || !strings.Contains(errs, "(claude,antigravity for Antigravity too)") ||
+		!strings.Contains(errs, "with claude (atl harness add antigravity for Antigravity too)") ||
 		recorded("plain") != nil {
 		t.Errorf("plain: %d\n%s", code, errs)
 	}
@@ -646,21 +648,22 @@ func TestWorkspaceNewNextSteps(t *testing.T) {
 		}
 	}
 
-	// The shared image has both: building it for a Claude-only workspace
-	// keeps Antigravity; without a choice, the image's agents.
+	// The shared image has both: a Claude-only workspace's own image gets
+	// only what it chose (its tables); without a choice, what the shared one
+	// has (the first build moves it).
 	stubImage(t, []harness.Name{harness.Claude, harness.Antigravity}, false)
 	if code, _, errs = atl(t, "workspace", "new", "second", "--agents", "claude"); code != 0 ||
-		!strings.Contains(errs, "image build --agents claude,antigravity ") || strings.Contains(errs, "GEMINI") ||
+		!strings.Contains(errs, "# its own task image atelier-task-second, with claude\n") || strings.Contains(errs, "GEMINI") ||
 		!slices.Equal(recorded("second"), []harness.Name{harness.Claude}) {
 		t.Errorf("second: %d\n%s", code, errs)
 	}
 	if code, _, errs = atl(t, "workspace", "new", "third"); code != 0 ||
-		!strings.Contains(errs, "image build --agents claude,antigravity ") || strings.Contains(errs, "for Antigravity too") {
+		!strings.Contains(errs, "with claude,antigravity\n") || strings.Contains(errs, "for Antigravity too") {
 		t.Errorf("third: %d\n%s", code, errs)
 	}
 	// Its own image: only what it chose.
 	if code, _, errs = atl(t, "workspace", "new", "own", "--image", "corp/dev", "--agents", "claude"); code != 0 ||
-		!strings.Contains(errs, "image build --agents claude ") || !strings.Contains(errs, "# the task image: what task sessions run in") {
+		!strings.Contains(errs, "image build --agents claude ") || !strings.Contains(errs, "# the task image ([sandbox] image): what task sessions run in") {
 		t.Errorf("own: %d\n%s", code, errs)
 	}
 	// A custom image: not atl's to build.
@@ -704,12 +707,12 @@ func TestWorkspaceNewPrompts(t *testing.T) {
 		has, hasNot          []string
 	}{
 		{"both-agy", "3\n2\n", "antigravity", []harness.Name{harness.Claude, harness.Antigravity}, []string{
-			"Workspace both-agy: task sessions run in containers made from the task image atelier-task (shared by workspaces without [sandbox] image).",
+			"Workspace both-agy: task sessions run in containers made from its own task image atelier-task-both-agy (once built; until then the shared atelier-task).",
 			"Which agent CLIs should the task image have?", "  1) Claude Code (claude)\n  2) Antigravity (agy)\n  3) both\n",
-			"Choose 1, 2 or 3 [1]: ", "Default agent of new sessions", "  3. ask each time\n", "Choice [1-3, default 3]: ", "--agents claude,antigravity"}, nil},
-		{"both-ask", "3\n\n", "", []harness.Name{harness.Claude, harness.Antigravity}, []string{"--agents claude,antigravity"}, []string{"harness ="}},
-		{"dflt", "\n", "", []harness.Name{harness.Claude}, []string{"--agents claude ", "token"}, []string{"Default agent", "for Antigravity too"}},
-		{"retry", "9\nx\n2\n", "", []harness.Name{harness.Antigravity}, []string{`"9" is not 1, 2 or 3.`, `"x" is not 1, 2 or 3.`, "--agents antigravity ", "token --agent antigravity"}, []string{"Claude Code's login"}},
+			"Choose 1, 2 or 3 [1]: ", "Default agent of new sessions", "  3. ask each time\n", "Choice [1-3, default 3]: ", "with claude,antigravity\n"}, nil},
+		{"both-ask", "3\n\n", "", []harness.Name{harness.Claude, harness.Antigravity}, []string{"with claude,antigravity\n"}, []string{"harness ="}},
+		{"dflt", "\n", "", []harness.Name{harness.Claude}, []string{"with claude\n", "harness login claude"}, []string{"Default agent", "for Antigravity too"}},
+		{"retry", "9\nx\n2\n", "", []harness.Name{harness.Antigravity}, []string{`"9" is not 1, 2 or 3.`, `"x" is not 1, 2 or 3.`, "with antigravity\n", "harness login antigravity"}, []string{"Claude Code's login"}},
 	} {
 		code, errs := run(c.name, c.input)
 		if code != 0 {
@@ -725,11 +728,12 @@ func TestWorkspaceNewPrompts(t *testing.T) {
 				t.Errorf("%s: %q in\n%s", c.name, s, errs)
 			}
 		}
-		if cfg, err := workspace.ReadConfig(filepath.Join(wsRoot, c.name)); err != nil || cfg.Harness != c.harness {
+		cfg, err := workspace.ReadConfig(filepath.Join(wsRoot, c.name))
+		if err != nil || cfg.Harness != c.harness {
 			t.Errorf("%s: harness %q, %v", c.name, cfg.Harness, err)
 		}
-		if got := workspace.Agents(filepath.Join(wsRoot, c.name, "state")); !slices.Equal(got, c.agents) {
-			t.Errorf("%s: recorded %v", c.name, got)
+		if got := cfg.Enabled(); !slices.Equal(got, c.agents) {
+			t.Errorf("%s: enabled %v", c.name, got)
 		}
 	}
 	// The end of input: nothing created.
@@ -776,7 +780,7 @@ func TestWorkspaceNewPrompts(t *testing.T) {
 	promptable = func(io.Reader, io.Writer) bool { return true }
 	stubImage(t, []harness.Name{harness.Antigravity}, false)
 	if code, errs := run("pre", "\n"); code != 0 || !strings.Contains(errs, "Choose 1, 2 or 3 [2]: ") ||
-		!strings.Contains(errs, "It has Antigravity now; building it keeps them") {
+		!strings.Contains(errs, "atelier-task has Antigravity now.\n") {
 		t.Errorf("preselected: %d\n%s", code, errs)
 	}
 	// The sandbox off: which agents the user will run, no image.
@@ -822,8 +826,8 @@ func TestAskNewWorkspaceCancel(t *testing.T) {
 func TestNextSteps(t *testing.T) {
 	got := nextSteps(stepsFor{name: "w", agents: []harness.Name{harness.Claude}, image: "corp/dev"})
 	want := "\nNext steps:\n" +
-		"  1. atl -w w image build --agents claude  # the task image: what task sessions run in\n" +
-		"  2. atl -w w token                        # Claude Code's login for task sessions (once)\n" +
+		"  1. atl -w w image build --agents claude  # the task image ([sandbox] image): what task sessions run in\n" +
+		"  2. atl -w w harness login claude         # Claude Code's login for task sessions (once)\n" +
 		"  3. atl -w w                              # the TUI; g shows what is left to set up\n"
 	if got != want {
 		t.Errorf("got\n%s\nwant\n%s", got, want)

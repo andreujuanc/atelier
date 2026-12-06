@@ -108,6 +108,9 @@ func (a *App) RestartTask(ctx context.Context, ref string, force bool) (RestartR
 	}
 	n, ran, err := a.restartTask(ctx, t, force, "restart", nil)
 	res.Removed, res.Resumed = ran && c != nil, n
+	if res.Removed {
+		a.CleanImages(ctx) // the old container may have held the last use of an old image
+	}
 	if err == nil && n == 0 {
 		if res.Removed {
 			fmt.Fprintf(a.out(), "removed the container of %s (no live session); its next session starts in a new one\n", t.Slug)
@@ -165,7 +168,10 @@ func (a *App) StaleTasks(ctx context.Context) ([]model.Task, error) {
 		}
 		image, ok := images[t.Project]
 		if !ok {
-			image, _ = a.taskImage(&t) // warns once per project
+			var ierr error
+			if image, _, ierr = a.taskImage(ctx, &t); ierr != nil { // warns once per project
+				errs = append(errs, ierr)
+			}
 			images[t.Project] = image
 		}
 		id, ok := ids[image]

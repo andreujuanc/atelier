@@ -493,8 +493,9 @@ func ResolveBase(ctx, run, override string) (Base, error) // --base > BaseRef > 
 func (b *Builder) Build(ctx, o Options) error // user check → label check (no --force) → pull → agy version → docker build - → image present
 ```
 
-`App.ImageStatus` (present, ID, `AtlBuilt`, agent CLIs by probe, base) and `App.BuildImage`
-(workspace image, user from `App.ImageUser`); `App.DefaultImageAgents` is the `--agents` default
+`App.ImageStatus` (present, ID, `AtlBuilt`, agent CLIs by probe, base, legacy) and `App.BuildImage`
+(workspace image: its own `atelier-task-<workspace>` from `[harnesses.*]` after `App.MigrateHarnesses`,
+`App.BuildImageAsEnabled` without it; then `App.CleanImages`; user from `App.ImageUser`); `App.DefaultImageAgents` is the `--agents` default
 (what the image has ∪ the workspace's harness, else Claude Code).
 
 ## 4. CLI surface (`internal/cli`, cobra)
@@ -524,9 +525,14 @@ Task reference `<task>` = slug, numeric id, or unique slug prefix. Exit codes: 0
 | `atl hook <event>` | internal; handled before cobra in main.go |
 | `atl statusline` | internal (hidden): Claude Code status line for task sessions, see §3 `internal/hook`; handled before cobra |
 | `atl doctor` | checks: git, tmux, claude, gh on PATH (+version), Tasks dir, DB opens + migrated, hook log dir writable, `ATL_CONTEXT` (when set) ≤1000 bytes after sanitising. `$ATL_REPOS` (default ~/repos) missing → **warning** (not a failure). Exit 1 if any check fails (warnings don't) |
-| `atl image build [--agents LIST] [--base REF] [--update] [--force] [--yes]` | `App.BuildImage`: the workspace's task image (`[sandbox] image`, else the shared `atelier-task`) on the published base; asks on a terminal (preselecting `App.DefaultImageAgents`), else builds that default; refuses an image without the task-layer label unless `--force` (but `atelier-task`) |
-| `atl image status [--json]` | `App.ImageStatus`; exit 1 when missing or on error |
-| `atl workspace new <name> [--repos DIR] [--mount PATH]... [--image IMAGE] [--agents LIST] [--harness NAME]` | creates the workspace, prints the next steps (build the image, token); the TUI's selector does the same step by step, then a setup checklist (docs/workspaces.md) |
+| `atl image build [--agents LIST] [--base REF] [--update] [--force] [--yes]` | `App.BuildImage`: the workspace's task image on the published base. Own image (`App.ManagedImage`: a workspace, no `[sandbox] image`) `atelier-task-<workspace>` (`--build-arg WORKSPACE`, label last): builds `[harnesses.*]`; first `App.MigrateHarnesses` (legacy: own missing, shared there, and no table at all → tables for what the shared one has; tables are never extended); `--agents` enables; nothing at all → asks on a terminal, else `App.DefaultImageAgents`; then `App.CleanImages`. `[sandbox] image` or no workspace (shared `atelier-task`): `--agents`, else asks / default as before. Refuses an image without the task-layer label unless `--force` (but `atelier-task`). Ends with `Next:` logins not done and `atl restart --stale` |
+| `atl image status [--json]` | `App.ImageStatus` (also `legacy`, `own`, `enabled`); exit 1 when missing or on error |
+| `atl harness ls [--json]` | `App.HarnessReport`: per harness `app.HarnessState`, version (`VersionArgv` in a throwaway container), login (`App.HarnessLogin`), default; image, legacy, stale tasks |
+| `atl harness add <name>` | `App.CheckManagedImage` (refuses sandbox off, no workspace, `[sandbox] image`: "user-managed image"), `App.MigrateHarnesses`, `App.EnableHarness`, rebuild unless the image has it and is the own one, login (terminal) or `Next:`, offer default, offer `App.RestartTask` of `App.StaleTasks` (terminal) or print `atl restart --stale` |
+| `atl harness rm <name> [--yes]` | `App.CheckManagedImage`, `App.MigrateHarnesses`, `App.CheckRemovable` (last one refused), `App.HarnessSessions`: live → refused; stopped with a conversation → listed, needs `--yes` or a terminal yes; `App.DisableHarness` (clears the default), `App.BuildImageAsEnabled`, offer restart |
+| `atl harness login <name> [--paste]` | `atl token`'s flows (`checkTokenImage`: the image has the binary); `atl token` stays as the older name |
+| `atl harness default [<name>\|--unset]` | `App.SetDefaultHarness`; warns when `$ATL_HARNESS` from the environment overrides it, and when the harness is not enabled; no argument shows it |
+| `atl workspace new <name> [--repos DIR] [--mount PATH]... [--image IMAGE] [--agents LIST] [--harness NAME]` | creates the workspace (`--agents` → `[harnesses.*]`; `state/agents` no longer used), prints the next steps (build the image, logins); the TUI's selector does the same step by step, then a setup checklist (docs/workspaces.md) |
 
 `atl ls --json` → array of:
 ```json

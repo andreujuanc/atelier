@@ -409,7 +409,7 @@ func TestBuild(t *testing.T) {
 			t.Errorf("fetched %q", urls)
 		}
 		for _, w := range []string{"==> docker pull " + digestRef, "[docker pull]", "Antigravity CLI 1.5.21", "[docker build]", "==> built atelier-task",
-			"atelier-task is the task image of every workspace without [sandbox] image"} {
+			"atelier-task is the shared task image: of atl without a workspace"} {
 			if !strings.Contains(out.String(), w) {
 				t.Errorf("output lacks %q:\n%s", w, out.String())
 			}

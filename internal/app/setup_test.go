@@ -30,7 +30,7 @@ type setupCase struct {
 	tokenAge time.Duration     // its age
 	agyLogin bool              // a login stored by atl token --agent antigravity
 	tag      string            // the workspace's [sandbox] image ("": the default)
-	recorded []harness.Name    // the agents chosen for the workspace
+	recorded []harness.Name    // the harnesses the workspace enables ([harnesses.*]; needs wsName)
 	wsName   string            // a workspace under $ATL_WORKSPACES ("": none)
 	repos    string            // the repos dir: "" one with a git repo, "none" not set, "empty" one without
 	check    func(*testing.T, SetupStatus)
@@ -68,15 +68,20 @@ func setupApp(t *testing.T, c setupCase) *App {
 			a.Sandbox.Image = c.tag
 		}
 	}
-	if c.recorded != nil {
-		if err := workspace.SaveAgents(a.Paths.StateDir, c.recorded); err != nil {
-			t.Fatal(err)
-		}
-	}
 	if c.wsName != "" {
 		root := filepath.Join(ws, "root")
 		t.Setenv(workspace.RootVar, root)
 		a.Workspace = &workspace.Applied{Workspace: &workspace.Workspace{Name: c.wsName, Dir: filepath.Join(root, c.wsName)}}
+		if err := os.MkdirAll(a.Workspace.Dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		toml := ""
+		for _, n := range c.recorded {
+			toml += "[harnesses." + string(n) + "]\n"
+		}
+		if err := os.WriteFile(filepath.Join(a.Workspace.Dir, workspace.File), []byte(toml), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 	a.Docker = func(ctx context.Context, args ...string) (string, error) {
 		if len(args) > 0 && args[0] == "version" {
@@ -196,7 +201,7 @@ func TestSetupStatus(t *testing.T) {
 		{name: "claude image, token missing", sandbox: true, image: claudeOnly,
 			check: func(t *testing.T, s SetupStatus) {
 				tok := s.Item(SetupToken)
-				if s.Done || tok == nil || tok.State != SetupMissing || !tok.Required || tok.Key != "T" || tok.Fix != "atl token --agent claude" {
+				if s.Done || tok == nil || tok.State != SetupMissing || !tok.Required || tok.Key != "T" || tok.Fix != "atl harness login claude" {
 					t.Errorf("token %+v", tok)
 				}
 				if !s.Claude || s.Antigravity || s.Item(SetupAgyAuth) != nil {
@@ -257,7 +262,7 @@ func TestSetupStatus(t *testing.T) {
 				// Antigravity is the only agent: its login is required.
 				a := s.Item(SetupAgyAuth)
 				if a == nil || a.State != SetupMissing || !a.Required || a.Text != "not logged in — press T" || a.Key != "T" ||
-					a.Fix != "atl token --agent antigravity" || strings.Contains(a.Fix, "GEMINI_API_KEY") {
+					a.Fix != "atl harness login antigravity" || strings.Contains(a.Fix, "GEMINI_API_KEY") {
 					t.Errorf("agy login %+v", a)
 				}
 				if p := s.Pending(); len(p) != 1 || p[0].ID != SetupAgyAuth {
@@ -310,27 +315,30 @@ func TestSetupStatus(t *testing.T) {
 					t.Errorf("harness %+v", h)
 				}
 			}},
-		{name: "no image, agents recorded, in a workspace", sandbox: true, image: noImage, wsName: "alpha",
+		{name: "no image, harnesses enabled, in a workspace", sandbox: true, image: noImage, wsName: "alpha",
 			recorded: []harness.Name{harness.Antigravity, harness.Claude},
 			check: func(t *testing.T, s SetupStatus) {
-				if im := s.Item(SetupImage); im.Fix != "atl -w alpha image build --agents claude,antigravity" || im.Key != "I" ||
-					!strings.Contains(im.Text, "atelier-task (shared) is not built") {
+				if im := s.Item(SetupImage); im.Fix != "atl -w alpha image build" || im.Key != "I" ||
+					!strings.Contains(im.Text, "atelier-task-alpha is not built") {
 					t.Errorf("image %+v", im)
 				}
-				if !slices.Equal(s.Recorded, []harness.Name{harness.Claude, harness.Antigravity}) || !s.SharedImage || !s.ImageMissing || s.Atl != "atl -w alpha" ||
-					!strings.Contains(s.ImageName(), "shared by workspaces without [sandbox] image") {
+				if !slices.Equal(s.Enabled, []harness.Name{harness.Claude, harness.Antigravity}) || s.SharedImage || !s.Managed || !s.ImageMissing || s.Atl != "atl -w alpha" ||
+					!strings.Contains(s.ImageName(), "the workspace's task image atelier-task-alpha") {
 					t.Errorf("status %+v", s)
 				}
 			}},
-		{name: "image has claude, agy recorded and preferred elsewhere", sandbox: true, image: claudeOnly, recorded: []harness.Name{harness.Antigravity}, env: tokenEnv,
+		{name: "image has claude, agy enabled", sandbox: true, image: claudeOnly, wsName: "gamma", recorded: []harness.Name{harness.Antigravity}, env: tokenEnv,
 			check: func(t *testing.T, s SetupStatus) {
 				if got := HarnessList(s.BuildHarnesses()); got != "claude,antigravity" {
-					t.Errorf("build harnesses %s: the image's and the recorded", got)
+					t.Errorf("build harnesses %s: the image's and the enabled", got)
+				}
+				if im := s.Item(SetupImage); im.State != SetupWarn || !strings.Contains(im.Text, "Antigravity enabled, rebuild needed") || im.Fix != "atl -w gamma image build" {
+					t.Errorf("image %+v", im)
 				}
 			}},
 		{name: "token fix names the workspace", sandbox: true, image: claudeOnly, wsName: "beta",
 			check: func(t *testing.T, s SetupStatus) {
-				if tok := s.Item(SetupToken); tok.Fix != "atl -w beta token --agent claude" {
+				if tok := s.Item(SetupToken); tok.Fix != "atl -w beta harness login claude" {
 					t.Errorf("token %+v", tok)
 				}
 			}},

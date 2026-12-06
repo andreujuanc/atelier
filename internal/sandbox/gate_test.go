@@ -1318,9 +1318,10 @@ func TestGateKeysInAnyCase(t *testing.T) {
 }
 
 // TestGateImageNames: a build or a pull may not create or move a tag that
-// atl runs its own containers from (the default task image, the box image,
-// the workspace's and the projects' images, in any spelling dockerd reads
-// as the same); a build may only name tags in the task's namespace (see
+// atl runs its own containers from (the default task image, every
+// workspace's own atelier-task-<workspace>, the box image, the workspace's
+// and the projects' images, in any spelling dockerd reads as the same); a
+// build may only name tags in the task's namespace (see
 // TestGateBuildTagNamespace), while a pull may re-pull any (it brings only
 // what the registry has under that name); a pull by digest moves no tag; a
 // build may not pull (--pull,
@@ -1348,6 +1349,9 @@ func TestGateImageNames(t *testing.T) {
 		"/images/create?fromImage=atelier-task",
 		"/images/create?fromImage=atelier-task&tag=latest",
 		"/images/create?fromImage=docker.io/library/atelier-task:latest",
+		"/images/create?fromImage=atelier-task-alpha", // a workspace's own, any workspace
+		"/images/create?fromImage=docker.io/library/atelier-task-beta&tag=latest",
+		"/build?t=atelier-task-alpha:2",
 		"/images/create?fromImage=ghcr.io/you/alpha-dev&tag=2",
 		"/images/create?fromImage=postgres", // every tag
 		"/images/create?fromImage=postgres&fromImage=atelier-task&tag=latest",
@@ -1381,6 +1385,8 @@ func TestGateImageNames(t *testing.T) {
 		// A re-pull of an image someone else pulled: only the registry's content.
 		"/images/create?fromImage=localstack/localstack&tag=4",
 		"/images/create?fromImage=other-tool:latest",
+		"/images/create?fromImage=atelier-tasks&tag=1",
+		"/images/create?fromImage=atelier-task-alpha@sha256:" + strings.Repeat("a", 64),
 		"/images/create?fromImage=index.docker.io/library/other-tool&tag=latest",
 	} {
 		if status, out := c.do("POST", uri, ""); status >= 400 {

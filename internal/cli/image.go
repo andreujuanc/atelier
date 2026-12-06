@@ -1,10 +1,12 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -58,21 +60,27 @@ func (c *cli) imageBuildCmd() *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "build [--agents LIST] [--base REF] [--update] [--force] [--yes]",
-		Short: "Build the workspace's task image for you, with the agent CLIs you pick",
+		Short: "Build the workspace's task image for you, with the harnesses (agent CLIs) it enables",
 		Long: "Build the workspace's task image for the user running atl: atelier's published base image (pulled\n" +
-			"first) plus your user and the agent CLIs sessions run. No checkout of atelier is needed: the\n" +
-			"Dockerfile is built into atl.\n\n" +
-			"The image is the workspace's [sandbox] image ($ATL_SANDBOX_IMAGE), else " + sandbox.DefaultImage + ": the task image\n" +
-			"of every workspace without [sandbox] image, which a build here rebuilds for all of them.\n" +
-			"An image of that name that atl did not build (a custom image) is refused unless --force.\n\n" +
-			"--agents picks the agent CLIs: claude, antigravity (agy), a list (commas or blanks), or all.\n" +
-			"Without it atl asks on a terminal; otherwise (and with --yes) it installs those the image has\n" +
-			"now plus the workspace's harness, else Claude Code.\n" +
+			"first) plus your user and the agent CLIs (harnesses) sessions run. No checkout of atelier is\n" +
+			"needed: the Dockerfile is built into atl.\n\n" +
+			"A workspace's image is its own, " + sandbox.DefaultImage + "-<workspace>, with the harnesses its [harnesses.<name>]\n" +
+			"tables in atelier.toml enable (atl harness add/rm change them; a build after editing them by\n" +
+			"hand applies them, keeping Docker's cache). A workspace without its own image yet runs on the\n" +
+			"shared " + sandbox.DefaultImage + ": its first build moves it (with no table yet, enabling every harness that\n" +
+			"image has); with no harness to enable at all it asks which on a terminal (else Claude Code, or the default harness).\n" +
+			"--agents enables those harnesses too (it never disables one). The workspace's old images no\n" +
+			"container uses are removed afterwards.\n\n" +
+			"With [sandbox] image ($ATL_SANDBOX_IMAGE) it builds that image instead (one atl did not build, a\n" +
+			"custom image, is refused unless --force); without a workspace, the shared " + sandbox.DefaultImage + ". Those\n" +
+			"get --agents: claude, antigravity (agy), a list (commas or blanks), or all; without it atl asks\n" +
+			"on a terminal, otherwise (and with --yes) it installs those the image has now plus the default\n" +
+			"harness, else Claude Code.\n\n" +
 			"--base builds on another base image (a release of atl uses the one it was released with, by\n" +
 			"digest; a development build uses atelier-base, which ./build-images builds).\n" +
 			"--update fetches the current Claude Code even if Docker has a cached one (the Antigravity CLI's\n" +
 			"current version is looked up on every build). Running task containers keep the old image\n" +
-			"until they are replaced (docs/sandbox.md).",
+			"until they are restarted (atl restart --stale) or replaced (docs/sandbox.md).",
 		Args: args(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			var hs []harness.Name
@@ -86,49 +94,100 @@ func (c *cli) imageBuildCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if hs == nil {
+			ask := !yes && isTerminal(os.Stdin) && isTerminal(c.stdout)
+			if ap.ManagedImage() {
+				// The tables say; asked only when they say nothing and
+				// there is nothing to move from the shared image.
+				enabled, migrate, err := ap.PlannedHarnesses(cmd.Context())
+				if err != nil {
+					return err
+				}
+				if hs == nil && len(enabled) == 0 && len(migrate) == 0 {
+					def := ap.DefaultImageAgents(app.ImageStatus{})
+					if hs = def; ask {
+						fmt.Fprintf(c.stdout, "Workspace %s enables no harness yet ([harnesses.<name>] in %s).\n", c.ws.Name, workspace.File)
+						if hs, err = image.AskAgents(cmd.Context(), cmd.InOrStdin(), c.stdout, def); err != nil {
+							return err
+						}
+					}
+				}
+			} else if hs == nil {
 				st, err := ap.ImageStatus(cmd.Context())
 				if err != nil {
 					return err
 				}
 				def := ap.DefaultImageAgents(st)
-				if !yes && isTerminal(os.Stdin) && isTerminal(c.stdout) {
+				if hs = def; ask {
 					if note := image.SharedNote(st.Tag); note != "" {
 						fmt.Fprintf(c.stdout, "Building %s: %s.\n", st.Tag, note)
 					}
 					if hs, err = image.AskAgents(cmd.Context(), cmd.InOrStdin(), c.stdout, def); err != nil {
 						return err
 					}
-				} else {
-					hs = def
 				}
 			}
 			ap.Out, ap.ImageUser = c.stdout, imageUser
 			if err := ap.BuildImage(cmd.Context(), image.Options{Base: base, Harnesses: hs, Update: update, Force: force}); err != nil {
 				return err
 			}
-			// hs are the agent CLIs the image was just built with: a
-			// login for each of them.
-			var next []string
-			atl := ap.AtlCommand()
-			for _, h := range hs {
-				switch h {
-				case harness.Claude:
-					next = append(next, atl+" token --agent claude (a Claude Code token for task sessions)")
-				case harness.Antigravity:
-					next = append(next, atl+" token --agent antigravity (your Google login for Antigravity sessions)")
+			if ap.ManagedImage() {
+				if hs, err = ap.EnabledHarnesses(); err != nil {
+					return err
 				}
 			}
-			fmt.Fprintf(c.stdout, "Next: %s.\n", strings.Join(next, "; "))
+			c.printNext(cmd.Context(), ap, hs)
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&agents, "agents", "", "agent CLIs to install: claude, antigravity (agy), a list, or all (default: the image's now, plus the workspace's harness)")
+	cmd.Flags().StringVar(&agents, "agents", "", "harnesses to enable (a workspace's own image) or install (another): claude, antigravity (agy), a list, or all")
 	cmd.Flags().StringVar(&base, "base", "", "the base image to build on (default: the one this atl was released with)")
 	cmd.Flags().BoolVar(&update, "update", false, "fetch the current Claude Code even if a cached layer has one")
 	cmd.Flags().BoolVar(&force, "force", false, "replace an image of that name that atl did not build")
-	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "do not ask: without --agents, the default agent CLIs")
+	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "do not ask: without --agents, the default harnesses")
 	return cmd
+}
+
+// printNext prints, after a build of the task image with harnesses hs,
+// what is left: a login for each of them not logged in (app.HarnessLogin),
+// and restarting the tasks still on an older image (app.StaleTasks, when
+// the database can be opened). Nothing when nothing is left.
+func (c *cli) printNext(ctx context.Context, ap *app.App, hs []harness.Name) {
+	if ap.Sandbox == nil {
+		// imageApp leaves it unset; the logins are those of task sessions.
+		ap.Sandbox, _ = sandbox.FromEnv()
+	}
+	var next []string
+	atl := ap.AtlCommand()
+	for _, n := range hs {
+		if _, ok := ap.HarnessLogin(n); !ok {
+			next = append(next, atl+" harness login "+string(n)+" ("+harness.Product(n)+" is not logged in for task sessions)")
+		}
+	}
+	if stale := c.staleTasks(ctx); len(stale) > 0 {
+		next = append(next, atl+" restart --stale ("+strconv.Itoa(len(stale))+" task(s) still on an older image: "+strings.Join(stale, ", ")+")")
+	}
+	if len(next) > 0 {
+		fmt.Fprintf(c.stdout, "Next: %s.\n", strings.Join(next, "; "))
+	}
+}
+
+// staleTasks are the slugs of the open tasks whose container is on an
+// older image (app.StaleTasks); none when that cannot be told (no
+// workspace, no database, Docker failing).
+func (c *cli) staleTasks(ctx context.Context) []string {
+	if c.ws == nil || c.ws.Workspace == nil {
+		return nil
+	}
+	ap, err := c.openApp()
+	if err != nil || ap.Sandbox == nil {
+		return nil
+	}
+	tasks, _ := ap.StaleTasks(ctx)
+	var out []string
+	for _, t := range tasks {
+		out = append(out, t.Slug)
+	}
+	return out
 }
 
 func (c *cli) imageStatusCmd() *cobra.Command {
@@ -170,10 +229,15 @@ func (c *cli) imageStatusCmd() *cobra.Command {
 
 func printImageStatus(c *cli, st app.ImageStatus) {
 	tag := st.Tag
-	if note := image.SharedNote(st.Tag); note != "" {
+	if st.Legacy {
+		tag += " (shared legacy image: this workspace has no own image yet; atl image build moves it to " + st.Own + ")"
+	} else if note := image.SharedNote(st.Tag); note != "" {
 		tag += " (shared: " + note + ")"
 	}
 	fmt.Fprintf(c.stdout, "image:     %s\n", tag)
+	if len(st.Enabled) > 0 {
+		fmt.Fprintf(c.stdout, "enabled:   %s ([harnesses.*] in %s)\n", harnessLabels(st.Enabled), workspace.File)
+	}
 	if st.Present {
 		fmt.Fprintf(c.stdout, "present:   yes (%s)\n", st.ID)
 		if !st.AtlBuilt {
@@ -198,4 +262,14 @@ func printImageStatus(c *cli, st app.ImageStatus) {
 	if st.Err != "" {
 		fmt.Fprintf(c.stdout, "error:     %s\n", sanitize(st.Err))
 	}
+}
+
+// harnessLabels joins the labels of names: "Claude Code (claude),
+// Antigravity (agy)".
+func harnessLabels(names []harness.Name) string {
+	labels := make([]string, len(names))
+	for i, n := range names {
+		labels[i] = harness.Label(n)
+	}
+	return strings.Join(labels, ", ")
 }

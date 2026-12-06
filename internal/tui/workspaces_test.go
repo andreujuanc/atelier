@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"image/color"
 	"os/exec"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -664,14 +665,14 @@ func TestWorkspacePickerNewSteps(t *testing.T) {
 		t.Fatal("quit before the build question")
 	}
 	// The repos dir made absolute; the agents recorded.
-	if len(f.created) != 1 || f.cfgs[len(f.cfgs)-1] != (workspace.Config{Repos: "/home/u/src/work", Harness: "antigravity"}) ||
+	if len(f.created) != 1 || !reflect.DeepEqual(f.cfgs[len(f.cfgs)-1], workspace.Config{Repos: "/home/u/src/work", Harness: "antigravity"}) ||
 		fmt.Sprint(f.agents) != "[[claude antigravity]]" {
 		t.Fatalf("created %v with %+v, agents %v", f.created, f.cfgs, f.agents)
 	}
 	v = wsView(m)
 	q := buildText(m)
 	if m.mode != wsBuild || !strings.Contains(v, "Workspace work created") || !strings.Contains(v, "harness = antigravity (from --harness)") ||
-		!strings.Contains(q, "Build the task image atelier-task (shared by workspaces without [sandbox] image) with Claude Code and Antigravity now?") ||
+		!strings.Contains(q, "Build its own task image atelier-task-work (once built; until then the shared atelier-task) with Claude Code and Antigravity now?") ||
 		!strings.Contains(q, "`atl -w work image build --agents claude,antigravity --yes`") {
 		t.Fatalf("build question: %v\n%s\n%s", m.mode, v, q)
 	}
@@ -691,7 +692,7 @@ func TestWorkspacePickerNewSteps(t *testing.T) {
 	wsKey(m, "enter")
 	wsKey(m, "enter")
 	wsKey(m, "2") // Antigravity
-	if m.mode != wsBuild || f.cfgs[len(f.cfgs)-1] != (workspace.Config{Repos: "/home/u/src"}) || fmt.Sprint(f.agents) != "[[antigravity]]" {
+	if m.mode != wsBuild || !reflect.DeepEqual(f.cfgs[len(f.cfgs)-1], workspace.Config{Repos: "/home/u/src"}) || fmt.Sprint(f.agents) != "[[antigravity]]" {
 		t.Fatalf("one agent: %v %+v %v", m.mode, f.cfgs, f.agents)
 	}
 	if q := buildText(m); !strings.Contains(q, "with Antigravity now?") {
@@ -752,9 +753,8 @@ func buildText(m *WorkspacePicker) string {
 }
 
 // TestWorkspacePickerSharedImage: the agents step asks the shared task
-// image what it has, preselects it, and the build keeps it although the
-// workspace chose fewer (other workspaces may run them); only the choice
-// is recorded. A workspace with its own image names it; a custom one is
+// image what it has and preselects it; the build installs only what was
+// chosen (written as the workspace's tables). A workspace with its own image names it; a custom one is
 // not offered a build.
 func TestWorkspacePickerSharedImage(t *testing.T) {
 	f := &fakeWorkspaces{rows: sampleWorkspaces(), build: true,
@@ -766,7 +766,7 @@ func TestWorkspacePickerSharedImage(t *testing.T) {
 	wsKey(m, "enter")
 	in := strings.Join(m.choice.intro, " ")
 	if m.mode != wsAgents || fmt.Sprint(f.asked) != "[atelier-task]" || m.choice.picked() != "claude,antigravity" ||
-		!strings.Contains(in, "It has Claude Code and Antigravity now. Building it keeps them") ||
+		!strings.Contains(in, "The shared atelier-task has Claude Code and Antigravity now.") ||
 		!strings.Contains(in, "Repos dir: ~/src.") {
 		t.Fatalf("agents step: %v %v %q\n%s", m.mode, f.asked, m.choice.picked(), in)
 	}
@@ -774,12 +774,12 @@ func TestWorkspacePickerSharedImage(t *testing.T) {
 	if fmt.Sprint(f.agents) != "[[claude]]" || m.mode != wsBuild {
 		t.Fatalf("recorded %v, mode %v", f.agents, m.mode)
 	}
-	if q := buildText(m); !strings.Contains(q, "with Claude Code and Antigravity now? (Claude Code and Antigravity: in it now, kept.)") ||
-		!strings.Contains(q, "--agents claude,antigravity --yes") {
+	if q := buildText(m); !strings.Contains(q, "with Claude Code now? It runs") || strings.Contains(q, "kept") ||
+		!strings.Contains(q, "--agents claude --yes") {
 		t.Errorf("build question: %s", q)
 	}
 	m.Update(keyMsg("y"))
-	if fmt.Sprint(f.builds) != "[second claude,antigravity]" {
+	if fmt.Sprint(f.builds) != "[second claude]" {
 		t.Errorf("builds %v", f.builds)
 	}
 

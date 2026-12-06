@@ -42,8 +42,8 @@ func Select(explicit, preferred, preferredWhat string, available []Name) (Harnes
 Callers that treat every harness alike iterate `All()`: the task image's build arguments
 (`image.BuildArgs`), the CLI's agent menus (`image.AgentChoices`: each harness, then both),
 doctor's version rows, and the variables passed into containers (`AuthEnv`, `ContainerEnv`).
-The TUI's agent, default and login menus and `atl image build`'s "Next:" hint are still fixed
-lists (phases 3 and 4 of `docs/HARNESSES.md` replace them). What differs per harness beyond
+The TUI's agent, default and login menus are still fixed lists (phase 4 of
+`docs/HARNESSES.md` replaces them). What differs per harness beyond
 that (generated files, config dirs and their mounts, logins, hook input) lives in
 `internal/gen`, `internal/app` and `internal/hook`, switched on the name: it needs atl's paths
 and state, which `internal/harness` does not import.
@@ -70,9 +70,10 @@ how to choose (`--harness`, and `harness` in `atelier.toml` with a workspace act
 `ATL_HARNESS`). A choice or preference that is not available is an error (no fallback); an
 unknown name is refused before any container starts, naming `$ATL_HARNESS` when the value is
 the user's variable rather than `atelier.toml`'s. Both "not found" errors say where atl looked
-(the task's container and its image, or PATH) and what to do: install it (for the workspace's
-task image, `atl -w <workspace> image build --agents <what it has plus the one asked>`, not
-offered for a project's image), or choose another `--harness`. When the container predates the
+(the task's container and its image, or PATH) and what to do: install it (the workspace's own
+image: `atl -w <workspace> harness add <name>`; the shared image without a workspace, or a
+`[sandbox] image`: `atl image build --agents <what it has plus the one asked>`; nothing offered
+for a project's image), or choose another `--harness`. When the container predates the
 image its name has now (another image ID) and that image has the harness, it says so and names
 `atl restart <task>` (TUI `S`) instead of a rebuild.
 
@@ -83,8 +84,9 @@ once the probe picked Claude. An agy-only setup needs no Claude token.
 
 A resume, sandboxed, checks that its harness is still in the container; it is refused only on
 a clean "not there" (a probe that fails or times out lets the resume go ahead), naming
-`atl restart <task>` when the container predates an image that has it. With the
-sandbox off it does not look: the window runs the binary, or fails and is then stopped.
+`atl restart <task>` when the container predates an image that has it, and naming
+`atl harness add <name>` when the workspace's own image no longer has it (`atl harness rm`).
+With the sandbox off it does not look: the window runs the binary, or fails and is then stopped.
 
 `atl open <task> --harness X` that attaches to a live session or resumes stopped ones starts
 nothing new: it warns that `--harness` was ignored.
@@ -102,6 +104,58 @@ failed write is a warning; the session starts. The TUI also sets `ATL_HARNESS` i
 process, recorded in `ATL_WORKSPACE_VARS` (`workspace.Applied.SetSetting`), so its next
 sessions use it and an atl run in a window it creates still takes the value as the
 workspace's, following later edits of `atelier.toml`.
+
+## Workspace harnesses (`atl harness`)
+
+A workspace enables a harness with a table in its `atelier.toml`; its own task image
+`atelier-task-<workspace>` (see [sandbox.md](sandbox.md#image-and-tools)) installs exactly
+those:
+
+```toml
+harness = "claude"        # the default (optional)
+
+[harnesses.claude]        # enabled
+[harnesses.antigravity]
+```
+
+Table names take the aliases (`[harnesses.agy]`); an unknown one is refused when the file is
+read. A file without tables enables none. `state/agents` is no longer used (`atl workspace
+new` and the TUI's new-workspace steps write the tables instead). atl's edits
+(`workspace.EnableHarness`, `DisableHarness`) keep the rest of the file as `SetHarness` does:
+a table is appended at the end after a blank line; removing one takes its header line, the
+comment lines right above it (unless they open the file) and its keys up to the next table
+(the comment lines right before that table stay). A harness that is no header line of its own
+(`[harnesses]` with `claude = {}`, dotted `harnesses.claude = {}`), or two tables for one
+harness by its aliases, are left to edit by hand; so is adding a table when `harnesses` is
+set that way (a table after it is not valid TOML 1.0). Older atl binaries do not know
+`[harnesses.*]`: they refuse an `atelier.toml` that has it (unknown keys are an error), so
+update atl everywhere that uses the workspace.
+
+Each harness has one status, the same on every surface (`app.HarnessState`): `ready`, `not
+installed`, `not logged in`, `enabled, rebuild needed` (a table, not in the image), `in image,
+not enabled`, or `shared legacy image, rebuild to move` (the workspace still runs on the
+shared `atelier-task`). "Logged in" is a login variable (`LoginEnv`) where atl runs, else what
+`atl harness login` stored; with the sandbox off, your own.
+
+| command | does |
+|---|---|
+| `atl harness ls [--json]` | each harness: status, version in the image (one throwaway container per harness, no network), login, default; the image; the open tasks on an older image (`atl restart --stale`) |
+| `atl harness add <name>` | adds the table, rebuilds the image (skipped when it has the harness already and the workspace is moved), logs in if needed, offers to make it the default, offers to restart the tasks on the old image; running it twice does nothing more |
+| `atl harness rm <name> [--yes]` | refused while live sessions run it, and for the last enabled harness; stopped sessions with a conversation (which only resume in it) are listed and it asks first (`--yes`); removes the table, clears the default when it was this one, rebuilds without it, offers the restart. A harness not enabled but in the image is rebuilt away; neither is nothing to do |
+| `atl harness login <name> [--paste]` | `atl token`'s flows (`atl token` stays as its older name); with the sandbox on it first checks that the task image has the binary |
+| `atl harness default [<name>\|--unset]` | shows, sets or unsets `harness` in `atelier.toml`; warns when `$ATL_HARNESS` in your environment overrides it, and when the harness is not enabled |
+
+Questions are asked only on a terminal; otherwise add and rm print what is left to run (the
+login, `atl harness default <name>`, `atl restart --stale`), and rm needs `--yes` to orphan
+stopped sessions. A resume of a session whose harness was removed fails with `re-add <name>
+... atl harness add <name>`. add and rm need the workspace's own image: they are refused with
+the sandbox off, without a workspace, and for a `[sandbox] image` ("user-managed image"); a
+project's `image` is not touched by either. The move from the shared image enables what that
+image has only when the workspace has no table at all: tables are your choice, never extended.
+So on a workspace not yet moved and without tables, add, rm and `atl image build --agents` first
+write the tables for what the shared image has, then make their own change (otherwise their
+table would drop the shared image's other harnesses). `atl workspace new` and the TUI selector
+write the chosen tables and never migrate.
 
 ## Storage
 
@@ -289,8 +343,10 @@ a closed task; like the task Claude dirs, these stay until the workspace's run d
 
 Three ways, which can be combined (the variables win in agy over the stored login):
 
-- **`atl token --agent antigravity`** (the default `atl token` when the workspace's agent is
-  Antigravity, or the task image has only agy). With the sandbox on it runs, in the tmux
+- **`atl harness login antigravity`** (`atl token --agent antigravity`; the default `atl token`
+  when the workspace's agent is Antigravity, or the task image has only agy). With the sandbox
+  on it first checks that the task image has agy (else it names `atl harness add antigravity`),
+  then runs, in the tmux
   window `agy-login` of `atl_token`, agy in a throwaway container of the task image (`docker
   run --rm -it --pull=never`, as the user, `HOME` a scratch dir
   `<workspace>/run/agy-login-*` mounted at its own path and nothing else,
@@ -307,8 +363,8 @@ Three ways, which can be combined (the variables win in agy over the stored logi
   terminal (SIGHUP) cancels the login as ctrl-c does; should atl die anyway, the next
   recovery (any atl command that recovers sessions, the TUI) removes the `atl_token` session,
   the container (named in the lock `<run root>/token-login.lock`, which a login holds while
-  it runs; a second `atl token` meanwhile is refused) and the scratch homes. With the
-  sandbox off, agy uses your own `~/.gemini`: log in there; `atl token --agent antigravity`
+  it runs; a second login meanwhile is refused) and the scratch homes. With the
+  sandbox off, agy uses your own `~/.gemini`: log in there; `atl harness login antigravity`
   says so and exits 0.
   Each task container whose image has agy then gets the token file bind-mounted **read-only**
   at `~/.gemini/antigravity-cli/antigravity-oauth-token` (over the task's own config dir; the
@@ -345,12 +401,13 @@ to have it), says where the stored login is (warns without any login), warns whe
 ### Image
 
 The agent CLIs of the task image are the task layer's (`internal/image/task.Dockerfile`, built
-into atl; see [sandbox.md](sandbox.md#image-and-tools)), picked when it is built: `atl image
-build --agents claude|antigravity|claude,antigravity|all` (build args `INSTALL_CLAUDE`,
-default 1, and `INSTALL_ANTIGRAVITY`, default 0; without `--agents` atl asks on a terminal,
-preselecting what the image has plus the workspace's `harness`, which is also what it builds
-without a terminal or with `--yes`: a rebuild never drops agy by itself). agy is about
-265 MB. atl looks up the manifest's current version first (for the daemon's architecture) and
+into atl; see [sandbox.md](sandbox.md#image-and-tools)): build args `INSTALL_CLAUDE` and
+`INSTALL_ANTIGRAVITY`. A workspace's own image installs the harnesses its `[harnesses.*]`
+tables enable (see [Workspace harnesses](#workspace-harnesses-atl-harness)); the shared image
+without a workspace and a `[sandbox] image` atl builds get `atl image build --agents
+claude|antigravity|claude,antigravity|all` (without it atl asks on a terminal, preselecting
+what the image has plus the default harness, which is also what it builds without a terminal
+or with `--yes`: a rebuild never drops agy by itself). agy is about 265 MB. atl looks up the manifest's current version first (for the daemon's architecture) and
 passes it as `ANTIGRAVITY_VERSION`, the install layer's cache key: a new release rebuilds the
 layer, the same one keeps the cache. The manifest offers only its latest release; the build
 fails if it no longer names that version. atl reads the version as the task layer does, by
@@ -373,8 +430,8 @@ binary; its agy answer is remembered as `imageHasAgy`'s is).
 
 ## Out of scope
 
-The assistant (`atl assistant`) and the status line stay Claude Code features. `atl token`
-logs in either (see Authentication); `atl learn` reads agy's conversation logs too (see
+The assistant (`atl assistant`) and the status line stay Claude Code features. `atl harness
+login` logs in either (see Authentication); `atl learn` reads agy's conversation logs too (see
 [learning.md](learning.md#antigravity-sessions)) and can run its model calls with agy
 (the [analysis agent](learning.md#analysis-agent), chosen as `atl token` chooses). An
 Antigravity session's title is agy's own for the conversation, else its first prompt, else its

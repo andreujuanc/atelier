@@ -45,9 +45,8 @@ type WorkspaceSelector struct {
 	// image, no build).
 	HostOnly bool
 	// ImageAgents says whether task image tag is built, which agent CLIs
-	// it has and whether it is custom (app.ImageAgents): n preselects them,
-	// keeps them in the shared image's build and offers no build of a
-	// custom image.
+	// it has and whether it is custom (app.ImageAgents): n preselects them
+	// and offers no build of a custom image.
 	// nil: not asked.
 	ImageAgents func(ctx context.Context, tag string) (app.ImageInfo, error)
 }
@@ -153,8 +152,9 @@ type WorkspacePicker struct {
 	newHarness string
 	choice     *choiceState
 	created    *workspace.Plan
-	// Its task image: the tag, shared (sandbox.DefaultImage, used by every
-	// workspace without [sandbox] image), the agents it has now
+	// The task image it starts on: the tag, shared (sandbox.DefaultImage,
+	// which it runs on until its own is built: no [sandbox] image), the
+	// agents it has now
 	// (ImageAgents; nil not built or not known), and custom (built, not
 	// by atl: no build offered).
 	image       string
@@ -586,7 +586,7 @@ func (m *WorkspacePicker) reposKey(msg tea.KeyPressMsg) tea.Cmd {
 // imageText names the new workspace's task image for a sentence.
 func (m *WorkspacePicker) imageText() string {
 	if m.sharedImage {
-		return "the task image " + m.image + " (shared by workspaces without [sandbox] image)"
+		return "its own task image " + workspace.NewImage(m.newName) + " (once built; until then the shared " + m.image + ")"
 	}
 	return "its task image " + m.image + " ([sandbox] image)"
 }
@@ -616,7 +616,7 @@ func (m *WorkspacePicker) askAgents() {
 			sel = app.HarnessList(m.imageAgents)
 			now := "It has " + agentLabels(m.imageAgents) + " now."
 			if m.sharedImage {
-				now += " Building it keeps them: other workspaces may use them."
+				now = "The shared " + m.image + " has " + agentLabels(m.imageAgents) + " now."
 			}
 			intro = append(intro, now)
 		}
@@ -639,14 +639,9 @@ func (m *WorkspacePicker) chosenAgents() []harness.Name {
 }
 
 // buildList is the agents y builds the new workspace's task image with:
-// those chosen and, for the shared image, those it has (other workspaces
-// may run them).
+// those chosen (written as its tables: the build installs only those).
 func (m *WorkspacePicker) buildList() string {
-	agents := m.chosenAgents()
-	if m.sharedImage {
-		agents = app.UnionAgents(agents, m.imageAgents)
-	}
-	return app.HarnessList(agents)
+	return app.HarnessList(m.chosenAgents())
 }
 
 // stepKey handles a key in the new workspace's agents or default agent
@@ -735,9 +730,6 @@ func (m *WorkspacePicker) buildLines(w, h int) []string {
 		agents = append(agents, harness.Name(a))
 	}
 	what := "Build " + m.imageText() + " with " + agentLabels(agents) + " now?"
-	if list != m.newAgents {
-		what += " (" + agentLabels(m.imageAgents) + ": in it now, kept.)"
-	}
 	q := what + " It runs `atl -w " + p.Name + " image build --agents " + list +
 		" --yes` here, on the terminal (it can take minutes), then opens the workspace."
 	out = append(out, wrapText(q, w, w, markStyle)...)
@@ -885,7 +877,7 @@ func (m *WorkspacePicker) render() string {
 		body = m.buildLines(iw, m.listHeight())
 	case m.mode == wsProbe:
 		title = "New workspace " + m.newName
-		body = wrapText("Asking "+m.imageText()+" which agent CLIs it has…", iw, iw, dimStyle)
+		body = wrapText("Asking the task image "+m.image+" which agent CLIs it has…", iw, iw, dimStyle)
 		if len(body) > m.listHeight() {
 			body = body[:m.listHeight()]
 		}

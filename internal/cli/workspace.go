@@ -184,7 +184,7 @@ func (c *cli) workspaceNewCmd() *cobra.Command {
 					}
 				}
 			}
-			p.Agents = agents // recorded for the workspace's setup (nil: none chosen)
+			p.Agents = agents // enabled: [harnesses.<name>] (nil: none chosen)
 			if err := p.Write(); err != nil {
 				return err
 			}
@@ -202,8 +202,9 @@ func (c *cli) workspaceNewCmd() *cobra.Command {
 		"else $ATL_REPOS, else asked on a terminal; needed to adopt a box's workspace, one with a database, when neither has it)")
 	f.StringArrayVar(&mounts, "mount", nil, "a host path every task gets read-only (repeatable; default: from .devcontainer/devcontainer.json, else $ATL_SANDBOX_MOUNTS)")
 	f.StringVar(&imageFlag, "image", "", "the task container image (default: from .devcontainer/devcontainer.json, else $ATL_SANDBOX_IMAGE, else atelier-task)")
-	f.StringVar(&agentsFlag, "agents", "", "the agent CLIs of the workspace: claude, antigravity or claude,antigravity (all); recorded for its setup "+
-		"and used in the next steps it prints (default: the --harness one, else asked on a terminal, else those the task image has, else claude)")
+	f.StringVar(&agentsFlag, "agents", "", "the agent CLIs (harnesses) the workspace enables: claude, antigravity or claude,antigravity (all), a "+
+		"[harnesses.<name>] table each in its atelier.toml (default: the --harness one, else asked on a terminal, else none: its first image build "+
+		"takes those the shared image has, else claude)")
 	f.StringVar(&cfg.Harness, "harness", "", "the agent CLI new sessions run in: claude or antigravity (default: none set; the one installed, asking when both are)")
 	return cmd
 }
@@ -429,21 +430,24 @@ type stepsFor struct {
 	// hostOnly: the sandbox is off ($ATL_SANDBOX=off): sessions run the
 	// agent CLIs on PATH, there is no image to build nor token to store.
 	hostOnly bool
-	// image is its task image; inImage the agents it has now (nil: not
-	// built, or not known); custom: built, but not by atl.
+	// image is the task image it starts on: its [sandbox] image, else the
+	// shared sandbox.DefaultImage until its own (workspace.Image) is
+	// built; inImage the agents image has now (nil: not built, or not
+	// known), preselected, and what the first build of its own installs
+	// when no agent is chosen; custom: built, but not by atl.
 	image   string
 	inImage []harness.Name
 	custom  bool
 }
 
-// shared reports whether the task image is the one every workspace
-// without [sandbox] image uses.
+// shared reports whether the workspace has no [sandbox] image: it starts
+// on the shared image until its own is built.
 func (s stepsFor) shared() bool { return s.image == sandbox.DefaultImage }
 
 // imageText names the task image for a sentence.
 func (s stepsFor) imageText() string {
 	if s.shared() {
-		return "the task image " + s.image + " (shared by workspaces without [sandbox] image)"
+		return "its own task image " + workspace.NewImage(s.name) + " (once built; until then the shared " + s.image + ")"
 	}
 	return "its task image " + s.image + " ([sandbox] image)"
 }
@@ -499,11 +503,7 @@ func askNewWorkspace(ctx context.Context, in io.Reader, w io.Writer, s stepsFor)
 	} else {
 		fmt.Fprintf(w, "Workspace %s: task sessions run in containers made from %s.\n", s.name, s.imageText())
 		if len(s.inImage) > 0 {
-			fmt.Fprintf(w, "It has %s now", strings.Join(products(s.inImage), " and "))
-			if s.shared() {
-				fmt.Fprint(w, "; building it keeps them (other workspaces may use them)")
-			}
-			fmt.Fprintln(w, ".")
+			fmt.Fprintf(w, "%s has %s now.\n", s.image, strings.Join(products(s.inImage), " and "))
 		}
 		if agents, err = image.AskAgents(ctx, r, w, s.inImage); err != nil {
 			if ctx.Err() != nil {
@@ -569,9 +569,10 @@ func askReposDir(ctx context.Context, r *bufio.Reader, w io.Writer, name string,
 
 // nextSteps is what `atl workspace new` prints after creating workspace
 // s.name: the commands that set it up for its agents and open it, each
-// with why. The image is built with the agents chosen (else those it has,
-// else claude) and, when it is the shared one, those it has (other
-// workspaces may run them); a custom image is not atl's to build. With
+// with why. Its own image is built with the harnesses enabled (the agents
+// chosen, written as tables) or, with none chosen, those the shared image
+// it starts on has (its first build moves them); a custom image is not
+// atl's to build. With
 // the sandbox off sessions run the agent CLIs on PATH: there is no image
 // to build nor token to store.
 func nextSteps(s stepsFor) string {
@@ -588,31 +589,23 @@ func nextSteps(s stepsFor) string {
 		steps = append(steps, step{"install " + strings.Join(binaries(agents), " and ") + " on PATH and log in",
 			"the sandbox is off ($ATL_SANDBOX=off): sessions run here"})
 	} else {
-		build := agents
-		if s.shared() {
-			build = app.UnionAgents(agents, s.inImage)
-		}
-		if s.custom {
-			steps = append(steps, step{"custom image " + s.image + ": atl doesn't build it; it needs " + strings.Join(binaries(build), " and "), ""})
-		} else {
-			why := "the task image: what task sessions run in"
-			if s.shared() {
-				why = "the task image, shared by workspaces without [sandbox] image"
-			}
+		switch {
+		case s.custom:
+			steps = append(steps, step{"custom image " + s.image + ": atl doesn't build it; it needs " + strings.Join(binaries(agents), " and "), ""})
+		case s.shared():
+			why := "its own task image " + workspace.NewImage(s.name) + ", with " + app.HarnessList(agents)
 			if s.agents == nil && len(s.inImage) == 0 {
-				why += " (claude,antigravity for Antigravity too)"
+				why += " (atl harness add antigravity for Antigravity too)"
 			}
-			steps = append(steps, step{"atl -w " + s.name + " image build --agents " + app.HarnessList(build), why})
+			steps = append(steps, step{"atl -w " + s.name + " image build", why})
+		default:
+			steps = append(steps, step{"atl -w " + s.name + " image build --agents " + app.HarnessList(agents), "the task image ([sandbox] image): what task sessions run in"})
 		}
 		if slices.Contains(agents, harness.Claude) {
-			tok := " token"
-			if len(agents) > 1 {
-				tok += " --agent claude"
-			}
-			steps = append(steps, step{"atl -w " + s.name + tok, "Claude Code's login for task sessions (once)"})
+			steps = append(steps, step{"atl -w " + s.name + " harness login claude", "Claude Code's login for task sessions (once)"})
 		}
 		if slices.Contains(agents, harness.Antigravity) {
-			steps = append(steps, step{"atl -w " + s.name + " token --agent antigravity", "Antigravity's Google login for task sessions (once)"})
+			steps = append(steps, step{"atl -w " + s.name + " harness login antigravity", "Antigravity's Google login for task sessions (once)"})
 		}
 	}
 	steps = append(steps, step{"atl -w " + s.name, "the TUI; g shows what is left to set up"})

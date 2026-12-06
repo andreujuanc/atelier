@@ -57,22 +57,6 @@ func (f *imageDocker) run(_ context.Context, args ...string) (string, error) {
 	return "", errors.New("unexpected docker " + strings.Join(args, " "))
 }
 
-func TestWorkspaceImage(t *testing.T) {
-	t.Setenv("ATL_SANDBOX_IMAGE", "")
-	a := &App{}
-	if got := a.WorkspaceImage(); got != sandbox.DefaultImage {
-		t.Errorf("default: %q", got)
-	}
-	t.Setenv("ATL_SANDBOX_IMAGE", " mine:1 ")
-	if got := a.WorkspaceImage(); got != "mine:1" {
-		t.Errorf("$ATL_SANDBOX_IMAGE: %q", got)
-	}
-	a.Sandbox = &sandbox.Config{Image: "ws-image"}
-	if got := a.WorkspaceImage(); got != "ws-image" {
-		t.Errorf("sandbox setting: %q", got)
-	}
-}
-
 // TestImageStatus: the image's presence, ID, harnesses (a probe of the
 // image by ID, never pulled, no network, both binaries as arguments) and
 // the base atl would build on; the agy answer is remembered for

@@ -262,7 +262,7 @@ func TestSetupTokenKey(t *testing.T) {
 // not pick one itself (both installed, no default agent).
 func TestSetupTokenAgent(t *testing.T) {
 	agyItem := app.SetupItem{ID: app.SetupAgyAuth, Name: "Antigravity login", State: app.SetupMissing, Required: true, Key: "T",
-		Text: "not logged in — press T", Fix: "atl token --agent antigravity"}
+		Text: "not logged in — press T", Fix: "atl harness login antigravity"}
 	both := func(claudeOK, agyOK bool) *app.SetupStatus {
 		s := claudeNoToken()
 		s.Installed, s.Antigravity = []harness.Name{harness.Claude, harness.Antigravity}, true
@@ -378,7 +378,7 @@ func TestSetupHarnessKey(t *testing.T) {
 func TestSetupView(t *testing.T) {
 	fb := &fakeBackend{setup: claudeNoToken()}
 	fb.setup.Items = append(fb.setup.Items, app.SetupItem{ID: app.SetupAgyAuth, Name: "Antigravity login", State: app.SetupWarn,
-		Text: "not logged in — press T", Fix: "atl token --agent antigravity", Key: "T"})
+		Text: "not logged in — press T", Fix: "atl harness login antigravity", Key: "T"})
 	m, _ := newTest(t, fb)
 	m.saveHarness = func(string) error { return nil }
 	n := fb.setupCalls
@@ -387,8 +387,8 @@ func TestSetupView(t *testing.T) {
 		t.Fatalf("g: %v, %d calls", m.mode, fb.setupCalls)
 	}
 	v := checkView(t, m, 120, 40)
-	for _, want := range []string{"Setup", "1 thing(s) to set up before sessions can start.", "✗ Claude token", "T store a Claude Code token (atl token --agent claude)",
-		"or run: atl token", "! Antigravity login  (optional)", "not logged in — press T", "T log in to Antigravity (atl token --agent antigravity)", "esc close"} {
+	for _, want := range []string{"Setup", "1 thing(s) to set up before sessions can start.", "✗ Claude token", "T store a Claude Code token (atl harness login claude)",
+		"or run: atl token", "! Antigravity login  (optional)", "not logged in — press T", "T log in to Antigravity (atl harness login antigravity)", "esc close"} {
 		if !strings.Contains(v, want) {
 			t.Errorf("no %q in\n%s", want, v)
 		}
@@ -449,7 +449,7 @@ func bytesBuf(s string) *bytes.Buffer { return bytes.NewBufferString(s) }
 // rebuild says cancelled; a custom image is not offered.
 func TestSetupImageChoice(t *testing.T) {
 	s := claudeNoToken()
-	s.Image, s.SharedImage, s.Recorded = "atelier-task", true, []harness.Name{harness.Antigravity}
+	s.Image, s.SharedImage, s.Enabled = "atelier-task", true, []harness.Name{harness.Antigravity}
 	fb := &fakeBackend{setup: s}
 	m, _ := newTest(t, fb)
 	m.imageCmd = func(string) *exec.Cmd { return exec.Command("true") }
@@ -458,7 +458,7 @@ func TestSetupImageChoice(t *testing.T) {
 	if m.choice == nil || m.choice.picked() != "claude,antigravity" || !strings.Contains(v, "Rebuild the task image") {
 		t.Fatalf("I: %+v\n%s", m.choice, v)
 	}
-	if in := strings.Join(m.choice.intro, " "); !strings.Contains(in, "the task image atelier-task (shared by workspaces without [sandbox] image)") ||
+	if in := strings.Join(m.choice.intro, " "); !strings.Contains(in, "the task image atelier-task (shared: no workspace)") ||
 		!strings.Contains(in, "Other workspaces use it too") {
 		t.Errorf("intro: %s", in)
 	}
@@ -611,7 +611,7 @@ func TestSetupImageOffer(t *testing.T) {
 	if m.mode != modeChoice || m.choice == nil || m.choice.picked() != "antigravity" || m.choice.back != modeNormal {
 		t.Fatalf("not offered: mode %v, choice %+v", m.mode, m.choice)
 	}
-	if v := plainView(m); !strings.Contains(v, "Build the task image") || !strings.Contains(strings.Join(m.choice.intro, " "), "atelier-task (shared by") {
+	if v := plainView(m); !strings.Contains(v, "Build the task image") || !strings.Contains(strings.Join(m.choice.intro, " "), "atelier-task (shared: no") {
 		t.Errorf("dialog:\n%s", v)
 	}
 	key(m, "esc")

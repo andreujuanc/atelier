@@ -149,8 +149,23 @@ func (g *Gate) checkTag(s string, reserved []imageRef) error {
 			return fmt.Errorf("image name %s is reserved: atl runs its own containers from it", s)
 		}
 	}
+	if WorkspaceImageName(r.name) {
+		return fmt.Errorf("image name %s is reserved: atl runs every workspace's task containers from its %s-<workspace> image", s, DefaultImage)
+	}
 	return nil
 }
+
+// WorkspaceImageName reports whether name, a repository as parseImageRef
+// reads it (domain/path), is a workspace's own task image
+// (DefaultImage-<workspace>, see workspace.Image), in any case: the gate
+// reserves them all, as a task's gate does not know which workspaces share
+// the Docker daemon.
+func WorkspaceImageName(name string) bool {
+	return len(name) > len(dockerLibrary+DefaultImage+"-") && strings.HasPrefix(strings.ToLower(name), dockerLibrary+DefaultImage+"-")
+}
+
+// dockerLibrary is where parseImageRef puts a one-part name.
+const dockerLibrary = "docker.io/library/"
 
 // checkBuildTag returns why a build may not tag its image s, or nil.
 // Besides the reserved names (checkTag), a build may only name a tag in

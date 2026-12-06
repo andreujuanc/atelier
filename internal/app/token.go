@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -32,7 +33,7 @@ import (
 var claudeAuthVars = harness.MustGet(harness.Claude).AuthEnv()
 
 // errNoClaudeAuth is what starting a sandboxed session without a token says.
-var errNoClaudeAuth = errors.New("task sessions run in the task's own container and need a Claude Code token there: run `atl token --agent claude` " +
+var errNoClaudeAuth = errors.New("task sessions run in the task's own container and need a Claude Code token there: run `atl harness login claude` " +
 	"(or set CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY where atl runs)")
 
 // A token from `claude setup-token` lasts a year; doctor warns a month
@@ -77,7 +78,7 @@ func (a *App) loadToken() (st storedToken, ok bool, err error) {
 		return st, false, fmt.Errorf("stored Claude Code token %s: %w", path, err)
 	}
 	if json.Unmarshal(data, &st) != nil || !tokenRE().MatchString(st.Token) {
-		return storedToken{}, false, fmt.Errorf("stored Claude Code token %s is not one atl wrote; run `atl token --agent claude` again", path)
+		return storedToken{}, false, fmt.Errorf("stored Claude Code token %s is not one atl wrote; run `atl harness login claude` again", path)
 	}
 	return st, true, nil
 }
@@ -158,7 +159,7 @@ func (a *App) sandboxAuth() (map[string]string, error) {
 		return nil, err
 	}
 	if auth.stored && a.now().Sub(auth.storedAt) >= tokenLifetime {
-		a.warnf("the Claude Code token stored on %s is over a year old and has probably expired: run `atl token --agent claude`",
+		a.warnf("the Claude Code token stored on %s is over a year old and has probably expired: run `atl harness login claude`",
 			auth.storedAt.Local().Format(time.DateOnly))
 	}
 	return auth.vars, nil
@@ -205,41 +206,69 @@ read -r _`
 
 // tokenArgv is the command of the token window: tokenScript next to atl;
 // with the sandbox on, tokenContainerScript running claude setup-token in a
-// throwaway container named name of the task image (`docker run --rm -it --pull=never`,
+// throwaway container named name of the task image image (`docker run --rm -it --pull=never`,
 // as the user running atl, with no mount and no variable but TERM, LANG
 // and HOME=/tmp, a home that exists and is writable whatever users the
 // image has: claude writes its config there, and it goes with --rm), so Claude Code need not be installed where atl runs.
-func (a *App) tokenArgv(name string) []string {
+func (a *App) tokenArgv(image, name string) []string {
 	if a.Sandbox == nil {
 		return []string{"sh", "-c", tokenScript}
 	}
 	return []string{"sh", "-c", tokenContainerScript, "atl-token",
 		"docker", "run", "--rm", "-it", "--pull=never", "--name", name, "--user", fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()),
-		"-e", "TERM", "-e", "LANG", "-e", "HOME=/tmp", a.Sandbox.Image, "claude", "setup-token"}
+		"-e", "TERM", "-e", "LANG", "-e", "HOME=/tmp", image, "claude", "setup-token"}
 }
 
-// checkTokenImage refuses, with the sandbox on, to run claude setup-token
-// (or agy's login; maker says what the image makes, for the error)
-// without a Docker daemon or the task image (one line each, as a session's
-// launch says it). The image is never pulled for it (`--pull=never`): the
-// token is minted by the image's own claude, so it must be one you built or
-// pulled yourself, not whatever a registry has under that name.
-func (a *App) checkTokenImage(ctx context.Context, maker string) error {
+// checkTokenImage refuses, with the sandbox on, to run h's login (claude
+// setup-token, or agy; maker says what the image makes, for the error)
+// without a Docker daemon, the task image (WorkspaceImage), or h in that
+// image (one line each, as a session's launch says it, naming what adds
+// it); it returns the image. A probe of the image that fails does not
+// refuse: the login's window shows what fails. The image is never pulled
+// for it (`--pull=never`): the token is minted by the image's own claude,
+// so it must be one you built or pulled yourself, not whatever a registry
+// has under that name.
+func (a *App) checkTokenImage(ctx context.Context, h harness.Harness, maker string) (string, error) {
 	if a.Sandbox == nil {
-		return nil
+		return "", nil
 	}
 	if _, err := a.checkDocker(ctx); err != nil {
-		return err
+		return "", err
 	}
-	image := a.Sandbox.Image
-	if missing, err := sandbox.ImageMissing(ctx, a.docker(), image); err == nil && missing {
-		if image == sandbox.DefaultImage {
-			return missingImage(image, "default")
+	image, err := a.sandboxImage(ctx)
+	if err != nil {
+		return "", err
+	}
+	id, err := a.imageID(ctx, image)
+	if sandbox.IsNoSuch(err) {
+		if sandbox.AtlImage(image) {
+			return "", missingImage(image, "default")
 		}
-		return errors.New("task image " + image + " (from $ATL_SANDBOX_IMAGE) is not on the Docker daemon, and atl token does not pull it " +
+		return "", errors.New("task image " + image + " (from $ATL_SANDBOX_IMAGE) is not on the Docker daemon, and atl does not pull it " +
 			"(" + maker + "): build it with " + sandbox.BuildImage + ", or pull it yourself")
 	}
-	return nil
+	if err != nil {
+		return image, nil
+	}
+	pctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	if out, err := a.docker()(pctx, imageHarnessProbeArgs(id, "")...); err == nil {
+		if avail := parseHarnessProbe(out); !slices.Contains(avail, h.Name()) {
+			return "", fmt.Errorf("%s (%s) is not in the task image %s: %s", h.Product(), h.Binary(), image, a.addHint(h, avail))
+		}
+	}
+	return image, nil
+}
+
+// addHint says how to get h into the workspace's task image, which has
+// avail: atl harness add for its own image (also from the shared one it
+// still runs on), else a rebuild with what it has plus h (a [sandbox]
+// image atl built, or the shared one without a workspace).
+func (a *App) addHint(h harness.Harness, avail []harness.Name) string {
+	if a.ManagedImage() {
+		return "enable it with `" + a.AtlCommand() + " harness add " + string(h.Name()) + "`"
+	}
+	return "add it with `" + a.AtlCommand() + " image build --agents " + HarnessList(rebuildAgents(avail, h)) + "`"
 }
 
 // tokenPoll is how often SetupToken looks whether the token window ended.
@@ -256,7 +285,8 @@ func (a *App) SetupToken(ctx context.Context, attach func(*exec.Cmd) error, ask 
 	if err := outsideSandbox("get a Claude Code token"); err != nil {
 		return false, err
 	}
-	if err := a.checkTokenImage(ctx, "its claude makes the token"); err != nil {
+	image, err := a.checkTokenImage(ctx, harness.MustGet(harness.Claude), "its claude makes the token")
+	if err != nil {
 		return false, err
 	}
 	lock, err := a.lockTokenLogin(ctx)
@@ -264,7 +294,7 @@ func (a *App) SetupToken(ctx context.Context, attach func(*exec.Cmd) error, ask 
 		return false, err
 	}
 	defer lock.release()
-	screen, width, err := a.runTokenWindow(ctx, lock, attach, tokenWindow, a.tokenArgv)
+	screen, width, err := a.runTokenWindow(ctx, lock, attach, tokenWindow, func(name string) []string { return a.tokenArgv(image, name) })
 	if err != nil {
 		return false, err
 	}

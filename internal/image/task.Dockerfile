@@ -103,3 +103,11 @@ ENV PATH=/home/$USERNAME/.local/bin:$PATH \
     COREPACK_ENABLE_DOWNLOAD_PROMPT=0
 WORKDIR /home/$USERNAME
 CMD ["bash", "-l"]
+
+# The workspace whose own image this is (atelier-task-<workspace>; empty
+# for the shared atelier-task or a [sandbox] image). Last, so that every
+# layer above is the same for workspaces with the same harnesses (they
+# share Docker's layer cache); atl finds the old images of a workspace by
+# it, to remove them (docs/sandbox.md).
+ARG WORKSPACE=
+LABEL dev.atelier.workspace="${WORKSPACE}"

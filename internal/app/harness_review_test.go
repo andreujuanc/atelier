@@ -243,7 +243,7 @@ func TestSandboxDockerAndTokenOrder(t *testing.T) {
 	e2, fd2 := sandboxEnv(t)
 	e2.task(t, "fresh", model.StatusActive, true)
 	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "")
-	if _, err := e2.app.NewSession(ctx, "fresh", ""); err == nil || !strings.Contains(err.Error(), "atl token") {
+	if _, err := e2.app.NewSession(ctx, "fresh", ""); err == nil || !strings.Contains(err.Error(), "atl harness login") {
 		t.Fatalf("no token: %v", err)
 	}
 	if len(fd2.changes()) != 0 || exists(e2.app.Paths.RunDir("fresh")) {

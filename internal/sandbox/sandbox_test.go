@@ -697,6 +697,28 @@ func TestEnsure(t *testing.T) {
 	}
 }
 
+// TestEnsurePriorImage: a container whose spec differs only by the image's
+// former name (PriorImages: the shared image a workspace's own replaced)
+// is stale for its image alone: busy is told imageOnly, so what runs in it
+// is looked at. Without PriorImages the same container is a changed spec.
+func TestEnsurePriorImage(t *testing.T) {
+	ctx := context.Background()
+	spec := testSpec()
+	prior := spec
+	prior.Image = "atelier-task"
+	spec.Image = "atelier-task-ws"
+	for _, priors := range [][]string{{"atelier-task"}, nil} {
+		spec.PriorImages = priors
+		var told []bool
+		busy := func(only bool) bool { told = append(told, only); return true }
+		d := &agentDaemon{t: t, c: atlsContainer(prior, true, prior.Hash()), image: newImage}
+		id, stale, err := Ensure(ctx, d.run, spec, busy, nil)
+		if err != nil || !stale || id != oldID || len(told) != 1 || told[0] != (priors != nil) {
+			t.Errorf("priors %v: stale %v id %.4s err %v, busy told %v", priors, stale, id, err, told)
+		}
+	}
+}
+
 // TestEnsureMakesHome: $HOME is the home dir of the user running atl,
 // which the image has only when built for that path (atelier's images put
 // it in /home/<user>; a host may have it in /var/home/<user>). Ensure runs

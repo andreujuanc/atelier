@@ -155,8 +155,8 @@ func (c *choiceState) dialog(w, h int) *dialog {
 // agentChoices are the agents a task image can have, for I and the new
 // workspace's agents step (values: `atl image build --agents` lists).
 var agentChoices = []choiceOpt{
-	{harness.Product(harness.Claude), "Anthropic's agent CLI (claude); sessions log in with a token: atl token --agent claude", "claude"},
-	{harness.Product(harness.Antigravity), "Google's agent CLI (agy, about 265 MB); sessions log in with your Google login: atl token --agent antigravity", "antigravity"},
+	{harness.Product(harness.Claude), "Anthropic's agent CLI (claude); sessions log in with a token: atl harness login claude", "claude"},
+	{harness.Product(harness.Antigravity), "Google's agent CLI (agy, about 265 MB); sessions log in with your Google login: atl harness login antigravity", "antigravity"},
 	{"Both", "each new session asks which, unless the workspace has a default agent", "claude,antigravity"},
 }
 
@@ -315,7 +315,13 @@ func (m *Model) askImage(back mode) tea.Cmd {
 		verb, cancel = "Rebuild", "cancelled: the task image is unchanged"
 	}
 	intro := []string{"Which agent CLIs should " + image + " have? Task sessions run in containers made from it."}
-	if m.setup != nil && m.setup.SharedImage {
+	switch s := m.setup; {
+	case s == nil:
+	case s.Legacy:
+		intro = append(intro, "The build moves this workspace to its own image.")
+	case s.Managed:
+		intro = append(intro, "Those chosen are enabled ([harnesses.*] in atelier.toml); atl harness rm removes one.")
+	case s.SharedImage:
 		intro = append(intro, "Other workspaces use it too: keep the agents they need.")
 	}
 	intro = append(intro, "It runs atl image build here, on the terminal (it can take minutes); press enter at its end to come back. ctrl+c stops it.")
@@ -571,10 +577,10 @@ func (m *Model) stale(it app.SetupItem) bool { return m.setupStale[it.ID] }
 // setupFix is what fixes item it, styled: its key and what it does, else
 // the command.
 func setupFix(it app.SetupItem) string {
-	verb := map[string]string{"I": "build the task image", "T": "store a Claude Code token (atl token --agent claude)", "H": "choose the default agent", "R": "set the repos dir (where your git repos are)"}[it.Key]
+	verb := map[string]string{"I": "build the task image", "T": "store a Claude Code token (atl harness login claude)", "H": "choose the default agent", "R": "set the repos dir (where your git repos are)"}[it.Key]
 	switch {
 	case it.ID == app.SetupAgyAuth && it.Key == "T":
-		verb = "log in to Antigravity (atl token --agent antigravity)"
+		verb = "log in to Antigravity (atl harness login antigravity)"
 	case it.ID == app.SetupImage && it.Key == "I":
 		verb = "build it (choose its agents)"
 	case it.ID == app.SetupHarness && it.Key == "I":

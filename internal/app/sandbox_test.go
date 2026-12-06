@@ -894,7 +894,7 @@ func TestSandboxClaudeToken(t *testing.T) {
 	task := e.task(t, "boxed", model.StatusActive, true)
 	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "")
 	_, err := e.app.NewSession(ctx, "boxed", "")
-	if err == nil || !strings.Contains(err.Error(), "atl token") || !strings.Contains(err.Error(), "CLAUDE_CODE_OAUTH_TOKEN") {
+	if err == nil || !strings.Contains(err.Error(), "atl harness login") || !strings.Contains(err.Error(), "CLAUDE_CODE_OAUTH_TOKEN") {
 		t.Fatalf("NewSession without a token: %v", err)
 	}
 	if len(fd.changes()) != 0 || exists(e.app.Paths.RunDir("boxed")) {
@@ -972,11 +972,11 @@ func TestSandboxTaskImage(t *testing.T) {
 	task := e.task(t, "boxed", model.StatusActive, true)
 
 	e.app.Sandbox = &sandbox.Config{Image: sandbox.DefaultImage}
-	if img, from := e.app.taskImage(task); img != "atelier-task" || from != "default" {
+	if img, from, _ := e.app.taskImage(ctx, task); img != "atelier-task" || from != "default" {
 		t.Errorf("default: %s from %s", img, from)
 	}
 	e.app.Sandbox = &sandbox.Config{Image: "mine:1"}
-	if img, from := e.app.taskImage(task); img != "mine:1" || from != "$ATL_SANDBOX_IMAGE" {
+	if img, from, _ := e.app.taskImage(ctx, task); img != "mine:1" || from != "$ATL_SANDBOX_IMAGE" {
 		t.Errorf("setting: %s from %s", img, from)
 	}
 	pf := e.app.Paths.ProjectFile("shop")
@@ -987,7 +987,7 @@ func TestSandboxTaskImage(t *testing.T) {
 		t.Fatal(err)
 	}
 	task.Project = "shop"
-	if img, from := e.app.taskImage(task); img != "shop-image:2" || from != "project shop" {
+	if img, from, _ := e.app.taskImage(ctx, task); img != "shop-image:2" || from != "project shop" {
 		t.Errorf("project: %s from %s", img, from)
 	}
 	if spec, err := e.app.sandboxSpec(ctx, task); err != nil || spec.Image != "shop-image:2" {
@@ -1057,6 +1057,7 @@ func TestDoctorTaskImage(t *testing.T) {
 		return Check{}
 	}
 	t.Setenv("ATL_SANDBOX_IMAGE", "")
+	e.app.Sandbox.Image = sandbox.DefaultImage // as atl sets it from the environment
 	fd.missing = map[string]bool{sandbox.DefaultImage: true}
 	if c := check(); c.Level() != "FAIL" || !strings.Contains(c.Detail, sandbox.BuildImage) || strings.Contains(c.Detail, "\n") {
 		t.Errorf("missing default: %s %q", c.Level(), c.Detail)
@@ -1066,6 +1067,7 @@ func TestDoctorTaskImage(t *testing.T) {
 		t.Errorf("default there: %s %q", c.Level(), c.Detail)
 	}
 	t.Setenv("ATL_SANDBOX_IMAGE", "mine:1")
+	e.app.Sandbox.Image = "mine:1"
 	fd.missing = map[string]bool{"mine:1": true}
 	if c := check(); c.Level() != "warn" || !strings.Contains(c.Detail, "mine:1") {
 		t.Errorf("missing other: %s %q", c.Level(), c.Detail)
@@ -1081,6 +1083,7 @@ func TestDoctorSandboxMode(t *testing.T) {
 	e, fd := sandboxEnv(t)
 	ctx := context.Background()
 	t.Setenv("ATL_SANDBOX_IMAGE", "")
+	e.app.Sandbox.Image = sandbox.DefaultImage // as atl sets it from the environment
 	checks := func() map[string]Check {
 		t.Helper()
 		m := map[string]Check{}
@@ -1157,7 +1160,7 @@ func TestSandboxDockerUnreachable(t *testing.T) {
 	// Docker is back: the next missing thing is Claude Code's token, then
 	// the image.
 	fd.down = false
-	if _, err := e.app.NewSession(ctx, "boxed", ""); err == nil || !strings.Contains(err.Error(), "atl token") ||
+	if _, err := e.app.NewSession(ctx, "boxed", ""); err == nil || !strings.Contains(err.Error(), "atl harness login") ||
 		strings.Contains(err.Error(), "ATL_SANDBOX") {
 		t.Errorf("without a token: %v", err)
 	}

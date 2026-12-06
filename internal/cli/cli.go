@@ -346,7 +346,7 @@ func (c *cli) rootCmd() *cobra.Command {
 	root.AddCommand(
 		c.newCmd(), c.addCmd(), c.rmCmd(), c.restartCmd(), c.reposCmd(), c.lsCmd(), c.openCmd(), c.sessionCmd(), c.resumeCmd(), c.statusCmd(), c.renameCmd(),
 		c.diffCmd(), c.prCmd(), c.finishCmd("done"), c.finishCmd("cancel"), c.doctorCmd(), c.hookCmd(), c.statuslineCmd(), c.gateCmd(),
-		c.remoteCmd(true), c.remoteCmd(false), c.tokenCmd(),
+		c.remoteCmd(true), c.remoteCmd(false), c.tokenCmd(), c.harnessCmd(),
 		c.showCmd(), c.transcriptCmd(), c.noteCmd(), c.notesCmd(), c.learnCmd(), c.learningsCmd(), c.assistantCmd(), c.workspaceCmd(),
 		c.imageCmd(), c.versionCmd(), c.updateCmd(),
 	)

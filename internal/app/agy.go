@@ -27,7 +27,7 @@ import (
 // (its Harness.AuthEnv), passed by name like claudeAuthVars: a Gemini API
 // key, or Google Application Default Credentials with what goes with them.
 // With neither $GEMINI_API_KEY nor $AGY_ADC_AUTH (its Harness.LoginEnv),
-// agy uses the login `atl token --agent antigravity` stored (mounted
+// agy uses the login `atl harness login antigravity` stored (mounted
 // read-only), else asks for a Google login in its window, once per task
 // (each task has its own config dir).
 var agyAuthVars = harness.MustGet(harness.Antigravity).AuthEnv()

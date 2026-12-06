@@ -54,7 +54,7 @@ func agyImageKey(key, path string) string {
 }
 
 // missingImageError is imageHasAgy's error for a task image that is not on
-// the Docker daemon: not pulled (sandbox.DefaultImage, built for the user),
+// the Docker daemon: not pulled (an atl image, built for the user),
 // or its pull failed.
 type missingImageError struct {
 	image string
@@ -76,7 +76,7 @@ func (e *missingImageError) Error() string {
 // image ID and PATH (a rebuild asks again), and the answer remembered in
 // this process and in the state dir (agyImagesFile), by image ID and by
 // the image's name. An image not on the daemon is pulled first, as docker
-// run would pull it (never sandbox.DefaultImage, which is built for the
+// run would pull it (never an atl image, sandbox.AtlImage, built for the
 // user); when that is not possible the last answer for the image's name is
 // used (the task's container, if current, is still reused), else it is a
 // missingImageError. When docker cannot say (the image's ID or the probe
@@ -110,7 +110,7 @@ func (a *App) imageHasAgy(ctx context.Context, image, path string) (bool, error)
 	}
 	id, err := a.imageID(ctx, image)
 	if sandbox.IsNoSuch(err) {
-		if image == sandbox.DefaultImage {
+		if sandbox.AtlImage(image) {
 			return missing(nil)
 		}
 		if _, perr := a.docker()(ctx, "pull", image); perr != nil {

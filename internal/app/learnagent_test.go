@@ -172,7 +172,7 @@ func TestLearnAgySandbox(t *testing.T) {
 	fd.imageAgy = true
 
 	_, err := e.app.Learn(ctx, "", "", false)
-	if err == nil || !strings.Contains(err.Error(), "run `atl token --agent antigravity`") || strings.Contains(err.Error(), "Claude Code token") {
+	if err == nil || !strings.Contains(err.Error(), "run `atl harness login antigravity`") || strings.Contains(err.Error(), "Claude Code token") {
 		t.Fatalf("no login: %v", err)
 	}
 	if len(fd.find("run")) != 0 {

@@ -88,13 +88,190 @@ func UnsetHarness(dir string) error {
 	})
 }
 
-// editTOML replaces dir's atelier.toml (through a symlink, the file it
-// names) with what edit makes of its lines (newlines kept; nil: leave the
-// file as it is), given whether it has top-level key key and its line
-// ending. The result must parse and read back key as want ("": none).
-// A byte order mark and the file's mode are kept; the file is
-// written under a temporary name next to it, then renamed.
+// EnableHarness adds the table [harnesses.<name>] (name a harness name or
+// alias, written as the harness's name) to dir's atelier.toml, enabling
+// it (docs/harness.md); added is false when a table of that harness (by
+// any alias) is there already, and the file is then not touched. The
+// table goes at the end of the file, after a blank line; the rest is kept
+// as SetKey keeps it. Refused when harnesses is set without a
+// [harnesses.<name>] header line (an inline table, dotted keys): a table
+// after it is not valid TOML 1.0, so the user adds it by hand.
+func EnableHarness(dir, name string) (added bool, err error) {
+	h, err := harness.Get(name)
+	if err != nil {
+		return false, err
+	}
+	n := h.Name()
+	err = rewriteTOML(dir, "add [harnesses."+string(n)+"] there", func(c *Config) bool { return slices.Contains(c.Enabled(), n) },
+		func(path string, cur map[string]any, lines []string, eol string) ([]string, error) {
+			if slices.Contains(enabledIn(cur), n) {
+				return nil, nil
+			}
+			if _, has := cur["harnesses"]; has && !hasHarnessesHeader(lines) {
+				// harnesses = {...} or harnesses.x = ...: a [harnesses.<n>]
+				// table after it is not TOML 1.0 (or not what was meant).
+				return nil, fmt.Errorf("%s: harnesses is set without a [harnesses.<name>] header; add [harnesses.%s] by hand", path, n)
+			}
+			added = true
+			last := len(lines) - 1
+			if lines[last] == "" {
+				lines = lines[:last] // the empty rest after the last newline
+			}
+			if k := len(lines); k > 0 {
+				if !strings.HasSuffix(lines[k-1], "\n") {
+					lines[k-1] += eol
+				}
+				if strings.TrimSpace(lines[k-1]) != "" {
+					lines = append(lines, eol)
+				}
+			}
+			return append(lines, "[harnesses."+string(n)+"]"+eol), nil
+		})
+	return added && err == nil, err
+}
+
+// DisableHarness removes the table [harnesses.<name>] (by any alias) from
+// dir's atelier.toml, with its keys; removed is false when there is none.
+// The comment lines right above its header go too when a blank line sets
+// them apart from what comes before (they are about it; otherwise they
+// stay: a commented-out setting of the table before, the file's header
+// comment); those right before the next table header stay (they are
+// about that one), and so does the rest of the file. A
+// table that is not a [harnesses.<name>] header line of its own (an
+// inline table, dotted keys), or two tables for it (by its aliases), are
+// left for the user to edit by hand.
+func DisableHarness(dir, name string) (removed bool, err error) {
+	h, err := harness.Get(name)
+	if err != nil {
+		return false, err
+	}
+	n := h.Name()
+	err = rewriteTOML(dir, "remove [harnesses."+string(n)+"] there", func(c *Config) bool { return !slices.Contains(c.Enabled(), n) },
+		func(path string, cur map[string]any, lines []string, _ string) ([]string, error) {
+			if !slices.Contains(enabledIn(cur), n) {
+				return nil, nil
+			}
+			heads := harnessHeaderLines(lines, n)
+			switch {
+			case len(heads) == 0:
+				return nil, fmt.Errorf("%s: cannot find the [harnesses.%s] header line to remove; edit it by hand", path, n)
+			case len(heads) > 1:
+				return nil, fmt.Errorf("%s: %d tables for %s ([harnesses.<name>] by its aliases); remove them by hand", path, len(heads), n)
+			}
+			i := heads[0]
+			j := nextHeaderLine(lines, i+1)
+			if j < len(lines) {
+				for j > i+1 && strings.HasPrefix(strings.TrimSpace(lines[j-1]), "#") {
+					j--
+				}
+			}
+			// The comment lines right above the header are about it when a
+			// blank line sets them apart; right after other content they may
+			// be a commented-out setting of the table before, and at the top
+			// they are the file's header comment: kept.
+			k := i
+			for k > 0 && strings.HasPrefix(strings.TrimSpace(lines[k-1]), "#") {
+				k--
+			}
+			if k > 0 && strings.TrimSpace(lines[k-1]) == "" {
+				i = k
+			}
+			if j == len(lines) {
+				for i > 0 && strings.TrimSpace(lines[i-1]) == "" {
+					i-- // no blank lines left at the end
+				}
+			}
+			removed = true
+			return slices.Delete(lines, i, j), nil
+		})
+	return removed && err == nil, err
+}
+
+// enabledIn is Config.Enabled of cur, a decoded atelier.toml.
+func enabledIn(cur map[string]any) []harness.Name {
+	t, _ := cur["harnesses"].(map[string]any)
+	c := Config{Harnesses: map[string]HarnessConfig{}}
+	for k := range t {
+		c.Harnesses[k] = HarnessConfig{}
+	}
+	return c.Enabled()
+}
+
+// harnessHeader matches a [harnesses.<key>] header line: its key bare or
+// quoted, a comment after it.
+var harnessHeader = regexp.MustCompile(`^\s*\[\s*harnesses\s*\.\s*(?:"([^"]*)"|'([^']*)'|([A-Za-z0-9_-]+))\s*\]\s*(?:#.*)?$`)
+
+// harnessHeaderLines returns the indexes of the lines of lines (a TOML
+// file's, newlines kept) that open a table of harness n (by any alias).
+// Lines inside multi-line strings are skipped.
+func harnessHeaderLines(lines []string, n harness.Name) []int {
+	var out []int
+	open := ""
+	for i, l := range lines {
+		if open == "" {
+			if m := harnessHeader.FindStringSubmatch(strings.TrimRight(l, "\r\n")); m != nil {
+				if h, err := harness.Get(m[1] + m[2] + m[3]); err == nil && h.Name() == n {
+					out = append(out, i)
+				}
+			}
+		}
+		open = multiLineOpen(l, open)
+	}
+	return out
+}
+
+// harnessesHeader matches a [harnesses] or [harnesses.<key>] header line.
+var harnessesHeader = regexp.MustCompile(`^\s*\[\s*harnesses\s*[\].]`)
+
+// hasHarnessesHeader reports whether lines (multi-line strings skipped)
+// have a [harnesses] or [harnesses.<key>] header: then harnesses is a
+// table a [harnesses.<name>] header may extend.
+func hasHarnessesHeader(lines []string) bool {
+	open := ""
+	for _, l := range lines {
+		if open == "" && harnessesHeader.MatchString(l) {
+			return true
+		}
+		open = multiLineOpen(l, open)
+	}
+	return false
+}
+
+// nextHeaderLine returns the index of the first table header line of
+// lines from index from on (multi-line strings skipped), else len(lines).
+func nextHeaderLine(lines []string, from int) int {
+	open := ""
+	for i := from; i < len(lines); i++ {
+		if open == "" && strings.HasPrefix(strings.TrimSpace(lines[i]), "[") {
+			return i
+		}
+		open = multiLineOpen(lines[i], open)
+	}
+	return len(lines)
+}
+
+// editTOML is rewriteTOML for top-level key key: edit is told whether
+// the file has it, and the result must read back key as want ("": none).
 func editTOML(dir, key, want string, edit func(path string, lines []string, has bool, eol string) ([]string, error)) error {
+	what := "set " + key + " there"
+	if want == "" {
+		what = "remove " + key + " there"
+	}
+	return rewriteTOML(dir, what, func(c *Config) bool { return getKey(c, key) == want },
+		func(path string, cur map[string]any, lines []string, eol string) ([]string, error) {
+			_, has := cur[key]
+			return edit(path, lines, has, eol)
+		})
+}
+
+// rewriteTOML replaces dir's atelier.toml (through a symlink, the file it
+// names) with what edit makes of its lines (newlines kept; nil: leave the
+// file as it is), given the file as TOML (cur) and its line ending. The
+// result must parse and pass ok, else nothing is written and the error
+// says atl cannot do what (e.g. "set harness there"). A byte order mark
+// and the file's mode are kept; the file is written under a temporary
+// name next to it, then renamed.
+func rewriteTOML(dir, what string, ok func(*Config) bool, edit func(path string, cur map[string]any, lines []string, eol string) ([]string, error)) error {
 	path := filepath.Join(dir, File)
 	if p, err := filepath.EvalSymlinks(path); err == nil {
 		path = p // replace the file, not a link to it
@@ -113,18 +290,13 @@ func editTOML(dir, key, want string, edit func(path string, lines []string, has 
 	if strings.HasSuffix(lines[0], "\r\n") {
 		eol = "\r\n"
 	}
-	_, has := cur[key]
-	lines, err = edit(path, lines, has, eol)
+	lines, err = edit(path, cur, lines, eol)
 	if err != nil || lines == nil {
 		return err
 	}
 	out := strings.Join(lines, "")
 	var c Config
-	if _, err := toml.Decode(out, &c); err != nil || getKey(&c, key) != want {
-		what := "set " + key + " there"
-		if want == "" {
-			what = "remove " + key + " there"
-		}
+	if _, err := toml.Decode(out, &c); err != nil || !ok(&c) {
 		return fmt.Errorf("%s: cannot %s (the result would not read back: %v); edit it by hand", path, what, err)
 	}
 	if hadBOM {

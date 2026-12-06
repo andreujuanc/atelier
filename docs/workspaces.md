@@ -85,7 +85,8 @@ server are invisible to atl, which then marks them stopped and ends them.
 ## Between workspaces
 
 Workspaces share the Docker daemon, the host's ports and, if `repos` is the same directory,
-the canonical clones. Containers and gate sockets are named by a hash of the task dir, so they
+the canonical clones. Each builds its own task image, `atelier-task-<name>` (Docker's layer
+cache is shared between those with the same harnesses). Containers and gate sockets are named by a hash of the task dir, so they
 never collide.
 
 **Port offset.** A new task gets the lowest multiple of 100 that no open task (backlog,
@@ -115,7 +116,8 @@ variable you set. It prints each setting written with its source, and each value
 
 `--harness` (`claude` or `antigravity`) writes `harness`, the default agent of new sessions.
 `--agents` (`claude`, `antigravity`, `claude,antigravity` or `all`) says which agents the
-workspace uses: it is recorded in `state/agents` (the setup's `I` preselects it) and shapes the
+workspace uses: it writes a `[harnesses.<name>]` table for each (what its own image installs;
+`state/agents` is no longer used) and shapes the
 next steps (default: the `--harness` one, else asked on a terminal, else the agents the task
 image has, else `claude`; `--harness` must be one of them). What would refuse the workspace is
 checked before any question. On a terminal, with neither flag, it asks both by number (enter
@@ -124,7 +126,7 @@ ctrl-c or the end of input creates nothing):
 
 ```console
 $ atl workspace new work --repos ~/src/work
-Workspace work: task sessions run in containers made from the task image atelier-task (shared by workspaces without [sandbox] image).
+Workspace work: task sessions run in containers made from its own task image atelier-task-work (once built; until then the shared atelier-task).
 Which agent CLIs should the task image have?
   1) Claude Code (claude)
   2) Antigravity (agy)
@@ -139,15 +141,16 @@ atl: repos = ~/src/work (from --repos)
 work	/home/you/atelier/workspaces/work
 
 Next steps:
-  1. atl -w work image build --agents claude,antigravity  # the task image, shared by workspaces without [sandbox] image
-  2. atl -w work token --agent claude                     # Claude Code's login for task sessions (once)
-  3. atl -w work token --agent antigravity                # Antigravity's Google login for task sessions (once)
-  4. atl -w work                                          # the TUI; g shows what is left to set up
+  1. atl -w work image build                # its own task image atelier-task-work, with claude,antigravity
+  2. atl -w work harness login claude       # Claude Code's login for task sessions (once)
+  3. atl -w work harness login antigravity  # Antigravity's Google login for task sessions (once)
+  4. atl -w work                            # the TUI; g shows what is left to set up
 ```
 
-`atelier-task` is the task image of every workspace without `[sandbox] image`: its build
-command keeps the agents it already has (other workspaces may run them). A workspace's own
-image is built with its agents only; a custom one (not built by atl) is not offered.
+A workspace gets its own task image, `atelier-task-<name>`, built from its tables by `atl image
+build`. Until that first build it runs on the shared `atelier-task`, whose agents the question
+preselects. The agents chosen are written as its tables, and its image gets only those; with
+none chosen (no `--agents`, no terminal) the first build enables what the shared image has. A custom image (not built by atl) is not offered a build.
 
 The next steps go to stderr (stdout stays `<name>\t<dir>`). Without a terminal it never asks.
 With `ATL_SANDBOX=off` it asks which agents you will use (install them on this machine) and the
@@ -168,8 +171,8 @@ new` checks it, saying why not; the agents step shows the repos found); the agen
 preselecting what the image has; with `ATL_SANDBOX=off`, those you will run on this machine);
 with both, the default agent (Claude Code, Antigravity, ask each time). `esc` at any step
 cancels; nothing is written before the last. Then it writes `atelier.toml` (with `repos` and
-`harness` when given; a "not adopted" directory of that name shows the adopt preview first) and
-`state/agents`, and asks whether to build the task image now: `y`/`enter` runs `atl -w <name>
+`harness` when given, and a `[harnesses.<name>]` table for each agent; a "not adopted" directory of
+that name shows the adopt preview first), and asks whether to build the task image now: `y`/`enter` runs `atl -w <name>
 image build --agents <agents> --yes` on the terminal (`enter` at its end comes back) and opens
 the workspace (a failed build stays in the selector with its last error line), `n` opens it
 without, `esc` stays in the selector. A refusal (a box's workspace without its repos) returns
@@ -186,15 +189,15 @@ a warning, with its fix:
 |---|---|---|
 | Repos dir | set (no default) and usable: a directory with a git repo in it | `R` (the repos prompt; atl restarts on the new one once nothing runs) |
 | Docker | the daemon answers (sandbox on) | start it, or `ATL_SANDBOX=off` |
-| Task image | built, and which agent CLIs it has (`atl image status`); a custom image (not built by atl) is only reported | `I` |
+| Task image | built, and which agent CLIs it has (`atl image status`); a warning while the workspace still runs on the shared legacy image, or when it enables a harness the image lacks ("rebuild needed"); a custom image (not built by atl) is only reported | `I` |
 | Agent CLIs | with `ATL_SANDBOX=off`: `claude`/`agy` on `PATH`, in place of the image | install them |
-| Default agent | `harness` (or `$ATL_HARNESS`), and that the image has it | `H`, or `I` to add it |
-| Claude token | when Claude Code is in the image or the default: the token `atl token --agent claude` stored, or `CLAUDE_CODE_OAUTH_TOKEN`/`ANTHROPIC_API_KEY` | `T` (`atl token --agent claude`) |
-| Antigravity login | when Antigravity is in the image or the default: the login `atl token --agent antigravity` stored, `GEMINI_API_KEY` or `AGY_ADC_AUTH`; required when Antigravity is the default agent, or there is none and Claude Code is not installed, else a warning (agy would ask for a Google login in each task's window) | `T` (`atl token --agent antigravity`) |
+| Default agent | `harness` (or `$ATL_HARNESS`), and that the image has it | `H`, or `I` (`atl harness add <name>`) to add it |
+| Claude token | when Claude Code is in the image or the default: the token `atl harness login claude` stored, or `CLAUDE_CODE_OAUTH_TOKEN`/`ANTHROPIC_API_KEY` | `T` (`atl harness login claude`) |
+| Antigravity login | when Antigravity is in the image or the default: the login `atl harness login antigravity` stored, `GEMINI_API_KEY` or `AGY_ADC_AUTH`; required when Antigravity is the default agent, or there is none and Claude Code is not installed, else a warning (agy would ask for a Google login in each task's window) | `T` (`atl harness login antigravity`) |
 
 `g` ("get started") shows every item with its command (`atl -w <workspace> …`), what is missing first; `I` asks
-which agents (preselecting those the image has, those recorded for the workspace and the default
-agent) and runs `atl image build --agents`, `T` runs `atl token` (always) for the agent whose login is
+which agents (preselecting those the image has, those the workspace enables and the default
+agent) and runs `atl image build --agents` (which enables them), `T` runs `atl token` (always) for the agent whose login is
 missing, asking which when both are (with neither missing: the default agent's, asking when
 there is none and both are installed; it notes when that agent's sessions would not use the login), `H` sets or removes `harness` in `atelier.toml` (its other lines
 and comments kept; when `$ATL_HARNESS` comes from your environment it wins, so change or unset
@@ -231,7 +234,7 @@ What carries over:
 | `ATL_SANDBOX_IMAGE`, `ATL_SANDBOX_CONTEXT`, `ATL_SANDBOX_REGISTRIES`, `ATL_CONTEXT`, `ATL_TMUX_SOCKET` | `[sandbox] image`, `[sandbox] context`, `[sandbox] registries`, `context`, `tmux_socket` |
 | a file mounted as `~/.gitconfig` | `git_config` (omitted for `<workspace>/gitconfig`, the default) |
 | `ATL_SANDBOX=off` | not carried over (warning) |
-| tokens, keys, secrets | never written: use `atl token` (the stored one is still in `run/`) or the environment |
+| tokens, keys, secrets | never written: use `atl harness login` (the stored one is still in `run/`) or the environment |
 | workspace/repo/`~/.claude`/Docker socket mounts, `--group-add`, `--security-opt` | not needed on the host |
 
 Variables come from `containerEnv` and `remoteEnv` (wins). `${localEnv:VAR}` is expanded;

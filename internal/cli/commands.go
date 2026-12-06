@@ -1162,8 +1162,8 @@ func (c *cli) taskGate(ctx context.Context, p config.Paths, slug string, taskID 
 }
 
 // reservedImages is a task gate's sandbox.Gate.Reserved: the image names
-// atl runs its own containers from, besides the default task image and
-// box image. The task image and box image the gate was started with (its
+// atl runs its own containers from, besides the default task image, every
+// workspace's own (sandbox.WorkspaceImageName) and the box image. The task image and box image the gate was started with (its
 // environment is atl's, the workspace applied) are fixed; the workspace's
 // sandbox.image and every project's image are read again on each call, so
 // a name the user sets while the gate runs is reserved at once. A file

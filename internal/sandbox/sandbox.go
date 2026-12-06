@@ -5,8 +5,10 @@
 // It is on by default; $ATL_SANDBOX=off switches it off for a workspace
 // (a way out while it is new, going away). The image comes
 // from the task's project (`image = "..."`), else $ATL_SANDBOX_IMAGE, else
-// DefaultImage; it needs `claude` and a shell, and should have the same user
-// as the one running atl (atelier's images do).
+// the workspace's own DefaultImage-<workspace> (DefaultImage while that
+// is not built, and without a workspace); it needs a harness and a shell,
+// and should have the same user as the one running atl (atelier's images
+// do).
 package sandbox
 
 import (
@@ -29,15 +31,24 @@ import (
 	"sync/atomic"
 )
 
-// DefaultImage is the task image when neither the project nor
-// $ATL_SANDBOX_IMAGE names one: atelier's task image, which `atl image
-// build` (BuildImage) builds for the user (internal/image).
+// DefaultImage is atelier's shared task image, which `atl image build`
+// (BuildImage) builds for the user (internal/image): the task image
+// without a workspace, and of a workspace whose own DefaultImage-<workspace>
+// is not built yet (workspace.Image).
 const DefaultImage = "atelier-task"
 
-// BuildImage is the command that builds the workspace's task image
-// (DefaultImage unless $ATL_SANDBOX_IMAGE names another) for the user
-// running it, on atelier's published base image, with the agent CLIs they
-// pick: no checkout needed.
+// AtlImage reports whether image is a name `atl image build` builds for the
+// user, which is never pulled: DefaultImage, or a workspace's own
+// DefaultImage-<workspace> (workspace.Image).
+func AtlImage(image string) bool {
+	rest, ok := strings.CutPrefix(image, DefaultImage+"-")
+	return image == DefaultImage || (ok && rest != "" && !strings.ContainsAny(rest, ":/@"))
+}
+
+// BuildImage is the command that builds the workspace's task image (its
+// own DefaultImage-<workspace>, with the harnesses its [harnesses.*] tables
+// enable, unless $ATL_SANDBOX_IMAGE names another) for the user running
+// it, on atelier's published base image: no checkout needed.
 const BuildImage = "atl image build"
 
 // ImageMissing reports whether image is not on the Docker daemon.
@@ -170,6 +181,11 @@ type Spec struct {
 	// NoPull: docker run never pulls the image (--pull=never); it must be
 	// on the daemon already, built or pulled by the user.
 	NoPull bool
+	// PriorImages are names the same image had before (a workspace's own
+	// image replacing the shared one): a container whose spec differs only
+	// by one is stale for its image alone (Ensure: busy(true)). Not part of
+	// the hash.
+	PriorImages []string
 }
 
 // Hash identifies the spec; it is stored on the container (label
@@ -568,8 +584,9 @@ func IsNoSuch(err error) bool { return noSuch(err) }
 // Ensure makes the task container exist and run, and returns its full ID.
 // A container made from another spec (the task's repos or the atl paths
 // changed since), or from an older image of the spec's image name (it was
-// rebuilt since: OnOldImage), is replaced unless busy reports that it is
-// in use; then it is kept and stale is true. busy is told whether the
+// rebuilt since: OnOldImage; also from a spec that differs only by one of
+// its PriorImages), is replaced unless busy reports that it is in use;
+// then it is kept and stale is true. busy is told whether the
 // image is all that changed (imageOnly), for which a caller may look
 // harder: every rebuild makes such a container stale, its mounts are
 // still right, and whatever runs in it would be lost.
@@ -645,6 +662,13 @@ func Ensure(ctx context.Context, run Runner, spec Spec, busy func(imageOnly bool
 		return "", false, err
 	}
 	specStale := c.Hash != spec.Hash()
+	for _, img := range spec.PriorImages {
+		prior := spec
+		prior.Image = img
+		if specStale && c.Hash == prior.Hash() {
+			specStale = false // only the image's name changed: OnOldImage below
+		}
+	}
 	if specStale || c.OnOldImage(ctx, run, spec.Image) {
 		if c.Running && busy != nil && busy(!specStale) {
 			if !specStale {

@@ -283,6 +283,9 @@ type Options struct {
 	Tag       string         // the task image's name
 	Base      string         // --base: the base image; "" → ResolveBase
 	Harnesses []harness.Name // the agent CLIs it gets; empty → Claude Code
+	// Workspace is the workspace whose own image Tag is (WorkspaceLabel;
+	// "" for the shared image or a [sandbox] image).
+	Workspace string
 	// Update makes the build fetch the current Claude Code (CLAUDE_REFRESH)
 	// even if a cached layer has one.
 	Update bool
@@ -456,6 +459,9 @@ func BuildArgs(o Options, base, agyVersion, refresh string) []string {
 	if refresh != "" {
 		args = append(args, "--build-arg", "CLAUDE_REFRESH="+refresh)
 	}
+	if o.Workspace != "" {
+		args = append(args, "--build-arg", "WORKSPACE="+o.Workspace)
+	}
 	return append(args, "-")
 }
 
@@ -463,6 +469,11 @@ func BuildArgs(o Options, base, agyVersion, refresh string) []string {
 // the image is atl's (`atl image build`), which Build may
 // replace.
 const TaskLayerLabel = "dev.atelier.task-layer"
+
+// WorkspaceLabel is the label task.Dockerfile gives, last, a workspace's
+// own image (Options.Workspace; empty in others): the old images of a
+// workspace, untagged by a rebuild, are found by it (app.CleanImages).
+const WorkspaceLabel = "dev.atelier.workspace"
 
 // TaskLayerBuilt reports whether ref is on the Docker daemon (present) and
 // has TaskLayerLabel (built).
@@ -483,7 +494,8 @@ func SharedNote(tag string) string {
 	if tag != sandbox.DefaultImage {
 		return ""
 	}
-	return sandbox.DefaultImage + " is the task image of every workspace without [sandbox] image (and without $ATL_SANDBOX_IMAGE)"
+	return sandbox.DefaultImage + " is the shared task image: of atl without a workspace, and of every workspace not yet moved to its own " +
+		sandbox.DefaultImage + "-<workspace> (its first atl image build moves it)"
 }
 
 // Build builds the task image o.Tag: the base pulled first if it should

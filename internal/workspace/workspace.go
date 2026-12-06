@@ -5,6 +5,8 @@
 package workspace
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -123,7 +125,96 @@ type Config struct {
 	// Learn is the [learn] table: learn.Defaults with the keys it sets
 	// (validated); nil without the table.
 	Learn *learn.Config `toml:"learn,omitempty"`
+	// Harnesses are the [harnesses.<name>] tables: a table's presence
+	// enables the harness, i.e. builds it into the workspace's own task
+	// image (docs/harness.md). Keyed as written (a name or alias,
+	// validated); Enabled reads them.
+	Harnesses map[string]HarnessConfig `toml:"harnesses,omitempty"`
 }
+
+// HarnessConfig is one [harnesses.<name>] table. It has no keys yet: its
+// presence is what counts.
+type HarnessConfig struct{}
+
+// Enabled returns the harnesses c's [harnesses.*] tables enable, in
+// harness.All's order (an alias counts as its harness); nil for none.
+func (c Config) Enabled() []harness.Name {
+	var out []harness.Name
+	for _, h := range harness.All() {
+		for k := range c.Harnesses {
+			if g, err := harness.Get(k); err == nil && g.Name() == h.Name() {
+				out = append(out, h.Name())
+				break
+			}
+		}
+	}
+	return out
+}
+
+// Image is the task image atl builds for the workspace name in dir:
+// sandbox.DefaultImage-<ImageSuffix> ("atelier-task-<name>" for a
+// workspace under the root), the shared sandbox.DefaultImage without a
+// workspace (name "").
+func Image(name, dir string) string {
+	if name == "" {
+		return sandbox.DefaultImage
+	}
+	return sandbox.DefaultImage + "-" + ImageSuffix(name, dir)
+}
+
+// NewImage is Image of a workspace name created under Root() (atl
+// workspace new), before it exists.
+func NewImage(name string) string {
+	root, _ := Root()
+	return Image(name, filepath.Join(root, name))
+}
+
+// ImageSuffix names workspace name (in dir) in its task image and in the
+// image's image.WorkspaceLabel: the name itself for a workspace directly
+// under Root() whose name is a valid Docker path component (unique there:
+// one directory per name); else the name made one (lowercase alphanumeric
+// runs joined by "-", at most 32 characters, "ws" if none is left) plus
+// "-" and a short hash of dir, so that a workspace given by path, or with
+// a name like "foo-" that is no Docker name, neither breaks the tag nor
+// shares another's. Both dir and Root() are compared and hashed with
+// symlinks resolved (as underRoot does), so the name does not depend on
+// how the workspace was selected.
+func ImageSuffix(name, dir string) string {
+	dir = resolvePath(dir)
+	if root, err := Root(); err == nil && filepath.Dir(dir) == resolvePath(root) && filepath.Base(dir) == name && dockerComponent.MatchString(name) {
+		return name
+	}
+	parts := strings.FieldsFunc(strings.ToLower(name), func(r rune) bool { return (r < 'a' || r > 'z') && (r < '0' || r > '9') })
+	s := strings.Join(parts, "-")
+	if len(s) > 32 {
+		s = strings.TrimRight(s[:32], "-")
+	}
+	if s == "" {
+		s = "ws"
+	}
+	sum := sha256.Sum256([]byte(dir))
+	return s + "-" + hex.EncodeToString(sum[:])[:6]
+}
+
+// resolvePath is path absolute, cleaned and with symlinks resolved; a
+// path that does not exist yet (atl workspace new) has its parent
+// resolved.
+func resolvePath(path string) string {
+	if abs, err := filepath.Abs(path); err == nil {
+		path = abs
+	}
+	if p, err := filepath.EvalSymlinks(path); err == nil {
+		return p
+	}
+	if p, err := filepath.EvalSymlinks(filepath.Dir(path)); err == nil {
+		return filepath.Join(p, filepath.Base(path))
+	}
+	return filepath.Clean(path)
+}
+
+// dockerComponent is the grammar of a path component of a Docker image
+// name (distribution's reference package).
+var dockerComponent = regexp.MustCompile(`^[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*$`)
 
 // SandboxConfig is atelier.toml's [sandbox] table.
 type SandboxConfig struct {
@@ -169,6 +260,11 @@ func ReadConfig(dir string) (Config, error) {
 	if c.Harness != "" {
 		if _, err := harness.Get(c.Harness); err != nil {
 			return c, fmt.Errorf("%s: harness: %v", path, err)
+		}
+	}
+	for k := range c.Harnesses {
+		if _, err := harness.Get(k); err != nil {
+			return c, fmt.Errorf("%s: [harnesses.%s]: %v", path, k, err)
 		}
 	}
 	if c.Sandbox != nil {
