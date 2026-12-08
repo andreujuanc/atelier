@@ -446,7 +446,9 @@ agy keeps settings, login and conversations in `~/.gemini`, which only `$HOME` m
   from the task's too. Then the task
   dir in `trustedWorkspaces`, with each ro repo both at its link in the task dir (what agy
   is given) and at its own path, the first-run screens
-  marked done in `antigravity-cli/cache/onboarding.json` (unless agy recorded them), and
+  marked done in `antigravity-cli/cache/onboarding.json`, the enterprise ones too (else agy
+  shows them, its color scheme first, with a Google Cloud login; unless agy recorded them
+  itself: atl's older record, without the enterprise ones, is replaced), and
   `"modelProvider":"gemini"` while `GEMINI_API_KEY` is set and the settings name no provider
   (a marker file, `.atl-model-provider`, records that atl set it, so it is taken out again
   once the key is gone; a provider agy or the task chose is never touched). Copied too, each
@@ -501,8 +503,15 @@ Three ways, which can be combined (the variables win in agy over the stored logi
   run --rm -it --pull=never`, as the user, `HOME` a scratch dir
   `<workspace>/run/agy-login-*` mounted at its own path and nothing else,
   `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true`, `AGY_CLI_DISABLE_AUTO_UPDATE=true`, only `TERM` and
-  `LANG` besides). The window says what to do first: sign in with Google, open the URL, paste
-  the code back, `/quit`. atl then copies, through `internal/nofollow` (no symlink followed,
+  `LANG` besides). The window says what to do first: choose "Sign in with Google" (a personal
+  account, Google AI plans) or "Use a Google Cloud project" (a work, Google Workspace,
+  account: the only way for one), open the URL, paste the code back, for Google Cloud choose a
+  Gemini Enterprise licence or pay-as-you-go and enter the project ID and location (`global`,
+  `us`, `eu`), then `/quit`. A Google Cloud login bills the chosen project (the licence, or
+  Vertex AI pay-as-you-go: agy then calls Vertex AI in that project) and saves the same three
+  files: its token, of the same shape, also carries `"auth_method":"gcp"`, `project_id`,
+  `region` and `id_token_email`, which agy reads from it (the `gcp` block agy also writes in
+  its settings is not needed, and not copied). atl then copies, through `internal/nofollow` (no symlink followed,
   regular files only, at most 64 KiB each), `.gemini/antigravity-cli/antigravity-oauth-token`
   (must be a JSON object with `token.refresh_token`; checked without logging any value),
   `.gemini/antigravity-cli/cache/default_project_id.txt` and
@@ -539,7 +548,8 @@ per-task login no longer makes Antigravity ready for new sessions.
 
 Whatever agy logs in with is readable by the task's agent (same container), as Claude Code's
 token is: the stored OAuth token is mounted into every task container whose image has agy and
-can act as your Google account within its scope (it includes `cloud-platform`); an ADC file in
+can act as your Google account within its scope (it includes `cloud-platform`, whichever way
+you logged in: with a work account, on every Google Cloud project it can reach); an ADC file in
 a mount is readable by every task. For ADC use a dedicated least-privilege service account's
 key, never your own gcloud ADC (a refresh token for all your Google Cloud access). The setup
 checklist's Antigravity item is OK with a stored login or either variable, else "not logged

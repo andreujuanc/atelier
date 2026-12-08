@@ -30,7 +30,9 @@ import (
 // scratch home (AgyLogin); once the user logged in and quit it, atl keeps
 // three files of what agy saved there in Paths.AgyAuthDir, which no task
 // container mounts: the OAuth token and agy's default project
-// (agyAuthFiles). Each task container then gets the token file read-only
+// (agyAuthFiles). A login with a Google Cloud project (the choice for a
+// work account) saves the same files: its token also names the project
+// and region, which agy reads from it. Each task container then gets the token file read-only
 // at its own place in the task's agy config dir (sandboxSpecFor), and
 // copies of the project files (seedAgyDir). agy refreshes an expired
 // access token in memory and only warns that it cannot save it. Nothing
@@ -102,7 +104,8 @@ func checkAgyProject(data []byte) error {
 }
 
 // errNoAgyLogin is AgyLogin's error when agy saved no login.
-var errNoAgyLogin = errors.New("agy saved no login: sign in with Google in agy, and /quit it only once its prompt shows; nothing stored")
+var errNoAgyLogin = errors.New("agy saved no login: in agy choose Sign in with Google (personal account) or Use a Google Cloud project " +
+	"(work account), and /quit it only once its prompt shows; nothing stored")
 
 // agyScratchPrefix starts the name of AgyLogin's scratch home, in the run
 // root (which no container mounts but the login's own).
@@ -123,14 +126,19 @@ cat << 'EOF'
 Antigravity login for atl's task sessions
 
 atl runs agy in a throwaway container. In agy:
-  1. choose to sign in with Google;
+  1. choose "Sign in with Google" for a personal account (Google AI plans),
+     or "Use a Google Cloud project" for a work (Google Workspace) account;
   2. open the URL it shows in your browser and approve;
   3. paste the code the browser shows back into agy;
-  4. once agy's prompt shows, type /quit and press Enter.
+  4. Google Cloud only: choose a Gemini Enterprise licence or pay-as-you-go
+     (Vertex AI, billed to the project), then enter the project ID and the
+     location;
+  5. once agy's prompt shows, type /quit and press Enter.
 
-atl then keeps the login (agy's OAuth token and default project) in the
-workspace's run dir. Task containers get the token read-only: every task's
-agent can read it and act as your Google account within its scope.
+atl then keeps the login (agy's OAuth token, with the Google Cloud project
+and location if you chose one, and its default project) in the workspace's
+run dir. Task containers get the token read-only: every task's agent can
+read it and act as your Google account within its scope.
 
 EOF
 printf '%s ' 'Press Enter to start agy.'

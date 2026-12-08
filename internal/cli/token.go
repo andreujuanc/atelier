@@ -28,11 +28,13 @@ const loginLong = "Claude Code: run `claude setup-token` in tmux: approve access
 	"year: log in again then (atl doctor warns a month before).\n\n" +
 	"--paste stores a Claude Code token you already have, read from the terminal without echo\n" +
 	"(or from standard input).\n\n" +
-	"Antigravity: run agy in a throwaway container of the task image, in tmux: sign in with\n" +
-	"Google, open the URL, paste the code back, then /quit agy. atl keeps agy's OAuth token and\n" +
-	"default project in the workspace's run dir (mode 0600, in no task container) and mounts the\n" +
-	"token read-only into each task container: every task's agent can read it. With the sandbox\n" +
-	"off agy uses your own login (~/.gemini): there is nothing to store.\n\n" +
+	"Antigravity: run agy in a throwaway container of the task image, in tmux: choose Sign in\n" +
+	"with Google (personal account) or Use a Google Cloud project (work account: then a Gemini\n" +
+	"Enterprise licence or pay-as-you-go, the project ID and location), open the URL, paste the\n" +
+	"code back, then /quit agy. atl keeps agy's OAuth token and default project in the\n" +
+	"workspace's run dir (mode 0600, in no task container) and mounts the token read-only into\n" +
+	"each task container: every task's agent can read it. With the sandbox off agy uses your\n" +
+	"own login (~/.gemini): there is nothing to store.\n\n" +
 	"With the sandbox on, the task image must have the harness first (atl harness add)."
 
 // tokenCmd is atl token, the older name of atl harness login: the agent
@@ -117,7 +119,7 @@ func (c *cli) login(cmd *cobra.Command, ap *app.App, agent string, paste bool) e
 				"to store a token you already have, use atl harness login claude --paste")
 		}
 		if name == harness.Antigravity {
-			fmt.Fprintln(c.stdout, "Running agy in a throwaway container: sign in with Google, then /quit agy.")
+			fmt.Fprintln(c.stdout, "Running agy in a throwaway container: sign in with Google (personal account) or use a Google Cloud project (work account), then /quit agy.")
 			if err := ap.AgyLogin(ctx, c.runOnTerminal); err != nil {
 				return err
 			}
