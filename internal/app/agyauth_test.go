@@ -269,6 +269,25 @@ func userAtLogin(t *testing.T, e *env) func(*exec.Cmd) error {
 	}
 }
 
+// TestAgyLoginChoices: the login window and the error without a login
+// name both of agy's logins: Google sign-in for a personal account, a
+// Google Cloud project (its billing, project ID and location) for a work
+// account.
+func TestAgyLoginChoices(t *testing.T) {
+	for name, text := range map[string]string{"window": agyLoginScript, "error": errNoAgyLogin.Error()} {
+		for _, want := range []string{"Sign in with Google", "Use a Google Cloud project", "personal", "work", "/quit"} {
+			if !strings.Contains(text, want) {
+				t.Errorf("%s: no %q in %q", name, want, text)
+			}
+		}
+	}
+	for _, want := range []string{"Gemini Enterprise licence", "pay-as-you-go", "project ID", "location"} {
+		if !strings.Contains(agyLoginScript, want) {
+			t.Errorf("window: no %q", want)
+		}
+	}
+}
+
 // TestAgyLogin: atl token --agent antigravity runs agy in a throwaway
 // container of the task image (never pulled) with a scratch home in the
 // run root as its only mount and file token storage, keeps the login agy

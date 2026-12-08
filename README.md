@@ -144,7 +144,8 @@ atl          # the TUI
 ```
 
 For Antigravity, `atl harness login antigravity` runs agy in a throwaway container: sign in with
-Google, paste the code back, `/quit`; every task container then gets that login read-only.
+Google (a personal account) or use a Google Cloud project (a work account), paste the code
+back, `/quit`; every task container then gets that login read-only.
 `GEMINI_API_KEY` or ADC in atl's environment work too ([Antigravity's login](#harnesses)).
 `atl token [--agent NAME]` is the older name of `atl harness login`.
 
@@ -401,8 +402,13 @@ PATH) whether it has agy, so containers of a Claude-only image keep exactly the 
 `atl token` when Antigravity is the default agent or the only one in the image; it checks first
 that the image has agy): atl runs agy
 in a throwaway container of the task image with a scratch home (file token storage, no
-self-update); choose to sign in with Google, open the URL, paste the code back, and `/quit` agy
-once its prompt shows. atl then keeps agy's OAuth token and its default project (the two
+self-update); choose "Sign in with Google" (a personal account, Google AI plans) or "Use a
+Google Cloud project" (a work, Google Workspace, account), open the URL, paste the code back,
+and `/quit` agy once its prompt shows. With a Google Cloud project agy first asks how to bill
+(a Gemini Enterprise licence, or pay-as-you-go through Vertex AI), the project ID and the
+location (`global`, `us`, `eu`): sessions then use Vertex AI in that project and bill it, and
+the token atl keeps also carries that project and region, which agy reads from it. atl then
+keeps agy's OAuth token and its default project (the two
 project files agy needs, else it answers "Model unavailable") in `<workspace>/run/agy/auth/`
 (mode 0700, files 0600, read without following symlinks, the token's shape checked without
 printing it) and deletes the scratch home. Every task container whose image has agy gets the
@@ -410,7 +416,8 @@ token file **read-only** at `~/.gemini/antigravity-cli/antigravity-oauth-token`:
 change or replace it, agy refreshes the access token in memory (it only logs that it cannot
 save it), and atl never reads the task's copy. A container made before the login is replaced
 once its sessions end. **Scope warning:** that token is your Google login with its scope
-(`cloud-platform` included): any task's agent can read it and act as you within that scope.
+(`cloud-platform` included), whichever way you logged in: any task's agent can read it and act
+as you within that scope (with a work account, on all the Google Cloud projects you can reach).
 Use a dedicated Google account if that is too much.
 
 Each task has its own Antigravity config dir (`run/agy/<hash>` in the workspace, at

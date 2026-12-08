@@ -305,7 +305,7 @@ token:
 
 ```bash
 atl harness login claude        # claude setup-token in a tmux window
-atl harness login antigravity   # agy's Google login in a throwaway container; /quit when signed in
+atl harness login antigravity   # agy's Google (or Google Cloud) login in a throwaway container; /quit when signed in
 atl harness login claude --paste  # store a token you already have (no echo, or from stdin)
 ```
 
@@ -329,7 +329,10 @@ It is stored in `<workspace>/run/claude-token.json` (mode 0600), which no contai
 
 Antigravity sessions need no Claude token. They log in with your Google login, kept by
 `atl harness login antigravity` (agy in a throwaway container of the task image with a scratch
-home: sign in, paste the code back, `/quit`; atl keeps agy's OAuth token and default project in
+home: sign in with Google for a personal account, or use a Google Cloud project for a work
+account (then a Gemini Enterprise licence or pay-as-you-go through Vertex AI, billed to that
+project, its ID and location; the token then carries the project and region), paste the code
+back, `/quit`; atl keeps agy's OAuth token and default project in
 `<workspace>/run/agy/auth/`, which no container sees, and mounts the token file read-only into
 each task container); or with `GEMINI_API_KEY`, or `AGY_ADC_AUTH` with
 `GOOGLE_CLOUD_QUOTA_PROJECT`, `GOOGLE_CLOUD_LOCATION` and `GOOGLE_APPLICATION_CREDENTIALS` (a
@@ -338,7 +341,8 @@ Without any of these Antigravity is not ready: new sessions neither offer nor st
 is logged in (`atl harness login antigravity`, or `l` on the TUI's Harnesses screen `H`), even
 if you used to log agy in once per task in its window.
 Whatever agy logs in with is readable by the task's agent: the stored token can act as your
-Google account within its scope in every task ([harness.md](harness.md#authentication)).
+Google account within its scope (`cloud-platform` included, either way) in every task
+([harness.md](harness.md#authentication)).
 Your agy look-and-behaviour settings (an allow-list: no permissions, modes, proxies or scripts),
 rules and `AGENTS.md`/`GEMINI.md` are copied from your `~/.gemini` at each launch, never your MCP
 servers (put a task's in its repo's `.agents/`, or add them inside the task;

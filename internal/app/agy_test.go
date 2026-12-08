@@ -93,7 +93,7 @@ func TestSandboxAntigravityOnly(t *testing.T) {
 		!slices.Equal(settings.Trusted, []string{dir}) || settings.Provider != "gemini" {
 		t.Errorf("agy settings %+v, %v", settings, err)
 	}
-	if got := readFile(t, filepath.Join(agy, "antigravity-cli", "cache", "onboarding.json")); !strings.Contains(got, `"onboardingComplete":true`) {
+	if got := readFile(t, filepath.Join(agy, "antigravity-cli", "cache", "onboarding.json")); got != agyOnboarding {
 		t.Errorf("onboarding %q", got)
 	}
 	runs := fd.find("run")
@@ -365,6 +365,42 @@ func TestSeedAgyDirSymlinks(t *testing.T) {
 	check("onboarding.json")
 	if fi, err := os.Lstat(onboarding); err != nil || fi.Mode()&os.ModeSymlink == 0 {
 		t.Errorf("onboarding.json after seeding: %v, %v", fi, err)
+	}
+}
+
+// TestSeedAgyOnboarding: a task's agy starts with all its first-run
+// screens marked done, the enterprise ones too (a login of a Google Cloud
+// project shows them otherwise); the record atl seeded before (those not
+// done) is replaced, one agy wrote itself is left as it is.
+func TestSeedAgyOnboarding(t *testing.T) {
+	e, _ := sandboxEnv(t)
+	task := e.task(t, "boxed", model.StatusActive, true)
+	file := filepath.Join(e.app.Paths.AgyDir("boxed"), agyOnboardRel)
+	for _, c := range []struct{ name, before, after string }{
+		{"none", "", agyOnboarding},
+		{"atl's old record", agyOnboardingOld, agyOnboarding},
+		{"agy's own", `{"consumerOnboardingComplete":true,"enterpriseOnboardingComplete":false,"onboardingComplete":true}`, ""},
+		{"agy's own, other screens", `{"onboardingComplete":false}` + "\n", ""},
+	} {
+		os.Remove(file)
+		if c.before != "" {
+			if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(file, []byte(c.before), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := e.app.seedAgyDir(task); err != nil {
+			t.Fatal(err)
+		}
+		want := c.after
+		if want == "" {
+			want = c.before
+		}
+		if got := readFile(t, file); got != want {
+			t.Errorf("%s: onboarding.json %q, want %q", c.name, got, want)
+		}
 	}
 }
 

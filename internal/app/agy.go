@@ -32,8 +32,14 @@ import (
 // (each task has its own config dir).
 var agyAuthVars = harness.MustGet(harness.Antigravity).AuthEnv()
 
-// agyOnboarding is agy's record of its first-run screens, all done.
-const agyOnboarding = `{"consumerOnboardingComplete":true,"enterpriseOnboardingComplete":false,"onboardingComplete":true}` + "\n"
+// agyOnboarding is agy's record of its first-run screens, all done: the
+// enterprise ones too, which agy otherwise shows (its color scheme first)
+// with a login of a Google Cloud project.
+const agyOnboarding = `{"consumerOnboardingComplete":true,"enterpriseOnboardingComplete":true,"onboardingComplete":true}` + "\n"
+
+// agyOnboardingOld is the record atl seeded before, the enterprise
+// screens not done: seedAgyDir replaces it with agyOnboarding.
+const agyOnboardingOld = `{"consumerOnboardingComplete":true,"enterpriseOnboardingComplete":false,"onboardingComplete":true}` + "\n"
 
 // Where agy keeps things, relative to its config dir (~/.gemini).
 const (
@@ -143,7 +149,7 @@ func (a *App) prepareAgy(t *model.Task) error {
 // while $GEMINI_API_KEY is passed (only if the settings name no provider
 // of their own; taken out again once the key is
 // gone, if atl set it: agyProviderMark); the first-run screens marked
-// done (unless agy recorded them already); copies of the user's rules
+// done (unless agy recorded them itself: seedAgyOnboarding); copies of the user's rules
 // and instructions (seedAgyUser) and of the project files
 // of the login `atl token` stored (seedAgyProject). The dir is the task's
 // to write (its container mounts it), so it is reached through package
@@ -223,7 +229,7 @@ func (a *App) seedAgyDir(t *model.Task) error {
 	if err != nil {
 		return fmt.Errorf("%s: Antigravity config dir: %w", who, err)
 	}
-	if _, err := d.Lstat(agyOnboardRel); errors.Is(err, os.ErrNotExist) {
+	if seedAgyOnboarding(d) {
 		if err := d.WriteFile(agyOnboardRel, []byte(agyOnboarding), 0o600); err != nil {
 			return fmt.Errorf("%s: Antigravity onboarding: %w", who, err)
 		}
@@ -233,6 +239,23 @@ func (a *App) seedAgyDir(t *model.Task) error {
 		a.warnf("%s: copy the project files of Antigravity's login: %v", who, err)
 	}
 	return nil
+}
+
+// seedAgyOnboarding reports whether seedAgyDir writes agyOnboarding in the
+// task's agy config dir d: when there is no record of agy's first-run
+// screens there, or the one atl seeded before (agyOnboardingOld). What
+// agy recorded itself is left alone, and so is anything but a regular
+// file (never read through).
+func seedAgyOnboarding(d *nofollow.Dir) bool {
+	fi, err := d.Lstat(agyOnboardRel)
+	if errors.Is(err, os.ErrNotExist) {
+		return true
+	}
+	if err != nil || !fi.Mode().IsRegular() {
+		return false
+	}
+	data, err := d.ReadFile(agyOnboardRel, int64(len(agyOnboardingOld)))
+	return err == nil && string(data) == agyOnboardingOld
 }
 
 // paths) if it is missing. The settings are a task's own: a
