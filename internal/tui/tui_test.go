@@ -768,7 +768,7 @@ func TestWaitingMarkerAndHighlight(t *testing.T) {
 	key(m, "j")
 	key(m, "j") // gamma
 	v = plainView(m)
-	if !strings.Contains(v, "claude-7") || !strings.Contains(v, "waiting") || !strings.Contains(v, "2m") {
+	if !strings.Contains(v, "claude-7") {
 		t.Fatalf("session line missing:\n%s", v)
 	}
 	raw := m.View().Content
@@ -785,8 +785,12 @@ func TestWaitingMarkerAndHighlight(t *testing.T) {
 	if waitStyle.Render("x") != "x" && right == ansi.Strip(right) {
 		t.Fatalf("waiting session not styled: %q", line)
 	}
-	if !strings.Contains(ansi.Strip(line), "needs you") {
-		t.Fatalf("waiting session not highlighted: %q", ansi.Strip(line))
+	// state and age on the session line itself: "waiting" and "2m" are
+	// also in the top bar, the legend and the list
+	for _, s := range []string{"waiting", "2m", "needs you"} {
+		if !strings.Contains(ansi.Strip(line), s) {
+			t.Fatalf("session line lacks %q: %q", s, ansi.Strip(line))
+		}
 	}
 	// details pane
 	for _, s := range []string{"slug", "atl/gamma", "+300", "/tasks/gamma", "rw  api   ← dev", "ro  docs"} {
@@ -2362,7 +2366,7 @@ func TestFilterRestoresSelection(t *testing.T) {
 	if s := m.selected().Task.Slug; s != "gamma" {
 		t.Fatalf("after esc in normal mode: %s", s)
 	}
-	// an explicit move while filtered wins
+	// reopening and clearing an applied filter keeps the memory
 	key(m, "/")
 	typeText(m, "a") // alpha, beta, gamma, delta all match "a"… narrow it
 	typeText(m, "l") // alpha
@@ -2379,6 +2383,21 @@ func TestFilterRestoresSelection(t *testing.T) {
 	key(m, "esc")
 	if s := m.selected().Task.Slug; s != "gamma" {
 		t.Fatalf("after no-op move: %s", s)
+	}
+	// an explicit move while filtered wins
+	key(m, "/")
+	typeText(m, "ta") // beta, delta; gamma is hidden
+	key(m, "enter")
+	if s := m.selected().Task.Slug; s != "delta" {
+		t.Fatalf("filtered selection: %s", s)
+	}
+	key(m, "k") // beta
+	if s := m.selected().Task.Slug; s != "beta" {
+		t.Fatalf("move while filtered: %s", s)
+	}
+	key(m, "esc")
+	if s := m.selected().Task.Slug; s != "beta" {
+		t.Fatalf("after an explicit move: %s, want beta", s)
 	}
 }
 
