@@ -276,20 +276,23 @@ func TestDefaultImage(t *testing.T) {
 // daemon that happens to say "no such file or directory" or "no such host"
 // is not a missing object.
 func TestIsNoSuch(t *testing.T) {
-	for msg, want := range map[string]bool{
-		"docker image: Error response from daemon: No such image: x":                     true,
-		"docker inspect: Error: No such object: x":                                       true,
-		"docker inspect: Error response from daemon: No such container: atl-t-abc123":    true,
-		"docker inspect: Error response from daemon: atelier gate: No such container: x": true,
-		"docker volume: Error response from daemon: no such volume: x":                   true,
-		"docker image: failed to connect to the docker API at unix:///var/run/docker.sock; check if the path is correct and if the daemon is running: " +
-			"dial unix /var/run/docker.sock: connect: no such file or directory": false,
-		"docker image: error during connect: Get \"http://h:2375/v1.47/images/x/json\": dial tcp: lookup h on 1.2.3.4:53: no such host": false,
-		"docker image: Cannot connect to the Docker daemon at unix:///var/run/docker.sock":                                              false,
-		"docker inspect: no such containers here":                                                                                       false,
+	for _, c := range []struct {
+		msg  string
+		want bool
+	}{
+		{"docker image: Error response from daemon: No such image: x", true},
+		{"docker inspect: Error: No such object: x", true},
+		{"docker inspect: Error response from daemon: No such container: atl-t-abc123", true},
+		{"docker inspect: Error response from daemon: atelier gate: No such container: x", true},
+		{"docker volume: Error response from daemon: no such volume: x", true},
+		{"docker image: failed to connect to the docker API at unix:///var/run/docker.sock; check if the path is correct and if the daemon is running: " +
+			"dial unix /var/run/docker.sock: connect: no such file or directory", false},
+		{"docker image: error during connect: Get \"http://h:2375/v1.47/images/x/json\": dial tcp: lookup h on 1.2.3.4:53: no such host", false},
+		{"docker image: Cannot connect to the Docker daemon at unix:///var/run/docker.sock", false},
+		{"docker inspect: no such containers here", false},
 	} {
-		if got := IsNoSuch(errors.New(msg)); got != want {
-			t.Errorf("IsNoSuch(%q) = %v, want %v", msg, got, want)
+		if got := IsNoSuch(errors.New(c.msg)); got != c.want {
+			t.Errorf("IsNoSuch(%q) = %v, want %v", c.msg, got, c.want)
 		}
 	}
 	if IsNoSuch(nil) {
