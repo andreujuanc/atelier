@@ -29,6 +29,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/andreujuanc/atelier/internal/gen"
 	"github.com/andreujuanc/atelier/internal/sandbox"
 	"github.com/andreujuanc/atelier/internal/version"
 )
@@ -197,14 +198,7 @@ func (u *Updater) saveCache(latest string) {
 	if os.MkdirAll(filepath.Dir(u.Cache), 0o755) != nil {
 		return
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(u.Cache), ".update-check-*")
-	if err != nil {
-		return
-	}
-	_, werr := tmp.Write(append(data, '\n'))
-	if cerr := tmp.Close(); werr != nil || cerr != nil || os.Rename(tmp.Name(), u.Cache) != nil {
-		os.Remove(tmp.Name())
-	}
+	gen.WriteAtomic(u.Cache, append(data, '\n'))
 }
 
 // Target is the binary atl update replaces, symlinks resolved: the one
@@ -228,8 +222,9 @@ func Target() (string, error) {
 // Install replaces target with rel's binary for u.Arch, once SHA256SUMS
 // carries a valid signature for rel.Tag (VerifySums), the binary's
 // checksum is the one it lists, it is a static Linux binary and it says
-// it is rel.Tag. The new file replaces target in one rename: running atl
-// processes go on with the old one.
+// it is rel.Tag. The new file, synced to disk and given target's
+// permissions, replaces target in one rename: running atl processes go
+// on with the old one.
 func (u *Updater) Install(ctx context.Context, rel *Release, target string) error {
 	name := AssetName(u.Arch)
 	sums, err := u.get(ctx, rel.URL(SumsAsset), maxSmall)
@@ -273,13 +268,22 @@ func (u *Updater) Install(ctx context.Context, rel *Release, target string) erro
 		}
 		return fmt.Errorf("download %s: %w", name, err)
 	}
+	// On disk before the rename, so a crash cannot leave target empty.
+	if err := tmp.Sync(); err != nil {
+		return err
+	}
 	if err := tmp.Close(); err != nil {
 		return err
 	}
 	if got := hex.EncodeToString(h.Sum(nil)); got != want {
 		return fmt.Errorf("download %s: checksum %s, %s says %s", name, got, SumsAsset, want)
 	}
-	if err := os.Chmod(tmp.Name(), 0o755); err != nil {
+	// Keep target's permissions; 0755 when there is no target yet.
+	mode := os.FileMode(0o755)
+	if fi, err := os.Stat(target); err == nil {
+		mode = fi.Mode().Perm()
+	}
+	if err := os.Chmod(tmp.Name(), mode); err != nil {
 		return err
 	}
 	if err := u.CheckBin(tmp.Name()); err != nil {
@@ -297,6 +301,11 @@ func (u *Updater) Install(ctx context.Context, rel *Release, target string) erro
 		return fmt.Errorf("replace %s: %w", target, err)
 	}
 	ok = true
+	// Best effort: persist the rename itself.
+	if d, err := os.Open(dir); err == nil {
+		d.Sync()
+		d.Close()
+	}
 	return nil
 }
 
