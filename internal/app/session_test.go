@@ -811,6 +811,64 @@ func TestOpenDeadWindow(t *testing.T) {
 	}
 }
 
+// TestOpenResumeRecoversOnce checks that an Open resuming a crashed session
+// runs Recover once, not again inside the resume: with another task live,
+// every Recover lists tmux's panes, so Open lists them only for its Recover,
+// the resume's live-window check and its own final live-window check.
+func TestOpenResumeRecoversOnce(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	e.task(t, "t", model.StatusActive, true)
+	e.task(t, "u", model.StatusActive, true)
+	s, err := e.app.NewSession(ctx, "t", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.argv(t, s.ID)
+	s.ClaudeSessionID = "cid-1"
+	if err := e.app.Store.UpdateSession(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	u, err := e.app.NewSession(ctx, "u", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.argv(t, u.ID)
+	// t's agent and tmux session go; u's stay live.
+	e.tmux(t, "kill-session", "-t", "=atl-t")
+	os.Remove(filepath.Join(e.out, fmt.Sprintf("argv-%d", s.ID)))
+
+	// A tmux that logs its subcommands.
+	real, err := exec.LookPath("tmux")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	log := filepath.Join(t.TempDir(), "tmux.log")
+	wrapper := fmt.Sprintf("#!/bin/sh\necho \"$*\" >>%q\nexec %q \"$@\"\n", log, real)
+	if err := os.WriteFile(filepath.Join(bin, "tmux"), []byte(wrapper), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	if _, err := e.app.Open(ctx, "t", ""); err != nil {
+		t.Fatal(err)
+	}
+	if argv := e.argv(t, s.ID); !reflect.DeepEqual(argv, []string{"--resume=cid-1"}) {
+		t.Errorf("argv after Open = %q, want a resume", argv)
+	}
+	if got := e.session(t, s.ID); got.State != model.StateIdle {
+		t.Errorf("session after Open = %+v, want idle", got)
+	}
+	data, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(string(data), "list-panes -a"); n != 3 {
+		t.Errorf("Open listed tmux panes %d times, want 3:\n%s", n, data)
+	}
+}
+
 // TestRecoverStaleSnapshot replays the Recover-vs-Resume interleaving that
 // used to launch a session twice: a Recover whose session snapshot predates
 // a relaunch (here into a window that reuses the old window id, as happens

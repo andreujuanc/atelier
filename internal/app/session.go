@@ -263,6 +263,13 @@ func (a *App) Resume(ctx context.Context, ref string) (int, error) {
 	if _, err := a.Recover(ctx); err != nil {
 		return 0, err
 	}
+	return a.resumeStopped(ctx, t)
+}
+
+// resumeStopped is Resume past its Recover, which the caller has run: it
+// ends t's stopped sessions that have no conversation id and claims and
+// relaunches the others, returning the number relaunched.
+func (a *App) resumeStopped(ctx context.Context, t *model.Task) (int, error) {
 	sessions, err := a.Store.ListSessions(ctx, t.ID)
 	if err != nil {
 		return 0, err
@@ -378,7 +385,8 @@ func (a *App) resumeClaimed(ctx context.Context, t *model.Task, id int64, dir st
 // It runs Recover first and attaches straight away only if one of the task's
 // sessions has a live tagged window: a tmux session holding nothing but dead
 // (remain-on-exit) windows does not count, so a crashed agent is relaunched
-// rather than attached to. A new session gets harnessName as NewSession's
+// rather than attached to. Stopped sessions are resumed as by Resume, without
+// a second Recover. A new session gets harnessName as NewSession's
 // explicit choice (a *harness.ChoiceError when one is needed); when no new
 // session starts, a harnessName given is ignored, with a warning.
 func (a *App) Open(ctx context.Context, ref, harnessName string) (*exec.Cmd, error) {
@@ -410,7 +418,7 @@ func (a *App) Open(ctx context.Context, ref, harnessName string) (*exec.Cmd, err
 	}
 	for _, s := range sessions {
 		if s.State == model.StateStopped && s.ClaudeSessionID != "" {
-			if _, err := a.Resume(ctx, t.Slug); err != nil {
+			if _, err := a.resumeStopped(ctx, t); err != nil {
 				fmt.Fprintf(a.out(), "warning: %v\n", err)
 			}
 			break
