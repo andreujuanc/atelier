@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"os"
@@ -18,6 +19,8 @@ import (
 	"github.com/andreujuanc/atelier/internal/model"
 	"github.com/andreujuanc/atelier/internal/store"
 	"github.com/andreujuanc/atelier/internal/tmux"
+
+	_ "modernc.org/sqlite"
 )
 
 type taskEnv struct {
@@ -465,6 +468,102 @@ func TestNewTaskBranchExists(t *testing.T) {
 	}
 	if git(t, lib, "rev-parse", "--verify", "refs/heads/atl/under/x") == "" {
 		t.Fatal("atl/under/x gone")
+	}
+}
+
+// TestNewTaskSlugBranchesOutsideLock: NewTask lists the atl/ branches its
+// slug must avoid before it takes the database's write lock, not while it
+// holds it (other writers, hooks included, would wait on git): while git
+// lists them, another connection can begin a write. The slug still skips
+// a branch at or below atl/<slug>, local or on origin, and a task dir.
+func TestNewTaskSlugBranchesOutsideLock(t *testing.T) {
+	e := newTaskEnv(t)
+	ctx := context.Background()
+	e.addRepo(t, "api", "main")
+	api := e.canonical("api")
+	git(t, api, "branch", "atl/foo")
+	git(t, api, "branch", "atl/foo-2/x")
+	git(t, api, "update-ref", "refs/remotes/origin/atl/foo-3", "HEAD")
+	if err := os.MkdirAll(e.app.Paths.TaskDir("foo-4"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// A git that, while gate exists, stops on a look at refs/heads/atl/...
+	// until proceed exists, after saying so in started.
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "bin")
+	gate, started, proceed := filepath.Join(dir, "gate"), filepath.Join(dir, "started"), filepath.Join(dir, "proceed")
+	script := fmt.Sprintf(`#!/bin/sh
+case " $* " in
+*" refs/heads/atl/"*)
+	if [ -e '%s' ]; then
+		: > '%s'
+		while [ ! -e '%s' ]; do sleep 0.01; done
+	fi ;;
+esac
+exec '%s' "$@"
+`, gate, started, proceed, realGit)
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []struct {
+		path, data string
+		mode       os.FileMode
+	}{{filepath.Join(bin, "git"), script, 0o755}, {gate, "", 0o600}} {
+		if err := os.WriteFile(f.path, []byte(f.data), f.mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	type result struct {
+		task *model.Task
+		err  error
+	}
+	done := make(chan result, 1)
+	t.Cleanup(func() { _ = os.WriteFile(proceed, nil, 0o600) }) // never leave git waiting
+	go func() {
+		task, err := e.app.NewTask(ctx, NewTaskOpts{Title: "Foo", NoFetch: true, Repos: []RepoArg{{"api", model.ModeRW}}})
+		done <- result{task, err}
+	}()
+	for deadline := time.Now().Add(30 * time.Second); !exists(started); time.Sleep(5 * time.Millisecond) {
+		select {
+		case r := <-done:
+			t.Fatalf("NewTask = %v, %v without looking at atl/ branches", r.task, r.err)
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("git never looked at atl/ branches")
+		}
+	}
+	db, err := sql.Open("sqlite", e.app.Paths.DB+"?_pragma=busy_timeout(0)&_txlock=immediate")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	tx, lockErr := db.BeginTx(ctx, nil)
+	if lockErr == nil {
+		_ = tx.Rollback()
+	}
+	if err := os.Remove(gate); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(proceed, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := <-done
+	if lockErr != nil {
+		t.Errorf("write lock held while git looked at atl/ branches: %v", lockErr)
+	}
+	if r.err != nil {
+		t.Fatal(r.err)
+	}
+	if r.task.Slug != "foo-5" {
+		t.Fatalf("slug %s, want foo-5", r.task.Slug)
 	}
 }
 

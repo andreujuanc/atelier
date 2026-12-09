@@ -64,7 +64,9 @@ type Avoid struct {
 	// SlugTaken, if not nil, reports whether a candidate slug is taken
 	// outside the database (its task dir or branch exists, say). It is
 	// called inside the write transaction for each candidate the database
-	// leaves free; an error aborts the insert.
+	// leaves free, so it must be fast and must not block (no subprocesses:
+	// other writers, hooks included, wait on the lock meanwhile); an error
+	// aborts the insert.
 	SlugTaken func(slug string) (bool, error)
 }
 

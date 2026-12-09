@@ -1398,6 +1398,24 @@ func RefOrBelowExists(ctx context.Context, repo, ref string) (bool, error) {
 	return out != "", nil
 }
 
+// RefNames returns the names of the refs of repo, symbolic ones included,
+// that match patterns as for-each-ref matches them: a pattern without glob
+// characters matches the ref itself and every ref below it, and one ending
+// in "/" every ref below it. It never touches the network.
+func RefNames(ctx context.Context, repo string, patterns ...string) ([]string, error) {
+	out, err := run(ctx, repo, append([]string{"for-each-ref", "--format=%(refname)", "--"}, patterns...)...)
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, line := range strings.Split(out, "\n") {
+		if line != "" {
+			names = append(names, line)
+		}
+	}
+	return names, nil
+}
+
 // RefExists reports whether the fully qualified ref (e.g.
 // "refs/remotes/origin/atl/x") exists in repo. It never touches the
 // network.

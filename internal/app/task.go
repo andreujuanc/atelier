@@ -255,7 +255,11 @@ func (a *App) NewTask(ctx context.Context, o NewTaskOpts) (*model.Task, error) {
 	for _, w := range others.Warnings {
 		a.warnf("%s", w)
 	}
-	avoid := store.Avoid{SlugTaken: a.slugTaken(ctx, repos)}
+	slugTaken, err := a.slugTaken(ctx, repos)
+	if err != nil {
+		return nil, err
+	}
+	avoid := store.Avoid{SlugTaken: slugTaken}
 	for _, ot := range others.Tasks {
 		avoid.PortOffsets = append(avoid.PortOffsets, ot.PortOffset)
 	}

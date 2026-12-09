@@ -270,9 +270,10 @@ All workspaces share one Docker daemon, the host's ports and possibly canonical 
 - Reopen keeps the task's offset (it never allocated one, not even against its own
   workspace), its slug and its branch: it reuses the kept `atl/<slug>` on purpose and its
   task dir may exist. Rename changes only the title. So neither applies the new checks.
-- W2, slugs: `slugTaken` is called inside the transaction for each candidate the database
-  leaves free: `Lstat` of `$ATL_TASKS/<slug>` (anything there counts, not only a
-  directory), then `gitx.RefExists` for `refs/heads/atl/<slug>` and also
+- W2, slugs: `slugTaken`'s predicate is called inside the transaction for each candidate the
+  database leaves free (it only checks; the git work runs before the transaction,
+  see below): `Lstat` of `$ATL_TASKS/<slug>` (anything there counts, not only a
+  directory), then (originally) `gitx.RefExists` for `refs/heads/atl/<slug>` and also
   `refs/remotes/origin/atl/<slug>` (after `atl new`'s fetch) in each rw repo's canonical
   clone: two workspaces with separate clones of one origin would otherwise push to the same
   branch. ro repos do not count. `buildTaskDir` keeps its "task dir already exists" error
@@ -281,7 +282,14 @@ All workspaces share one Docker daemon, the host's ports and possibly canonical 
   -- <ref>`, whose literal pattern matches the ref and refs below it up to a slash, not
   `atl/<slug>-2`) replaces `RefExists` there, so a branch `atl/<slug>/x` (D/F conflict),
   local or under `origin/`, also takes the slug. `TestNewTaskRollback` now makes the second
-  worktree fail with an unreadable blob (`breakCheckout`).
+  worktree fail with an unreadable blob (`breakCheckout`). No git runs while the
+  write lock (`BEGIN IMMEDIATE`) is held. NewTask calls `slugTaken` before
+  `CreateTaskAutoPort` (after the fetch); it lists the atl/ refs once per rw repo with
+  `gitx.RefNames` (`for-each-ref --format=%(refname) -- refs/heads/atl/
+  refs/remotes/origin/atl/`) and builds a set of each ref name plus every prefix of it that
+  ends at a `/`. The predicate run inside the transaction is the `Lstat` plus a set lookup,
+  with the same at-or-below semantics as `RefOrBelowExists` (which `checkBranchFree` still
+  uses). `TestNewTaskSlugBranchesOutsideLock` checks the lock is free while git runs.
 - W3, the selector (`tui.WorkspacePicker`, run by `tui.RunWorkspaces`) lists what
   `workspace.List` returns, as `atl workspace list` does. It is shown by `atl` alone on a
   terminal when `applyWorkspace` fails with `*workspace.NoneError` (any other selection

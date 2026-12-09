@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -1105,6 +1106,32 @@ func TestRefOrBelowExists(t *testing.T) {
 		}
 	}
 	if _, err := RefOrBelowExists(ctx, filepath.Join(f.root, "nope"), "refs/heads/atl/s"); err == nil {
+		t.Error("missing repo: no error")
+	}
+}
+
+// TestRefNames: refs at or below a pattern are listed, symbolic ones too;
+// a sibling with the same prefix is not.
+func TestRefNames(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	want := func(exp []string, patterns ...string) {
+		t.Helper()
+		got, err := RefNames(ctx, f.repo, patterns...)
+		if err != nil || !slices.Equal(got, exp) {
+			t.Errorf("RefNames(%q) = %q, %v; want %q", patterns, got, err, exp)
+		}
+	}
+	want(nil, "refs/heads/atl/")
+	git(t, f.repo, "branch", "atl/s-2")
+	git(t, f.repo, "branch", "atl/s/x")
+	git(t, f.repo, "branch", "atlas")
+	git(t, f.repo, "update-ref", "refs/remotes/origin/atl/t", "HEAD")
+	git(t, f.repo, "symbolic-ref", "refs/heads/atl/link", "refs/heads/atlas")
+	want([]string{"refs/heads/atl/link", "refs/heads/atl/s-2", "refs/heads/atl/s/x", "refs/remotes/origin/atl/t"},
+		"refs/heads/atl/", "refs/remotes/origin/atl/")
+	want([]string{"refs/heads/atl/s/x"}, "refs/heads/atl/s")
+	if _, err := RefNames(ctx, filepath.Join(f.root, "nope"), "refs/heads/atl/"); err == nil {
 		t.Error("missing repo: no error")
 	}
 }
