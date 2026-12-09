@@ -290,7 +290,9 @@ reach what you list, and follow its auth realm and redirects: list only registri
 ## atl inside the container
 
 Only hooks, the status line, `atl note`, `atl notes` (own task only), `atl push` and
-`atl fetch` work; they ask the gate, which runs them on the host for this task only. Every
+`atl fetch` work; they ask the gate, which runs them on the host for this task only. At most
+2 pushes or fetches of a task run at once, and its gate answers at most 64 requests at once;
+one more is refused at once (exit 2): try again once one has finished. Every
 other command fails with one line (the assistant's container forwards an allowlist instead,
 see [assistant.md](assistant.md#its-gate)). A hook whose gate is unreachable fails open,
 error on stderr, except that an oversized PreToolUse input is still refused and the
