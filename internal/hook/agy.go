@@ -238,10 +238,18 @@ func partialAgyInput(data []byte) (Input, bool) {
 
 // agyPathArgs are the keys of a tool call's args that name a file the tool
 // may write (agy's own write tools use Path, TargetFile, File, FilePath or
-// AbsolutePath), matched in any case.
-var agyPathArgs = []string{"Path", "TargetFile", "File", "FilePath", "AbsolutePath"}
+// AbsolutePath, its edit tools target_file too; its notebook tool writes
+// cell outputs into NotebookPath), matched as agyPathKey does.
+var agyPathArgs = []string{"Path", "TargetFile", "File", "FilePath", "AbsolutePath", "NotebookPath"}
 
+// agyKeySeparators are dropped from an args key before it is compared
+// with agyPathArgs.
+var agyKeySeparators = strings.NewReplacer("_", "", "-", "")
+
+// agyPathKey reports whether key is one of agyPathArgs, in any case and
+// with '_' and '-' ignored: target_file is TargetFile, file-path FilePath.
 func agyPathKey(key string) bool {
+	key = agyKeySeparators.Replace(key)
 	for _, k := range agyPathArgs {
 		if strings.EqualFold(key, k) {
 			return true
@@ -308,7 +316,7 @@ func uriScheme(v string) (string, bool) {
 // well-formed: conversationId (as SessionID), cwd, hookEventName,
 // lastUserInput (hasPrompt, noPrompt), toolCall.name (as ToolName), every path
 // argument of toolCall.args
-// (agyPathArgs: as paths, see agyTargets; a write lands at one of them, or
+// (agyPathKey: as paths, see agyTargets; a write lands at one of them, or
 // in badPaths when atl cannot tell where) and fullyIdle (false: background
 // work goes on, noted as one background task). Keys match in any case, as
 // Go's encoding/json (and so, likely, agy) match them; of a repeated key

@@ -407,8 +407,8 @@ agy blocks the tool call unless stdout is exactly `{"decision":"allow"}` or
 `{"decision":"deny","reason":"..."}` and the exit 0, so the hook always prints one decision
 and exits 0: allow on internal errors (no database, no gate, a panic, an unreadable
 `--harness`), as Claude Code's guard does, but deny for an input too large to check. Checked
-are the args `Path`, `TargetFile`, `File`, `FilePath` and `AbsolutePath` (any case), each with
-its percent-decoded form too. A `file:` URI is taken as its local path; another scheme, or a
+are the args `Path`, `TargetFile`, `File`, `FilePath`, `AbsolutePath` and `NotebookPath` (any
+case, `_` and `-` ignored: `target_file` too), each with its percent-decoded form too. A `file:` URI is taken as its local path; another scheme, or a
 `file:` URI that is not a local absolute path, is denied (atl cannot tell where it writes).
 Tools that only read (`read_file`, `list_dir`, ...: `agyReadOnlyTools`) and those with no path
 argument (`run_command`, ...) are let through without a word. In a task container the request

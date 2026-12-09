@@ -484,6 +484,13 @@ func TestAgyGuardPaths(t *testing.T) {
 		{"File into ro", call("frob", "File", docs+"/x"), true, "read-only repo docs"},
 		{"FilePath into ro", call("frob", "FilePath", docs+"/x"), true, "read-only repo docs"},
 		{"AbsolutePath into ro", call("frob", "AbsolutePath", docs+"/x"), true, "read-only repo docs"},
+		{"target_file into ro", call("replace_file_content", "target_file", docs+"/x"), true, "read-only repo docs"},
+		{"file_path into ro", call("frob", "file_path", docs+"/x"), true, "read-only repo docs"},
+		{"Absolute-Path into ro", call("frob", "Absolute-Path", docs+"/x"), true, "read-only repo docs"},
+		{"NotebookPath into ro", call("execute_notebook", "NotebookPath", docs+"/x.ipynb"), true, "read-only repo docs"},
+		{"notebook_path into ro", call("execute_notebook", "notebook_path", docs+"/x.ipynb"), true, "read-only repo docs"},
+		{"target_file in the worktree", call("replace_file_content", "target_file", wt), false, ""},
+		{"other snake key", call("write_file", "description_path", docs+"/x"), false, ""},
 		{"TargetFile in the worktree", call("write_to_file", "TargetFile", wt), false, ""},
 		{"read tool, URI", call("view_file", "AbsolutePath", "file://"+docs+"/x"), false, ""},
 		{"read tool, http URI", call("read_url_content", "Path", "http://example.com"), false, ""},
@@ -508,6 +515,11 @@ func TestAgyGuardPaths(t *testing.T) {
 	code, out, _ = agyRun(t, "PreToolUse", fmt.Sprintf(`{"cwd":%q,"toolCall":{"name":"write_file","args":{"Path":"ftp://h/x","Content":"aaa`, taskDir), env)
 	if d := agyDecisionOf(t, out); code != 0 || d.Decision != "deny" {
 		t.Errorf("truncated with a URI: %d %+v", code, d)
+	}
+	// A truncated input naming its file by target_file: refused too.
+	code, out, _ = agyRun(t, "PreToolUse", fmt.Sprintf(`{"cwd":%q,"toolCall":{"name":"replace_file_content","args":{"target_file":%q,"CodeContent":"aaa`, taskDir, docs+"/x"), env)
+	if d := agyDecisionOf(t, out); code != 0 || d.Decision != "deny" || !strings.Contains(d.Reason, "read-only repo docs") {
+		t.Errorf("truncated with target_file: %d %+v", code, d)
 	}
 }
 
