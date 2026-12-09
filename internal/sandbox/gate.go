@@ -1472,7 +1472,8 @@ func (g *Gate) readOnlyMount(src string, m map[string]any) {
 // source checks the left side of a mount and returns what to mount instead:
 // a volume of this task (made, labelled, if none has the name and the name
 // is in the task's namespace), the gate's own socket in place of the Docker socket
-// (so nested Docker clients stay gated), or a path inside the task directory
+// or of InSocket, the task's $DOCKER_HOST, which testcontainers mounts into
+// Ryuk (so nested Docker clients stay gated), or a path inside the task directory
 // with its symlinks resolved. A path that resolves to one of ROMounts, or
 // into one, is allowed too, if it exists (the daemon would create a missing
 // bind source there), with ro true: it must be mounted read-only.
@@ -1495,7 +1496,7 @@ func (g *Gate) source(src string) (path string, ro bool, err error) {
 		}
 		return src, false, err
 	}
-	if oneOf(filepath.Clean(src), "/var/run/docker.sock", "/run/docker.sock") {
+	if oneOf(filepath.Clean(src), "/var/run/docker.sock", "/run/docker.sock", InSocket) {
 		return g.SocketHost, false, nil
 	}
 	real, err := resolveExisting(src)

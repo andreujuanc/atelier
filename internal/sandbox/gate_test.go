@@ -462,8 +462,8 @@ func TestGateForwardsTaskContainers(t *testing.T) {
 		t.Fatal(err)
 	}
 	body := `{"Image":"postgres","Labels":{"mine":"1","atelier.agent":"` + testID + `"},"HostConfig":{
-		"Binds":["` + work + `:/app:ro","` + c.root + `/new/dir:/n","myvol:/data","/var/run/docker.sock:/var/run/docker.sock"],
-		"Mounts":[{"Type":"bind","Source":"` + work + `","Target":"/m"},{"Type":"tmpfs","Target":"/t"}],
+		"Binds":["` + work + `:/app:ro","` + c.root + `/new/dir:/n","myvol:/data","/var/run/docker.sock:/var/run/docker.sock","` + InSocket + `:/r.sock"],
+		"Mounts":[{"Type":"bind","Source":"` + work + `","Target":"/m"},{"Type":"tmpfs","Target":"/t"},{"Type":"bind","Source":"` + InSocket + `","Target":"/var/run/docker.sock"}],
 		"NetworkMode":"mynet","Memory":9007199254740993,"MemorySwappiness":-1,"Privileged":false,"CapAdd":[],
 		"PortBindings":{"5432/tcp":[{"HostPort":"5732"}]},"RestartPolicy":{"Name":"no"},"MaskedPaths":null,
 		"VolumesFrom":["mine:ro"],"LogConfig":{"Type":"json-file","Config":{"max-size":"1m"}}},
@@ -476,6 +476,7 @@ func TestGateForwardsTaskContainers(t *testing.T) {
 		Labels     map[string]string
 		HostConfig struct {
 			Binds       []string
+			Mounts      []struct{ Source string }
 			Memory      json.Number
 			NetworkMode string
 			VolumesFrom []string
@@ -496,9 +497,14 @@ func TestGateForwardsTaskContainers(t *testing.T) {
 	if _, ok := got.Labels[LabelAgent]; ok {
 		t.Error("a task could label a container as its own container")
 	}
-	want := []string{work + ":/app:ro", c.root + "/new/dir:/n", "myvol:/data", "/host/run/docker.sock:/var/run/docker.sock"}
+	// The Docker socket and the task's $DOCKER_HOST (testcontainers mounts
+	// it into Ryuk) become the gate's.
+	want := []string{work + ":/app:ro", c.root + "/new/dir:/n", "myvol:/data", "/host/run/docker.sock:/var/run/docker.sock", "/host/run/docker.sock:/r.sock"}
 	if strings.Join(got.HostConfig.Binds, " ") != strings.Join(want, " ") {
 		t.Errorf("binds = %q, want %q (the Docker socket becomes the gate's)", got.HostConfig.Binds, want)
+	}
+	if m := got.HostConfig.Mounts; len(m) != 3 || m[0].Source != work || m[2].Source != "/host/run/docker.sock" {
+		t.Errorf("mounts = %+v, want the $DOCKER_HOST bind's source to be the gate's socket", m)
 	}
 	if got.HostConfig.Memory.String() != "9007199254740993" {
 		t.Errorf("a 64-bit number was changed on the way: %s", got.HostConfig.Memory)
