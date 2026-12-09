@@ -204,7 +204,13 @@ func (a *App) remoteOrigin(ctx context.Context, name, dir, what string, out io.W
 func (a *App) pinOrigins(ctx context.Context, t *model.Task) error {
 	for _, r := range t.Repos {
 		dir := a.Paths.RepoPath(r.Name)
-		if fileExists(a.Paths.OriginPin(r.Name)) || !gitx.IsRepo(dir) {
+		if fileExists(a.Paths.OriginPin(r.Name)) {
+			continue
+		}
+		if !gitx.IsRepo(ctx, dir) {
+			if err := ctx.Err(); err != nil { // git was stopped: dir may be a repo
+				return fmt.Errorf("repo %s: %w", r.Name, err)
+			}
 			continue
 		}
 		if _, _, err := a.pinOrigin(ctx, r.Name, dir, r.Mode == model.ModeRW); err != nil {

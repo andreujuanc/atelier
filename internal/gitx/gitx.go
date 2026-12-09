@@ -332,13 +332,13 @@ func samePath(a, b string) bool {
 // and missing paths return false. A repo that git refuses to use because of
 // "dubious ownership" (owned by another user and not listed in
 // safe.directory) also returns false; RevParse/CurrentBranch on it return an
-// error carrying git's stderr, which explains the reason.
-func IsRepo(path string) bool {
+// error carrying git's stderr, which explains the reason. If ctx is done
+// before git answers, git is stopped and IsRepo returns false.
+func IsRepo(ctx context.Context, path string) bool {
 	fi, err := os.Stat(path)
 	if err != nil || !fi.IsDir() {
 		return false
 	}
-	ctx := context.Background()
 	bare, err := run(ctx, path, "rev-parse", "--is-bare-repository")
 	if err != nil {
 		return false

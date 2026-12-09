@@ -81,8 +81,8 @@ func TestWorktreeOddPaths(t *testing.T) {
 		if err := AddWorktree(ctx, repo, wt, "atl/x", base, to(f.origin)); err != nil {
 			t.Fatalf("%q: %v", name, err)
 		}
-		if !IsRepo(repo) || !IsRepo(wt) {
-			t.Errorf("%q: IsRepo(clone) = %v, IsRepo(worktree) = %v", name, IsRepo(repo), IsRepo(wt))
+		if !IsRepo(t.Context(), repo) || !IsRepo(t.Context(), wt) {
+			t.Errorf("%q: IsRepo(clone) = %v, IsRepo(worktree) = %v", name, IsRepo(t.Context(), repo), IsRepo(t.Context(), wt))
 		}
 		if err := CheckWorktree(ctx, wt, repo); err != nil {
 			t.Errorf("%q: %v", name, err)

@@ -170,7 +170,7 @@ func validRepoArg(name string, mode model.Mode) (string, model.Mode, error) {
 
 // checkRepo explains why path is not a usable canonical clone, or returns nil.
 func checkRepo(ctx context.Context, name, path string) error {
-	if gitx.IsRepo(path) {
+	if gitx.IsRepo(ctx, path) {
 		return nil
 	}
 	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {

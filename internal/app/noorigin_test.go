@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -476,5 +477,21 @@ func TestOriginPinFormats(t *testing.T) {
 	}
 	if got := readFile(t, path); got != "{\n  \"urls\": [\n    \"/o.git\"\n  ]\n}\n" {
 		t.Errorf("written %q", got)
+	}
+}
+
+// TestPinOriginsStopped: a repo whose git check is stopped by ctx is not
+// taken for a missing repo and silently left unpinned: pinOrigins fails.
+func TestPinOriginsStopped(t *testing.T) {
+	e := newTaskEnv(t)
+	e.addRepo(t, "api", "main")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	task := &model.Task{Repos: []model.TaskRepo{{Name: "api", Mode: model.ModeRW}}}
+	if err := e.app.pinOrigins(ctx, task); !errors.Is(err, context.Canceled) {
+		t.Errorf("pinOrigins with ctx canceled = %v, want context.Canceled", err)
+	}
+	if exists(e.app.Paths.OriginPin("api")) {
+		t.Error("pinned with ctx canceled")
 	}
 }

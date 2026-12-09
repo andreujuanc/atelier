@@ -182,7 +182,7 @@ func TestIsRepo(t *testing.T) {
 		{"file", filepath.Join(f.repo, "README.md"), false},
 	}
 	for _, c := range cases {
-		if got := IsRepo(c.path); got != c.want {
+		if got := IsRepo(t.Context(), c.path); got != c.want {
 			t.Errorf("IsRepo(%s) = %v, want %v", c.name, got, c.want)
 		}
 	}
@@ -190,7 +190,7 @@ func TestIsRepo(t *testing.T) {
 	// Symlink to a repo root still counts.
 	link := filepath.Join(f.root, "link")
 	if err := os.Symlink(f.repo, link); err == nil {
-		if !IsRepo(link) {
+		if !IsRepo(t.Context(), link) {
 			t.Errorf("IsRepo(symlink to repo) = false")
 		}
 	}
@@ -328,7 +328,7 @@ func TestAddWorktree(t *testing.T) {
 	ctx := context.Background()
 	f := newFixture(t)
 	wt, base := f.addWorktree(t, ctx, "x")
-	if !IsRepo(wt) {
+	if !IsRepo(t.Context(), wt) {
 		t.Fatal("worktree is not a repo root")
 	}
 	br, err := CurrentBranch(ctx, wt)
@@ -408,7 +408,7 @@ func TestWorktreePathWithSpaces(t *testing.T) {
 	if err := AddWorktree(ctx, f.repo, wt, "atl/sp", base, to(f.origin)); err != nil {
 		t.Fatal(err)
 	}
-	if !IsRepo(wt) {
+	if !IsRepo(t.Context(), wt) {
 		t.Fatal("worktree with spaces is not a repo root")
 	}
 	if dirty, err := IsDirty(ctx, wt); err != nil || dirty {
@@ -434,7 +434,7 @@ func TestWorktreeRelativePath(t *testing.T) {
 		t.Fatal(err)
 	}
 	abs := filepath.Join(f.root, "rel-wt")
-	if !IsRepo(abs) {
+	if !IsRepo(t.Context(), abs) {
 		t.Fatal("relative worktree not created relative to cwd")
 	}
 	if err := RemoveWorktree(ctx, f.repo, "rel-wt", false); err != nil {
@@ -940,7 +940,7 @@ func TestEnvIsolation(t *testing.T) {
 	t.Setenv("GIT_WORK_TREE", other.repo)
 	t.Setenv("GIT_INDEX_FILE", filepath.Join(t.TempDir(), "bogus-index"))
 	t.Setenv("GIT_CONFIG_COUNT", "1") // without KEY_0 git would die
-	if !IsRepo(f.repo) {
+	if !IsRepo(t.Context(), f.repo) {
 		t.Fatal("IsRepo affected by env")
 	}
 	got, err := HeadCommit(ctx, f.repo)
@@ -992,7 +992,7 @@ func TestDubiousOwnership(t *testing.T) {
 	ctx := context.Background()
 	f := newFixture(t)
 	t.Setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
-	if IsRepo(f.repo) {
+	if IsRepo(t.Context(), f.repo) {
 		t.Skip("installed git ignores GIT_TEST_ASSUME_DIFFERENT_OWNER")
 	}
 	if _, err := RevParse(ctx, f.repo, "HEAD"); err == nil || !strings.Contains(err.Error(), "dubious ownership") {

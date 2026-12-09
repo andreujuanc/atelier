@@ -284,7 +284,7 @@ var gitxCalls = []struct {
 }{
 	{"ConfigValue", func(ctx context.Context, p *poisoned) error { ConfigValue(ctx, p.wt, "user.name"); return nil }},
 	{"IsRepo", func(ctx context.Context, p *poisoned) error {
-		if !IsRepo(p.repo) || !IsRepo(p.wt) || !IsRepo(p.sub) {
+		if !IsRepo(ctx, p.repo) || !IsRepo(ctx, p.wt) || !IsRepo(ctx, p.sub) {
 			return errors.New("IsRepo = false")
 		}
 		return nil
