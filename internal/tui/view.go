@@ -827,22 +827,44 @@ func (c *confirmState) lines(w, h int) []string {
 		last = append(last, wrap("Tick the box with space to confirm.", markStyle)...)
 	}
 	blocks = append(blocks, last)
-	join := func(sep bool) []string {
-		var out []string
-		for i, b := range blocks {
-			if sep && i > 0 {
-				out = append(out, "")
-			}
-			out = append(out, b...)
-		}
-		return out
-	}
-	out := join(true)
+	out := joinBlocks(blocks, true)
 	if len(out) > h {
-		out = join(false)
+		out = joinBlocks(blocks, false)
 	}
 	if len(out) > h {
 		out = out[len(out)-h:] // keep the box visible on very short terminals
+	}
+	return out
+}
+
+// joinBlocks joins a dialog's blocks of lines, the empty ones skipped,
+// with a blank line between two when sep is set (unset, to save lines on
+// a short terminal).
+func joinBlocks(blocks [][]string, sep bool) []string {
+	var out []string
+	for _, b := range blocks {
+		if len(b) == 0 {
+			continue
+		}
+		if sep && len(out) > 0 {
+			out = append(out, "")
+		}
+		out = append(out, b...)
+	}
+	return out
+}
+
+// keepTail cuts a dialog's lines out to at most h, keeping their last k
+// (its keys): the lines just above those go first, then, when even the k
+// do not fit, the top of what is left.
+func keepTail(out []string, k, h int) []string {
+	if len(out) <= h {
+		return out
+	}
+	k = min(k, len(out))
+	out = append(out[:max(h-k, 0)], out[len(out)-k:]...)
+	if len(out) > h {
+		out = out[len(out)-h:]
 	}
 	return out
 }
@@ -1191,7 +1213,7 @@ var helpSections = []helpSection{
 	{"Learning", []helpItem{{"L", "review learnings"}, {"l", "run atl learn (asks first)"}}},
 	{"Sessions", []helpItem{{"enter", "open (attach or pick)"}, {"s", "new session"}, {"r", "resume stopped sessions"},
 		{"S", "restart onto a new container (the image as it is now)"}, {"A", "the atelier assistant"}}},
-	{"Moving", []helpItem{{"↑/↓ j/k", "move"}, {"pgup/pgdn", "page"}, {"/", "filter by slug or title (esc clears)"},
+	{"Moving", []helpItem{{"↑/↓ j/k", "move"}, {"pgup/pgdn", "page"}, {"home/end", "first/last task"}, {"/", "filter by slug or title (esc clears)"},
 		{"w", "switch workspace"}, {"U", "update atl (when the top bar offers it)"},
 		{"q", "quit"}}},
 	// Last: a short screen cuts the end, and these are for the first run.

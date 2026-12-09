@@ -76,22 +76,14 @@ func (c *choiceState) update(key string) pickResult {
 		return pickCancel
 	case "enter":
 		return pickConfirm
-	case "up", "ctrl+p", "k", "shift+tab":
-		c.cursor--
-	case "down", "ctrl+n", "j", "tab":
-		c.cursor++
-	case "home":
-		c.cursor = 0
-	case "end":
-		c.cursor = len(c.opts) - 1
 	default:
 		// 1-9 picks a row by its number.
 		if n, err := strconv.Atoi(key); err == nil && n >= 1 && n <= len(c.opts) {
 			c.cursor = n - 1
 			return pickConfirm
 		}
+		c.cursor, _ = navKey(key, c.cursor, len(c.opts), navLetters|navTab)
 	}
-	c.cursor = max(min(c.cursor, len(c.opts)-1), 0)
 	return pickContinue
 }
 
@@ -501,13 +493,7 @@ func (m *Model) setupDialog(w, h int) *dialog {
 	}
 	keys := []helpItem{{"H", "harnesses"}, {"R", "repos dir"}, {"r", "refresh"}, {"esc", "close"}}
 	out = append(out, "", helpStyled(keys, iw))
-	if hh := max(h-2, 1); len(out) > hh {
-		// Keep the keys; cut the items.
-		out = append(out[:max(hh-2, 0)], out[len(out)-2:]...)
-		if len(out) > hh {
-			out = out[len(out)-hh:]
-		}
-	}
+	out = keepTail(out, 2, max(h-2, 1)) // keep the keys; cut the items
 	return box("Setup", out, iw, primary)
 }
 

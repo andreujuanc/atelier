@@ -594,12 +594,12 @@ Task reference `<task>` = slug, numeric id, or unique slug prefix. Exit codes: 0
   esc cancels; empty/too long → error shown, input stays open; CharLimit = model.MaxTitleLen; submitted as prefilled (the
   input's value right after SetValue, i.e. a legacy over-long title as cut by CharLimit) or normalising to the current
   title → nothing saved),
-  `/` filter (substring on slug/title), `j/k`/arrows move, `q`/ctrl-c quit.
+  `/` filter (substring on slug/title), `j/k`/arrows (ctrl+p/n, pgup/pgdown, home/end) move, `q`/ctrl-c quit.
 - Session picker (`enter` on a task with openable sessions: live, or resumable as `App.OpenOrChoose` offers them; closed tasks offer
   no past sessions): row 0 "New session" (`App.OpenNew`), then `App.OpenOrChoose` order; the cursor starts on the newest `LastEventAt` (live or
   past; first in list order on a tie); row =
   state, age, title (transcript: newest `custom-title`, else newest `ai-title`/`summary`, else first user prompt, else window
-  name; head+tail 1 MiB of a large transcript), window name and last prompt if they fit. ↑/↓ (ctrl+p/n, j/k, pgup/pgdown,
+  name; head+tail 1 MiB of a large transcript), window name and last prompt if they fit. ↑/↓ (ctrl+p/n, j/k, shift+tab/tab, pgup/pgdown,
   home/end) move, enter → `App.OpenSession` / `App.OpenNew` then ExecProcess, esc cancels. Same look as the repo picker.
 - Harness picker (`App.AskHarness`: a new session with two or more ready harnesses is a `*harness.ChoiceError`): the
   ready ones, the default preselected, those not ready greyed out (a default not ready: shown there, nothing preselected,

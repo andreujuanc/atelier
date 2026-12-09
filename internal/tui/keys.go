@@ -16,6 +16,87 @@ func runeKey(r rune) tea.KeyPressMsg {
 	return tea.KeyPressMsg{Code: r, Text: string(r)}
 }
 
+// replayRunes replays a key press of several printable runes (fast-typed
+// letters Bubble Tea delivered as one event, "jjj") one rune at a time
+// through h, the mode possibly changing on the way ("/abc"); ok is false
+// for any other key, which the caller handles itself.
+func replayRunes(msg tea.KeyPressMsg, h func(tea.KeyPressMsg) tea.Cmd) (cmd tea.Cmd, ok bool) {
+	rs := []rune(msg.Text)
+	if len(rs) <= 1 || msg.Mod&(tea.ModAlt|tea.ModCtrl) != 0 {
+		return nil, false
+	}
+	cmds := make([]tea.Cmd, 0, len(rs))
+	for _, r := range rs {
+		cmds = append(cmds, h(runeKey(r)))
+	}
+	return tea.Batch(cmds...), true
+}
+
+// navSet is which optional keys move a list's cursor (see navDelta).
+type navSet uint8
+
+const (
+	// navLetters: k and j move up and down (not where letters type into a
+	// filter).
+	navLetters navSet = 1 << iota
+	// navTab: shift+tab and tab move up and down (in dialogs, where tab
+	// does not move between fields).
+	navTab
+)
+
+// dialogPage is how many rows pgup/pgdown move in a dialog's list.
+const dialogPage = 10
+
+// navDelta is how far the list navigation key moves the cursor of a list
+// of n rows: ↑/ctrl+p and ↓/ctrl+n one row, pgup/pgdown page() rows
+// (called only for them), home/end n rows (to the first/last row once
+// clamped), plus the keys of set. ok is false for any other key.
+func navDelta(key string, n int, page func() int, set navSet) (delta int, ok bool) {
+	switch key {
+	case "up", "ctrl+p":
+		return -1, true
+	case "down", "ctrl+n":
+		return 1, true
+	case "pgup":
+		return -page(), true
+	case "pgdown":
+		return page(), true
+	case "home":
+		return -n, true
+	case "end":
+		return n, true
+	case "k":
+		if set&navLetters != 0 {
+			return -1, true
+		}
+	case "j":
+		if set&navLetters != 0 {
+			return 1, true
+		}
+	case "shift+tab":
+		if set&navTab != 0 {
+			return -1, true
+		}
+	case "tab":
+		if set&navTab != 0 {
+			return 1, true
+		}
+	}
+	return 0, false
+}
+
+// navKey is where the list navigation key (see navDelta; pgup/pgdown move
+// dialogPage rows) moves the cursor cur of a dialog's list of n rows,
+// clamped to its rows (0 when it has none); ok is false, and cur
+// unchanged, for any other key.
+func navKey(key string, cur, n int, set navSet) (int, bool) {
+	d, ok := navDelta(key, n, func() int { return dialogPage }, set)
+	if !ok {
+		return cur, false
+	}
+	return max(min(cur+d, n-1), 0), true
+}
+
 // styleInput styles ti in the theme and stops its cursor from blinking (a
 // blinking cursor would redraw the whole screen twice a second).
 func styleInput(ti *textinput.Model) {

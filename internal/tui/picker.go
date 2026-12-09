@@ -240,9 +240,10 @@ const (
 // update handles a key.
 func (p *picker) update(msg tea.KeyPressMsg) pickResult {
 	k := msg.String()
-	switch k {
-	case "up", "ctrl+p", "down", "ctrl+n", "pgup", "pgdown", "home", "end":
-		p.moved = true
+	// No k/j: letters type into the filter.
+	if c, ok := navKey(k, p.cursor, len(p.visible()), 0); ok {
+		p.cursor, p.moved = c, true
+		return pickContinue
 	}
 	switch k {
 	case "esc":
@@ -253,18 +254,6 @@ func (p *picker) update(msg tea.KeyPressMsg) pickResult {
 		return pickCancel
 	case "enter":
 		return pickConfirm
-	case "up", "ctrl+p":
-		p.cursor--
-	case "down", "ctrl+n":
-		p.cursor++
-	case "pgup":
-		p.cursor -= 10
-	case "pgdown":
-		p.cursor += 10
-	case "home":
-		p.cursor = 0
-	case "end":
-		p.cursor = len(p.visible()) - 1
 	case "space":
 		name := p.current()
 		switch {

@@ -57,21 +57,14 @@ func newHarnessPicker(id int64, slug string, action harnessAction, ce *harness.C
 
 // update handles a key.
 func (p *harnessPicker) update(msg tea.KeyPressMsg) pickResult {
-	switch msg.String() {
+	switch k := msg.String(); k {
 	case "esc":
 		return pickCancel
 	case "enter":
 		return pickConfirm
-	case "up", "ctrl+p", "k":
-		p.cursor--
-	case "down", "ctrl+n", "j", "tab":
-		p.cursor++
-	case "home":
-		p.cursor = 0
-	case "end":
-		p.cursor = len(p.names) - 1
+	default:
+		p.cursor, _ = navKey(k, p.cursor, len(p.names), navLetters|navTab)
 	}
-	p.cursor = max(min(p.cursor, len(p.names)-1), 0)
 	return pickContinue
 }
 

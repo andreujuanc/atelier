@@ -52,29 +52,13 @@ func (p *sessionPicker) picked() *app.SessionChoice {
 
 // update handles a key.
 func (p *sessionPicker) update(msg tea.KeyPressMsg) pickResult {
-	switch msg.String() {
+	switch k := msg.String(); k {
 	case "esc":
 		return pickCancel
 	case "enter":
 		return pickConfirm
-	case "up", "ctrl+p", "k":
-		p.cursor--
-	case "down", "ctrl+n", "j":
-		p.cursor++
-	case "pgup":
-		p.cursor -= 10
-	case "pgdown":
-		p.cursor += 10
-	case "home":
-		p.cursor = 0
-	case "end":
-		p.cursor = p.rows() - 1
-	}
-	if p.cursor >= p.rows() {
-		p.cursor = p.rows() - 1
-	}
-	if p.cursor < 0 {
-		p.cursor = 0
+	default:
+		p.cursor, _ = navKey(k, p.cursor, p.rows(), navLetters|navTab)
 	}
 	return pickContinue
 }

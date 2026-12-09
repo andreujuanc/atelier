@@ -1402,12 +1402,10 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 	// "/abc"). Pastes arrive as tea.PasteMsg and are ignored there.
 	replay := m.mode == modeNormal || m.mode == modeSessions || m.mode == modeLearnings || m.mode == modeHarness ||
 		m.mode == modeSetup || m.mode == modeHarnesses
-	if rs := []rune(msg.Text); replay && len(rs) > 1 && msg.Mod&(tea.ModAlt|tea.ModCtrl) == 0 {
-		var cmds []tea.Cmd
-		for _, r := range rs {
-			cmds = append(cmds, m.handleKey(runeKey(r)))
+	if replay {
+		if cmd, ok := replayRunes(msg, m.handleKey); ok {
+			return cmd
 		}
-		return tea.Batch(cmds...)
 	}
 	switch m.mode {
 	case modePicker:
@@ -1697,6 +1695,9 @@ func (m *Model) normalKey(key string) tea.Cmd {
 			return nil
 		}
 	}
+	if d, ok := navDelta(key, len(m.rows), m.listHeight, navLetters); ok {
+		return m.move(d)
+	}
 	switch key {
 	case "q":
 		m.switching = false
@@ -1706,14 +1707,6 @@ func (m *Model) normalKey(key string) tea.Cmd {
 		// flight, as q quits.
 		m.switching = true
 		return m.requestQuit(key)
-	case "j", "down":
-		return m.move(1)
-	case "k", "up":
-		return m.move(-1)
-	case "pgdown":
-		return m.move(m.listHeight())
-	case "pgup":
-		return m.move(-m.listHeight())
 	case "/":
 		m.mode = modeFilter
 		m.filterInput.SetValue(m.filter)

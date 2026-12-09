@@ -3,6 +3,7 @@ package tui
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -410,18 +411,9 @@ func (r *restartState) lines(w, h int, spin string) []string {
 			last = append(last, wrap("Tick the box with space to force the restart.", markStyle)...)
 		}
 	}
+	// The list runs on from why, with no blank line between them.
 	join := func(sep bool, list []string) []string {
-		var out []string
-		for i, b := range [][]string{head, why, list, wait, last} {
-			if len(b) == 0 {
-				continue
-			}
-			if sep && i > 0 && i != 2 {
-				out = append(out, "")
-			}
-			out = append(out, b...)
-		}
-		return out
+		return joinBlocks([][]string{head, slices.Concat(why, list), wait, last}, sep)
 	}
 	n := len(items)
 	out := join(true, listOf(n))

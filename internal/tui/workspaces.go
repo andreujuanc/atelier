@@ -496,27 +496,19 @@ func (m *WorkspacePicker) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 		return nil
 	}
 	// Fast-typed letters may arrive as one event ("jj"): one at a time.
-	if rs := []rune(msg.Text); len(rs) > 1 && msg.Mod&(tea.ModAlt|tea.ModCtrl) == 0 {
-		var cmds []tea.Cmd
-		for _, r := range rs {
-			cmds = append(cmds, m.handleKey(runeKey(r)))
-		}
-		return tea.Batch(cmds...)
+	if cmd, ok := replayRunes(msg, m.handleKey); ok {
+		return cmd
+	}
+	if d, ok := navDelta(key, len(m.vis), m.listHeight, navLetters); ok {
+		m.move(d)
+		return nil
 	}
 	switch key {
 	case "q":
 		return tea.Quit
-	case "j", "down":
-		m.move(1)
-	case "k", "up":
-		m.move(-1)
-	case "pgdown":
-		m.move(m.listHeight())
-	case "pgup":
-		m.move(-m.listHeight())
-	case "home", "g":
+	case "g": // as home
 		m.move(-len(m.vis))
-	case "end", "G":
+	case "G": // as end
 		m.move(len(m.vis))
 	case "/":
 		m.mode = wsFilter

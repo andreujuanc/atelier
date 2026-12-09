@@ -312,21 +312,12 @@ func (m *Model) learningsKey(key string) tea.Cmd {
 		m.mode = modeNormal
 		return nil
 	}
+	if d, ok := navDelta(key, len(lv.items), m.learnRowsHeight, navLetters); ok {
+		return m.learnMove(d)
+	}
 	switch key {
 	case "esc", "q":
 		return m.closeLearnings()
-	case "j", "down":
-		return m.learnMove(1)
-	case "k", "up":
-		return m.learnMove(-1)
-	case "pgdown":
-		return m.learnMove(m.learnRowsHeight())
-	case "pgup":
-		return m.learnMove(-m.learnRowsHeight())
-	case "home":
-		return m.learnMove(-len(lv.items))
-	case "end":
-		return m.learnMove(len(lv.items))
 	case "r":
 		m.setStatus("")
 		return m.learnLoadCmd()

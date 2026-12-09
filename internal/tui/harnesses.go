@@ -152,22 +152,14 @@ func (m *Model) harnessesKey(key string) tea.Cmd {
 		m.mode = modeNormal
 		return nil
 	}
+	if c, ok := navKey(key, s.cursor, len(harness.All()), navLetters|navTab); ok {
+		s.cursor = c
+		return nil
+	}
 	switch key {
 	case "esc", "q", "H":
 		s.stop()
 		m.mode = s.back
-		return nil
-	case "up", "k", "ctrl+p", "shift+tab":
-		s.cursor = max(s.cursor-1, 0)
-		return nil
-	case "down", "j", "ctrl+n", "tab":
-		s.cursor = min(s.cursor+1, len(harness.All())-1)
-		return nil
-	case "home":
-		s.cursor = 0
-		return nil
-	case "end":
-		s.cursor = len(harness.All()) - 1
 		return nil
 	case "r":
 		return m.refreshHarnesses()
@@ -386,14 +378,7 @@ func (m *Model) harnessesDialog(w, h int) *dialog {
 	}
 	keys := helpRows(harnessKeys(r), iw, 2)
 	out = append(append(out, ""), keys...)
-	if hh := max(h-2, 1); len(out) > hh {
-		// Keep the keys; cut what is above them.
-		k := len(keys) + 1
-		out = append(out[:max(hh-k, 0)], out[len(out)-k:]...)
-		if len(out) > hh {
-			out = out[len(out)-hh:]
-		}
-	}
+	out = keepTail(out, len(keys)+1, max(h-2, 1)) // keep the keys; cut what is above them
 	title := "Harnesses"
 	if m.workspace != "" {
 		title += " — " + clean(m.workspace)
