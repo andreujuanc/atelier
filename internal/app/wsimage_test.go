@@ -188,7 +188,7 @@ func TestBuildImageMigrates(t *testing.T) {
 	if _, err := workspace.EnableHarness(a.Workspace.Dir, "agy"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := workspace.DisableHarness(a.Workspace.Dir, "agy"); err != nil {
+	if _, _, err := workspace.DisableHarness(a.Workspace.Dir, "agy"); err != nil {
 		t.Fatal(err)
 	}
 	if err := a.BuildImageAsEnabled(ctx, image.Options{}); err != nil || !strings.Contains(strings.Join(streamed[len(streamed)-1], " "), "INSTALL_CLAUDE=1 --build-arg INSTALL_ANTIGRAVITY=0 ") {

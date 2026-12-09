@@ -9,6 +9,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
+	"time"
 	"unicode/utf8"
 
 	"github.com/BurntSushi/toml"
@@ -82,15 +84,34 @@ func UnsetHarness(dir string) error {
 		if !has {
 			return nil, nil
 		}
-		i := topLevelKeyLine(lines, "harness")
-		if i < 0 {
-			return nil, fmt.Errorf("%s: cannot find the harness line to remove; edit it by hand", path)
-		}
-		if multiLineOpen(lines[i], "") != "" {
-			return nil, fmt.Errorf("%s: the harness value spans lines; edit it by hand", path)
+		i, err := harnessLine(path, lines)
+		if err != nil {
+			return nil, err
 		}
 		return slices.Delete(lines, i, i+1), nil
 	})
+}
+
+// harnessLine returns the index of the top-level harness line of lines
+// (the file at path's, newlines kept) to remove; refused (edit it by
+// hand) when there is none to find or its value spans lines.
+func harnessLine(path string, lines []string) (int, error) {
+	i := topLevelKeyLine(lines, "harness")
+	if i < 0 {
+		return 0, fmt.Errorf("%s: cannot find the harness line to remove; edit it by hand", path)
+	}
+	if multiLineOpen(lines[i], "") != "" {
+		return 0, fmt.Errorf("%s: the harness value spans lines; edit it by hand", path)
+	}
+	return i, nil
+}
+
+// isHarness reports whether v (a decoded harness value of atelier.toml)
+// names harness n, by any alias.
+func isHarness(v any, n harness.Name) bool {
+	s, _ := v.(string)
+	h, err := harness.Get(s)
+	return err == nil && h.Name() == n
 }
 
 // EnableHarness adds the table [harnesses.<name>] (name a harness name or
@@ -144,52 +165,86 @@ func EnableHarness(dir, name string) (added bool, err error) {
 // about that one), and so does the rest of the file. A
 // table that is not a [harnesses.<name>] header line of its own (an
 // inline table, dotted keys), or two tables for it (by its aliases), are
-// left for the user to edit by hand.
-func DisableHarness(dir, name string) (removed bool, err error) {
+// left for the user to edit by hand. When the default (harness, by any
+// alias) is that harness, its line goes too, as UnsetHarness removes it
+// (clearedDefault), with or without a table to remove. The file is
+// rewritten once: when either part is refused, nothing changes.
+func DisableHarness(dir, name string) (removed, clearedDefault bool, err error) {
 	h, err := harness.Get(name)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	n := h.Name()
-	err = rewriteTOML(dir, "remove [harnesses."+string(n)+"] there", func(c *Config) bool { return !slices.Contains(c.Enabled(), n) },
+	err = rewriteTOML(dir, "remove [harnesses."+string(n)+"] there",
+		func(c *Config) bool { return !slices.Contains(c.Enabled(), n) && !isHarness(c.Harness, n) },
 		func(path string, cur map[string]any, lines []string, _ string) ([]string, error) {
-			if !slices.Contains(enabledIn(cur), n) {
+			def := -1 // the default's line, when it is n
+			if isHarness(cur["harness"], n) {
+				i, err := harnessLine(path, lines)
+				if err != nil {
+					return nil, err
+				}
+				def = i
+			}
+			if slices.Contains(enabledIn(cur), n) {
+				var err error
+				if lines, err = removeHarnessTable(path, lines, n); err != nil {
+					return nil, err
+				}
+				removed = true
+			}
+			if def >= 0 {
+				// A top-level key line, above every table (and their
+				// comments and blank lines removeHarnessTable took): its
+				// index still holds.
+				lines = slices.Delete(lines, def, def+1)
+				clearedDefault = true
+			}
+			if !removed && !clearedDefault {
 				return nil, nil
 			}
-			heads := harnessHeaderLines(lines, n)
-			switch {
-			case len(heads) == 0:
-				return nil, fmt.Errorf("%s: cannot find the [harnesses.%s] header line to remove; edit it by hand", path, n)
-			case len(heads) > 1:
-				return nil, fmt.Errorf("%s: %d tables for %s ([harnesses.<name>] by its aliases); remove them by hand", path, len(heads), n)
-			}
-			i := heads[0]
-			j := nextHeaderLine(lines, i+1)
-			if j < len(lines) {
-				for j > i+1 && strings.HasPrefix(strings.TrimSpace(lines[j-1]), "#") {
-					j--
-				}
-			}
-			// The comment lines right above the header are about it when a
-			// blank line sets them apart; right after other content they may
-			// be a commented-out setting of the table before, and at the top
-			// they are the file's header comment: kept.
-			k := i
-			for k > 0 && strings.HasPrefix(strings.TrimSpace(lines[k-1]), "#") {
-				k--
-			}
-			if k > 0 && strings.TrimSpace(lines[k-1]) == "" {
-				i = k
-			}
-			if j == len(lines) {
-				for i > 0 && strings.TrimSpace(lines[i-1]) == "" {
-					i-- // no blank lines left at the end
-				}
-			}
-			removed = true
-			return slices.Delete(lines, i, j), nil
+			return lines, nil
 		})
-	return removed && err == nil, err
+	if err != nil {
+		return false, false, err
+	}
+	return removed, clearedDefault, nil
+}
+
+// removeHarnessTable returns lines (the file at path's, newlines kept)
+// without the table of harness n, as DisableHarness removes it.
+func removeHarnessTable(path string, lines []string, n harness.Name) ([]string, error) {
+	heads := harnessHeaderLines(lines, n)
+	switch {
+	case len(heads) == 0:
+		return nil, fmt.Errorf("%s: cannot find the [harnesses.%s] header line to remove; edit it by hand", path, n)
+	case len(heads) > 1:
+		return nil, fmt.Errorf("%s: %d tables for %s ([harnesses.<name>] by its aliases); remove them by hand", path, len(heads), n)
+	}
+	i := heads[0]
+	j := nextHeaderLine(lines, i+1)
+	if j < len(lines) {
+		for j > i+1 && strings.HasPrefix(strings.TrimSpace(lines[j-1]), "#") {
+			j--
+		}
+	}
+	// The comment lines right above the header are about it when a blank
+	// line sets them apart; right after other content they may be a
+	// commented-out setting of the table before, and at the top they are
+	// the file's header comment: kept.
+	k := i
+	for k > 0 && strings.HasPrefix(strings.TrimSpace(lines[k-1]), "#") {
+		k--
+	}
+	if k > 0 && strings.TrimSpace(lines[k-1]) == "" {
+		i = k
+	}
+	if j == len(lines) {
+		for i > 0 && strings.TrimSpace(lines[i-1]) == "" {
+			i-- // no blank lines left at the end
+		}
+	}
+	return slices.Delete(lines, i, j), nil
 }
 
 // enabledIn is Config.Enabled of cur, a decoded atelier.toml.
@@ -275,12 +330,19 @@ func editTOML(dir, key, want string, edit func(path string, lines []string, has 
 // result must parse and pass ok, else nothing is written and the error
 // says atl cannot do what (e.g. "set harness there"). A byte order mark
 // and the file's mode are kept; the file is written under a temporary
-// name next to it, then renamed.
+// name next to it, then renamed. Edits of one file are serialized (in
+// this process and across atl processes, e.g. the TUI and atl harness in
+// a terminal) by lockDir on its directory, so none is lost.
 func rewriteTOML(dir, what string, ok func(*Config) bool, edit func(path string, cur map[string]any, lines []string, eol string) ([]string, error)) error {
 	path := filepath.Join(dir, File)
 	if p, err := filepath.EvalSymlinks(path); err == nil {
 		path = p // replace the file, not a link to it
 	}
+	unlock, err := lockDir(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return err
@@ -330,6 +392,42 @@ func rewriteTOML(dir, what string, ok func(*Config) bool, edit func(path string,
 		return err
 	}
 	return os.Rename(tmp.Name(), path)
+}
+
+// tomlLockWait is how long rewriteTOML waits for another edit of the same
+// atelier.toml to finish (each takes milliseconds).
+var tomlLockWait = 5 * time.Second
+
+// lockDir takes an exclusive flock on directory dir, waiting up to
+// tomlLockWait; the returned func releases it. The directory, not the
+// file, is locked: the rename that replaces the file replaces its inode,
+// so a lock on it would not keep the next edit from reading the old one.
+// Where dir cannot be opened or locked (a file system without flock on
+// directories) the edit goes ahead unlocked, as it would without the lock.
+func lockDir(dir string) (func(), error) {
+	f, err := os.Open(dir)
+	if err != nil {
+		return func() {}, nil
+	}
+	deadline := time.Now().Add(tomlLockWait)
+	for {
+		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			return func() {
+				_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+				f.Close()
+			}, nil
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EINTR) {
+			f.Close()
+			return func() {}, nil
+		}
+		if time.Now().After(deadline) {
+			f.Close()
+			return nil, fmt.Errorf("%s is being edited by another atl (lock %s): %w", File, dir, os.ErrDeadlineExceeded)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 // insertLine returns where in lines (a TOML file's, newlines kept) a new

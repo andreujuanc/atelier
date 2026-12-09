@@ -319,7 +319,9 @@ func (a *App) EnableHarness(n harness.Name) (bool, error) {
 
 // DisableHarness removes [harnesses.<n>] from the workspace's atelier.toml
 // (false when there was none) and, when n is the default there, the
-// default (clearedDefault). Removing the last enabled harness is refused.
+// default (clearedDefault), in one rewrite (workspace.DisableHarness): when
+// either cannot be removed, neither is. Removing the last enabled harness
+// is refused.
 func (a *App) DisableHarness(n harness.Name) (removed, clearedDefault bool, err error) {
 	if err := a.CheckManagedImage(); err != nil {
 		return false, false, err
@@ -331,20 +333,7 @@ func (a *App) DisableHarness(n harness.Name) (removed, clearedDefault bool, err 
 	if err := a.CheckRemovable(n, enabled); err != nil {
 		return false, false, err
 	}
-	if removed, err = workspace.DisableHarness(a.Workspace.Dir, string(n)); err != nil {
-		return false, false, err
-	}
-	c, err := workspace.ReadConfig(a.Workspace.Dir)
-	if err != nil {
-		return removed, false, err
-	}
-	if h, err := harness.Get(c.Harness); err == nil && h.Name() == n {
-		if err := workspace.UnsetHarness(a.Workspace.Dir); err != nil {
-			return removed, false, err
-		}
-		clearedDefault = true
-	}
-	return removed, clearedDefault, nil
+	return workspace.DisableHarness(a.Workspace.Dir, string(n))
 }
 
 // CheckRemovable refuses to disable n when it is the only harness of

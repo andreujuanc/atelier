@@ -68,7 +68,8 @@ func TestCheckManagedImage(t *testing.T) {
 }
 
 // TestDisableHarness: the last harness enabled is not removed; removing
-// the default clears it; one not enabled is no change.
+// the default clears it; one not enabled is no change; a default atl
+// cannot remove keeps the table too.
 func TestDisableHarness(t *testing.T) {
 	t.Setenv("ATL_SANDBOX_IMAGE", "")
 	a := wsApp(t, "alpha", "harness = \"agy\"\n\n[harnesses.claude]\n\n[harnesses.antigravity]\n", &imageDocker{})
@@ -90,6 +91,19 @@ func TestDisableHarness(t *testing.T) {
 	}
 	if added, err := a.EnableHarness("agy"); err != nil || added {
 		t.Errorf("add again (alias): %v %v", added, err)
+	}
+
+	// A default atl cannot remove: the table stays too (one rewrite).
+	in := "harness = \"\"\"\nagy\"\"\"\n\n[harnesses.claude]\n\n[harnesses.antigravity]\n"
+	path := filepath.Join(a.Workspace.Dir, workspace.File)
+	if err := os.WriteFile(path, []byte(in), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if removed, cleared, err := a.DisableHarness(harness.Antigravity); err == nil || removed || cleared {
+		t.Errorf("rm, the default by hand: %v %v %v", removed, cleared, err)
+	}
+	if got, _ := os.ReadFile(path); string(got) != in {
+		t.Errorf("rm, the default by hand: changed to %q", got)
 	}
 }
 

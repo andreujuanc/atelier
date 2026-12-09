@@ -180,7 +180,11 @@ comment lines right above it (unless they open the file) and its keys up to the 
 (the comment lines right before that table stay). A harness that is no header line of its own
 (`[harnesses]` with `claude = {}`, dotted `harnesses.claude = {}`), or two tables for one
 harness by its aliases, are left to edit by hand; so is adding a table when `harnesses` is
-set that way (a table after it is not valid TOML 1.0). Older atl binaries do not know
+set that way (a table after it is not valid TOML 1.0). Removing the default harness's table
+removes the `harness` line in the same rewrite: when either cannot go, the file is left as it
+was. atl's edits of the file (these, `SetHarness`, a harness's settings) lock its directory
+while they read and replace it, so the TUI and `atl harness` in a terminal never lose one
+another's. Older atl binaries do not know
 `[harnesses.*]`: they refuse an `atelier.toml` that has it (unknown keys are an error), so
 update atl everywhere that uses the workspace.
 
