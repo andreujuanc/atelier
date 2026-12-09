@@ -475,11 +475,20 @@ func awaitHangup(conn net.Conn, done <-chan struct{}) bool {
 	}
 }
 
+// maxRequestBody is the largest JSON request body the gate reads (Docker's
+// clients send a few KiB).
+const maxRequestBody = 4 << 20
+
 func decodeBody(r *http.Request) (map[string]any, error) {
 	body := map[string]any{}
-	dec := json.NewDecoder(r.Body)
+	lr := &io.LimitedReader{R: r.Body, N: maxRequestBody + 1}
+	dec := json.NewDecoder(lr)
 	dec.UseNumber() // keep 64-bit numbers intact on the way through
-	if err := dec.Decode(&body); err != nil && err != io.EOF {
+	err := dec.Decode(&body)
+	if lr.N <= 0 { // cut short, err or not
+		return nil, fmt.Errorf("request body over %d MiB", maxRequestBody>>20)
+	}
+	if err != nil && err != io.EOF {
 		return nil, fmt.Errorf("unreadable request body: %v", err)
 	}
 	if body == nil { // "null"

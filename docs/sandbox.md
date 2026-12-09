@@ -236,6 +236,7 @@ The session's start context tells Claude all of this.
 | the task's container is joined to every network the task creates; the task cannot stop, remove, or impersonate (`atl-<slug>-<hash>` names) it | services answer by compose service name |
 | new network and volume names (also a volume a mount names, if it does not exist yet) must be the task's namespace `atl_<6 hex>` or start with it and `_` or `-` (a network may also be a lower-case UUID, as testcontainers names them); so must a `com.docker.compose.project` label; a container name that starts with any `atl_<6 hex>` must be in the task's; a container without that label gets it empty | tasks' compose names do not collide; a task cannot squat another's names, nor plant a network or volume that a compose project on the host would adopt; an image's labels cannot put a container in a host project |
 | form-encoded request bodies refused | Docker would read values the gate did not check |
+| JSON request bodies over 4 MiB refused; build contexts over 4 GiB refused, also a compressed one that is over 4 GiB uncompressed when the gate writes it again to pin its base images | the gate holds them on the host (in memory, in `$TMPDIR`) until the daemon gets them |
 
 The namespace is `atl_` and the hash in the task's container name. atl sets `COMPOSE_PROJECT_NAME` to
 it in the container and in sessions, over a project's `[env]` value (with a warning), so compose names

@@ -37,6 +37,22 @@ import (
 // maxDockerfile is the largest Dockerfile the gate reads.
 const maxDockerfile = 1 << 20
 
+// maxBuildContext is the largest build context the gate takes, as sent
+// and, where the gate writes it again (rewriteContext), uncompressed: it
+// keeps the context in files of its own until the daemon gets it. A
+// variable only for tests.
+var maxBuildContext int64 = 4 << 30
+
+// contextTooLarge refuses a build context over maxBuildContext; how says
+// in what form it is.
+func contextTooLarge(how string) error {
+	size := fmt.Sprintf("%d MiB", maxBuildContext>>20)
+	if maxBuildContext%(1<<30) == 0 {
+		size = fmt.Sprintf("%d GiB", maxBuildContext>>30)
+	}
+	return refuseBuild("the build context%s is over %s", how, size)
+}
+
 // buildRefusal is a build the gate refuses (403); any other error of
 // checkBuildContext is a context it cannot read (400).
 type buildRefusal struct{ reason string }
@@ -72,12 +88,16 @@ func checkBuildContext(r *http.Request, spool io.Writer) (*contextDockerfile, er
 	if name == "Dockerfile" {
 		wants = append(wants, "dockerfile") // dockerd's fallback
 	}
-	body := io.TeeReader(r.Body, spool)
+	lr := &io.LimitedReader{R: r.Body, N: maxBuildContext + 1}
+	body := io.TeeReader(lr, spool)
 	files, err := readContext(body, wants)
-	if err != nil {
-		return nil, err
+	if err == nil {
+		_, err = io.Copy(io.Discard, body) // the rest goes to the daemon too
 	}
-	if _, err := io.Copy(io.Discard, body); err != nil { // the rest goes to the daemon too
+	if lr.N <= 0 { // cut short, err or not
+		return nil, contextTooLarge("")
+	}
+	if err != nil {
 		return nil, err
 	}
 	for _, w := range wants {

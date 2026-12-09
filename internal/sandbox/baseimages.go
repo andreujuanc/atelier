@@ -1208,7 +1208,8 @@ func samePlatform(p, os, arch string) bool {
 // with content as the Dockerfile at path dfPath (every entry there: each
 // is a regular file, see readContext), to a new file it returns (at its
 // end, as spool was). It reads that file back as checkBuildContext reads a
-// context: the daemon finds content there.
+// context: the daemon finds content there. Uncompressed, a small context
+// can become a large one: past maxBuildContext it is refused.
 func rewriteContext(spool *os.File, dfPath string, content []byte) (*os.File, error) {
 	if _, err := spool.Seek(0, io.SeekStart); err != nil {
 		return nil, err
@@ -1222,12 +1223,16 @@ func rewriteContext(spool *os.File, dfPath string, content []byte) (*os.File, er
 		return nil, err
 	}
 	os.Remove(out.Name())
+	lw := &cappedWriter{W: out, N: maxBuildContext}
 	fail := func(err error) (*os.File, error) {
 		out.Close()
+		if lw.N < 0 {
+			return nil, contextTooLarge(", uncompressed to pin its base images,")
+		}
 		return nil, err
 	}
 	tr := tar.NewReader(rd)
-	tw := tar.NewWriter(out)
+	tw := tar.NewWriter(lw)
 	for {
 		h, err := tr.Next()
 		if errors.Is(err, io.EOF) {
@@ -1265,4 +1270,20 @@ func rewriteContext(spool *os.File, dfPath string, content []byte) (*os.File, er
 		return fail(err)
 	}
 	return out, nil
+}
+
+// cappedWriter writes to W at most N bytes in all; past that it fails,
+// leaving N negative.
+type cappedWriter struct {
+	W io.Writer
+	N int64
+}
+
+func (l *cappedWriter) Write(p []byte) (int, error) {
+	if int64(len(p)) > l.N {
+		l.N = -1
+		return 0, errors.New("over the limit")
+	}
+	l.N -= int64(len(p))
+	return l.W.Write(p)
 }

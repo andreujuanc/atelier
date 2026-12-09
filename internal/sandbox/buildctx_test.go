@@ -189,3 +189,42 @@ CMD ["node", "http://not-fetched"]
 		}
 	}
 }
+
+// TestGateBuildContextLimit: the gate keeps a build context in a file of
+// its own until the daemon gets it, so it refuses one over maxBuildContext,
+// and one that is over it once uncompressed when it writes it again to pin
+// its base images (a small gzip of zeros is a large file).
+func TestGateBuildContextLimit(t *testing.T) {
+	old := maxBuildContext
+	maxBuildContext = 1 << 20
+	t.Cleanup(func() { maxBuildContext = old })
+	zeros := strings.Repeat("\x00", 4<<20)
+	ctx := func(df string) string {
+		return contextTar(t, tarEntry{name: "Dockerfile", body: df}, tarEntry{name: "zeros", body: zeros})
+	}
+	c := newBuildGate(t)
+	refused := []struct{ name, body, why string }{
+		{"as sent", ctx("FROM scratch\n"), "the build context is over 1 MiB"},
+		{"uncompressed to pin", gzipped(t, ctx("FROM alpine:3\n")), "the build context, uncompressed to pin its base images, is over 1 MiB"},
+	}
+	for _, tc := range refused {
+		before := len(c.d.requests)
+		if status, out := c.do("POST", "/build", tc.body); status != http.StatusForbidden || !strings.Contains(out, tc.why) {
+			t.Errorf("%s (%d bytes): status %d (%s), want it refused (%s)", tc.name, len(tc.body), status, out, tc.why)
+		}
+		for _, r := range c.d.requests[before:] {
+			if strings.HasPrefix(r, "POST /build") {
+				t.Errorf("%s: the build reached the daemon", tc.name)
+			}
+		}
+	}
+
+	// Nothing to pin: the gzip goes to the daemon as it is.
+	body := gzipped(t, ctx("FROM scratch\n"))
+	if len(body) >= 1<<20 {
+		t.Fatalf("the gzipped context is %d bytes", len(body))
+	}
+	if status, out := c.do("POST", "/build", body); status >= 400 || c.d.body("POST /build") != body {
+		t.Errorf("gzip, nothing to pin: status %d (%s); the daemon got another context", status, out)
+	}
+}

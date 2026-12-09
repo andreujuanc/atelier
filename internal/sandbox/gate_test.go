@@ -1187,6 +1187,29 @@ func TestGateNullJSON(t *testing.T) {
 	}
 }
 
+// TestGateRequestBodyLimit: the gate reads a JSON request body into the
+// host's memory, so it refuses one over maxRequestBody before the daemon
+// sees it; one under it goes through.
+func TestGateRequestBodyLimit(t *testing.T) {
+	c := newGate(t)
+	for _, uri := range []string{"/containers/create", "/volumes/create"} {
+		big := `{"Labels":{"x":"` + strings.Repeat("x", maxRequestBody) + `"}}`
+		before := len(c.d.requests)
+		if status, out := c.do("POST", uri, big); status != http.StatusBadRequest || !strings.Contains(out, "over 4 MiB") {
+			t.Errorf("POST %s of %d bytes: status %d (%.200s), want it refused", uri, len(big), status, out)
+		}
+		for _, r := range c.d.requests[before:] {
+			if strings.HasPrefix(r, "POST "+uri) {
+				t.Errorf("POST %s: the request reached the daemon", uri)
+			}
+		}
+		fits := `{"Labels":{"x":"` + strings.Repeat("x", maxRequestBody-100) + `"}}`
+		if status, out := c.do("POST", uri, fits); status != http.StatusCreated {
+			t.Errorf("POST %s of %d bytes: status %d (%.200s), want it forwarded", uri, len(fits), status, out)
+		}
+	}
+}
+
 func TestGateRefusesEverythingElse(t *testing.T) {
 	c := newGate(t)
 	for _, tc := range []struct{ method, uri, body string }{
