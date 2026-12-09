@@ -531,7 +531,11 @@ Three ways, which can be combined (the variables win in agy over the stored logi
   Each task container whose image has agy then gets the token file bind-mounted **read-only**
   at `~/.gemini/antigravity-cli/antigravity-oauth-token` (over the task's own config dir; the
   mount is in the spec only while the file exists, so the container is replaced, once idle,
-  when it appears or goes). Before that, whatever the task left at that path (a symlink, a
+  when it appears or goes). A new login replaces the stored file, which a running container
+  never sees through its mount of the old one: the container's label `atelier.agy-login` (a
+  short SHA-256 of the token, part of the spec) changes with it, so the container is replaced
+  too, once idle (until then the stale warning names `atl restart`).
+  Before the mount, whatever the task left at that path (a symlink, a
   directory, a FIFO, `antigravity-cli` itself as a symlink) is removed without following it
   and an empty file made for the mount; a regular file is left (hidden under the mount, never
   read). agy refreshes an expired access token in memory and only logs that it cannot save

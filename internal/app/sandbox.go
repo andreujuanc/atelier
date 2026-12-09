@@ -176,12 +176,20 @@ func (a *App) sandboxSpecFor(ctx context.Context, t *model.Task, image string) (
 		// top, at agy's place for it: the task can neither change nor
 		// replace it, and atl never reads the task's copy. Only while
 		// there is one, so the spec (and the container) changes once
-		// when it appears or goes.
+		// when it appears or goes. A new login replaces the stored file
+		// (a rename), which a running container never sees through its
+		// mount of the old one: the label agyLoginLabel names the login,
+		// so the spec changes with it too.
 		if tok := a.agyAuthToken(); tok != "" {
 			if err := prepareAgyTokenMount(agy); err != nil {
 				return sandbox.Spec{}, fmt.Errorf("task %s: Antigravity config dir: %w", t.Slug, err)
 			}
+			id, err := agyLoginID(tok)
+			if err != nil {
+				return sandbox.Spec{}, fmt.Errorf("task %s: Antigravity login: %w", t.Slug, err)
+			}
 			spec.Mounts = append(spec.Mounts, sandbox.Mount{Src: tok, Dst: filepath.Join(home, ".gemini", filepath.FromSlash(agyTokenRel)), RO: true})
+			spec.Labels = map[string]string{agyLoginLabel: id}
 		}
 	}
 	spec.Mounts = append(spec.Mounts, sandbox.Mount{Src: a.Paths.RunDir(t.Slug), Dst: sandbox.RunMount, RO: true})
@@ -446,7 +454,7 @@ func (a *App) ensureContainer(ctx context.Context, t *model.Task) (string, error
 		a.CleanImages(ctx)
 	}
 	if stale {
-		a.warnf("task %s: its container predates a change (repos, a rebuilt image, atl paths or environment, or $%s); it is replaced at a later session start once nothing runs in it, or now (restarting its sessions) with %s",
+		a.warnf("task %s: its container predates a change (repos, a rebuilt image, atl paths or environment, an Antigravity login, or $%s); it is replaced at a later session start once nothing runs in it, or now (restarting its sessions) with %s",
 			t.Slug, sandbox.MountsVar, a.restartHint(t))
 	}
 	return container, nil

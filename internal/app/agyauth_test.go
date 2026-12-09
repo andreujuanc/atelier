@@ -479,6 +479,59 @@ func TestAgyTokenMount(t *testing.T) {
 	}
 }
 
+// TestAgyReloginChangesSpec: a new login replaces the stored token by a
+// rename, which a running container's mount of the old file never shows,
+// at the same mount: the spec changes with the token's content (label
+// atelier.agy-login, a short hash of it, never the token itself), and
+// stays the same when the login stored is the same again.
+func TestAgyReloginChangesSpec(t *testing.T) {
+	e, fd := sandboxEnv(t)
+	ctx := context.Background()
+	fd.imageAgy = true
+	task := e.task(t, "boxed", model.StatusActive, true)
+	home := t.TempDir()
+	gemini := filepath.Join(home, ".gemini")
+	login := func(token string) sandbox.Spec {
+		t.Helper()
+		writeAgyLogin(t, gemini)
+		if err := os.WriteFile(filepath.Join(gemini, filepath.FromSlash(agyTokenRel)), []byte(token), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.app.storeAgyLogin(home); err != nil {
+			t.Fatal(err)
+		}
+		spec, err := e.app.sandboxSpec(ctx, task)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return spec
+	}
+
+	first := login(agyTestToken)
+	id := first.Labels[agyLoginLabel]
+	if len(id) != 16 || strings.Contains(agyTestToken, id) {
+		t.Fatalf("login label %q", id)
+	}
+	if args := strings.Join(first.RunArgs(), " "); !strings.Contains(args, "--label "+agyLoginLabel+"="+id) || strings.Contains(args, agySecret) {
+		t.Errorf("run args %q", args)
+	}
+	for k, v := range first.Env {
+		if strings.Contains(v, id) {
+			t.Errorf("the login label is in the environment: %s", k)
+		}
+	}
+	if again := login(agyTestToken); again.Hash() != first.Hash() {
+		t.Error("the spec changed with the same login stored again")
+	}
+	other := login(strings.Replace(agyTestToken, "someone@", "someone-else@", 1))
+	if other.Hash() == first.Hash() {
+		t.Error("the spec did not change with a new login")
+	}
+	if other.Labels[agyLoginLabel] == id {
+		t.Error("the login label did not change")
+	}
+}
+
 // TestSeedAgyUser: each launch copies the user's agy settings (only the
 // allow-listed keys with a plain value: no permissions, mode, provider,
 // trusted dirs, proxies, scripts or unknown keys; the task's trust and

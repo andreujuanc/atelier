@@ -377,6 +377,21 @@ func TestSpecRunArgs(t *testing.T) {
 	if other.Hash() == s.Hash() {
 		t.Error("the hash does not change with the mounts")
 	}
+
+	labeled := testSpec()
+	labeled.Labels = map[string]string{"z.b": "2", "z.a": "1"}
+	got := strings.Join(labeled.RunArgs(), " ")
+	if !strings.Contains(got, "--label atelier.spec="+labeled.Hash()+" --label z.a=1 --label z.b=2 --user") {
+		t.Errorf("labels not in order in %q", got)
+	}
+	if labeled.Hash() == s.Hash() {
+		t.Error("the hash does not change with the labels")
+	}
+	relabeled := testSpec()
+	relabeled.Labels = map[string]string{"z.b": "3", "z.a": "1"}
+	if relabeled.Hash() == labeled.Hash() {
+		t.Error("the hash does not change with a label's value")
+	}
 }
 
 func TestExecArgv(t *testing.T) {

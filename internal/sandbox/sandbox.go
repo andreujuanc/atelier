@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -178,6 +179,11 @@ type Spec struct {
 	Workdir   string
 	Mounts    []Mount
 	Env       map[string]string
+	// Labels are put on the container, and are part of the hash: what the
+	// container must be replaced for when it changes though nothing else
+	// of its command line does (a file mounted at the same place replaced
+	// on the host by a rename, which a running container never sees).
+	Labels map[string]string
 	// NoPull: docker run never pulls the image (--pull=never); it must be
 	// on the daemon already, built or pulled by the user.
 	NoPull bool
@@ -204,6 +210,9 @@ func (s Spec) runArgs(hash string) []string {
 	}
 	if hash != "" {
 		args = append(args, "--label", labelSpec+"="+hash)
+	}
+	for _, k := range slices.Sorted(maps.Keys(s.Labels)) {
+		args = append(args, "--label", k+"="+s.Labels[k])
 	}
 	if s.User != "" {
 		args = append(args, "--user", s.User)
