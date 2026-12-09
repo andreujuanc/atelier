@@ -45,7 +45,6 @@ const agyOnboardingOld = `{"consumerOnboardingComplete":true,"enterpriseOnboardi
 const (
 	agySettingsRel = "antigravity-cli/settings.json"
 	agyOnboardRel  = "antigravity-cli/cache/onboarding.json"
-	agyBrainRel    = "antigravity-cli/brain"
 	// agyConversationsRel holds agy's conversations, <id>.db each.
 	agyConversationsRel = "antigravity-cli/conversations"
 	maxAgySettings      = 4 << 20

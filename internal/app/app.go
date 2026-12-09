@@ -168,7 +168,7 @@ func (a *App) now() time.Time {
 // missing. For Antigravity: .agents/hooks.json likewise (gen.WriteAgyHooks),
 // its config dir seeded (seedAgyDir), and AGENTS.md, with CLAUDE.md's
 // contents, only if missing.
-func (a *App) prepareTaskDir(ctx context.Context, t *model.Task, h harness.Harness) error {
+func (a *App) prepareTaskDir(t *model.Task, h harness.Harness) error {
 	dir := a.Paths.TaskDir(t.Slug)
 	switch h.Name() {
 	case harness.Claude:

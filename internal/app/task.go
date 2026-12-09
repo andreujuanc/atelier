@@ -789,9 +789,6 @@ func (a *App) reopen(ctx context.Context, t *model.Task, to model.Status) error 
 	fail := func(err error) error {
 		return fmt.Errorf("reopen task %s: %w (it stays %s)", t.Slug, err, t.Status)
 	}
-	if t.Branch == "" {
-		t.Branch = "atl/" + t.Slug
-	}
 	for _, r := range t.Repos {
 		if err := checkRepo(ctx, r.Name, a.Paths.RepoPath(r.Name)); err != nil {
 			return fail(err)

@@ -1207,11 +1207,10 @@ func TestCancelLeavesNonEmptyDir(t *testing.T) {
 
 func TestPrepareTaskDir(t *testing.T) {
 	e := newTaskEnv(t)
-	ctx := context.Background()
 	task := &model.Task{Slug: "prep", Title: "Prep", Status: model.StatusActive, Branch: "atl/prep",
 		Repos: []model.TaskRepo{{Name: "docs", Mode: model.ModeRO}}}
 	dir := e.app.Paths.TaskDir("prep")
-	if err := e.app.prepareTaskDir(ctx, task, claudeHarness(t)); err != nil {
+	if err := e.app.prepareTaskDir(task, claudeHarness(t)); err != nil {
 		t.Fatal(err)
 	}
 	md, err := os.ReadFile(filepath.Join(dir, "CLAUDE.md"))
@@ -1222,7 +1221,7 @@ func TestPrepareTaskDir(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.app.AtlBin = "/opt/atl"
-	if err := e.app.prepareTaskDir(ctx, task, claudeHarness(t)); err != nil {
+	if err := e.app.prepareTaskDir(task, claudeHarness(t)); err != nil {
 		t.Fatal(err)
 	}
 	if md, _ := os.ReadFile(filepath.Join(dir, "CLAUDE.md")); string(md) != "mine" {
@@ -1238,7 +1237,6 @@ func TestPrepareTaskDir(t *testing.T) {
 // write where atl runs, nor read a file there into the task dir.
 func TestPrepareTaskDirSymlinks(t *testing.T) {
 	e := newTaskEnv(t)
-	ctx := context.Background()
 	task := &model.Task{Slug: "prep", Title: "Prep", Status: model.StatusActive, Branch: "atl/prep",
 		Repos: []model.TaskRepo{{Name: "docs", Mode: model.ModeRO}}}
 	dir := e.app.Paths.TaskDir("prep")
@@ -1262,7 +1260,7 @@ func TestPrepareTaskDirSymlinks(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := e.app.prepareTaskDir(ctx, task, claudeHarness(t)); err != nil {
+	if err := e.app.prepareTaskDir(task, claudeHarness(t)); err != nil {
 		t.Fatal(err)
 	}
 	if b, _ := os.ReadFile(victim); string(b) != "# the user's\n" {
@@ -1276,7 +1274,7 @@ func TestPrepareTaskDirSymlinks(t *testing.T) {
 	if err := os.Symlink(outside, filepath.Join(dir, ".claude")); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.app.prepareTaskDir(ctx, task, claudeHarness(t)); err == nil {
+	if err := e.app.prepareTaskDir(task, claudeHarness(t)); err == nil {
 		t.Error("prepareTaskDir through a symlinked .claude succeeded")
 	}
 	if b, _ := os.ReadFile(secret); !strings.Contains(string(b), "SECRET-OF-THE-USER") || strings.Contains(string(b), "hook") {

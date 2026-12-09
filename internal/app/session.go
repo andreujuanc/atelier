@@ -99,7 +99,7 @@ func (a *App) launch(ctx context.Context, t *model.Task, s *model.Session, dir, 
 	if err != nil {
 		return "", err
 	}
-	if err := a.prepareTaskDir(ctx, t, h); err != nil {
+	if err := a.prepareTaskDir(t, h); err != nil {
 		return "", fmt.Errorf("prepare task dir: %w", err)
 	}
 	// Its settings as atelier.toml has them now: an edit (atl harness
