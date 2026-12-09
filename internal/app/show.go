@@ -235,20 +235,32 @@ func (a *App) NotesHistory(slug string) string {
 // appended, under a dated heading, to NotesHistory, and are then replaced
 // only if they are still those (a compare-and-set, retried a few times), so
 // the user's text is never lost, whatever the assistant's container asked
-// for. If they cannot be kept, nothing changes. The write is the
+// for. If they cannot be kept, nothing changes. Notes that text would leave
+// as they are (or would refuse: too large), or that the try before already
+// kept (the same version again after a lost compare-and-set), are not kept
+// (again); a try that loses the compare-and-set may still have kept a version
+// that another writer, not the assistant, replaced. The write is the
 // assistant's.
 func (a *App) ReplaceNotesKept(ctx context.Context, ref, text string) (string, error) {
 	t, err := a.Store.ResolveTask(ctx, ref)
 	if err != nil {
 		return "", err
 	}
+	want := model.SanitizeNotes(text) // the notes as SetNotes stores them
+	if len(want) > model.MaxNotesLen {
+		return "", model.NotesTooLarge(len(want))
+	}
+	kept := ""
 	for i := 0; ; i++ {
 		prev, err := a.Store.GetNotes(ctx, t.ID)
 		if err != nil {
 			return "", err
 		}
-		if err := a.keepNotes(t.Slug, prev); err != nil {
-			return "", fmt.Errorf("task %s: keep its notes before they are replaced: %w", t.Slug, err)
+		if prev != want && prev != kept {
+			if err := a.keepNotes(t.Slug, prev); err != nil {
+				return "", fmt.Errorf("task %s: keep its notes before they are replaced: %w", t.Slug, err)
+			}
+			kept = prev
 		}
 		out, err := a.Store.SetNotes(ctx, t.ID, model.AuthorAssistant, text, prev)
 		if errors.Is(err, model.ErrNotesConflict) && i < 3 {

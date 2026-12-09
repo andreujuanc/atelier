@@ -169,6 +169,42 @@ func TestNotesApp(t *testing.T) {
 	}
 }
 
+// TestReplaceNotesKeptHistory: the assistant's gate keeps in the notes
+// history only the notes it replaces: not those a set leaves as they are
+// (the same text, as stored) or refuses (too large).
+func TestReplaceNotesKeptHistory(t *testing.T) {
+	e := newTaskEnv(t)
+	ctx := context.Background()
+	task := &model.Task{Slug: "alpha", Title: "Alpha", Status: model.StatusDone, Branch: "atl/alpha"}
+	if err := e.app.Store.CreateTask(ctx, task); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.app.ReplaceNotes(ctx, "alpha", "same"); err != nil {
+		t.Fatal(err)
+	}
+	for _, text := range []string{"same", "same \n\n"} {
+		if out, err := e.app.ReplaceNotesKept(ctx, "alpha", text); err != nil || out != "same" {
+			t.Fatalf("ReplaceNotesKept(%q) = %q, %v", text, out, err)
+		}
+	}
+	if _, err := e.app.ReplaceNotesKept(ctx, "alpha", strings.Repeat("x", model.MaxNotesLen+1)); !errors.Is(err, model.ErrNotesTooLarge) {
+		t.Fatalf("ReplaceNotesKept(too large) = %v", err)
+	}
+	if _, err := os.Stat(e.app.NotesHistory("alpha")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("history after no-op and refused sets: %v", err)
+	}
+	if out, err := e.app.ReplaceNotesKept(ctx, "alpha", "other"); err != nil || out != "other" {
+		t.Fatalf("ReplaceNotesKept(other) = %q, %v", out, err)
+	}
+	b, err := os.ReadFile(e.app.NotesHistory("alpha"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := len(notesEntry.FindAllIndex(b, -1)); n != 1 || !strings.Contains(string(b), "\nsame\n") {
+		t.Fatalf("history has %d entries, want 1 keeping %q:\n%s", n, "same", b)
+	}
+}
+
 func TestParseTranscript(t *testing.T) {
 	f, err := os.Open(filepath.Join("testdata", "transcript.jsonl"))
 	if err != nil {
