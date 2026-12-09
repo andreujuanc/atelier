@@ -437,8 +437,9 @@ func (a *App) assistantMarker() string {
 
 // assistantKept are the files of the assistant dir that atl writes itself
 // and rewrites right after leaveAssistantContainer: all else there is
-// moved. .claude/settings.json only when it is what atl would write afresh
-// (foreignAssistantSettings), as the merge would keep what else is in it.
+// moved. .claude/settings.json only when it is what atl would write afresh,
+// next to atl or for its container (foreignAssistantSettings), as the
+// merge would keep what else is in it.
 const (
 	assistantKeptMD       = "CLAUDE.md"
 	assistantKeptSettings = "settings.json"
@@ -596,9 +597,13 @@ const maxAssistantSettings = 1 << 20
 
 // foreignAssistantSettings reports whether the assistant dir's
 // .claude/settings.json is there and is not what atl would write afresh
-// (gen.WriteAssistantFiles into an empty dir): next to atl, atl owns that
+// (gen.WriteAssistantFiles into an empty dir), for the assistant next to
+// atl (hooks that run a.AtlBin) or for its container (sandbox.InBin, as
+// the launch that wrote the marker left it): next to atl, atl owns that
 // file and does not merge it, since the assistant's container could have
-// added hooks or allow rules to it. It is read without following a
+// added hooks or allow rules to it. The container form is fine to keep:
+// the merge right after replaces its atl hooks and rules with the host's.
+// It is read without following a
 // symlink, as a regular file only, at most maxAssistantSettings bytes; a
 // file atl cannot read so counts as foreign, and so does one it cannot
 // render the fresh form for.
@@ -620,9 +625,18 @@ func (a *App) foreignAssistantSettings(dir string) bool {
 		return true
 	}
 	defer os.RemoveAll(tmp)
-	if err := gen.WriteAssistantFiles(tmp, a.hookBin(), a.Sandbox != nil); err != nil {
-		return true
+	for i, bin := range []string{a.AtlBin, sandbox.InBin} {
+		root := filepath.Join(tmp, fmt.Sprint(i))
+		if err := gen.WriteAssistantFiles(root, bin, false); err != nil {
+			return true
+		}
+		fresh, err := os.ReadFile(filepath.Join(root, ".claude", "settings.json"))
+		if err != nil {
+			return true
+		}
+		if bytes.Equal(have, fresh) {
+			return false
+		}
 	}
-	fresh, err := os.ReadFile(filepath.Join(tmp, ".claude", "settings.json"))
-	return err != nil || !bytes.Equal(have, fresh)
+	return true
 }

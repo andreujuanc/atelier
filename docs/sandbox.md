@@ -25,7 +25,8 @@ With `ATL_SANDBOX=off`, Claude on the host reads what containers could write:
   marker in `<workspace>/state/`, which no container sees). Before the assistant starts on
   the host, atl removes that container (if Docker cannot confirm it is gone, the assistant
   does not start), stops its gate, then moves everything in the dir except `CLAUDE.md` and
-  `.claude/settings.json` (only if it is what atl writes fresh) to
+  `.claude/settings.json` (only if it is what atl writes fresh, for the host or for the
+  container) to
   `<workspace>/state/assistant-quarantine/<time>/`, symlinks as they are, and prints one
   warning naming what moved: a `.git` with `core.fsmonitor` would run on any git there.
   Nothing is deleted; move back what you trust. Once per container run: your own files there

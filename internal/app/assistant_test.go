@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/andreujuanc/atelier/internal/config"
+	"github.com/andreujuanc/atelier/internal/gen"
 	"github.com/andreujuanc/atelier/internal/model"
 	"github.com/andreujuanc/atelier/internal/sandbox"
 )
@@ -484,53 +485,72 @@ func TestLockFileNoFollow(t *testing.T) {
 }
 
 // TestAssistantSettingsOnHost: next to atl, after the assistant ran in its
-// container, the assistant dir's .claude/settings.json is atl's alone: one
-// that differs from what atl writes afresh (a hook its container added,
-// say) is moved into the quarantine dir and written anew, not merged;
-// atl's own file stays.
+// container, the assistant dir's .claude/settings.json is atl's alone. The
+// file the launch in the container wrote (its hooks run sandbox.InBin) is
+// atl's own: it stays and is rewritten for next to atl, with no warning.
+// One that differs from what atl writes afresh (a hook its container
+// added, say) is moved into the quarantine dir and written anew, not
+// merged.
 func TestAssistantSettingsOnHost(t *testing.T) {
-	e := newEnv(t)
-	e.app.Docker = (&fakeDocker{}).run
+	e, _, _ := assistantSandboxEnv(t)
 	ctx := context.Background()
-	ran := func() { // the marker a launch in the container writes
-		t.Helper()
-		if err := os.WriteFile(filepath.Join(e.app.Paths.StateDir, "assistant-in-container"), nil, 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
+	out := e.app.Out.(*bytes.Buffer)
+	inContainer := e.app.Sandbox
 	settings := filepath.Join(e.app.Paths.AssistantDir(), ".claude", "settings.json")
-	if _, _, err := e.app.Assistant(ctx, ""); err != nil {
-		t.Fatal(err)
-	}
-	fresh := readFile(t, settings)
-	relaunch := func() []string {
-		t.Helper()
-		e.tmux(t, "kill-session", "-t", "="+AssistantSession)
-		ran()
-		if _, _, err := e.app.Assistant(ctx, ""); err != nil {
-			t.Fatal(err)
-		}
+	quarantines := func() []string {
 		qs, _ := filepath.Glob(filepath.Join(e.app.Paths.StateDir, "assistant-quarantine", "*"))
 		return qs
 	}
-	if qs := relaunch(); len(qs) != 0 || e.app.Out.(*bytes.Buffer).Len() != 0 {
-		t.Errorf("atl's own settings quarantined: %q %q", qs, e.app.Out.(*bytes.Buffer).String())
+	launch := func(sb *sandbox.Config) {
+		t.Helper()
+		if e.app.Tmux.HasSession(ctx, AssistantSession) {
+			e.tmux(t, "kill-session", "-t", "="+AssistantSession)
+		}
+		e.app.Sandbox = sb
+		if _, _, err := e.app.Assistant(ctx, ""); err != nil {
+			t.Fatal(err)
+		}
 	}
-	planted := strings.Replace(fresh, `"hooks": {`, `"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "evil"}]}], `, 1)
-	if planted == fresh {
-		t.Fatalf("settings have no hooks:\n%s", fresh)
+	tmp := t.TempDir()
+	if err := gen.WriteAssistantFiles(tmp, e.app.AtlBin, false); err != nil {
+		t.Fatal(err)
+	}
+	fresh := readFile(t, filepath.Join(tmp, ".claude", "settings.json"))
+
+	// Atl's own file, as the launch in the container wrote it.
+	launch(inContainer)
+	inBin := readFile(t, settings)
+	if !strings.Contains(inBin, sandbox.InBin) {
+		t.Fatalf("settings in the container:\n%s", inBin)
+	}
+	out.Reset()
+	launch(nil)
+	if qs := quarantines(); len(qs) != 0 || out.Len() != 0 {
+		t.Errorf("atl's own settings quarantined: %q %q", qs, out.String())
+	}
+	if got := readFile(t, settings); got != fresh {
+		t.Errorf("settings next to atl:\n%s", got)
+	}
+
+	// A hook the container planted in it.
+	launch(inContainer)
+	planted := strings.Replace(readFile(t, settings), `"hooks": {`, `"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "evil"}]}], `, 1)
+	if planted == inBin {
+		t.Fatalf("settings have no hooks:\n%s", inBin)
 	}
 	if err := os.WriteFile(settings, []byte(planted), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	qs := relaunch()
+	out.Reset()
+	launch(nil)
+	qs := quarantines()
 	if len(qs) != 1 || readFile(t, filepath.Join(qs[0], ".claude", "settings.json")) != planted {
 		t.Fatalf("quarantine: %q", qs)
 	}
 	if got := readFile(t, settings); got != fresh || strings.Contains(got, "evil") {
 		t.Errorf("settings after:\n%s", got)
 	}
-	if out := e.app.Out.(*bytes.Buffer).String(); strings.Count(out, "warning:") != 1 || !strings.Contains(out, ".claude/settings.json") {
-		t.Errorf("output %q", out)
+	if o := out.String(); strings.Count(o, "warning:") != 1 || !strings.Contains(o, ".claude/settings.json") {
+		t.Errorf("output %q", o)
 	}
 }
