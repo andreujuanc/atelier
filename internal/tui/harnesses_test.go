@@ -224,7 +224,7 @@ func TestHarnessesScreenDefault(t *testing.T) {
 // TestHarnessesScreenRestart: S with one task on an older image asks as
 // S on that task does (and waits for it the same way); with several it
 // asks, then runs atl restart --stale on the terminal; with none it says
-// so.
+// so. Cancelled, either question is back on the screen.
 func TestHarnessesScreenRestart(t *testing.T) {
 	fb := &fakeBackend{tasks: sampleTasks(), harnesses: harnessReport(), setup: claudeNoToken()}
 	m, ran := harnessesTest(t, fb)
@@ -232,9 +232,14 @@ func TestHarnessesScreenRestart(t *testing.T) {
 	if m.mode != modeAsk || m.ask == nil || m.ask.title != "Restart task" || !strings.Contains(strings.Join(m.ask.text, " "), "Restart gamma?") {
 		t.Fatalf("S, one stale: %v %+v", m.mode, m.ask)
 	}
+	key(m, "esc")
+	if m.mode != modeHarnesses || fb.count("RestartTask") != 0 || !strings.Contains(m.status, "restart of gamma cancelled") {
+		t.Fatalf("esc, one stale: %v %q", m.mode, m.status)
+	}
+	key(m, "S")
 	key(m, "y")
-	if c := fb.last("RestartTask"); c == nil || c.args[0] != "gamma" {
-		t.Fatalf("restart: %+v", fb.calls)
+	if c := fb.last("RestartTask"); c == nil || c.args[0] != "gamma" || m.mode != modeNormal {
+		t.Fatalf("restart: %v %+v", m.mode, fb.calls)
 	}
 
 	fb.harnesses.Stale = []string{"alpha", "gamma"}
@@ -258,6 +263,46 @@ func TestHarnessesScreenRestart(t *testing.T) {
 	key(m, "S")
 	if m.mode != modeHarnesses || !strings.Contains(m.status, "nothing to restart") {
 		t.Errorf("S, none: %v %q", m.mode, m.status)
+	}
+}
+
+// TestHarnessesScreenRestartOne: S on the screen opened from the setup
+// view (g), cancelled, is back on the screen, then esc in the setup
+// view; yes closes the screen and cancels its refresh (a report still in
+// flight asks for no versions), and waits in the restart dialog while
+// things run in the task.
+func TestHarnessesScreenRestartOne(t *testing.T) {
+	fb := &fakeBackend{tasks: sampleTasks(), harnesses: harnessReport(), setup: claudeNoToken()}
+	m, _ := newTest(t, fb)
+	key(m, "g")
+	key(m, "H")
+	key(m, "S")
+	key(m, "n")
+	if m.mode != modeHarnesses {
+		t.Fatalf("n: %v", m.mode)
+	}
+	key(m, "esc")
+	if m.mode != modeSetup {
+		t.Fatalf("esc: %v", m.mode)
+	}
+
+	key(m, "H")
+	quick := press(m, "r") // in flight
+	ctx := m.harnesses.ctx
+	fb.addBusy = func() []string { return []string{"npm run dev"} }
+	key(m, "S")
+	key(m, "y")
+	if ctx.Err() == nil {
+		t.Errorf("y: the refresh in flight not cancelled")
+	}
+	if m.mode != modeRestart || m.restart == nil || !m.restart.plain {
+		t.Fatalf("y, busy: %v %+v", m.mode, m.restart)
+	}
+	msg := quick()
+	reports := fb.count("HarnessReport")
+	if _, cmd := m.Update(msg); cmd != nil {
+		drain(m, cmd)
+		t.Errorf("the quick report of the closed screen asked for more (%d report(s))", fb.count("HarnessReport")-reports)
 	}
 }
 

@@ -259,9 +259,9 @@ func (m *Model) toggleDefault(n harness.Name) tea.Cmd {
 
 // restartStale restarts the tasks the report says are on an older image
 // (S): one goes through S's own question and dialog (it waits while
-// things run there, or forces); several, after a question, through atl
-// restart --stale on the terminal, which restarts the idle ones and
-// names the busy ones.
+// things run there, or forces; cancelled, it is back on the screen);
+// several, after a question, through atl restart --stale on the
+// terminal, which restarts the idle ones and names the busy ones.
 func (m *Model) restartStale() tea.Cmd {
 	r := m.harnesses.report
 	switch {
@@ -280,8 +280,20 @@ func (m *Model) restartStale() tea.Cmd {
 				if m.refuseBusy(t.Task.ID) {
 					return nil
 				}
-				m.mode = modeNormal
-				return m.askRestart(t.Task.ID, t.Task.Slug)
+				cmd := m.askRestart(t.Task.ID, t.Task.Slug)
+				if m.mode == modeAsk { // asked (not refused: the sandbox is off)
+					// Cancelled, back on the screen; yes closes it (its
+					// refresh with it) for the restart dialog, which
+					// opens over the task list.
+					m.ask.back = modeHarnesses
+					yes := m.ask.yes
+					m.ask.yes = func() tea.Cmd {
+						m.harnesses.stop()
+						m.mode = modeNormal
+						return yes()
+					}
+				}
+				return cmd
 			}
 		}
 	}
