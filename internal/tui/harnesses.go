@@ -10,6 +10,7 @@ import (
 
 	"github.com/andreujuanc/atelier/internal/app"
 	"github.com/andreujuanc/atelier/internal/harness"
+	"github.com/andreujuanc/atelier/internal/textutil"
 )
 
 // The Harnesses screen (H): every supported harness with its status in
@@ -225,7 +226,7 @@ func (m *Model) harnessExecDone(msg execDoneMsg) tea.Cmd {
 	if msg.err != nil {
 		text := what + ": " + msg.err.Error()
 		if msg.stderr != nil {
-			if s := lastLine(msg.stderr.String()); s != "" {
+			if s := textutil.LastLine(msg.stderr.String()); s != "" {
 				text = what + ": " + strings.TrimPrefix(s, "atl: ")
 			}
 		}

@@ -17,6 +17,7 @@ import (
 	"github.com/andreujuanc/atelier/internal/harness"
 	"github.com/andreujuanc/atelier/internal/model"
 	"github.com/andreujuanc/atelier/internal/sandbox"
+	"github.com/andreujuanc/atelier/internal/textutil"
 )
 
 // wrapWidth is the column at which transcript and note text is wrapped.
@@ -184,7 +185,7 @@ func writeShow(w io.Writer, d *app.TaskDetail) {
 	kv("slug", t.Slug)
 	kv("title", sanitize(t.Title))
 	kv("status", string(t.Status))
-	kv("project", orDash(t.Project))
+	kv("project", textutil.OrDash(t.Project))
 	kv("branch", t.Branch)
 	kv("base", sanitize(app.BaseLabel(t.Base)))
 	kv("port offset", strconv.Itoa(t.PortOffset))
@@ -224,7 +225,7 @@ func writeShow(w io.Writer, d *app.TaskDetail) {
 		}
 		fmt.Fprintf(w, "    %s\n", state)
 		if lc := r.LastCommit; lc != nil {
-			fmt.Fprintf(w, "    last commit %s %s (%s)\n", shortSHA(lc.SHA), sanitize(lc.Subject), localTime(lc.Date))
+			fmt.Fprintf(w, "    last commit %s %s (%s)\n", textutil.ShortSHA(lc.SHA), sanitize(lc.Subject), localTime(lc.Date))
 		}
 		if r.Err != "" {
 			fmt.Fprintf(w, "    error: %s\n", sanitize(r.Err))
@@ -293,13 +294,6 @@ func pushedText(pushed bool, unpushed int, branch string) string {
 		return "pushed (origin/" + branch + ")"
 	}
 	return "not pushed"
-}
-
-func shortSHA(s string) string {
-	if len(s) > 8 {
-		return s[:8]
-	}
-	return s
 }
 
 func (c *cli) transcriptCmd() *cobra.Command {

@@ -374,7 +374,7 @@ func TestPRResultString(t *testing.T) {
 			t.Errorf("%+v: %q, want %q", c.r, got, c.want)
 		}
 	}
-	if lastURL("a pull request ... already exists") != "" || lastLine("x\nhttps://u\n\n") != "https://u" {
+	if lastURL("a pull request ... already exists") != "" {
 		t.Fatal("helpers")
 	}
 }

@@ -252,3 +252,18 @@ func TestSetupReposLeaveDuringCheck(t *testing.T) {
 		t.Errorf("second check: saved %v changed %v %q", f.saved, m.reposChanged, m.status)
 	}
 }
+
+func TestAbbrevHome(t *testing.T) {
+	for _, c := range []struct{ home, p, want string }{
+		{"/home/u", "/home/u", "~"},
+		{"/home/u", "/home/u/src/a", "~/src/a"},
+		{"/home/u", "/home/user/a", "/home/user/a"},
+		{"/home/u", "/srv/a", "/srv/a"},
+		{"", "/home/u/a", "/home/u/a"},
+		{"/", "/a", "/a"},
+	} {
+		if got := abbrevHome(c.home, c.p); got != c.want {
+			t.Errorf("abbrevHome(%q, %q) = %q, want %q", c.home, c.p, got, c.want)
+		}
+	}
+}

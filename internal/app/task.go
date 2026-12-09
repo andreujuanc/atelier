@@ -21,6 +21,7 @@ import (
 	"github.com/andreujuanc/atelier/internal/nofollow"
 	"github.com/andreujuanc/atelier/internal/project"
 	"github.com/andreujuanc/atelier/internal/store"
+	"github.com/andreujuanc/atelier/internal/textutil"
 	"github.com/andreujuanc/atelier/internal/tmux"
 )
 
@@ -384,7 +385,7 @@ func (a *App) taskBase(ctx context.Context, r *model.TaskRepo, base string, fetc
 			return err
 		}
 		if warn {
-			a.warnf("repo %s has no origin remote; branching from local %s (%s)", r.Name, branch, shortSHA(commit))
+			a.warnf("repo %s has no origin remote; branching from local %s (%s)", r.Name, branch, textutil.ShortSHA(commit))
 		}
 		r.BaseBranch, r.BaseCommit, r.BaseLocal = branch, commit, true
 		return nil
@@ -902,7 +903,7 @@ func (a *App) reopenPlan(ctx context.Context, t *model.Task) (plan []rwCheckout,
 		}
 		if r.BaseLocal {
 			a.warnf("repo %s: branch %s is gone and the repo has no origin remote; it starts again from local %s (%s), without the task's earlier commits",
-				r.Name, t.Branch, r.BaseBranch, shortSHA(r.BaseCommit))
+				r.Name, t.Branch, r.BaseBranch, textutil.ShortSHA(r.BaseCommit))
 		} else {
 			a.warnf("repo %s: branch %s is gone, here and on origin; it starts again from origin/%s, without the task's earlier commits",
 				r.Name, t.Branch, r.BaseBranch)

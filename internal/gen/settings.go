@@ -13,6 +13,7 @@ import (
 
 	"github.com/andreujuanc/atelier/internal/config"
 	"github.com/andreujuanc/atelier/internal/nofollow"
+	"github.com/andreujuanc/atelier/internal/textutil"
 )
 
 // hookEvents lists the Claude Code hook events atelier installs, in order.
@@ -31,21 +32,16 @@ var hookEvents = []struct {
 	{"PermissionRequest", ""},
 }
 
-// ShellQuote quotes s as a single POSIX shell word using single quotes.
-func ShellQuote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
-}
-
 // HookCommand returns the hook command for event: the shell-quoted atlBin
 // followed by " hook <event>".
 func HookCommand(atlBin, event string) string {
-	return ShellQuote(atlBin) + " hook " + event
+	return textutil.ShellQuote(atlBin) + " hook " + event
 }
 
 // StatusLineCommand returns atelier's Claude Code status line command: the
 // shell-quoted atlBin followed by " statusline".
 func StatusLineCommand(atlBin string) string {
-	return ShellQuote(atlBin) + " statusline"
+	return textutil.ShellQuote(atlBin) + " statusline"
 }
 
 // WriteSettings writes <taskDir>/.claude/settings.json with atelier's hooks
@@ -299,7 +295,7 @@ func isAtlInvocation(cmd, atlBin string, args ...string) bool {
 	if raw == "" || !slices.Equal(strings.Fields(cmd[len(raw):]), args) {
 		return false
 	}
-	return raw == ShellQuote(atlBin) || word == atlBin || isAtlName(filepath.Base(word))
+	return raw == textutil.ShellQuote(atlBin) || word == atlBin || isAtlName(filepath.Base(word))
 }
 
 // isAtlName reports whether a binary basename looks like atelier's CLI:

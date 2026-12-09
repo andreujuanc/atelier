@@ -106,7 +106,7 @@ func headCommit(ctx context.Context, dir, gitDir, common string) (string, error)
 		return refCommit(ctx, dir, common, strings.TrimSpace(ref), reftable)
 	}
 	if !objectID.MatchString(head) {
-		return "", fmt.Errorf("read HEAD: not a commit id: %q", firstChars(head, 80))
+		return "", fmt.Errorf("read HEAD: not a commit id: %q", firstBytes(head, 80))
 	}
 	return head, nil
 }
@@ -162,7 +162,7 @@ func liveRef(d *nofollow.Dir, ref string) (id string, loose bool, err error) {
 	if err == nil {
 		id := strings.TrimSuffix(string(data), "\n")
 		if !objectID.MatchString(id) {
-			return "", true, fmt.Errorf("not a commit id: %q", firstChars(id, 80))
+			return "", true, fmt.Errorf("not a commit id: %q", firstBytes(id, 80))
 		}
 		return id, true, nil
 	}

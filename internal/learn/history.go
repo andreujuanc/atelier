@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/andreujuanc/atelier/internal/textutil"
 )
 
 // Pastes are the prompts Claude Code's input history (history.jsonl in its
@@ -104,7 +106,7 @@ func ReadHistory(r io.Reader, sessions map[string]bool, into *Pastes) error {
 	br := bufio.NewReaderSize(r, 64<<10)
 	var buf []byte
 	for {
-		line, tooLong, err := readLine(br, buf[:0], maxLine)
+		line, tooLong, err := textutil.ReadLine(br, buf[:0], maxLine)
 		buf = line
 		if !tooLong && into.n < maxPastes {
 			var h struct {

@@ -16,6 +16,7 @@ import (
 	"github.com/andreujuanc/atelier/internal/learn"
 	"github.com/andreujuanc/atelier/internal/model"
 	"github.com/andreujuanc/atelier/internal/palette"
+	"github.com/andreujuanc/atelier/internal/textutil"
 )
 
 // dotFor returns the glyph (one cell) and style of a task row's state dot.
@@ -566,7 +567,7 @@ func (m *Model) infoLines(t *app.TaskView, w int) []string {
 	if p := clean(task.Project); p != "" {
 		kv("project", lipgloss.NewStyle().Foreground(purple).Render(p))
 	}
-	kv("branch", orDash(clean(task.Branch)))
+	kv("branch", textutil.OrDash(clean(task.Branch)))
 	kv("ports", "+"+strconv.Itoa(task.PortOffset))
 	kv("dir", clean(m.be.TaskDir(task.Slug)))
 	if d := clean(firstLine(task.Description)); d != "" {
@@ -701,13 +702,6 @@ func taskTitle(t model.Task) string {
 		return s
 	}
 	return clean(t.Slug)
-}
-
-func orDash(s string) string {
-	if s == "" {
-		return "-"
-	}
-	return s
 }
 
 // statusLines is the status line; an error too long for it is shown whole

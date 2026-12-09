@@ -11,6 +11,7 @@ import (
 
 	"github.com/andreujuanc/atelier/internal/model"
 	"github.com/andreujuanc/atelier/internal/store"
+	"github.com/andreujuanc/atelier/internal/textutil"
 )
 
 const maxSymlinks = 40
@@ -41,7 +42,7 @@ func (d db) guard(ctx context.Context, in Input, env func(string) string) (int, 
 		// A path argument atl cannot read as a local path (a URI): no
 		// telling where the tool writes.
 		return 2, fmt.Sprintf("atelier: %s; refusing the %s tool call: the read-only repo guard cannot check where it writes (give a plain file path)",
-			in.badPaths[0], orDash(in.ToolName)), nil
+			in.badPaths[0], textutil.OrDash(in.ToolName)), nil
 	}
 	targets, decodeErr := inputTargets(in)
 	if len(targets) == 0 {
@@ -53,7 +54,7 @@ func (d db) guard(ctx context.Context, in Input, env func(string) string) (int, 
 			// to check, nothing to log.
 			return 0, "", nil
 		}
-		return 0, "", fmt.Errorf("ro guard: no file_path or notebook_path in %s tool_input", orDash(in.ToolName))
+		return 0, "", fmt.Errorf("ro guard: no file_path or notebook_path in %s tool_input", textutil.OrDash(in.ToolName))
 	}
 
 	task, err := d.guardTask(ctx, in, env)

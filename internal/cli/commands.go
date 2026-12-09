@@ -27,6 +27,7 @@ import (
 	"github.com/andreujuanc/atelier/internal/model"
 	"github.com/andreujuanc/atelier/internal/project"
 	"github.com/andreujuanc/atelier/internal/sandbox"
+	"github.com/andreujuanc/atelier/internal/textutil"
 	"github.com/andreujuanc/atelier/internal/tmux"
 	"github.com/andreujuanc/atelier/internal/workspace"
 )
@@ -470,13 +471,6 @@ func sessionsSummary(sessions []model.Session) string {
 	return fmt.Sprintf("%d (%s)", n, strings.Join(extra, ", "))
 }
 
-func orDash(s string) string {
-	if s == "" {
-		return "-"
-	}
-	return s
-}
-
 func (c *cli) lsCmd() *cobra.Command {
 	var status string
 	var asJSON bool
@@ -508,7 +502,7 @@ func (c *cli) lsCmd() *cobra.Command {
 			fmt.Fprintln(tw, "ID\tSLUG\tSTATUS\tPROJECT\tSESSIONS\tTITLE")
 			for _, v := range views {
 				t := v.Task
-				fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%s\t%s\n", t.ID, t.Slug, t.Status, orDash(t.Project),
+				fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%s\t%s\n", t.ID, t.Slug, t.Status, textutil.OrDash(t.Project),
 					sessionsSummary(v.Sessions), sanitize(t.Title))
 			}
 			return tw.Flush()

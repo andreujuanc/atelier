@@ -13,6 +13,7 @@ import (
 
 	"github.com/andreujuanc/atelier/internal/gitx"
 	"github.com/andreujuanc/atelier/internal/model"
+	"github.com/andreujuanc/atelier/internal/textutil"
 )
 
 // PRResult is the outcome of PR for one rw repo.
@@ -167,18 +168,7 @@ func (a *App) prRepo(ctx context.Context, t *model.Task, r model.TaskRepo, body 
 		}
 		return skip("gh: " + msg)
 	}
-	return PRResult{Repo: r.Name, URL: lastLine(stdout.String())}
-}
-
-// lastLine returns the last non-empty line of s, trimmed.
-func lastLine(s string) string {
-	lines := strings.Split(s, "\n")
-	for i := len(lines) - 1; i >= 0; i-- {
-		if l := strings.TrimSpace(lines[i]); l != "" {
-			return l
-		}
-	}
-	return ""
+	return PRResult{Repo: r.Name, URL: textutil.LastLine(stdout.String())}
 }
 
 // lastURL returns the last line of s that is an http(s) URL, or "".

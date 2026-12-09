@@ -7,6 +7,7 @@ import (
 	"os"
 
 	"github.com/andreujuanc/atelier/internal/nofollow"
+	"github.com/andreujuanc/atelier/internal/textutil"
 )
 
 // Antigravity (agy) reads a workspace's hooks from <taskdir>/.agents/hooks.json:
@@ -47,7 +48,7 @@ var agyHookEvents = []struct {
 // AgyHookCommand returns Antigravity's hook command for event: the
 // shell-quoted atlBin followed by " hook --harness antigravity <event>".
 func AgyHookCommand(atlBin, event string) string {
-	return ShellQuote(atlBin) + " hook --harness antigravity " + event
+	return textutil.ShellQuote(atlBin) + " hook --harness antigravity " + event
 }
 
 // AgyHooks returns atelier's hook definition (hooks.json's AgyHooksName

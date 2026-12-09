@@ -12,6 +12,7 @@ import (
 
 	"github.com/andreujuanc/atelier/internal/config"
 	"github.com/andreujuanc/atelier/internal/sandbox"
+	"github.com/andreujuanc/atelier/internal/textutil"
 )
 
 // assistantGuardMain runs the AssistantGuard event: no database, no store.
@@ -135,7 +136,7 @@ func AssistantGuard(in Input, p config.Paths) (exit int, msg string, err error) 
 	if !assistantGuardedTool(in.ToolName) {
 		return 0, "", nil
 	}
-	tool := orDash(in.ToolName)
+	tool := textutil.OrDash(in.ToolName)
 	refuse := func(reason string, err error) (int, string, error) {
 		return 2, fmt.Sprintf("atelier assistant: the %s tool call is not allowed (%s) — the assistant only manages tasks",
 			tool, reason), err

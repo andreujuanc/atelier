@@ -38,6 +38,7 @@ import (
 	"github.com/andreujuanc/atelier/internal/model"
 	"github.com/andreujuanc/atelier/internal/sandbox"
 	"github.com/andreujuanc/atelier/internal/store"
+	"github.com/andreujuanc/atelier/internal/textutil"
 	"github.com/andreujuanc/atelier/internal/workspace"
 )
 
@@ -432,7 +433,7 @@ func (d db) guardPartialWith(partial func([]byte) (Input, bool), stderr io.Write
 // large for the ro guard and returns exit code 2.
 func refuseOversized(stderr io.Writer, tool string) int {
 	fmt.Fprintf(stderr, "atelier: hook input exceeds %d bytes; refusing the %s tool call because the read-only repo guard cannot inspect it\n",
-		maxInput, orDash(tool))
+		maxInput, textutil.OrDash(tool))
 	return 2
 }
 
@@ -566,7 +567,7 @@ func skipRest(dec *json.Decoder, tok json.Token) error {
 // the error goes to stderr instead (never stdout).
 func logError(p config.Paths, stderr io.Writer, event, sid string, err error) {
 	line := fmt.Sprintf("%s event=%s session_id=%s error=%s\n", time.Now().Format(time.RFC3339),
-		logField(orDash(event)), logField(orDash(sid)), logField(err.Error()))
+		logField(textutil.OrDash(event)), logField(textutil.OrDash(sid)), logField(err.Error()))
 	if p.StateDir != "" {
 		if mkErr := p.EnsureStateDir(); mkErr == nil {
 			f, ferr := os.OpenFile(p.HookLog(), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
@@ -607,13 +608,6 @@ func logField(s string) string {
 		}
 	}
 	return b.String()
-}
-
-func orDash(s string) string {
-	if s == "" {
-		return "-"
-	}
-	return s
 }
 
 // Handle is the testable core of `atl hook`. It returns the exit code (2

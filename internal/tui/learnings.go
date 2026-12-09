@@ -22,6 +22,7 @@ import (
 	"github.com/andreujuanc/atelier/internal/app"
 	"github.com/andreujuanc/atelier/internal/learn"
 	"github.com/andreujuanc/atelier/internal/store"
+	"github.com/andreujuanc/atelier/internal/textutil"
 )
 
 // The learnings view (L) reviews what atl learn proposes, as `atl
@@ -745,7 +746,7 @@ func (m *Model) learnDone(msg execDoneMsg) tea.Cmd {
 	if msg.err != nil {
 		text := "learn: " + msg.err.Error()
 		if msg.stderr != nil {
-			if s := lastLine(msg.stderr.String()); s != "" {
+			if s := textutil.LastLine(msg.stderr.String()); s != "" {
 				// atl says "atl: learn: …" itself: one "learn: ".
 				text = "learn: " + strings.TrimPrefix(strings.TrimPrefix(s, "atl: "), "learn: ")
 			}

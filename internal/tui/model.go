@@ -15,6 +15,7 @@ import (
 
 	"github.com/andreujuanc/atelier/internal/app"
 	"github.com/andreujuanc/atelier/internal/model"
+	"github.com/andreujuanc/atelier/internal/textutil"
 )
 
 // Refresh intervals.
@@ -1306,7 +1307,7 @@ func (m *Model) execDone(msg execDoneMsg) tea.Cmd {
 		prefix := strings.TrimSpace(msg.op + " " + msg.slug)
 		text := prefix + ": " + msg.err.Error()
 		if msg.stderr != nil {
-			if s := lastLine(msg.stderr.String()); s != "" {
+			if s := textutil.LastLine(msg.stderr.String()); s != "" {
 				text = prefix + ": " + s
 			}
 		}
@@ -1315,11 +1316,6 @@ func (m *Model) execDone(msg execDoneMsg) tea.Cmd {
 		m.setOK("attached " + msg.slug)
 	}
 	return m.reload()
-}
-
-func lastLine(s string) string {
-	lines := strings.Split(strings.TrimSpace(s), "\n")
-	return strings.TrimSpace(lines[len(lines)-1])
 }
 
 // isDirtyErr reports whether a done/cancel refusal is about uncommitted

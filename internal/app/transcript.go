@@ -22,6 +22,7 @@ import (
 	"github.com/andreujuanc/atelier/internal/learn"
 	"github.com/andreujuanc/atelier/internal/model"
 	"github.com/andreujuanc/atelier/internal/nofollow"
+	"github.com/andreujuanc/atelier/internal/textutil"
 )
 
 // Turn is one condensed conversation turn of a Claude Code transcript.
@@ -178,7 +179,7 @@ func parseTranscript(r io.Reader, keep int) ([]Turn, error) {
 	var turns []turnText
 	var buf []byte
 	for {
-		line, tooLong, err := readLine(br, buf[:0], maxTranscriptLine)
+		line, tooLong, err := textutil.ReadLine(br, buf[:0], maxTranscriptLine)
 		buf = line
 		if !tooLong && len(bytes.TrimSpace(line)) > 0 {
 			if role, text, at, ok := parseEntry(line); ok {
@@ -206,25 +207,6 @@ func parseTranscript(r io.Reader, keep int) ([]Turn, error) {
 				err = nil
 			}
 			return out, err
-		}
-	}
-}
-
-// readLine reads the next line from br into buf, its newline included (the
-// last line may have none, with io.EOF). A line longer than max is read to
-// its end but not kept: tooLong, and line empty.
-func readLine(br *bufio.Reader, buf []byte, max int) (line []byte, tooLong bool, err error) {
-	for {
-		chunk, err := br.ReadSlice('\n')
-		if !tooLong {
-			if len(buf)+len(chunk) > max {
-				tooLong, buf = true, buf[:0]
-			} else {
-				buf = append(buf, chunk...)
-			}
-		}
-		if err != bufio.ErrBufferFull {
-			return buf, tooLong, err
 		}
 	}
 }

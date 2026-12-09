@@ -145,9 +145,8 @@ func (r *reposAsk) checked(msg reposCheckedMsg) bool {
 	return true
 }
 
-// abbrev shows p with the home directory as "~".
-func (r *reposAsk) abbrev(p string) string {
-	h := r.p.Home
+// abbrevHome shows p with the home directory h as "~".
+func abbrevHome(h, p string) string {
 	if h == "" || h == "/" {
 		return p
 	}
@@ -186,11 +185,11 @@ func (r *reposAsk) lines(w, h int, intro []string, spin string) []string {
 	var out []string
 	add := func(s string, st lipgloss.Style) { out = append(out, wrapText(s, w, w, st)...) }
 	if r.abs != "" {
-		out = append(out, trunc(okStyle.Render("✓ ")+titleStyle.Render("Repos dir: "+clean(r.abbrev(r.abs))), w))
+		out = append(out, trunc(okStyle.Render("✓ ")+titleStyle.Render("Repos dir: "+clean(abbrevHome(r.p.Home, r.abs))), w))
 		add(clean(r.foundText()), lipgloss.NewStyle())
 		where := "atelier.toml"
 		if r.p.File != "" {
-			where = r.abbrev(r.p.File)
+			where = abbrevHome(r.p.Home, r.p.File)
 		}
 		add("Saved as repos in "+clean(where)+".", dimStyle)
 		return cut(out, h)
@@ -373,7 +372,7 @@ func (m *Model) reposChecked(msg reposCheckedMsg) tea.Cmd {
 		return nil
 	}
 	m.reposAsk, m.mode = nil, m.reposBack
-	text := "repos dir: " + r.abbrev(r.abs) + " (" + r.foundText() + "), saved in atelier.toml"
+	text := "repos dir: " + abbrevHome(r.p.Home, r.abs) + " (" + r.foundText() + "), saved in atelier.toml"
 	if m.reposEnv {
 		m.setStatusErr(text+"; but $ATL_REPOS in your environment overrides it: change or unset it", true)
 		return m.refreshSetup()

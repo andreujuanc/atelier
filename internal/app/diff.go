@@ -13,6 +13,7 @@ import (
 
 	"github.com/andreujuanc/atelier/internal/gitx"
 	"github.com/andreujuanc/atelier/internal/model"
+	"github.com/andreujuanc/atelier/internal/textutil"
 )
 
 // Diff writes, for each rw repo of the task in order, a header
@@ -40,7 +41,7 @@ func (a *App) Diff(ctx context.Context, ref string, w io.Writer, color bool) err
 			}
 		}
 		n++
-		if _, err := fmt.Fprintf(w, "==> %s (%s vs %s)\n", r.Name, t.Branch, shortSHA(r.BaseCommit)); err != nil {
+		if _, err := fmt.Fprintf(w, "==> %s (%s vs %s)\n", r.Name, t.Branch, textutil.ShortSHA(r.BaseCommit)); err != nil {
 			return err
 		}
 		wt, err := a.checkWorktree(ctx, t, r) // a check, not a guarantee: the task can still swap it afterwards
@@ -88,11 +89,4 @@ func quotePath(p string) string {
 		return strconv.Quote(p)
 	}
 	return p
-}
-
-func shortSHA(s string) string {
-	if len(s) > 8 {
-		return s[:8]
-	}
-	return s
 }

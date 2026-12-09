@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/andreujuanc/atelier/internal/textutil"
 )
 
 // Prompt kinds.
@@ -110,7 +112,7 @@ func parse(r io.Reader, cfg Config, pastes *Pastes, emit func(Prompt)) error {
 	reply := tail{max: cfg.ReplySnippet}
 	var buf []byte
 	for {
-		line, tooLong, err := readLine(br, buf[:0], maxLine)
+		line, tooLong, err := textutil.ReadLine(br, buf[:0], maxLine)
 		buf = line
 		if !tooLong && len(bytes.TrimSpace(line)) > 0 {
 			var e entry
@@ -421,23 +423,4 @@ func lastRunes(s string, n int) string {
 		i -= size
 	}
 	return s[i:]
-}
-
-// readLine reads the next line from br into buf, its newline included (the
-// last line may have none, with io.EOF). A line longer than max is read to
-// its end but not kept: tooLong, and line empty. (As app's readLine.)
-func readLine(br *bufio.Reader, buf []byte, max int) (line []byte, tooLong bool, err error) {
-	for {
-		chunk, err := br.ReadSlice('\n')
-		if !tooLong {
-			if len(buf)+len(chunk) > max {
-				tooLong, buf = true, buf[:0]
-			} else {
-				buf = append(buf, chunk...)
-			}
-		}
-		if err != bufio.ErrBufferFull {
-			return buf, tooLong, err
-		}
-	}
 }

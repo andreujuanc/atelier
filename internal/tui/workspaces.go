@@ -18,6 +18,7 @@ import (
 	"github.com/andreujuanc/atelier/internal/app"
 	"github.com/andreujuanc/atelier/internal/harness"
 	"github.com/andreujuanc/atelier/internal/sandbox"
+	"github.com/andreujuanc/atelier/internal/textutil"
 	"github.com/andreujuanc/atelier/internal/workspace"
 )
 
@@ -425,7 +426,7 @@ func (m *WorkspacePicker) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// Its output was on the terminal; its last line here, and the
 			// workspace selected: its setup checklist says what is left.
 			text := "atl image build: " + firstLine(msg.err.Error())
-			if s := lastLine(msg.stderr); s != "" {
+			if s := textutil.LastLine(msg.stderr); s != "" {
 				text = "atl image build: " + strings.TrimPrefix(s, "atl: ")
 			}
 			m.mode, m.created = wsNormal, nil
@@ -644,7 +645,7 @@ func (m *WorkspacePicker) reposChecked(p *workspace.Plan, err error) tea.Cmd {
 		m.setStatus(firstLine(err.Error()), true)
 		return nil
 	}
-	m.newRepos, m.reposShown = p.ReposDir, m.abbrev(p.ReposDir)
+	m.newRepos, m.reposShown = p.ReposDir, abbrevHome(m.s.Home, p.ReposDir)
 	if n := len(p.ReposFound); n > 0 {
 		m.reposShown += fmt.Sprintf(" (%d git repo(s): %s)", n, strings.Join(p.ReposFound, ", "))
 	}
@@ -796,7 +797,7 @@ func (m *WorkspacePicker) buildKey(key string) tea.Cmd {
 // written, then whether to build its task image now.
 func (m *WorkspacePicker) buildLines(w, h int) []string {
 	p := m.created
-	out := []string{trunc(okStyle.Render("✓ ")+titleStyle.Render("Workspace "+clean(p.Name)+" created")+dimStyle.Render("  "+clean(m.abbrev(p.Dir))), w), ""}
+	out := []string{trunc(okStyle.Render("✓ ")+titleStyle.Render("Workspace "+clean(p.Name)+" created")+dimStyle.Render("  "+clean(abbrevHome(m.s.Home, p.Dir))), w), ""}
 	for _, s := range p.Settings {
 		out = append(out, trunc("  • "+clean(s.String()), w))
 	}
@@ -899,21 +900,6 @@ func (m *WorkspacePicker) clampOffset() {
 
 // --- view ---
 
-// abbrev shows p with the home directory as "~".
-func (m *WorkspacePicker) abbrev(p string) string {
-	h := m.s.Home
-	if h == "" || h == "/" {
-		return p
-	}
-	if p == h {
-		return "~"
-	}
-	if rest, ok := strings.CutPrefix(p, h+"/"); ok {
-		return "~/" + rest
-	}
-	return p
-}
-
 // boxed reports whether the list is drawn in a box (room enough).
 func (m *WorkspacePicker) boxed() bool { return m.width >= 24 && m.height >= 8 }
 
@@ -936,7 +922,7 @@ func (m *WorkspacePicker) render() string {
 	if w <= 0 || h <= 0 {
 		return ""
 	}
-	head := brandStyle.Render(" atelier ") + " " + titleStyle.Render("workspaces") + dimStyle.Render("  "+clean(m.abbrev(m.s.Root)))
+	head := brandStyle.Render(" atelier ") + " " + titleStyle.Render("workspaces") + dimStyle.Render("  "+clean(abbrevHome(m.s.Home, m.s.Root)))
 	lines := []string{trunc(head, w)}
 	var body []string
 	title := "Workspaces"
@@ -1004,7 +990,7 @@ func (m *WorkspacePicker) listLines(w, h int) []string {
 	case !m.loaded:
 		msg = "loading…"
 	case len(m.rows) == 0:
-		out := wrapText("no workspaces in "+clean(m.abbrev(m.s.Root))+" yet — press n to create one.", w, w, titleStyle)
+		out := wrapText("no workspaces in "+clean(abbrevHome(m.s.Home, m.s.Root))+" yet — press n to create one.", w, w, titleStyle)
 		out = append(out, "")
 		intro := "A workspace holds your tasks, the repos they work on and its settings. n asks its name, " +
 			"its repos dir, the agents of its task image (Claude Code, Antigravity or both) and its default harness, " +
@@ -1041,7 +1027,7 @@ func (m *WorkspacePicker) rowLine(r workspace.Entry, sel bool, w, nameW int) str
 	if !r.Workspace {
 		name = dimStyle
 	}
-	segs := []seg{{padRight(clean(r.Name), nameW), name}, {"  " + clean(m.abbrev(r.Dir)), dimStyle}}
+	segs := []seg{{padRight(clean(r.Name), nameW), name}, {"  " + clean(abbrevHome(m.s.Home, r.Dir)), dimStyle}}
 	if !r.Workspace {
 		segs = append(segs, seg{"  not adopted", warnStyle.Bold(false)})
 	}
@@ -1057,7 +1043,7 @@ func (m *WorkspacePicker) adoptLines(w, h int) []string {
 	}
 	p := m.adopt
 	out := []string{
-		trunc(markStyle.Render("Adopt "+clean(m.abbrev(p.Dir))+" as workspace "+clean(p.Name)+"?"), w),
+		trunc(markStyle.Render("Adopt "+clean(abbrevHome(m.s.Home, p.Dir))+" as workspace "+clean(p.Name)+"?"), w),
 		dimStyle.Render(trunc("It writes "+workspace.File+" (keeping what is there) with:", w)),
 		"",
 	}
@@ -1161,7 +1147,7 @@ func (m *WorkspacePicker) helpLine(w int) string {
 				return errStyle.Render(trunc("✗ "+clean(err.Error()), w))
 			}
 			if r := m.row(name); r != nil && !r.Workspace {
-				items = []helpItem{{"", clean(m.abbrev(r.Dir)) + " exists without " + workspace.File + ": it is adopted (asked at the end)"},
+				items = []helpItem{{"", clean(abbrevHome(m.s.Home, r.Dir)) + " exists without " + workspace.File + ": it is adopted (asked at the end)"},
 					{"enter", "next: its repos dir"}, {"esc", "cancel"}}
 			}
 		}

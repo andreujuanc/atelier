@@ -415,7 +415,7 @@ func syncReftable(ctx context.Context, dir string, d *nofollow.Dir, edits func(p
 					continue
 				}
 				if !reftableName.MatchString(name) {
-					return false, fmt.Errorf("unexpected table %q", firstChars(name, 80))
+					return false, fmt.Errorf("unexpected table %q", firstBytes(name, 80))
 				}
 				data, err := os.ReadFile(filepath.Join(priv, "reftable", name))
 				if err == nil {
