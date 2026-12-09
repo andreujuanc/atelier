@@ -763,8 +763,8 @@ func (a *App) SetStatus(ctx context.Context, ref string, st model.Status) error 
 // canonical clone only. It also clears what is left of the task's sandbox
 // (see removeSandbox), writes CLAUDE.md and the settings and runs the
 // project's setup in each new worktree (a failure is a warning). If a step
-// fails, what this call made is undone, the task stays closed and the error
-// says what failed.
+// fails, what this call made is undone (the sandbox the setup started
+// included), the task stays closed and the error says what failed.
 func (a *App) reopen(ctx context.Context, t *model.Task, to model.Status) error {
 	if err := outsideSandbox("reopen a task"); err != nil {
 		return err
@@ -817,6 +817,12 @@ func (a *App) reopen(ctx context.Context, t *model.Task, to model.Status) error 
 		a.warnf("setup for task %s failed (task reopened): %v", t.Slug, err)
 	}
 	if err := a.Store.ReopenTask(ctx, t.ID, to, rebased); err != nil {
+		// The setup may have started the task's gate and container, with
+		// the new worktrees mounted: they go first. Not with ctx, which a
+		// Ctrl-C during the setup may have cancelled (and so this error).
+		if a.Sandbox != nil || fileExists(a.Paths.RunDir(t.Slug)) {
+			a.removeSandbox(context.WithoutCancel(ctx), t)
+		}
 		undo()
 		return fail(err)
 	}

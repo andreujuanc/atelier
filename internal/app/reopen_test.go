@@ -373,6 +373,75 @@ func TestReopenSandboxed(t *testing.T) {
 	}
 }
 
+// A reopen that fails after the project's setup started the task's sandbox
+// (Ctrl-C during the setup cancels the context, and so the store update)
+// removes that sandbox too: no container, gate or run dir is left for the
+// task, which stays closed.
+func TestReopenFailureRemovesSandbox(t *testing.T) {
+	e := newTaskEnv(t)
+	ctx := context.Background()
+	e.addRepo(t, "api", "main")
+	atl := filepath.Join(e.root, "atl-binary")
+	if err := os.WriteFile(atl, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", testToken)
+	fd := &fakeDocker{}
+	e.app.AtlBin = atl
+	e.app.Sandbox = &sandbox.Config{Image: "task-image"}
+	e.app.Docker = fd.run
+	e.app.StartGate = func(string, string, int64, string, string, []string) error { return nil }
+	e.writeProject(t, "shop", "setup = 'true'\n[[repos]]\nname = \"api\"\n")
+
+	task, err := e.app.NewTask(ctx, NewTaskOpts{Title: "boxed", Project: "shop"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.app.Done(ctx, task.Slug, false); err != nil {
+		t.Fatal(err)
+	}
+	fd.mu.Lock()
+	left := fd.label != ""
+	fd.mu.Unlock()
+	if left {
+		t.Fatal("test setup: a container is left after done")
+	}
+	rms := len(fd.find("rm"))
+
+	cctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	e.app.Docker = func(c context.Context, args ...string) (string, error) {
+		out, err := fd.run(c, args...)
+		if len(args) > 0 && args[0] == "run" {
+			cancel() // Ctrl-C while the setup runs in the new container
+		}
+		return out, err
+	}
+	err = e.app.SetStatus(cctx, task.Slug, model.StatusActive)
+	if err == nil || !strings.Contains(err.Error(), "it stays done") {
+		t.Fatalf("err = %v", err)
+	}
+	got, err := e.app.Store.GetTask(ctx, task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != model.StatusDone {
+		t.Fatalf("status = %s, want done", got.Status)
+	}
+	if exists(e.app.Paths.TaskDir(task.Slug)) {
+		t.Fatal("task dir left behind")
+	}
+	if exists(e.app.Paths.RunDir(task.Slug)) {
+		t.Fatal("run dir left behind")
+	}
+	fd.mu.Lock()
+	label := fd.label
+	fd.mu.Unlock()
+	if label != "" || len(fd.find("rm")) == rms {
+		t.Fatalf("the setup's container was not removed: %q", fd.calls)
+	}
+}
+
 // A task closed with `atl status` keeps its worktree, registered in git;
 // removed by hand afterwards, the reopen still makes it again (git would
 // refuse a path it still has registered, "missing but already registered").
