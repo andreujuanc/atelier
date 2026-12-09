@@ -211,7 +211,7 @@ func (s *Store) UpdateSession(ctx context.Context, sess *model.Session) error {
 }
 
 // Every state change clears a session's background (see
-// model.Session.Background), except SetIdle, which sets it.
+// model.Session.Background), except SetLiveState, which sets it.
 
 // SetSessionState sets a session's state and last_event_at (now if at is zero).
 func (s *Store) SetSessionState(ctx context.Context, id int64, st model.SessionState, at time.Time) error {
@@ -222,11 +222,41 @@ func (s *Store) SetSessionState(ctx context.Context, id int64, st model.SessionS
 		string(st), toMS(normTime(at)), id)
 }
 
-// SetIdle sets a session idle (last_event_at = at, now if zero) with the
-// background work its Claude still has in flight, one per line ("": none).
-func (s *Store) SetIdle(ctx context.Context, id int64, background string, at time.Time) error {
-	return s.execOne(ctx, "session", id, `UPDATE sessions SET state = 'idle', last_event_at = ?, background = ? WHERE id = ?`,
-		toMS(normTime(at)), background, id)
+// atLaunch is the condition (two arguments, both the launch) that a
+// session is still at launch, the LaunchSeq the Claude (or Antigravity)
+// sending an event was started at ($ATL_LAUNCH), if launch is not
+// negative. The record of that launch's window (SetSessionLaunch) bumps it
+// to launch+1; a session launched again since (claimed for a resume, which
+// bumps it further) is not at launch: the event is its old Claude's,
+// coming late.
+const atLaunch = `(? < 0 OR launch_seq <= ? + 1)`
+
+// liveAtLaunch is the condition (two arguments, both the launch) that a
+// session is live (running, waiting, idle) and still at launch (atLaunch).
+// A session atl itself stopped or ended is not: only a SessionStart (its
+// resume) makes it live again.
+const liveAtLaunch = `state IN ('running', 'waiting', 'idle') AND ` + atLaunch
+
+// hookStateChange is the condition (two arguments, both the launch) of the
+// state changes the hooks make (SetLiveState, OpenPrompt): liveAtLaunch,
+// or a row the hooks made (hookMadeClaude), which no launch of atl's can
+// be late from and which Recover ends while its Claude may still run
+// (EndStaleHookSessions): that Claude's next event sets it live again.
+const hookStateChange = `((` + liveAtLaunch + `) OR (` + hookMadeClaude + `))`
+
+// SetLiveState sets a live session's state to st, which must be live, and
+// last_event_at (now if at is zero), reporting whether it did, with the
+// background work its Claude still has in flight, one per line ("": none;
+// only a Stop, to idle, reports any). A session that is not live or not at
+// launch (liveAtLaunch) is left as it is: the event is late, from a Claude
+// atl stopped, ended or launched again since; except a row the hooks made
+// (see hookStateChange). An unknown id is not an error.
+func (s *Store) SetLiveState(ctx context.Context, id, launch int64, st model.SessionState, background string, at time.Time) (bool, error) {
+	if !st.Live() {
+		return false, fmt.Errorf("store: %q is not a live session state", st)
+	}
+	return s.changed(ctx, `UPDATE sessions SET state = ?, last_event_at = ?, background = ?
+		WHERE id = ? AND `+hookStateChange, string(st), toMS(normTime(at)), background, id, launch, launch)
 }
 
 // Launch identifies one launch of a live session's window, as observed by
@@ -442,13 +472,16 @@ func (s *Store) EndHookAgySessions(ctx context.Context, at time.Time) (int64, er
 	return res.RowsAffected()
 }
 
-// hookClaudeRow is the condition on sessions for a live Claude Code row
-// the hooks made, for a Claude atl did not launch (a nested `claude -p`,
-// one started by hand in the task dir): atl names every row it launches
+// hookMadeClaude is the condition on sessions for a Claude Code row the
+// hooks made, for a Claude atl did not launch (a nested `claude -p`, one
+// started by hand in the task dir): atl names every row it launches
 // (CreateNamedSession) and a resume names it too, so such a row has no
 // name, no window and launch sequence 0.
-const hookClaudeRow = `harness = 'claude' AND state IN ('running', 'waiting', 'idle')
-	AND tmux_target = '' AND name = '' AND launch_seq = 0`
+const hookMadeClaude = `harness = 'claude' AND tmux_target = '' AND name = '' AND launch_seq = 0`
+
+// hookClaudeRow is the condition on sessions for a live row the hooks made
+// (hookMadeClaude).
+const hookClaudeRow = `state IN ('running', 'waiting', 'idle') AND ` + hookMadeClaude
 
 // EndStaleHookSessions ends (last_event_at = at, now if zero) the live
 // Claude Code rows the hooks made (see hookClaudeRow) that had no event
@@ -488,11 +521,11 @@ func (s *Store) EndExtraHookSessions(ctx context.Context, taskID int64, keep int
 // killed then must not make it unresumable. launch, if not negative, is
 // the LaunchSeq the ending Claude was started at: a session launched again
 // since (claimed for a resume, which bumps it past launch+1) is left as it
-// is too, as that is its old Claude ending late.
+// is too, as that is its old Claude ending late. The same guard as
+// SetLiveState's (liveAtLaunch).
 func (s *Store) EndLive(ctx context.Context, id, launch int64, at time.Time) (bool, error) {
 	return s.changed(ctx, `UPDATE sessions SET state = 'ended', last_event_at = ?, background = ''
-		WHERE id = ? AND state IN ('running', 'waiting', 'idle') AND (? < 0 OR launch_seq <= ? + 1)`,
-		toMS(normTime(at)), id, launch, launch)
+		WHERE id = ? AND `+liveAtLaunch, toMS(normTime(at)), id, launch, launch)
 }
 
 // SetStateIf moves a session from state from to state to (last_event_at =
@@ -514,15 +547,18 @@ func (s *Store) TouchSession(ctx context.Context, id int64, at time.Time) error 
 
 // OpenPrompt records that agent ("" for the main agent, else a subagent's
 // id) of session id has a permission prompt open, and sets the session
-// waiting (last_event_at = at, now if zero). The prompt is recorded first,
-// so a ClosePrompt of another agent running at the same time cannot set
-// the session running in between.
-func (s *Store) OpenPrompt(ctx context.Context, id int64, agent string, at time.Time) error {
-	if _, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO session_prompts (session_id, agent_id) VALUES (?, ?)`,
-		id, agent); err != nil {
-		return err
+// waiting (last_event_at = at, now if zero), reporting whether it did. The
+// prompt is recorded first, so a ClosePrompt of another agent running at
+// the same time cannot set the session running in between. A session that
+// is not live or not at launch (see SetLiveState) is left as it is and
+// gets no prompt. An unknown id is not an error.
+func (s *Store) OpenPrompt(ctx context.Context, id, launch int64, agent string, at time.Time) (bool, error) {
+	if _, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO session_prompts (session_id, agent_id)
+		SELECT ?, ? WHERE EXISTS (SELECT 1 FROM sessions WHERE id = ? AND `+hookStateChange+`)`,
+		id, agent, id, launch, launch); err != nil {
+		return false, err
 	}
-	return s.SetSessionState(ctx, id, model.StateWaiting, at)
+	return s.SetLiveState(ctx, id, launch, model.StateWaiting, "", at)
 }
 
 // ClosePrompt records that agent of session id ran a tool, so its
@@ -530,21 +566,27 @@ func (s *Store) OpenPrompt(ctx context.Context, id int64, agent string, at time.
 // of the session still has one open, it moves the session from waiting
 // to running (last_event_at = at, now if zero), reporting whether it did.
 // A waiting session without any prompt recorded (set waiting by a
-// Notification alone) is moved too. An unknown id is not an error.
-func (s *Store) ClosePrompt(ctx context.Context, id int64, agent string, at time.Time) (bool, error) {
-	if _, err := s.db.ExecContext(ctx, `DELETE FROM session_prompts WHERE session_id = ? AND agent_id = ?`,
-		id, agent); err != nil {
+// Notification alone) is moved too. A session no longer at launch (see
+// atLaunch) is left as it is, its prompts too: the tool ran in its old
+// Claude. An unknown id is not an error.
+func (s *Store) ClosePrompt(ctx context.Context, id, launch int64, agent string, at time.Time) (bool, error) {
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM session_prompts WHERE session_id = ? AND agent_id = ?
+		AND EXISTS (SELECT 1 FROM sessions WHERE id = ? AND `+atLaunch+`)`,
+		id, agent, id, launch, launch); err != nil {
 		return false, err
 	}
 	return s.changed(ctx, `UPDATE sessions SET state = 'running', last_event_at = ?, background = ''
-		WHERE id = ? AND state = 'waiting' AND NOT EXISTS (SELECT 1 FROM session_prompts WHERE session_id = ?)`,
-		toMS(normTime(at)), id, id)
+		WHERE id = ? AND state = 'waiting' AND `+atLaunch+`
+		AND NOT EXISTS (SELECT 1 FROM session_prompts WHERE session_id = ?)`,
+		toMS(normTime(at)), id, launch, launch, id)
 }
 
 // ClearPrompts forgets every permission prompt recorded open in session id
-// (see OpenPrompt): its turn ended or a new one started.
-func (s *Store) ClearPrompts(ctx context.Context, id int64) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM session_prompts WHERE session_id = ?`, id)
+// (see OpenPrompt): its turn ended or a new one started; unless it is no
+// longer at launch (see atLaunch), as then that happened in its old Claude.
+func (s *Store) ClearPrompts(ctx context.Context, id, launch int64) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM session_prompts WHERE session_id = ?
+		AND EXISTS (SELECT 1 FROM sessions WHERE id = ? AND `+atLaunch+`)`, id, id, launch, launch)
 	return err
 }
 

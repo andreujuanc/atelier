@@ -756,6 +756,15 @@ func transcriptIn(dir, path string) error {
 // transitionState applies event's state change to session id; launch is
 // the session's launch the event's Claude was started at (envLaunch).
 //
+// Only a SessionStart (a resume) makes a session atl stopped or ended live
+// again. Every other event changes the state of a live session at launch
+// only (store.SetLiveState): one atl stopped, ended or launched again
+// since gets it late, from its old Claude (still finishing a turn, or
+// being killed), and keeps its state; the event only bumps last_event_at.
+// A row the hooks made (a Claude atl did not launch) is the exception:
+// Recover ends it while its Claude may still run, whose next event sets
+// it live again.
+//
 // A session is waiting while one of its agents (the main one, or one of
 // its subagents, which run at the same time) has a permission prompt open:
 // from its PermissionRequest until that agent runs a tool again (its
@@ -765,8 +774,15 @@ func transcriptIn(dir, path string) error {
 // a permission Notification alone (from a Claude Code without the
 // PermissionRequest hook) ends at any tool call, as no prompt is recorded.
 func transitionState(ctx context.Context, event string, in Input, id, launch int64, st *store.Store, now time.Time) error {
+	// touchUnless bumps last_event_at when the event changed nothing.
+	touchUnless := func(ok bool, err error) error {
+		if err != nil || ok {
+			return err
+		}
+		return st.TouchSession(ctx, id, now)
+	}
 	if endsTurn(event, in) {
-		if err := st.ClearPrompts(ctx, id); err != nil {
+		if err := st.ClearPrompts(ctx, id, launch); err != nil {
 			return err
 		}
 	}
@@ -787,30 +803,23 @@ func transitionState(ctx context.Context, event string, in Input, id, launch int
 		}
 		return st.SetClaudeSession(ctx, id, in.SessionID, now)
 	case EventUserPromptSubmit:
-		return st.SetSessionState(ctx, id, model.StateRunning, now)
+		return touchUnless(st.SetLiveState(ctx, id, launch, model.StateRunning, "", now))
 	case EventNotification:
 		if isPermissionPrompt(in) {
-			return st.SetSessionState(ctx, id, model.StateWaiting, now)
+			return touchUnless(st.SetLiveState(ctx, id, launch, model.StateWaiting, "", now))
 		}
 		return st.TouchSession(ctx, id, now)
 	case EventPermissionRequest:
-		return st.OpenPrompt(ctx, id, in.AgentID, now)
+		return touchUnless(st.OpenPrompt(ctx, id, launch, in.AgentID, now))
 	case EventPostToolUse, EventPostToolUseFailure:
-		ok, err := st.ClosePrompt(ctx, id, in.AgentID, now)
-		if err != nil || ok {
-			return err
-		}
-		return st.TouchSession(ctx, id, now)
+		return touchUnless(st.ClosePrompt(ctx, id, launch, in.AgentID, now))
 	case EventStop:
-		return st.SetIdle(ctx, id, strings.Join(backgroundLines(in.BackgroundTasks), "\n"), now)
+		bg := strings.Join(backgroundLines(in.BackgroundTasks), "\n")
+		return touchUnless(st.SetLiveState(ctx, id, launch, model.StateIdle, bg, now))
 	case EventSessionEnd:
 		// Only a live session ends: one atl stopped or ended itself gets this
 		// from its Claude being killed, and stays as atl left it (resumable).
-		ok, err := st.EndLive(ctx, id, launch, now)
-		if err != nil || ok {
-			return err
-		}
-		return st.TouchSession(ctx, id, now)
+		return touchUnless(st.EndLive(ctx, id, launch, now))
 	}
 	return nil
 }

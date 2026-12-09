@@ -743,6 +743,63 @@ func TestHookSessionUpdates(t *testing.T) {
 		t.Error("SetStateIf with invalid state: want error")
 	}
 
+	// SetLiveState: only a live session (a stopped or ended one stays as atl
+	// left it), and only one still at the event's launch (launch_seq at most
+	// launch+1; a negative launch: any).
+	for _, st := range model.AllSessionStates {
+		for _, launch := range []int64{-1, 0} { // launch_seq 0, or 1 once the launch's window is recorded
+			before := mk(st)
+			ok, err := s.SetLiveState(ctx, before.ID, launch, model.StateWaiting, "", at)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if ok != st.Live() {
+				t.Errorf("SetLiveState(launch %d) from %s = %v", launch, st, ok)
+			}
+			want := before
+			if st.Live() {
+				want.State, want.LastEventAt = model.StateWaiting, at
+			}
+			if g := get(before.ID); g != want {
+				t.Errorf("SetLiveState(launch %d) from %s: %+v, want %+v", launch, st, g, want)
+			}
+		}
+	}
+	// Claimed for a resume since: launch_seq 3, past the old launch 0 + 1.
+	resumed := mk(model.StateStopped)
+	for _, step := range []func() error{
+		func() error { return s.SetSessionLaunch(ctx, resumed.ID, "@7", "n") },
+		func() error { _, err := s.ClaimFrom(ctx, resumed.ID, model.StateStopped, at); return err },
+		func() error { return s.SetSessionLaunch(ctx, resumed.ID, "@8", "n") },
+	} {
+		if err := step(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if ok, err := s.SetLiveState(ctx, resumed.ID, 0, model.StateRunning, "", at); ok || err != nil {
+		t.Errorf("SetLiveState of the old launch = %v, %v", ok, err)
+	}
+	if ok, err := s.SetLiveState(ctx, resumed.ID, 2, model.StateRunning, "", at); !ok || err != nil {
+		t.Errorf("SetLiveState of the resumed launch = %v, %v", ok, err)
+	}
+	// Except a row the hooks made (no name, no window, never launched):
+	// Recover ends it while its Claude may still run.
+	hookRow := &model.Session{TaskID: task.ID, ClaudeSessionID: "stray", State: model.StateEnded}
+	if err := s.CreateSession(ctx, hookRow); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := s.SetLiveState(ctx, hookRow.ID, -1, model.StateRunning, "", at); !ok || err != nil || get(hookRow.ID).State != model.StateRunning {
+		t.Errorf("SetLiveState of an ended hook-made row = %v, %v: %s", ok, err, get(hookRow.ID).State)
+	}
+	if ok, err := s.SetLiveState(ctx, 9999, -1, model.StateRunning, "", at); ok || err != nil {
+		t.Errorf("SetLiveState(9999) = %v, %v", ok, err)
+	}
+	for _, st := range []model.SessionState{model.StateStopped, model.StateEnded, "bogus"} {
+		if _, err := s.SetLiveState(ctx, resumed.ID, -1, st, "", at); err == nil {
+			t.Errorf("SetLiveState to %q: want error", st)
+		}
+	}
+
 	// TouchSession: last_event_at only.
 	before := mk(model.StateRunning)
 	if err := s.TouchSession(ctx, before.ID, at); err != nil {

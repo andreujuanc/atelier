@@ -36,13 +36,13 @@ func TestSessionPrompts(t *testing.T) {
 	}
 	open := func(id int64, agent string) {
 		t.Helper()
-		if err := s.OpenPrompt(ctx, id, agent, at); err != nil {
-			t.Fatal(err)
+		if ok, err := s.OpenPrompt(ctx, id, -1, agent, at); !ok || err != nil {
+			t.Fatalf("OpenPrompt(%q) = %v, %v", agent, ok, err)
 		}
 	}
 	closeP := func(id int64, agent string, want bool) {
 		t.Helper()
-		ok, err := s.ClosePrompt(ctx, id, agent, at)
+		ok, err := s.ClosePrompt(ctx, id, -1, agent, at)
 		if err != nil || ok != want {
 			t.Fatalf("ClosePrompt(%q) = %v, %v; want %v", agent, ok, err, want)
 		}
@@ -84,7 +84,7 @@ func TestSessionPrompts(t *testing.T) {
 
 	// ClearPrompts forgets only that session's.
 	open(id, "a1")
-	if err := s.ClearPrompts(ctx, id); err != nil {
+	if err := s.ClearPrompts(ctx, id, -1); err != nil {
 		t.Fatal(err)
 	}
 	if n := prompts(); n != 1 {
@@ -92,14 +92,51 @@ func TestSessionPrompts(t *testing.T) {
 	}
 	closeP(id, "a2", true)
 
-	// Unknown session.
-	if err := s.OpenPrompt(ctx, 9999, "", at); err == nil {
-		t.Error("OpenPrompt(9999): want error")
+	// Late events, of a Claude atl stopped or launched again since, change
+	// nothing: no prompt opened, closed or forgotten, no state.
+	promptsOf := func(id int64) int {
+		t.Helper()
+		var n int
+		if err := s.db.QueryRow(`SELECT count(*) FROM session_prompts WHERE session_id = ?`, id).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
 	}
-	if ok, err := s.ClosePrompt(ctx, 9999, "", at); ok || err != nil {
+	stopped := mk(model.StateStopped)
+	if ok, err := s.OpenPrompt(ctx, stopped, -1, "a1", at); ok || err != nil || promptsOf(stopped) != 0 || state(stopped) != model.StateStopped {
+		t.Errorf("OpenPrompt of a stopped session = %v, %v: %d prompts, %s", ok, err, promptsOf(stopped), state(stopped))
+	}
+	resumed := mk(model.StateStopped) // launched at 0, claimed (1) and its new window recorded (2)
+	if ok, err := s.ClaimFrom(ctx, resumed, model.StateStopped, at); !ok || err != nil {
+		t.Fatalf("ClaimFrom = %v, %v", ok, err)
+	}
+	if err := s.SetSessionLaunch(ctx, resumed, "@8", "n"); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := s.OpenPrompt(ctx, resumed, 1, "", at); !ok || err != nil {
+		t.Fatalf("OpenPrompt of the resumed launch = %v, %v", ok, err)
+	}
+	if ok, err := s.OpenPrompt(ctx, resumed, 0, "a1", at); ok || err != nil || promptsOf(resumed) != 1 {
+		t.Errorf("OpenPrompt of the old launch = %v, %v: %d prompts", ok, err, promptsOf(resumed))
+	}
+	if ok, err := s.ClosePrompt(ctx, resumed, 0, "", at); ok || err != nil || promptsOf(resumed) != 1 || state(resumed) != model.StateWaiting {
+		t.Errorf("ClosePrompt of the old launch = %v, %v: %d prompts, %s", ok, err, promptsOf(resumed), state(resumed))
+	}
+	if err := s.ClearPrompts(ctx, resumed, 0); err != nil || promptsOf(resumed) != 1 {
+		t.Errorf("ClearPrompts of the old launch: %v, %d prompts", err, promptsOf(resumed))
+	}
+	if ok, err := s.ClosePrompt(ctx, resumed, 1, "", at); !ok || err != nil || promptsOf(resumed) != 0 || state(resumed) != model.StateRunning {
+		t.Errorf("ClosePrompt of the resumed launch = %v, %v: %d prompts, %s", ok, err, promptsOf(resumed), state(resumed))
+	}
+
+	// Unknown session.
+	if ok, err := s.OpenPrompt(ctx, 9999, -1, "", at); ok || err != nil {
+		t.Errorf("OpenPrompt(9999) = %v, %v", ok, err)
+	}
+	if ok, err := s.ClosePrompt(ctx, 9999, -1, "", at); ok || err != nil {
 		t.Errorf("ClosePrompt(9999) = %v, %v", ok, err)
 	}
-	if err := s.ClearPrompts(ctx, 9999); err != nil {
+	if err := s.ClearPrompts(ctx, 9999, -1); err != nil {
 		t.Errorf("ClearPrompts(9999) = %v", err)
 	}
 
@@ -144,7 +181,7 @@ func TestMigrationV15FromV14(t *testing.T) {
 	if v := 0; s.db.QueryRow("PRAGMA user_version").Scan(&v) != nil || v != len(migrations) || len(migrations) < 15 {
 		t.Fatalf("user_version = %d, migrations %d", v, len(migrations))
 	}
-	ok, err := s.ClosePrompt(context.Background(), 1, "", time.Now())
+	ok, err := s.ClosePrompt(context.Background(), 1, -1, "", time.Now())
 	if err != nil || !ok {
 		t.Fatalf("ClosePrompt = %v, %v", ok, err)
 	}

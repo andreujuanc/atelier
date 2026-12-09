@@ -43,6 +43,7 @@ Every hook runs `atl hook <event>`, which reads the hook JSON from stdin (sessio
 - PermissionRequest → waiting until the agent that asked (main agent or a subagent) runs a tool again (PostToolUse / PostToolUseFailure); tools of other agents leave it waiting
 - Stop → idle (turn finished)
 - SessionEnd → ended, for a live session of the Claude atl last launched for it (`ATL_LAUNCH`); a session atl stopped or ended itself, or launched again since, keeps its state (its old Claude, killed, ending late)
+- Every event but SessionStart changes the state of such a session only: one atl stopped or ended itself, or launched again since, keeps its state (its old Claude, finishing a turn late); only a SessionStart (its resume) makes it live again. A row the hooks made for a Claude atl did not launch is the exception: Recover ends it once stale, and its next event sets it live again
 - PreToolUse on Edit|Write|MultiEdit|NotebookEdit → block (exit code 2 + message) if the target path is inside any ro repo path. This enforces read-only.
 `atl hook` must be fast (<50ms), never block on errors except the ro guard, and log failures to $XDG_STATE_HOME/atelier/hook.log.
 

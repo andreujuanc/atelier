@@ -93,8 +93,8 @@ func TestAddReposRestartsSandboxedSessions(t *testing.T) {
 
 	// Idle, but a background subagent still works (in Claude's own process,
 	// so only its Stop hook tells): busy.
-	if err := e.app.Store.SetIdle(ctx, s.ID, "subagent: Review the diff", e.app.now()); err != nil {
-		t.Fatal(err)
+	if ok, err := e.app.Store.SetLiveState(ctx, s.ID, -1, model.StateIdle, "subagent: Review the diff", e.app.now()); !ok || err != nil {
+		t.Fatalf("SetLiveState = %v, %v", ok, err)
 	}
 	fd.ps = idle
 	_, err = e.app.AddRepos(ctx, "boxed", []RepoArg{{"docs", model.ModeRO}}, AddOpts{NoFetch: true})
@@ -106,8 +106,8 @@ func TestAddReposRestartsSandboxedSessions(t *testing.T) {
 	}
 
 	// Idle: restarted around the add.
-	if err := e.app.Store.SetIdle(ctx, s.ID, "", e.app.now()); err != nil {
-		t.Fatal(err)
+	if ok, err := e.app.Store.SetLiveState(ctx, s.ID, -1, model.StateIdle, "", e.app.now()); !ok || err != nil {
+		t.Fatalf("SetLiveState = %v, %v", ok, err)
 	}
 	os.Remove(filepath.Join(e.out, "argv-"+sid))
 	res, err := e.app.AddRepos(ctx, "boxed", []RepoArg{{"docs", model.ModeRO}}, AddOpts{NoFetch: true})
@@ -342,8 +342,8 @@ func TestRestartTask(t *testing.T) {
 	}
 
 	// Idle: restarted onto the current image.
-	if err := e.app.Store.SetIdle(ctx, s.ID, "", e.app.now()); err != nil {
-		t.Fatal(err)
+	if ok, err := e.app.Store.SetLiveState(ctx, s.ID, -1, model.StateIdle, "", e.app.now()); !ok || err != nil {
+		t.Fatalf("SetLiveState = %v, %v", ok, err)
 	}
 	if running, err := e.app.RestartCheck(ctx, "boxed"); err != nil || len(running) != 0 {
 		t.Fatalf("RestartCheck idle = %q, %v", running, err)

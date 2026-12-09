@@ -170,6 +170,68 @@ func TestLateSessionEndOfOldLaunch(t *testing.T) {
 	}
 }
 
+// TestLateEventsOfOldLaunch: like its SessionEnd, the other events of a
+// resumed session's old Claude (finishing its turn while being killed)
+// leave the new launch's state alone, prompts included; the resumed
+// Claude's own events apply.
+func TestLateEventsOfOldLaunch(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	s := f.session(t, model.StateIdle, "cid")
+	if err := f.st.SetSessionLaunch(ctx, s.ID, "@3", "claude-x"); err != nil {
+		t.Fatal(err)
+	}
+	old := strconv.FormatInt(f.get(t, s.ID).LaunchSeq-1, 10) // the launch the old Claude was started for
+	if err := f.st.SetSessionState(ctx, s.ID, model.StateStopped, now); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := f.st.ClaimStopped(ctx, s.ID, now); !ok || err != nil {
+		t.Fatalf("ClaimStopped: %v, %v", ok, err)
+	}
+	resumed := strconv.FormatInt(f.get(t, s.ID).LaunchSeq, 10)
+	if err := f.st.SetSessionLaunch(ctx, s.ID, "@4", "claude-x"); err != nil {
+		t.Fatal(err)
+	}
+	send := func(launch, event string, in Input) {
+		t.Helper()
+		in.SessionID, in.Cwd = "cid", f.p.TaskDir("fix")
+		env := envOf(map[string]string{"ATL_SESSION": itoa(s.ID), "ATL_TASK": "fix", "ATL_LAUNCH": launch})
+		if exit, msg, err := Handle(ctx, event, in, env, f.st, f.p, now); exit != 0 || msg != "" || err != nil {
+			t.Fatalf("Handle(%s) = %d, %q, %v", event, exit, msg, err)
+		}
+	}
+	want := func(step string, st model.SessionState) {
+		t.Helper()
+		if g := f.get(t, s.ID).State; g != st {
+			t.Fatalf("%s: state = %s, want %s", step, g, st)
+		}
+	}
+	permission := Input{NotificationType: "permission_prompt", Message: "Claude needs your permission to use Bash"}
+
+	send(old, EventUserPromptSubmit, Input{})
+	want("the old Claude's prompt", model.StateIdle)
+	send(old, EventNotification, permission)
+	want("the old Claude's permission notification", model.StateIdle)
+	send(old, EventPermissionRequest, Input{ToolName: "Bash"})
+	want("the old Claude's permission request", model.StateIdle)
+
+	send(resumed, EventUserPromptSubmit, Input{})
+	want("the resumed Claude's prompt", model.StateRunning)
+	send(old, EventStop, Input{})
+	want("the old Claude's stop", model.StateRunning)
+	send(resumed, EventPermissionRequest, Input{ToolName: "Bash"})
+	want("the resumed Claude's permission request", model.StateWaiting)
+	send(old, EventPostToolUse, Input{ToolName: "Bash"})
+	send(old, EventStop, Input{})
+	want("the old Claude's tool and stop", model.StateWaiting)
+	send(resumed, EventPostToolUse, Input{ToolName: "Bash"})
+	want("the resumed Claude's tool", model.StateRunning)
+	send(old, EventNotification, permission)
+	want("the old Claude's permission notification, resumed", model.StateRunning)
+	send(resumed, EventStop, Input{})
+	want("the resumed Claude's stop", model.StateIdle)
+}
+
 func TestTransitions(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -207,6 +269,17 @@ func TestTransitions(t *testing.T) {
 		// failed done put the sessions it ended back to stopped; a restart;
 		// Recover) is its Claude being killed: the session stays resumable.
 		{"late session end leaves stopped", model.StateStopped, EventSessionEnd, Input{}, model.StateStopped, true},
+		// So does any other event: a turn its Claude was finishing when atl
+		// stopped the session or closed the task. Only a SessionStart (its
+		// resume) makes it live again.
+		{"late stop leaves stopped", model.StateStopped, EventStop, Input{}, model.StateStopped, true},
+		{"late stop leaves ended", model.StateEnded, EventStop, Input{}, model.StateEnded, true},
+		{"late prompt leaves stopped", model.StateStopped, EventUserPromptSubmit, Input{}, model.StateStopped, true},
+		{"late prompt leaves ended", model.StateEnded, EventUserPromptSubmit, Input{}, model.StateEnded, true},
+		{"late permission notification leaves stopped", model.StateStopped, EventNotification, Input{NotificationType: "permission_prompt"}, model.StateStopped, true},
+		{"late permission notification leaves ended", model.StateEnded, EventNotification, Input{NotificationType: "permission_prompt"}, model.StateEnded, true},
+		{"late permission request leaves stopped", model.StateStopped, EventPermissionRequest, Input{ToolName: "Bash"}, model.StateStopped, true},
+		{"late permission request leaves ended", model.StateEnded, EventPermissionRequest, Input{ToolName: "Bash"}, model.StateEnded, true},
 		{"pretooluse no state change", model.StateRunning, EventPreToolUse, Input{ToolName: "Edit", ToolInput: json.RawMessage(`{"file_path":"x"}`)}, model.StateRunning, false},
 		{"unknown event", model.StateRunning, "SubagentStop", Input{}, model.StateRunning, false},
 	}

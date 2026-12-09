@@ -333,6 +333,13 @@ State machine:
 UserPromptSubmit, Stop, SessionEnd and a SessionStart other than compact also forget the session's open prompts (one
 denied with no later tool call of its agent).
 
+Only SessionStart makes a stopped or ended session live again. Every other event changes the state only of a
+live session at the launch its Claude was started for (`ATL_LAUNCH`: `launch_seq <= ATL_LAUNCH + 1`; any launch
+without one), and its open prompts only at that launch: a session atl stopped or ended itself, or launched again
+since (a resume claim), keeps its state, as the event is its old Claude's, late (`store.SetLiveState`, `EndLive`).
+Except a row the hooks made (no name, no window, `launch_seq` 0): Recover ends it once stale, and the next event
+of its Claude, still running, sets it live again (a SessionEnd leaves it ended).
+
 Every event updates `last_event_at`. Unknown events: no-op, exit 0.
 
 ro guard: take `tool_input.file_path` (or `notebook_path`), make absolute against `cwd`, `filepath.Clean`, resolve
