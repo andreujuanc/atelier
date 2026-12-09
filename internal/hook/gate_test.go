@@ -558,13 +558,45 @@ func TestGateLandings(t *testing.T) {
 	}
 }
 
-// TestLogErrorOneLine: an event name or session id from the hook input
-// (from the task, through a gate) cannot add lines to the hook log.
+// TestLogErrorOneLine: an event name, session id or error text from the
+// hook input (from the task, through a gate) cannot add lines to the hook
+// log or put terminal controls in it: they are escaped.
 func TestLogErrorOneLine(t *testing.T) {
 	f := setup(t)
-	logError(f.p, &bytes.Buffer{}, "Stop\n2026-01-01T00:00:00Z event=x", "a\nb\rc", errors.New("one\ntwo"))
+	logError(f.p, &bytes.Buffer{}, "Stop\n2026-01-01T00:00:00Z event=x", "a\nb\rc\x1b",
+		errors.New("one\ntwo\rthree\x1b[2J\tfour\a\x7f\u009b5\u202e\u00e9\u2028\xff"))
 	log := readLog(t, f.p)
-	if strings.Count(log, "\n") != 1 || !strings.Contains(log, "session_id=a?b?c") {
+	if strings.Count(log, "\n") != 1 || !strings.HasSuffix(log, "\n") {
+		t.Errorf("hook log = %q; want one line", log)
+	}
+	for _, want := range []string{
+		`event=Stop\n2026-01-01T00:00:00Z event=x `,
+		`session_id=a\nb\rc\x1b `,
+		`error=one\ntwo\rthree\x1b[2J\tfour\x07\x7f\x9b5\u202e` + "\u00e9" + `\u2028` + "\uFFFD\n",
+	} {
+		if !strings.Contains(log, want) {
+			t.Errorf("hook log = %q; want %q in it", log, want)
+		}
+	}
+	for _, c := range []string{"\r", "\x1b", "\t", "\a", "\x7f", "\u009b", "\u202e", "\u2028"} {
+		if strings.Contains(log, c) {
+			t.Errorf("hook log = %q; has %q", log, c)
+		}
+	}
+}
+
+// TestGuardLogEscaped: a tool name from the task, which the ro guard puts in
+// the error it logs, reaches the host's hook log with its controls escaped.
+func TestGuardLogEscaped(t *testing.T) {
+	f := setup(t)
+	sock := gated(t, f)
+	in := hookInput(Input{SessionID: "s", Cwd: f.p.TaskDir("fix"), ToolName: "X\x1b[31m\r", ToolInput: json.RawMessage(`{}`)})
+	if r := hookVia(t, f, sock, EventPreToolUse, in, nil); r.code != 0 {
+		t.Fatalf("PreToolUse without a path: %+v", r)
+	}
+	log := readLog(t, f.p)
+	if !strings.Contains(log, `no file_path or notebook_path in X\x1b[31m\r tool_input`) ||
+		strings.ContainsAny(log, "\x1b\r") {
 		t.Errorf("hook log = %q", log)
 	}
 }

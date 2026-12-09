@@ -542,18 +542,8 @@ func skipRest(dec *json.Decoder, tok json.Token) error {
 // logError appends one line to the hook log. If the log cannot be written
 // the error goes to stderr instead (never stdout).
 func logError(p config.Paths, stderr io.Writer, event, sid string, err error) {
-	// One line per error: the event name and session id come from the hook
-	// input (in a sandboxed task, from the task), so they cannot add lines.
-	oneLineField := func(s string) string {
-		return strings.Map(func(r rune) rune {
-			if r < 0x20 || r == 0x7f {
-				return '?'
-			}
-			return r
-		}, s)
-	}
 	line := fmt.Sprintf("%s event=%s session_id=%s error=%s\n", time.Now().Format(time.RFC3339),
-		oneLineField(orDash(event)), oneLineField(orDash(sid)), strings.ReplaceAll(err.Error(), "\n", "\\n"))
+		logField(orDash(event)), logField(orDash(sid)), logField(err.Error()))
 	if p.StateDir != "" {
 		if mkErr := p.EnsureStateDir(); mkErr == nil {
 			f, ferr := os.OpenFile(p.HookLog(), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
@@ -566,6 +556,34 @@ func logError(p config.Paths, stderr io.Writer, event, sid string, err error) {
 		}
 	}
 	fmt.Fprint(stderr, "atl hook: "+line)
+}
+
+// logField escapes s for one field of a hook log line. The event name,
+// session id and error text can carry the hook input (in a sandboxed task,
+// from the task: a tool name, a path), so none may add lines or put
+// terminal controls in a log a person reads with cat or tail: newline,
+// carriage return and tab become \n, \r and \t; any other control
+// character (C0, DEL, C1) \xNN; the bidi controls and the line and
+// paragraph separators \uNNNN.
+func logField(s string) string {
+	var b strings.Builder
+	for _, r := range s { // invalid UTF-8 reads as U+FFFD
+		switch {
+		case r == '\n':
+			b.WriteString(`\n`)
+		case r == '\r':
+			b.WriteString(`\r`)
+		case r == '\t':
+			b.WriteString(`\t`)
+		case unicode.IsControl(r): // only C0, DEL and C1: all below 0x100
+			fmt.Fprintf(&b, `\x%02x`, r)
+		case unicode.Is(unicode.Bidi_Control, r), r == '\u2028', r == '\u2029':
+			fmt.Fprintf(&b, `\u%04x`, r)
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }
 
 func orDash(s string) string {
