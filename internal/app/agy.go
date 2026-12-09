@@ -102,13 +102,6 @@ func agyAuth() map[string]string {
 	return vars
 }
 
-// agyLoginSet reports whether vars (agyAuth's) has one of agy's
-// Harness.LoginEnv, which logs it in on its own: unlike the variables that
-// count only with $AGY_ADC_AUTH.
-func agyLoginSet(vars map[string]string) bool {
-	return slices.ContainsFunc(harness.MustGet(harness.Antigravity).LoginEnv(), func(k string) bool { return vars[k] != "" })
-}
-
 // agyConfigDirFor is the agy config dir the task's sessions use: the
 // task's own with the sandbox on, else the user's ~/.gemini ("" if there
 // is no home directory).

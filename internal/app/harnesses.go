@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -206,43 +205,39 @@ func (a *App) HarnessReport(ctx context.Context, versions bool) (HarnessReport, 
 }
 
 // HarnessLogin says how harness n logs in for sandboxed sessions, and
-// whether it does: a login variable (Harness.LoginEnv) set where atl
-// runs, else what `atl harness login` stored. With the sandbox off,
-// sessions use the user's own login. A login variable in atelier.toml
-// would not count: atl never takes secrets from there.
+// whether it does (harnessLogin): a login variable (Harness.LoginEnv) set
+// where atl runs, else what `atl harness login` stored. With the sandbox
+// off, sessions use the user's own login.
 func (a *App) HarnessLogin(n harness.Name) (string, bool) {
 	if a.Sandbox == nil {
 		return "your own (sandbox off)", true
 	}
-	for _, k := range harness.MustGet(n).LoginEnv() {
-		if os.Getenv(k) != "" {
-			return "$" + k, true
-		}
+	l := a.harnessLogin(n)
+	what := "stored login"
+	if n == harness.Claude {
+		what = "stored token"
 	}
-	switch n {
-	case harness.Claude:
-		st, ok, err := a.loadToken()
-		switch {
-		case err != nil:
-			return "stored token unreadable", false
-		case !ok:
-			return "", false
-		}
-		if _, expired, _ := a.storedTokenAge(st.StoredAt); expired {
-			// Over a year old: probably expired, but only Anthropic knows,
-			// so a warning (HarnessInfo.Warning, sandboxAuth), not a block.
-			return "stored token (" + st.StoredAt.Local().Format(time.DateOnly) + ", expired?)", true
-		}
-		return "stored token (" + st.StoredAt.Local().Format(time.DateOnly) + ")", true
-	case harness.Antigravity:
-		if tok := a.agyAuthToken(); tok != "" {
-			if fi, err := os.Stat(tok); err == nil {
-				return "stored login (" + fi.ModTime().Local().Format(time.DateOnly) + ")", true
-			}
-			return "stored login", true
-		}
+	switch {
+	case len(l.env) > 0:
+		return l.env[0], true
+	case l.err != nil:
+		return what + " unreadable", false
+	case !l.stored:
+		return "", false
 	}
-	return "", false
+	var notes []string
+	if on := l.storedOn(); on != "" {
+		notes = append(notes, on)
+	}
+	if l.expired {
+		// Over a year old: probably expired, but only Anthropic knows,
+		// so a warning (HarnessInfo.Warning, sandboxAuth), not a block.
+		notes = append(notes, "expired?")
+	}
+	if len(notes) > 0 {
+		what += " (" + strings.Join(notes, ", ") + ")"
+	}
+	return what, true
 }
 
 // harnessLoginErr is nil when harness n is logged in for new sessions

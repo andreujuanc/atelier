@@ -46,7 +46,8 @@ A harness is **ready**, and can be selected for new sessions, when it is:
   - agy too: it is offered only with a stored login (`atl harness login antigravity`) or
     `$GEMINI_API_KEY`/`$AGY_ADC_AUTH`, not left to ask for a Google login in its window.
   - A stored Claude Code token over a year old (probably expired; only Anthropic knows)
-    still counts as logged in, with a warning in `atl harness ls` and at the session start.
+    still counts as logged in, with a warning in `atl harness ls`, at the session start, in the
+    setup checklist and in `atl doctor`.
 
 Settings are optional, with defaults. Every surface shows the same status per harness:
 

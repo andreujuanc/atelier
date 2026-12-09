@@ -176,7 +176,7 @@ func (a *App) checkSandbox(ctx context.Context) []Check {
 		tok = warn(tok.Name, tok.Detail+" (only Claude Code sessions, the assistant and atl learn need it)")
 	}
 	mounts, _ := sandbox.CheckROMounts(a.Paths)
-	checks = append(checks, tok, checkAgyAuth(mounts, a.agyAuthToken()))
+	checks = append(checks, tok, checkAgyAuth(a.harnessLogin(harness.Antigravity), mounts))
 	detail := "each task has its own, in " + filepath.Dir(a.Paths.ClaudeDir("x"))
 	if user := config.ClaudeConfigDir(); user != "" {
 		detail += "; your setup is copied from " + user
@@ -225,7 +225,7 @@ func agyPreferred() bool {
 // agy are set or stored (atl token), agy is found where atl runs (found), or the task image is
 // known to have it (imageHasAgy's remembered answer: no docker call).
 func (a *App) agyRelevant(found bool) bool {
-	if found || agyPreferred() || agyLoginSet(agyAuth()) || a.agyAuthToken() != "" {
+	if found || agyPreferred() || a.harnessLogin(harness.Antigravity).loggedIn() {
 		return true
 	}
 	sb, err := sandbox.FromEnv()
@@ -248,10 +248,11 @@ func (a *App) agyRelevant(found bool) bool {
 const agyAuthCheck = "antigravity auth"
 
 // checkAgyAuth says how Antigravity sessions authenticate in task
-// containers: the agyAuthVars set where atl runs (passed by name), else the
-// login `atl harness login antigravity` stored (stored, its token file: ""
-// none), else none (a warning: agy asks for a Google login in each task's
-// window). It never shows a value.
+// containers, from login (harnessLogin's): the login variables set where
+// atl runs (passed by name, with the agyAuthVars that go with them), else
+// the login `atl harness login antigravity` stored, else none (a warning:
+// agy asks for a Google login in each task's window). It never shows a
+// value.
 // Only $GEMINI_API_KEY and $AGY_ADC_AUTH authenticate agy: the variables
 // that go with ADC (its project, location and credentials file,
 // $GOOGLE_APPLICATION_CREDENTIALS) are passed too, but count only with
@@ -260,7 +261,7 @@ const agyAuthCheck = "antigravity auth"
 // mounts every task container has), where the task's agent can read it,
 // so it should be a dedicated least-privilege service account's key, never
 // the user's own ADC (a refresh token for all their Google Cloud access).
-func checkAgyAuth(mounts []string, stored string) Check {
+func checkAgyAuth(login harnessLogin, mounts []string) Check {
 	const name = agyAuthCheck
 	vars := agyAuth()
 	var names []string
@@ -269,12 +270,12 @@ func checkAgyAuth(mounts []string, stored string) Check {
 			names = append(names, "$"+k)
 		}
 	}
-	if !agyLoginSet(vars) {
+	if len(login.env) == 0 {
 		var detail string
-		if stored != "" {
-			detail = "from " + stored + ": stored by `atl harness login antigravity`"
-			if fi, err := os.Stat(stored); err == nil {
-				detail += " on " + fi.ModTime().Local().Format(time.DateOnly)
+		if login.stored {
+			detail = "from " + login.path + ": stored by `atl harness login antigravity`"
+			if on := login.storedOn(); on != "" {
+				detail += " on " + on
 			}
 			detail += ", mounted read-only into task containers (their agent can read it and act as your Google account within its scope)"
 		} else {
@@ -284,7 +285,7 @@ func checkAgyAuth(mounts []string, stored string) Check {
 		if len(names) > 0 {
 			detail += "; " + strings.Join(names, ", ") + " set, which without $AGY_ADC_AUTH do not authenticate agy (passed by name all the same)"
 		}
-		if stored == "" {
+		if !login.stored {
 			return warn(name, detail)
 		}
 		return pass(name, detail)
@@ -310,41 +311,37 @@ func checkAgyAuth(mounts []string, stored string) Check {
 		"$GOOGLE_APPLICATION_CREDENTIALS must name a file in a [sandbox] mount; "+exposure)
 }
 
-// checkClaudeToken says where the token of sandboxed sessions comes from:
-// atl's environment, or the file `atl token` stored it in, with its age. A
-// stored token warns from tokenWarnBefore before a year old, and after: it
-// still counts as logged in (storedTokenAge). It never shows the value.
+// checkClaudeToken says where the token of sandboxed sessions comes from
+// (harnessLogin): atl's environment, or the file `atl token` stored it in,
+// with its age. A stored token warns from tokenWarnBefore before a year
+// old, and after: it still counts as logged in (storedTokenAge). It never
+// shows the value.
 func (a *App) checkClaudeToken() Check {
 	const name = "claude token"
-	auth, err := a.claudeAuth()
-	if err != nil {
-		return fail(name, err.Error())
-	}
-	if !auth.stored {
-		names := make([]string, 0, len(auth.vars))
-		for _, k := range claudeAuthVars {
-			if _, ok := auth.vars[k]; ok {
-				names = append(names, "$"+k)
-			}
-		}
-		detail := "from the environment: " + strings.Join(names, " and ") + " set (passed to task sessions by name)"
+	l := a.harnessLogin(harness.Claude)
+	switch {
+	case len(l.env) > 0:
+		detail := "from the environment: " + l.envList() + " set (passed to task sessions by name)"
 		if _, ok, _ := a.loadToken(); ok {
 			detail += "; the token stored by `atl token` is not used while it is set"
 		}
 		return pass(name, detail)
+	case l.err != nil:
+		return fail(name, l.err.Error())
+	case !l.stored:
+		return fail(name, errNoClaudeAuth.Error())
 	}
-	age, expired, expiring := a.storedTokenAge(auth.storedAt)
-	days := int(age / (24 * time.Hour))
-	on := auth.storedAt.Local().Format(time.DateOnly)
+	days := int(l.age / (24 * time.Hour))
+	on := l.storedOn()
 	switch {
-	case expired:
+	case l.expired:
 		return warn(name, fmt.Sprintf("the token stored by `atl token` on %s is %d days old and has probably expired (they last a year): run `atl harness login claude` again", on, days))
-	case expiring:
+	case l.expiring:
 		return warn(name, fmt.Sprintf("the token stored by `atl token` on %s is %d days old and expires by %s (they last a year): run `atl harness login claude` again",
-			on, days, auth.storedAt.Add(tokenLifetime).Local().Format(time.DateOnly)))
+			on, days, l.storedAt.Add(tokenLifetime).Local().Format(time.DateOnly)))
 	}
 	return pass(name, fmt.Sprintf("from %s: stored by `atl token` on %s, %d days old (passed to task sessions by name)",
-		a.Paths.ClaudeToken(), on, days))
+		l.path, on, days))
 }
 
 // checkRepoConfigs lists, for each repo in Paths.Repos (its canonical

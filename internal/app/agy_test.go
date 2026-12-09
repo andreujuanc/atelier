@@ -783,22 +783,30 @@ func TestDoctorAgyAuth(t *testing.T) {
 	if agyPreferred() {
 		t.Error("Antigravity preferred with nothing set")
 	}
-	if c := checkAgyAuth(nil, ""); !c.Warn || !strings.Contains(c.Detail, "not logged in: run `atl harness login antigravity`") {
+	a := &App{Paths: config.Paths{Workspace: t.TempDir()}, Sandbox: &sandbox.Config{}}
+	check := func(mounts []string) Check { return checkAgyAuth(a.harnessLogin(harness.Antigravity), mounts) }
+	if c := check(nil); !c.Warn || !strings.Contains(c.Detail, "not logged in: run `atl harness login antigravity`") {
 		t.Errorf("no credentials: %+v", c)
 	}
 	// The login atl token stored: where, never what.
-	stored := filepath.Join(t.TempDir(), "antigravity-oauth-token")
+	stored := a.Paths.AgyAuthToken()
+	if err := os.MkdirAll(filepath.Dir(stored), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(stored, []byte(`{"token":{"refresh_token":"secret-refresh"}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if c := checkAgyAuth(nil, stored); !c.OK || c.Warn || !strings.Contains(c.Detail, "from "+stored+": stored by `atl harness login antigravity` on ") ||
+	if c := check(nil); !c.OK || c.Warn || !strings.Contains(c.Detail, "from "+stored+": stored by `atl harness login antigravity` on ") ||
 		!strings.Contains(c.Detail, "read-only") || strings.Contains(c.Detail, "secret-refresh") {
 		t.Errorf("stored login: %+v", c)
+	}
+	if err := os.Remove(stored); err != nil {
+		t.Fatal(err)
 	}
 	// An ADC credentials file without $AGY_ADC_AUTH is passed, but is no
 	// credential of agy's.
 	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", "/creds/adc.json")
-	if c := checkAgyAuth(nil, ""); !c.Warn || !strings.Contains(c.Detail, "not logged in") ||
+	if c := check(nil); !c.Warn || !strings.Contains(c.Detail, "not logged in") ||
 		!strings.Contains(c.Detail, "$GOOGLE_APPLICATION_CREDENTIALS set, which without $AGY_ADC_AUTH do not authenticate agy") ||
 		strings.Contains(c.Detail, "from the environment") || strings.Contains(c.Detail, "/creds/adc.json") {
 		t.Errorf("credentials file alone: %+v", c)
@@ -808,20 +816,20 @@ func TestDoctorAgyAuth(t *testing.T) {
 	}
 	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", "")
 	t.Setenv("GEMINI_API_KEY", "secret-key")
-	if c := checkAgyAuth(nil, ""); agyPreferred() || !c.OK || c.Warn || !strings.Contains(c.Detail, "$GEMINI_API_KEY") || strings.Contains(c.Detail, "secret-key") {
+	if c := check(nil); agyPreferred() || !c.OK || c.Warn || !strings.Contains(c.Detail, "$GEMINI_API_KEY") || strings.Contains(c.Detail, "secret-key") {
 		t.Errorf("Gemini key: %+v (preferred %v)", c, agyPreferred())
 	}
 	t.Setenv("GEMINI_API_KEY", "")
 	t.Setenv("AGY_ADC_AUTH", "secret-adc")
-	if c := checkAgyAuth(nil, ""); agyPreferred() || !c.Warn || !strings.Contains(c.Detail, "ADC needs a credentials file") || !strings.Contains(c.Detail, "least-privilege service account") || strings.Contains(c.Detail, "secret-adc") {
+	if c := check(nil); agyPreferred() || !c.Warn || !strings.Contains(c.Detail, "ADC needs a credentials file") || !strings.Contains(c.Detail, "least-privilege service account") || strings.Contains(c.Detail, "secret-adc") {
 		t.Errorf("ADC: %+v", c)
 	}
 	creds := filepath.Join(t.TempDir(), "gcloud", "adc.json")
 	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", creds)
-	if c := checkAgyAuth([]string{filepath.Dir(creds)}, ""); !c.Warn || !strings.Contains(c.Detail, "[sandbox] mount") || !strings.Contains(c.Detail, "agent can read") {
+	if c := check([]string{filepath.Dir(creds)}); !c.Warn || !strings.Contains(c.Detail, "[sandbox] mount") || !strings.Contains(c.Detail, "agent can read") {
 		t.Errorf("ADC file in a mount: %+v", c)
 	}
-	if c := checkAgyAuth([]string{"/elsewhere"}, ""); !c.Warn {
+	if c := check([]string{"/elsewhere"}); !c.Warn {
 		t.Errorf("ADC file in no mount: %+v", c)
 	}
 	t.Setenv(harness.EnvVar, "claude")
