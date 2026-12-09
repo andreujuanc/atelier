@@ -531,7 +531,8 @@ var ErrTaskClosed = errors.New("task is closed")
 // and bumps the task's updated_at, in one transaction. It returns
 // ErrNotFound for an unknown task, ErrTaskClosed if the task is not open
 // (backlog, active or review) and ErrDuplicate if the task already has a
-// repo named r.Name.
+// repo named r.Name; ErrNotFound and ErrTaskClosed take precedence over
+// ErrDuplicate.
 func (s *Store) AddTaskRepo(ctx context.Context, taskID int64, r model.TaskRepo) error {
 	if r.Name == "" {
 		return errors.New("store: task repo name is empty")
@@ -544,15 +545,17 @@ func (s *Store) AddTaskRepo(ctx context.Context, taskID int64, r model.TaskRepo)
 		return err
 	}
 	defer tx.Rollback()
+	// The task first, as in UpgradeTaskRepo and RemoveTaskRepo; a duplicate
+	// below rolls the updated_at bump back.
+	if err := touchOpenTask(ctx, tx, taskID); err != nil {
+		return err
+	}
 	var one int
 	err = tx.QueryRowContext(ctx, `SELECT 1 FROM task_repos WHERE task_id = ? AND name = ?`, taskID, r.Name).Scan(&one)
 	if err == nil {
 		return fmt.Errorf("store: repo %q of task %d: %w", r.Name, taskID, ErrDuplicate)
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
-		return err
-	}
-	if err := touchOpenTask(ctx, tx, taskID); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO task_repos

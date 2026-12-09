@@ -52,12 +52,16 @@ func TestAddTaskRepo(t *testing.T) {
 		t.Fatalf("position %d, %v", pos, err)
 	}
 
-	// Duplicate (either mode) is rejected and changes nothing.
+	// Duplicate (either mode) is rejected and changes nothing, not even
+	// updated_at.
+	time.Sleep(5 * time.Millisecond)
 	if err := s.AddTaskRepo(ctx, task.ID, model.TaskRepo{Name: "alpha", Mode: model.ModeRW}); !errors.Is(err, ErrDuplicate) {
 		t.Fatalf("duplicate err = %v", err)
 	}
 	if g, _ := s.GetTask(ctx, task.ID); !reflect.DeepEqual(g.Repos, want) {
 		t.Fatalf("duplicate changed repos: %+v", g.Repos)
+	} else if !g.UpdatedAt.Equal(got.UpdatedAt) {
+		t.Errorf("duplicate bumped updated_at: %v -> %v", got.UpdatedAt, g.UpdatedAt)
 	}
 
 	if err := s.AddTaskRepo(ctx, 9999, model.TaskRepo{Name: "x", Mode: model.ModeRW}); !errors.Is(err, ErrNotFound) {
@@ -85,6 +89,17 @@ func TestAddTaskRepoClosedTask(t *testing.T) {
 		}
 		if g, _ := s.GetTask(ctx, task.ID); len(g.Repos) != 0 {
 			t.Fatalf("%s: repo added to closed task: %+v", st, g.Repos)
+		}
+
+		// A closed task that already has the repo is ErrTaskClosed too, as
+		// in UpgradeTaskRepo and RemoveTaskRepo, not ErrDuplicate.
+		dup := mkTask(t, s, "closed-dup-"+string(st), model.StatusActive, 0, model.TaskRepo{Name: "x", Mode: model.ModeRO})
+		if err := s.SetTaskStatus(ctx, dup.ID, st); err != nil {
+			t.Fatal(err)
+		}
+		err = s.AddTaskRepo(ctx, dup.ID, model.TaskRepo{Name: "x", Mode: model.ModeRW})
+		if !errors.Is(err, ErrTaskClosed) || errors.Is(err, ErrDuplicate) {
+			t.Fatalf("%s: existing repo err = %v, want ErrTaskClosed", st, err)
 		}
 	}
 	for _, st := range []model.Status{model.StatusBacklog, model.StatusReview} {
