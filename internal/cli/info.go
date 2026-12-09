@@ -304,7 +304,7 @@ func (c *cli) transcriptCmd() *cobra.Command {
 	var tail int
 	cmd := &cobra.Command{
 		Use:   "transcript <task> [--session ID] [--tail N]",
-		Short: "Print the last turns of a session's Claude conversation (default: latest session with a transcript)",
+		Short: "Print the last turns of a session's conversation (default: latest session with a transcript)",
 		Args:  args(cobra.ExactArgs(1)),
 		RunE: func(cmd *cobra.Command, a []string) error {
 			if tail < 0 {

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/andreujuanc/atelier/internal/config"
+	"github.com/andreujuanc/atelier/internal/learn"
 	"github.com/andreujuanc/atelier/internal/model"
 )
 
@@ -477,6 +478,100 @@ func TestTranscript(t *testing.T) {
 	}
 	if _, err := e.app.Transcript(ctx, "tr", 12345, 0); err == nil || !strings.Contains(err.Error(), "has no session 12345") {
 		t.Fatalf("unknown session: %v", err)
+	}
+}
+
+// TestTranscriptAgy: atl transcript reads an Antigravity session's
+// conversation (by its id, from the task's agy dir) as turns of what was
+// typed and the model's replies and tool calls; by default it picks the
+// newest session with a conversation or transcript recorded, of either
+// harness; ids that are not conversation ids and symlinked conversation
+// dirs are not read.
+func TestTranscriptAgy(t *testing.T) {
+	e := newTaskEnv(t)
+	home := filepath.Join(e.root, "home")
+	t.Setenv("HOME", home)
+	ctx := context.Background()
+	task := &model.Task{Slug: "agytr", Title: "Agy", Status: model.StatusActive, Branch: "atl/agytr"}
+	if err := e.app.Store.CreateTask(ctx, task); err != nil {
+		t.Fatal(err)
+	}
+	const (
+		conv    = "11111111-1111-4111-8111-111111111111"
+		dirLink = "55555555-5555-4555-8555-555555555555"
+	)
+	agy := e.app.Paths.AgyDir("agytr")
+	writeTestFile(t, filepath.Join(agy, filepath.FromSlash(learn.AgyTranscriptRel(conv))), readFixture(t, "conversation1.jsonl"))
+	// A conversation dir that is a symlink to the user's own brain dir.
+	userBrain := filepath.Join(home, ".gemini", "antigravity-cli", "brain", "u")
+	writeTestFile(t, filepath.Join(userBrain, ".system_generated", "logs", "transcript_full.jsonl"),
+		`{"source":"USER_EXPLICIT","type":"USER_INPUT","content":"SECRET-OF-THE-USER"}`+"\n")
+	if err := os.Symlink(userBrain, filepath.Join(agy, "antigravity-cli", "brain", dirLink)); err != nil {
+		t.Fatal(err)
+	}
+	claude := filepath.Join(e.app.Paths.ClaudeDir("agytr"), "projects", "p", "c.jsonl")
+	writeTestFile(t, claude, `{"type":"user","message":{"content":"claude prompt"}}`+"\n")
+
+	at := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	mk := func(s model.Session, off time.Duration) *model.Session {
+		s.TaskID, s.State, s.CreatedAt = task.ID, model.StateIdle, at.Add(off)
+		if err := e.app.Store.CreateSession(ctx, &s); err != nil {
+			t.Fatal(err)
+		}
+		return &s
+	}
+	older := mk(model.Session{TranscriptPath: claude}, 0)
+	agyS := mk(model.Session{Harness: "antigravity", ClaudeSessionID: conv}, time.Minute)
+	noID := mk(model.Session{Harness: "antigravity"}, 2*time.Minute) // newest, but no conversation: skipped by default
+	linked := mk(model.Session{Harness: "antigravity", ClaudeSessionID: dirLink}, -2*time.Minute)
+	pathID := mk(model.Session{Harness: "antigravity", ClaudeSessionID: "../../secret"}, -3*time.Minute)
+
+	// The default is the agy session, not the older Claude one.
+	turns, err := e.app.Transcript(ctx, "agytr", 0, 0)
+	if err != nil || len(turns) != 18 {
+		t.Fatalf("default = %d turns %+v, %v", len(turns), turns, err)
+	}
+	if turns[0].Role != "user" || turns[0].Text != "say hi in one word" ||
+		!turns[0].Time.Equal(time.Date(2026, 12, 2, 14, 41, 12, 0, time.UTC)) ||
+		turns[1].Role != "assistant" || turns[1].Text != "Hi" {
+		t.Fatalf("first turns = %+v", turns[:2])
+	}
+	var all []string
+	for i, tr := range turns {
+		if want := []string{"user", "assistant"}[i%2]; tr.Role != want {
+			t.Errorf("turn %d role %q, want %q", i, tr.Role, want)
+		}
+		all = append(all, tr.Text)
+	}
+	joined := strings.Join(all, "\n")
+	for _, want := range []string{"[tool: write_file] /work/ws/b.txt", "[tool: run_command] touch d.txt",
+		"[tool: invoke_subagent] Reply with only the single word: pong\nWaiting for the subagent's response."} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("no %q in:\n%s", want, joined)
+		}
+	}
+	for _, not := range []string{"USER_REQUEST", "ADDITIONAL_METADATA", "Created At", "API error", "SYSTEM_MESSAGE"} {
+		if strings.Contains(joined, not) {
+			t.Errorf("%q in:\n%s", not, joined)
+		}
+	}
+
+	turns, err = e.app.Transcript(ctx, "agytr", agyS.ID, 2)
+	if err != nil || len(turns) != 2 || turns[0].Text != "also add a fourth color" || turns[1].Text != "Red\nBlue\nGreen\nYellow" {
+		t.Fatalf("tail 2 = %+v, %v", turns, err)
+	}
+	if turns, err = e.app.Transcript(ctx, "agytr", older.ID, 0); err != nil || len(turns) != 1 || turns[0].Text != "claude prompt" {
+		t.Fatalf("claude session = %+v, %v", turns, err)
+	}
+	if _, err := e.app.Transcript(ctx, "agytr", noID.ID, 0); err == nil || !strings.Contains(err.Error(), "no recorded conversation") {
+		t.Fatalf("agy session without an id: %v", err)
+	}
+	turns, err = e.app.Transcript(ctx, "agytr", linked.ID, 0)
+	if err == nil || fmt.Sprint(turns) != "[]" {
+		t.Fatalf("symlinked conversation dir: %+v, %v", turns, err)
+	}
+	if _, err := e.app.Transcript(ctx, "agytr", pathID.ID, 0); err == nil || !strings.Contains(err.Error(), "not a conversation id") {
+		t.Fatalf("id that is a path: %v", err)
 	}
 }
 

@@ -303,7 +303,7 @@ atl done <task> [--force]            # remove worktrees, Docker objects, fully p
 atl cancel <task> [--force]
 atl note <task> <text...> [--author user|assistant|agent]   # append a dated line to the notes
 atl notes <task> [--set < file | --clear]
-atl transcript <task> [--session ID] [--tail N]       # condensed Claude transcript
+atl transcript <task> [--session ID] [--tail N]       # condensed session transcript (Claude or Antigravity)
 atl learn [--task T] [--agent claude|antigravity] [--retry-skipped]   # pre-clean each task, group what you said into learnings, score them (cheap model of the analysis agent: --agent, else the default agent, else the one installed; own container; docs/learning.md)
 atl learn --dry-run [--task T] [--json]   # what learning reads per task: your prompts, notes; no model
 atl learnings [ls] [--all] [--json]  # proposed and accepted learnings (--all: candidates, rejected)

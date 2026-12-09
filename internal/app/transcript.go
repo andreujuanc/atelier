@@ -25,7 +25,8 @@ import (
 	"github.com/andreujuanc/atelier/internal/textutil"
 )
 
-// Turn is one condensed conversation turn of a Claude Code transcript.
+// Turn is one condensed conversation turn of a session's transcript (a
+// Claude Code transcript or an Antigravity conversation's).
 type Turn struct {
 	Role string    // "user", "assistant" or "system" (a compaction marker)
 	Text string    // text blocks joined by newlines; tool calls as "[tool: Name] ..." lines
@@ -33,8 +34,11 @@ type Turn struct {
 }
 
 // Transcript returns the last tail turns (all if tail <= 0) of a task
-// session's Claude Code transcript. sessionID 0 picks the most recent
-// session (by created_at, then id) with a recorded transcript path.
+// session's conversation: its Claude Code transcript, or for an
+// Antigravity session the transcript of its current agy conversation
+// (agyTurns; not those it had before a /clear). sessionID 0 picks the
+// most recent session (by created_at, then id) with one recorded
+// (hasTranscript).
 func (a *App) Transcript(ctx context.Context, ref string, sessionID int64, tail int) ([]Turn, error) {
 	t, err := a.Store.ResolveTask(ctx, ref)
 	if err != nil {
@@ -47,7 +51,7 @@ func (a *App) Transcript(ctx context.Context, ref string, sessionID int64, tail 
 	var sess *model.Session
 	for i := len(sessions) - 1; i >= 0; i-- {
 		s := &sessions[i]
-		if (sessionID != 0 && s.ID == sessionID) || (sessionID == 0 && s.TranscriptPath != "") {
+		if (sessionID != 0 && s.ID == sessionID) || (sessionID == 0 && hasTranscript(*s)) {
 			sess = s
 			break
 		}
@@ -57,6 +61,8 @@ func (a *App) Transcript(ctx context.Context, ref string, sessionID int64, tail 
 		return nil, fmt.Errorf("task %s has no session %d", t.Slug, sessionID)
 	case sess == nil:
 		return nil, fmt.Errorf("task %s has no session with a recorded transcript", t.Slug)
+	case sess.Harness == string(harness.Antigravity):
+		return a.agyTurns(t, *sess, tail)
 	case sess.TranscriptPath == "":
 		return nil, fmt.Errorf("session %d of task %s has no recorded transcript", sess.ID, t.Slug)
 	}
@@ -68,6 +74,35 @@ func (a *App) Transcript(ctx context.Context, ref string, sessionID int64, tail 
 	turns, err := parseTranscript(f, tail)
 	if err != nil {
 		return nil, fmt.Errorf("session %d transcript %s: %w", sess.ID, sess.TranscriptPath, err)
+	}
+	return turns, nil
+}
+
+// hasTranscript reports whether session s has a conversation recorded
+// that Transcript reads: a transcript path, or for an Antigravity session
+// (which records none) a conversation id.
+func hasTranscript(s model.Session) bool {
+	if s.Harness == string(harness.Antigravity) {
+		return s.ClaudeSessionID != ""
+	}
+	return s.TranscriptPath != ""
+}
+
+// agyTurns is Transcript of Antigravity session s of t: the last tail
+// turns of the transcript of its conversation (openAgyTranscript), read
+// with parseAgyEntry.
+func (a *App) agyTurns(t *model.Task, s model.Session, tail int) ([]Turn, error) {
+	if s.ClaudeSessionID == "" {
+		return nil, fmt.Errorf("session %d of task %s has no recorded conversation", s.ID, t.Slug)
+	}
+	f, _, err := a.openAgyTranscript(t, s.ClaudeSessionID)
+	if err != nil {
+		return nil, fmt.Errorf("session %d transcript: %w", s.ID, err)
+	}
+	defer f.Close()
+	turns, err := parseTurns(f, tail, parseAgyEntry)
+	if err != nil {
+		return nil, fmt.Errorf("session %d transcript of conversation %s: %w", s.ID, s.ClaudeSessionID, err)
 	}
 	return turns, nil
 }
@@ -199,6 +234,13 @@ var maxTranscriptLine = 32 << 20
 // holds one line (at most maxTranscriptLine bytes) and the turns, each
 // kept to its cap as it is collapsed. Only read errors are returned.
 func parseTranscript(r io.Reader, keep int) ([]Turn, error) {
+	return parseTurns(r, keep, parseEntry)
+}
+
+// parseTurns is parseTranscript with entry as the reader of one line (its
+// role, text and time; ok false to skip it): collapsing, caps and bounds
+// are parseTranscript's.
+func parseTurns(r io.Reader, keep int, entry func(line []byte) (role, text string, at time.Time, ok bool)) ([]Turn, error) {
 	br := bufio.NewReaderSize(r, 64<<10)
 	var turns []turnText
 	var buf []byte
@@ -206,7 +248,7 @@ func parseTranscript(r io.Reader, keep int) ([]Turn, error) {
 		line, tooLong, err := textutil.ReadLine(br, buf[:0], maxTranscriptLine)
 		buf = line
 		if !tooLong && len(bytes.TrimSpace(line)) > 0 {
-			if role, text, at, ok := parseEntry(line); ok {
+			if role, text, at, ok := entry(line); ok {
 				if n := len(turns); n > 0 && turns[n-1].Role == role {
 					turns[n-1].add("\n")
 					turns[n-1].add(text)
@@ -323,6 +365,59 @@ func parseEntry(line []byte) (role, text string, at time.Time, ok bool) {
 	return e.Type, text, at, true
 }
 
+// agyEntry is the part of an agy transcript line (a step) parseAgyEntry
+// uses.
+type agyEntry struct {
+	Source    string `json:"source"` // USER_EXPLICIT, MODEL, SYSTEM
+	Type      string `json:"type"`   // USER_INPUT, PLANNER_RESPONSE, GENERIC, ...
+	CreatedAt string `json:"created_at"`
+	Content   string `json:"content"`
+	ToolCalls []struct {
+		Name string          `json:"name"`
+		Args json.RawMessage `json:"args"`
+	} `json:"tool_calls"`
+}
+
+// agyToolKeys are the arguments of an agy tool call toolSummary shows, in
+// order of preference.
+var agyToolKeys = []string{"CommandLine", "AbsolutePath", "Path", "TargetFile", "SearchPath", "Pattern", "Query", "Url", "Prompt", "Message"}
+
+// parseAgyEntry is parseEntry for a line (a step) of an agy transcript:
+//   - a USER_EXPLICIT USER_INPUT step is a user turn of what the user
+//     typed (learn.AgyUserText: without agy's own blocks);
+//   - a MODEL PLANNER_RESPONSE step is an assistant turn of its text, then
+//     one "[tool: name] <summary>" line per tool call;
+//   - other steps (tool results, system messages, errors) are skipped, as
+//     are steps with no text.
+func parseAgyEntry(line []byte) (role, text string, at time.Time, ok bool) {
+	var e agyEntry
+	if json.Unmarshal(line, &e) != nil {
+		return "", "", at, false
+	}
+	var parts []string
+	switch {
+	case e.Source == "USER_EXPLICIT" && e.Type == "USER_INPUT":
+		role = "user"
+		parts = append(parts, learn.AgyUserText(e.Content))
+	case e.Source == "MODEL" && e.Type == "PLANNER_RESPONSE":
+		role = "assistant"
+		parts = append(parts, e.Content)
+		for _, c := range e.ToolCalls {
+			parts = append(parts, toolSummary(c.Name, c.Args, agyToolKeys))
+		}
+	default:
+		return "", "", at, false
+	}
+	text = strings.Join(nonEmpty(parts), "\n")
+	if text == "" {
+		return "", "", at, false
+	}
+	if ts, err := time.Parse(time.RFC3339Nano, e.CreatedAt); err == nil {
+		at = ts
+	}
+	return role, text, at, true
+}
+
 // injectedUserText condenses user text that Claude Code injects rather
 // than the human typing it (see parseTranscript); other text is returned
 // unchanged, and "" means drop it.
@@ -372,14 +467,21 @@ func nonEmpty(ss []string) []string {
 // toolLine summarises a tool_use block as "[tool: Name] <first 80 chars of
 // its command, file path, pattern, ...>".
 func toolLine(b transcriptBlock) string {
-	name := strings.TrimSpace(b.Name)
+	return toolSummary(b.Name, b.Input, []string{"command", "file_path", "notebook_path", "path", "pattern", "url", "query", "description", "prompt"})
+}
+
+// toolSummary summarises a tool call as "[tool: name] <first 80 chars of
+// the first of keys in its input (a JSON object) with a non-blank string
+// value>".
+func toolSummary(name string, input json.RawMessage, keys []string) string {
+	name = strings.TrimSpace(name)
 	if name == "" {
 		name = "?"
 	}
 	line := "[tool: " + name + "]"
 	var in map[string]any
-	if json.Unmarshal(b.Input, &in) == nil {
-		for _, k := range []string{"command", "file_path", "notebook_path", "path", "pattern", "url", "query", "description", "prompt"} {
+	if json.Unmarshal(input, &in) == nil {
+		for _, k := range keys {
 			if v, ok := in[k].(string); ok && strings.TrimSpace(v) != "" {
 				line += " " + firstChars(oneLine(v), 80)
 				break

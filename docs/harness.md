@@ -351,8 +351,8 @@ Tool events take matcher groups (`PreToolUse` and `PostToolUse`, matcher `*`), t
 plain handler list (agy ignores their matcher). Input is camelCase JSON, keys matched in any
 case; agy's `transcriptPath` is not recorded: atl finds a conversation's log by its id
 (`antigravity-cli/brain/<id>/.system_generated/logs/transcript_full.jsonl`), for `atl learn`,
-conversation titles and the session picker; the ids a row leaves (`/clear`) are recorded in
-`session_transcripts` ([learning.md](learning.md#antigravity-sessions)).
+`atl transcript`, conversation titles and the session picker; the ids a row leaves (`/clear`)
+are recorded in `session_transcripts` ([learning.md](learning.md#antigravity-sessions)).
 
 | agy event       | atl event        | effect |
 |-----------------|------------------|--------|
