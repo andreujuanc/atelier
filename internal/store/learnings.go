@@ -319,8 +319,11 @@ func (s *Store) SetLearningStatus(ctx context.Context, id int64, from []string, 
 }
 
 // setStatus moves learning id to status to in tx if its status is one of
-// from, and reports whether it did.
+// from, and reports whether it did. No status is in an empty from.
 func setStatus(ctx context.Context, tx *sql.Tx, id int64, from []string, to string, decide bool) (bool, error) {
+	if len(from) == 0 {
+		return false, nil
+	}
 	t := toMS(now())
 	q := `UPDATE learnings SET status = ?, updated_at = ?`
 	args := []any{to, t}
