@@ -192,10 +192,8 @@ func (c *cli) rmCmd() *cobra.Command {
 			}
 			// Restarting the task's sessions kills their windows: run from
 			// one of them, this process gets its SIGHUP and would die with
-			// the sessions closed. Caught, not ignored (see finishCmd).
-			hup := make(chan os.Signal, 1)
-			signal.Notify(hup, syscall.SIGHUP)
-			defer signal.Stop(hup)
+			// the sessions closed.
+			defer catchHangup()()
 			res, err := ap.RemoveRepos(cmd.Context(), a[0], a[1:], app.RemoveOpts{Force: force, ForceRestart: forceRestart})
 			var busy *app.BusyError
 			if errors.As(err, &busy) {
@@ -272,35 +270,56 @@ func (c *cli) restartCmd() *cobra.Command {
 					}
 				}
 			}
-			// Restarting a task's sessions kills their windows: run from
-			// one of them, this process gets its SIGHUP (as atl rm).
-			hup := make(chan os.Signal, 1)
-			signal.Notify(hup, syscall.SIGHUP)
-			defer signal.Stop(hup)
-			var busy []string
-			for _, slug := range slugs {
-				res, err := ap.RestartTask(ctx, slug, forceRestart)
-				var b *app.BusyError
-				switch {
-				case errors.As(err, &b):
-					busy = append(busy, b.Slug)
-					errs = append(errs, err)
-				case err != nil:
-					errs = append(errs, err)
-				default:
-					fmt.Fprintf(c.stdout, "%s\t%d\n", slug, res.Resumed)
-				}
-			}
-			if len(busy) > 0 {
-				errs = append(errs, fmt.Errorf("restart once they finish: %s restart %s (or pass --force-restart to end them)",
-					ap.AtlCommand(), strings.Join(busy, " ")))
-			}
-			return errors.Join(errs...)
+			err = c.restartTasks(ctx, ap, slugs, forceRestart, func(slug string, resumed int) {
+				fmt.Fprintf(c.stdout, "%s\t%d\n", slug, resumed)
+			})
+			return errors.Join(append(errs, err)...) // the tasks not found (or docker's error), then the restarts'
 		},
 	}
 	cmd.Flags().BoolVar(&stale, "stale", false, "every open task whose container was made from an older image than its image name has now")
 	cmd.Flags().BoolVar(&forceRestart, "force-restart", false, "restart even while things run in a task (ends them)")
 	return cmd
+}
+
+// restartTasks restarts each of slugs (app.RestartTask, forced or not),
+// calling done for each one restarted. One that fails does not stop the
+// others; the busy ones are listed with the command to run once they
+// finish. It returns every error joined, nil if all were restarted.
+func (c *cli) restartTasks(ctx context.Context, ap *app.App, slugs []string, force bool, done func(slug string, resumed int)) error {
+	// Restarting a task's sessions kills their windows: run from one of
+	// them, this process gets its SIGHUP (as atl rm).
+	defer catchHangup()()
+	var busy []string
+	var errs []error
+	for _, slug := range slugs {
+		res, err := ap.RestartTask(ctx, slug, force)
+		var b *app.BusyError
+		switch {
+		case errors.As(err, &b):
+			busy = append(busy, b.Slug)
+			errs = append(errs, err)
+		case err != nil:
+			errs = append(errs, err)
+		default:
+			done(slug, res.Resumed)
+		}
+	}
+	if len(busy) > 0 {
+		errs = append(errs, fmt.Errorf("restart once they finish: %s restart %s (or pass --force-restart to end them)",
+			ap.AtlCommand(), strings.Join(busy, " ")))
+	}
+	return errors.Join(errs...)
+}
+
+// catchHangup catches SIGHUP until the returned stop is called: for the
+// commands that kill tmux windows they may be run from, where this
+// process gets its SIGHUP and would die halfway. Caught, not ignored: an
+// ignored signal stays ignored in what atl starts (teardown and its
+// background processes).
+func catchHangup() (stop func()) {
+	hup := make(chan os.Signal, 1)
+	signal.Notify(hup, syscall.SIGHUP)
+	return func() { signal.Stop(hup) }
 }
 
 func (c *cli) reposCmd() *cobra.Command {
@@ -962,11 +981,7 @@ func (c *cli) finishCmd(verb string) *cobra.Command {
 			// Closing kills the task's tmux session: run from a window
 			// of it, this process gets its SIGHUP and would die with the
 			// task half closed (worktrees left, status still open).
-			// Caught, not ignored: an ignored signal stays ignored in
-			// what atl starts (teardown and its background processes).
-			hup := make(chan os.Signal, 1)
-			signal.Notify(hup, syscall.SIGHUP)
-			defer signal.Stop(hup)
+			defer catchHangup()()
 			t, err := finish(cmd.Context(), a[0], force)
 			if err != nil {
 				return err

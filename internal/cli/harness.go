@@ -3,15 +3,11 @@ package cli
 import (
 	"bufio"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"os"
-	"os/signal"
 	"slices"
 	"strings"
-	"syscall"
 	"text/tabwriter"
 
 	"github.com/spf13/cobra"
@@ -20,6 +16,7 @@ import (
 	"github.com/andreujuanc/atelier/internal/harness"
 	"github.com/andreujuanc/atelier/internal/image"
 	"github.com/andreujuanc/atelier/internal/sandbox"
+	"github.com/andreujuanc/atelier/internal/textutil"
 	"github.com/andreujuanc/atelier/internal/workspace"
 )
 
@@ -67,9 +64,7 @@ func (c *cli) harnessLsCmd() *cobra.Command {
 				return err
 			}
 			if asJSON {
-				enc := json.NewEncoder(c.stdout)
-				enc.SetIndent("", "  ")
-				return enc.Encode(r)
+				return c.printJSON(r)
 			}
 			c.printHarnessReport(ap, r)
 			return nil
@@ -95,12 +90,7 @@ func (c *cli) printHarnessReport(ap *app.App, r app.HarnessReport) {
 	}
 	tw := tabwriter.NewWriter(c.stdout, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, "HARNESS\tSTATUS\tVERSION\tLOGIN\tDEFAULT")
-	dash := func(s string) string {
-		if s == "" {
-			return "-"
-		}
-		return sanitize(s)
-	}
+	dash := func(s string) string { return textutil.OrDash(sanitize(s)) }
 	for _, h := range r.Harnesses {
 		def := ""
 		if h.Default {
@@ -449,30 +439,9 @@ func (c *cli) offerRestart(ctx context.Context, ap *app.App, in *bufio.Reader, a
 		fmt.Fprintf(c.stdout, "Later: %s restart --stale\n", ap.AtlCommand())
 		return nil
 	}
-	// Restarting kills the tasks' windows: run from one of them, this
-	// process gets its SIGHUP (as atl restart).
-	hup := make(chan os.Signal, 1)
-	signal.Notify(hup, syscall.SIGHUP)
-	defer signal.Stop(hup)
-	var busy []string
-	var errs []error
-	for _, slug := range slugs {
-		res, err := ap.RestartTask(ctx, slug, false)
-		var b *app.BusyError
-		switch {
-		case errors.As(err, &b):
-			busy = append(busy, slug)
-			errs = append(errs, err)
-		case err != nil:
-			errs = append(errs, err)
-		default:
-			fmt.Fprintf(c.stdout, "restarted %s (%d session(s) resumed)\n", slug, res.Resumed)
-		}
-	}
-	if len(busy) > 0 {
-		errs = append(errs, fmt.Errorf("restart once they finish: %s restart %s (or pass --force-restart to end them)", ap.AtlCommand(), strings.Join(busy, " ")))
-	}
-	return errors.Join(errs...)
+	return c.restartTasks(ctx, ap, slugs, false, func(slug string, resumed int) {
+		fmt.Fprintf(c.stdout, "restarted %s (%d session(s) resumed)\n", slug, resumed)
+	})
 }
 
 // confirm asks question on w and reads a yes/no answer from in: yes only

@@ -1,6 +1,10 @@
 package cli
 
 import (
+	"bufio"
+	"bytes"
+	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -259,5 +263,57 @@ func TestRestartSandbox(t *testing.T) {
 	}
 	if code, out, errs := atl(t, "restart", "--stale"); code != 0 || out != "" || !strings.Contains(errs, "no task's container is on an old image") {
 		t.Fatalf("restart --stale, none left: %d %q\n%s", code, out, errs)
+	}
+}
+
+// TestOfferRestart: asked after an image rebuild, a yes restarts the
+// tasks still on the old image (as atl restart --stale, never forced):
+// one line per task restarted, the busy ones listed with the command to
+// run later in the error; a no restarts none and names that command.
+func TestOfferRestart(t *testing.T) {
+	setup(t)
+	for _, title := range []string{"alpha", "beta"} {
+		if code, _, errs := atl(t, "new", title, "--repo", "api", "--no-fetch"); code != 0 {
+			t.Fatalf("new %s: %d %s", title, code, errs)
+		}
+	}
+	dir := fakeRestartDocker(t)
+	t.Setenv("ATL_SANDBOX", "")
+	t.Setenv("ATL_SANDBOX_ID", "")
+	for name, content := range map[string]string{"c-alpha": "sha256:old", "c-beta": "sha256:old", "busy-beta": ""} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	removed := func(slug string) bool {
+		_, err := os.Stat(filepath.Join(dir, "rm-"+slug))
+		return err == nil
+	}
+	offer := func(answer string) (string, error) {
+		t.Helper()
+		var out bytes.Buffer
+		c := &cli{stdout: &out, stderr: io.Discard, ctx: context.Background()}
+		ap, err := c.App()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { ap.Close(); c.ws.Undo() })
+		err = c.offerRestart(context.Background(), ap, bufio.NewReader(strings.NewReader(answer)), true)
+		return out.String(), err
+	}
+
+	out, err := offer("n\n")
+	first, _, _ := strings.Cut(out, "\n")
+	if err != nil || (first != "Tasks still on the old image: alpha, beta." && first != "Tasks still on the old image: beta, alpha.") ||
+		!strings.Contains(out, "Later: atl") || !strings.HasSuffix(out, " restart --stale\n") || removed("alpha") || removed("beta") {
+		t.Fatalf("no: %v %q", err, out)
+	}
+
+	out, err = offer("y\n")
+	if err == nil || !strings.HasSuffix(out, "? [y/N] restarted alpha (0 session(s) resumed)\n") ||
+		!strings.Contains(err.Error(), "cannot restart task beta now: things are running in it") ||
+		!strings.Contains(err.Error(), " restart beta (or pass --force-restart to end them)") ||
+		!removed("alpha") || removed("beta") {
+		t.Fatalf("yes: %v %q", err, out)
 	}
 }
