@@ -134,13 +134,21 @@ func TestParsePromptsRejection(t *testing.T) {
 	}
 }
 
+// tooSlow reports whether el exceeds limit. The limits sit far above a
+// plain run's time and far below a quadratic regression's; under -race,
+// which slows these loops 5-15x and far more on a busy machine, they are
+// not checked (the results still are).
+func tooSlow(el, limit time.Duration) bool {
+	return !raceEnabled && el > limit
+}
+
 // TestStripSpansLinear: a transcript line full of spans (the task writes
 // its transcripts) is stripped in linear time.
 func TestStripSpansLinear(t *testing.T) {
 	s := strings.Repeat("a<system-reminder>x</system-reminder>", 300000) // ~11 MB
 	start := time.Now()
 	got := stripSpans(s, "<system-reminder>", "</system-reminder>", true)
-	if el := time.Since(start); el > 2*time.Second {
+	if el := time.Since(start); tooSlow(el, 2*time.Second) {
 		t.Errorf("stripSpans took %v", el)
 	}
 	if got != strings.Repeat("a", 300000) {
@@ -345,7 +353,7 @@ func TestPastesBounded(t *testing.T) {
 		text := "x" + strings.Repeat("a", n) + "END"
 		start := time.Now()
 		got := pastesRun(t, []string{hist("x[Pasted text #1 +5 lines]a[Pasted text #2 +5 lines]END", 0, stored)}, []int{0}, []string{text})
-		if el := time.Since(start); el > time.Second {
+		if el := time.Since(start); tooSlow(el, time.Second) {
 			t.Errorf("%d bytes: %v", n, el)
 		}
 		if len(got) != 1 || strings.Contains(got[0], pastedMark) || !strings.HasPrefix(got[0], "xaaa") {
@@ -366,7 +374,7 @@ func TestPastesBounded(t *testing.T) {
 	texts[19999] = "typed 49999"
 	start := time.Now()
 	got := pastesRun(t, history, at, texts)
-	if el := time.Since(start); el > 3*time.Second {
+	if el := time.Since(start); tooSlow(el, 3*time.Second) {
 		t.Errorf("50000 entries, 20000 prompts: %v", el)
 	}
 	if len(got) != 20000 || got[19999] != "typed 49999" {
