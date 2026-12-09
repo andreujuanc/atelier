@@ -227,18 +227,6 @@ func TestPickerRemoveRestartWaits(t *testing.T) {
 	fb := &fakeBackend{tasks: sampleTasks(), repos: []string{"api", "docs", "lib", "web"}, addRestart: 1,
 		addBusy: func() []string { return running }}
 	m, sched := newTest(t, fb) // beta selected
-	lastTick := func() tea.Msg {
-		var last tea.Msg
-		for _, x := range *sched {
-			if _, ok := x.(restartTickMsg); ok {
-				last = x
-			}
-		}
-		if last == nil {
-			t.Fatal("no check scheduled")
-		}
-		return last
-	}
 	key(m, "a")
 	pickSpace(t, m, "docs")
 	key(m, " ") // docs: remove
@@ -254,7 +242,7 @@ func TestPickerRemoveRestartWaits(t *testing.T) {
 		}
 	}
 	running = nil
-	_, cmd := m.Update(lastTick())
+	_, cmd := m.Update(lastOf[restartTickMsg](t, *sched))
 	drain(m, cmd)
 	if m.mode != modeNormal || m.restart != nil || m.status != "removed docs(ro) from beta; restarted 1 session(s)" {
 		t.Fatalf("mode %d status %q", m.mode, m.status)
@@ -277,7 +265,7 @@ func TestPickerRemoveRestartWaits(t *testing.T) {
 		t.Fatalf("mode %d\n%s", m.mode, plainView(m))
 	}
 	running = nil
-	_, cmd = m.Update(lastTick())
+	_, cmd = m.Update(lastOf[restartTickMsg](t, *sched))
 	drain(m, cmd)
 	if m.mode != modeNormal || m.status != "added lib(rw), removed docs(ro) in beta; restarted 1 session(s)" {
 		t.Fatalf("mode %d status %q", m.mode, m.status)

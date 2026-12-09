@@ -14,18 +14,13 @@ import (
 )
 
 // checkView fails if a line of the view is wider than w or the view has
-// more than h lines.
+// not exactly h lines; it returns the plain view.
 func checkView(t *testing.T, m *Model, w, h int) string {
 	t.Helper()
 	v := m.View().Content
-	lines := strings.Split(v, "\n")
-	if len(lines) != h {
-		t.Errorf("view has %d lines, want %d", len(lines), h)
-	}
-	for _, l := range lines {
-		if ansi.StringWidth(l) > w {
-			t.Errorf("line wider than %d: %q", w, ansi.Strip(l))
-		}
+	fits(t, v, w, 0, "view")
+	if n := strings.Count(v, "\n") + 1; n != h {
+		t.Errorf("view has %d lines, want %d", n, h)
 	}
 	return ansi.Strip(v)
 }

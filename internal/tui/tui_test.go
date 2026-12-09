@@ -501,12 +501,22 @@ func tv(id int64, slug string, st model.Status, sessions ...model.Session) app.T
 // newTest returns a model over fb with ticks disabled and the list loaded.
 func newTest(t *testing.T, fb *fakeBackend) (*Model, *[]tea.Msg) {
 	t.Helper()
+	return newTestWith(t, fb, nil)
+}
+
+// newTestWith is newTest with setup, if not nil, run on the model before
+// it is sized and Init's commands (the list load, the update check) run.
+func newTestWith(t *testing.T, fb *fakeBackend, setup func(*Model)) (*Model, *[]tea.Msg) {
+	t.Helper()
 	m := New(context.Background(), fb)
 	m.now = func() time.Time { return t0.Add(time.Hour) }
 	var scheduled []tea.Msg
 	m.after = func(d time.Duration, msg tea.Msg) tea.Cmd {
 		scheduled = append(scheduled, msg)
 		return nil
+	}
+	if setup != nil {
+		setup(m)
 	}
 	m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
 	drain(m, m.Init())
@@ -516,27 +526,9 @@ func newTest(t *testing.T, fb *fakeBackend) (*Model, *[]tea.Msg) {
 // drain runs cmd and feeds the resulting messages back into m until none
 // are left. Exec messages (unexported) are dropped.
 func drain(m *Model, cmd tea.Cmd) {
-	queue := []tea.Cmd{cmd}
-	for n := 0; len(queue) > 0 && n < 1000; n++ {
-		c := queue[0]
-		queue = queue[1:]
-		if c == nil {
-			continue
-		}
-		msg := c()
-		switch msg := msg.(type) {
-		case nil:
-		case tea.BatchMsg:
-			queue = append(queue, msg...)
-		case tea.QuitMsg:
-		default:
-			if strings.Contains(fmt.Sprintf("%T", msg), "execMsg") {
-				continue
-			}
-			_, next := m.Update(msg)
-			queue = append(queue, next)
-		}
-	}
+	pump(m, cmd, func(msg tea.Msg) bool {
+		return strings.Contains(fmt.Sprintf("%T", msg), "execMsg")
+	})
 }
 
 func key(m *Model, k string) {
@@ -1737,16 +1729,7 @@ func TestSmallSizes(t *testing.T) {
 	sizes := [][2]int{{0, 0}, {1, 1}, {10, 5}, {30, 10}, {39, 12}, {40, 3}, {80, 24}, {200, 60}}
 	check := func(w, h int) {
 		t.Helper()
-		v := m.View().Content
-		lines := strings.Split(v, "\n")
-		if h > 0 && len(lines) > h {
-			t.Errorf("%dx%d: %d lines", w, h, len(lines))
-		}
-		for _, l := range lines {
-			if ansi.StringWidth(l) > w {
-				t.Errorf("%dx%d: line too wide (%d): %q", w, h, ansi.StringWidth(l), ansi.Strip(l))
-			}
-		}
+		fits(t, m.View().Content, w, h, fmt.Sprintf("%dx%d", w, h))
 	}
 	for _, s := range sizes {
 		m.Update(tea.WindowSizeMsg{Width: s[0], Height: s[1]})
@@ -3167,10 +3150,8 @@ func TestDotsSmallSizes(t *testing.T) {
 			m.Update(tea.WindowSizeMsg{Width: w, Height: h})
 			for _, slug := range []string{"a-very-long-slug-that-will-not-fit", "b", "d"} {
 				selectSlug(t, m, slug)
-				for _, l := range strings.Split(m.View().Content, "\n") {
-					if ansi.StringWidth(l) > w {
-						t.Fatalf("%dx%d: line too wide: %q", w, h, ansi.Strip(l))
-					}
+				if !fits(t, m.View().Content, w, h, fmt.Sprintf("%dx%d %s", w, h, slug)) {
+					t.FailNow()
 				}
 			}
 		}
@@ -3693,15 +3674,7 @@ func TestAddRestartWaits(t *testing.T) {
 	}
 	tick := func() {
 		t.Helper()
-		var last tea.Msg
-		for _, x := range *sched {
-			if _, ok := x.(restartTickMsg); ok {
-				last = x
-			}
-		}
-		if last == nil {
-			t.Fatal("no check scheduled")
-		}
+		last := lastOf[restartTickMsg](t, *sched)
 		*sched = nil
 		_, cmd := m.Update(last)
 		drain(m, cmd)
@@ -3850,15 +3823,7 @@ func TestTaskRestart(t *testing.T) {
 	// Waits, then restarts once idle.
 	*sched = nil
 	restart()
-	var tick tea.Msg
-	for _, x := range *sched {
-		if _, ok := x.(restartTickMsg); ok {
-			tick = x
-		}
-	}
-	if tick == nil {
-		t.Fatal("no check scheduled")
-	}
+	tick := lastOf[restartTickMsg](t, *sched)
 	running = nil
 	_, cmd := m.Update(tick)
 	drain(m, cmd)
@@ -3923,16 +3888,8 @@ func TestAddRestartCheckInFlight(t *testing.T) {
 	m, sched := newTest(t, fb)
 	lastTick := func() tea.Msg {
 		t.Helper()
-		var last tea.Msg
-		for _, x := range *sched {
-			if _, ok := x.(restartTickMsg); ok {
-				last = x
-			}
-		}
+		last := lastOf[restartTickMsg](t, *sched)
 		*sched = nil
-		if last == nil {
-			t.Fatal("no check scheduled")
-		}
 		return last
 	}
 	key(m, "a")

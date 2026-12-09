@@ -133,26 +133,7 @@ func wsRow(name string, ws bool) workspace.Entry {
 // drainWS runs cmd and feeds the resulting messages back into m; it
 // reports whether one of them was tea.Quit.
 func drainWS(m *WorkspacePicker, cmd tea.Cmd) bool {
-	quit := false
-	queue := []tea.Cmd{cmd}
-	for n := 0; len(queue) > 0 && n < 100; n++ {
-		c := queue[0]
-		queue = queue[1:]
-		if c == nil {
-			continue
-		}
-		switch msg := c().(type) {
-		case nil:
-		case tea.BatchMsg:
-			queue = append(queue, msg...)
-		case tea.QuitMsg:
-			quit = true
-		default:
-			_, next := m.Update(msg)
-			queue = append(queue, next)
-		}
-	}
-	return quit
+	return pump(m, cmd, nil)
 }
 
 func newWSTest(t *testing.T, f *fakeWorkspaces, preselect string) *WorkspacePicker {
@@ -226,14 +207,8 @@ func TestWorkspacePickerView(t *testing.T) {
 		for w := 0; w <= 60; w += 3 {
 			for _, h := range []int{0, 1, 2, 4, 7} {
 				m.Update(tea.WindowSizeMsg{Width: w, Height: h})
-				v := m.View().Content
-				if h > 0 && w > 0 && strings.Count(v, "\n")+1 > h {
-					t.Fatalf("%dx%d: %d lines", w, h, strings.Count(v, "\n")+1)
-				}
-				for _, l := range strings.Split(v, "\n") {
-					if ansi.StringWidth(l) > w {
-						t.Fatalf("%dx%d: line too wide: %q", w, h, ansi.Strip(l))
-					}
+				if !fits(t, m.View().Content, w, h, fmt.Sprintf("%dx%d", w, h)) {
+					t.FailNow()
 				}
 			}
 		}
@@ -734,15 +709,7 @@ func TestWorkspacePickerNewSteps(t *testing.T) {
 		typeWS(m, "fit")
 		for _, k := range []string{"enter", "enter", "3"} {
 			wsKey(m, k)
-			lines := strings.Split(m.View().Content, "\n")
-			if len(lines) > size[1] {
-				t.Errorf("%v after %s: %d lines", size, k, len(lines))
-			}
-			for _, l := range lines {
-				if ansi.StringWidth(l) > size[0] {
-					t.Errorf("%v after %s: too wide %q", size, k, ansi.Strip(l))
-				}
-			}
+			fits(t, m.View().Content, size[0], size[1], fmt.Sprintf("%v after %s", size, k))
 		}
 		wsKey(m, "esc")
 	}

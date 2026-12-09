@@ -2,6 +2,7 @@ package tui
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -40,27 +41,13 @@ func (f *fakeRepos) save(abs string) error {
 // would; it reports whether one quit. Timers (the display of the repos
 // found) are not waited for.
 func runPrompt(m *reposPromptModel, cmd tea.Cmd) bool {
-	quit := false
-	queue := []tea.Cmd{cmd}
-	for n := 0; len(queue) > 0 && n < 100; n++ {
-		c := queue[0]
-		queue = queue[1:]
-		if c == nil {
-			continue
-		}
-		switch msg := c().(type) {
-		case nil:
-		case tea.BatchMsg:
-			queue = append(queue, msg...)
-		case tea.QuitMsg:
-			quit = true
+	return pump(m, cmd, func(msg tea.Msg) bool {
+		switch msg.(type) {
 		case reposShownMsg, spinTickMsg:
-		default:
-			_, next := m.Update(msg)
-			queue = append(queue, next)
+			return true
 		}
-	}
-	return quit
+		return false
+	})
 }
 
 func promptKey(m *reposPromptModel, k string) bool {
@@ -126,15 +113,7 @@ func TestReposPrompt(t *testing.T) {
 	// Every size stays on the screen.
 	for _, size := range [][2]int{{100, 30}, {40, 10}, {12, 4}} {
 		m.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
-		lines := strings.Split(m.View().Content, "\n")
-		if len(lines) > size[1] {
-			t.Errorf("%v: %d lines", size, len(lines))
-		}
-		for _, l := range lines {
-			if ansi.StringWidth(l) > size[0] {
-				t.Errorf("%v: too wide: %q", size, ansi.Strip(l))
-			}
-		}
+		fits(t, m.View().Content, size[0], size[1], fmt.Sprint(size))
 	}
 }
 

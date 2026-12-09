@@ -4,13 +4,13 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os/exec"
 	"strings"
 	"testing"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
-	"github.com/charmbracelet/x/ansi"
 
 	"github.com/andreujuanc/atelier/internal/app"
 	"github.com/andreujuanc/atelier/internal/harness"
@@ -193,16 +193,7 @@ func TestSetupView(t *testing.T) {
 	m2, _ := newTest(t, fb2)
 	for _, size := range [][2]int{{200, 50}, {80, 24}, {41, 12}, {40, 8}, {30, 10}, {12, 6}} {
 		m2.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
-		v := m2.View().Content
-		lines := strings.Split(v, "\n")
-		if len(lines) > size[1] {
-			t.Errorf("%v: %d lines", size, len(lines))
-		}
-		for _, l := range lines {
-			if ansi.StringWidth(l) > size[0] {
-				t.Errorf("%v: line too wide: %q", size, ansi.Strip(l))
-			}
-		}
+		fits(t, m2.View().Content, size[0], size[1], fmt.Sprint(size))
 	}
 }
 
