@@ -457,9 +457,9 @@ workspace dirs in sorted order, and the task dir must be that one.
 
 What Antigravity sessions get: state tracking (running, idle, stopped, ended: quitting agy
 ends the session, a crash leaves it stopped and resumable), the start context, the read-only
-repo guard (every tool call that writes to a path in a canonical clone is denied; reads are
-not), resume (`agy --resume <conversation id>`), conversation titles (`atl show`, the session
-picker), `atl learn` (it reads agy's conversation logs, and runs its model calls with agy when Antigravity is the analysis agent; see
+repo guard (every tool call that writes to a path in the canonical clone of one of the task's
+repos is denied; reads are not), resume (`agy --resume <conversation id>`), conversation
+titles (`atl show`, the session picker), `atl learn` (it reads agy's conversation logs, and runs its model calls with agy when Antigravity is the analysis agent; see
 [docs/learning.md](docs/learning.md)). agy asks its own approvals (file creation, commands) in
 its window, as Claude Code does. Not (yet): the `waiting` state (agy has no hook for a
 permission prompt), the status line. The assistant is Claude Code only.
