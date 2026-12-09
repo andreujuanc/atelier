@@ -103,9 +103,10 @@ func fill(dst *Config, src Config, from map[string]string, source func(key strin
 var envFillKeys = []string{"repos", "context", "sandbox.image", "sandbox.mounts", "sandbox.context", "sandbox.registries"}
 
 // envConfig is the settings the user's environment gives `atl workspace
-// new` ($ATL_REPOS, $ATL_SANDBOX_MOUNTS, $ATL_SANDBOX_IMAGE,
-// $ATL_SANDBOX_CONTEXT, $ATL_CONTEXT); values atl set itself for a
-// workspace (see AtlSet) are not taken: they are that workspace's.
+// new`: the variables of envFillKeys ($ATL_REPOS, $ATL_CONTEXT,
+// $ATL_SANDBOX_IMAGE, $ATL_SANDBOX_MOUNTS, $ATL_SANDBOX_CONTEXT,
+// $ATL_SANDBOX_REGISTRIES); values atl set itself for a workspace (see
+// AtlSet) are not taken: they are that workspace's.
 func envConfig() Config {
 	var c Config
 	for _, k := range envFillKeys {

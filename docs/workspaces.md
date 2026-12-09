@@ -36,8 +36,9 @@ the workspaces. `atl workspace …` needs no workspace.
 
 atl exports each `atelier.toml` setting as its environment variable (`repos` → `ATL_REPOS`,
 `git_config` → `GIT_CONFIG_GLOBAL`, `context` → `ATL_CONTEXT`, `tmux_socket` →
-`ATL_TMUX_SOCKET`, `[sandbox]` → `ATL_SANDBOX_IMAGE`, `ATL_SANDBOX_MOUNTS`, `ATL_SANDBOX_REGISTRIES`,
-`ATL_SANDBOX_CONTEXT`), so everything it starts inherits them.
+`ATL_TMUX_SOCKET`, `harness` → `ATL_HARNESS`, `[sandbox]` → `ATL_SANDBOX_IMAGE`,
+`ATL_SANDBOX_MOUNTS`, `ATL_SANDBOX_REGISTRIES`, `ATL_SANDBOX_CONTEXT`), so everything it starts
+inherits them.
 
 - A variable you set wins over the file.
 - A variable atl set itself (recorded in `ATL_WORKSPACE_VARS`) does not: `atl -w other` run

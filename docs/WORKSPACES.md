@@ -51,7 +51,14 @@ harness = "claude"                # ATL_HARNESS: agent CLI of new sessions (clau
 image = "atelier-task"            # ATL_SANDBOX_IMAGE
 mounts = ["~/.work.npmrc"]    # ATL_SANDBOX_MOUNTS (list instead of ':'-separated)
 context = "..."                   # ATL_SANDBOX_CONTEXT
+registries = ["localhost:5000"]   # ATL_SANDBOX_REGISTRIES (list instead of ','-separated)
 ```
+
+Two more tables are not exported as variables: `[harnesses.<name>]` (enables a harness in
+the workspace's own image; its `model`, `args` and `env` are read at each session launch:
+[harness.md](harness.md#settings), [workspaces.md](workspaces.md#how-settings-apply)) and
+`[learn]` (the learning tunables: [learning.md](learning.md#defaults-to-tune)). The current
+reference for every key is [workspaces.md](workspaces.md) and the README.
 
 No secrets go in it (the Claude token stays in `<ws>/run/claude-token.json`).
 
@@ -74,6 +81,7 @@ process before anything else reads them.**
 | sandbox.image | `ATL_SANDBOX_IMAGE` |
 | sandbox.mounts | `ATL_SANDBOX_MOUNTS` (joined with `:`) |
 | sandbox.context | `ATL_SANDBOX_CONTEXT` |
+| sandbox.registries | `ATL_SANDBOX_REGISTRIES` (joined with `,`) |
 
 Precedence: a variable already set in the environment wins over the file (so the
 devcontainer boxes keep working during the move, and for tests); doctor shows where each
@@ -122,8 +130,8 @@ cleanup.)
   `.devcontainer/devcontainer.json`, when there is one, is imported (see Decisions,
   devcontainer import). Refuses when `atelier.toml` exists. Precedence per setting: flags,
   then the devcontainer.json, then the user's environment (`ATL_REPOS`,
-  `ATL_SANDBOX_MOUNTS`, `ATL_SANDBOX_IMAGE`, `ATL_SANDBOX_CONTEXT`, `ATL_CONTEXT`, so
-  running it inside an old box writes that box's settings), then the defaults (none for
+  `ATL_SANDBOX_MOUNTS`, `ATL_SANDBOX_IMAGE`, `ATL_SANDBOX_CONTEXT`, `ATL_SANDBOX_REGISTRIES`,
+  `ATL_CONTEXT`, so running it inside an old box writes that box's settings), then the defaults (none for
   `repos`: on a terminal it is asked, else refused with `*ReposError` pointing to `--repos`). Prints
   each setting written with its source and each skipped value with the reason. A
   directory with `data/atelier.db` (a box's workspace) is adopted outside its box only
@@ -365,7 +373,8 @@ All workspaces share one Docker daemon, the host's ports and possibly canonical 
   by whitespace or comments before `}`/`]` dropped) and `encoding/json`; no new
   dependency. Variables of `containerEnv` and then `remoteEnv` (which wins, as in the
   box's shells): `ATL_REPOS`, `ATL_SANDBOX_MOUNTS` (`:`-separated), `ATL_SANDBOX_IMAGE`,
-  `ATL_SANDBOX_CONTEXT`, `ATL_CONTEXT`, `ATL_TMUX_SOCKET` become their settings;
+  `ATL_SANDBOX_CONTEXT`, `ATL_SANDBOX_REGISTRIES` (`,`-separated), `ATL_CONTEXT`,
+  `ATL_TMUX_SOCKET` become their settings;
   `ATL_WORKSPACE` is ignored, with a warning when it names another directory (a name
   compared with the dir's base name, a path by path or `os.SameFile`); `ATL_SANDBOX` other
   than `docker` warns that it is not carried over; a name matching
