@@ -102,6 +102,8 @@ type (
 		id   int64
 		view *app.TaskView
 		err  error
+		// peek: view is a Peek's, without the repos' state.
+		peek bool
 	}
 	recoverMsg struct {
 		n   int
@@ -233,6 +235,11 @@ type Model struct {
 	detail    *app.TaskView
 	detailAt  time.Time
 	notesWrap notesWrap // the detail's notes, wrapped (wrappedNotes)
+	// detailRepos: the next detail read checks the repos again (Get, not
+	// Peek): a dirty check finished since the last one. The periodic
+	// detail read otherwise peeks, leaving the git work to the dirty
+	// check's cadence.
+	detailRepos bool
 	// detailSeq numbers detail requests; detailInflight is the latest one
 	// still outstanding (0: none); detailApplied the latest one shown.
 	detailSeq      int
@@ -545,14 +552,24 @@ func (m *Model) openPicker(t *app.TaskView, title string, sel []app.RepoArg, loc
 	return m.reposCmd()
 }
 
-func (m *Model) detailCmd(id int64, slug string) tea.Cmd {
+// detailCmd reads task id's details: with Get, which checks its rw
+// worktrees, or with peek set with Peek, which reads the store only (the
+// repos' state shown stays the last Get's, see detailLoaded).
+func (m *Model) detailCmd(id int64, slug string, peek bool) tea.Cmd {
 	be, ctx := m.be, m.ctx
 	m.detailSeq++
 	seq := m.detailSeq
 	m.detailInflight = seq
+	if !peek {
+		m.detailRepos = false
+	}
 	return func() tea.Msg {
-		v, err := be.Get(ctx, slug)
-		return detailMsg{seq: seq, id: id, view: v, err: err}
+		get := be.Get
+		if peek {
+			get = be.Peek
+		}
+		v, err := get(ctx, slug)
+		return detailMsg{seq: seq, id: id, view: v, err: err, peek: peek}
 	}
 }
 
@@ -568,7 +585,7 @@ func (m *Model) reload() tea.Cmd {
 		cmds = append(cmds, m.listCmd())
 	}
 	if t := m.selected(); t != nil {
-		cmds = append(cmds, m.detailCmd(t.Task.ID, t.Task.Slug))
+		cmds = append(cmds, m.detailCmd(t.Task.ID, t.Task.Slug, false))
 	}
 	return tea.Batch(cmds...)
 }
@@ -866,9 +883,14 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 		}
 		// While a debounced selection fetch is pending, leave it to the
 		// debounce: fast scrolling must not fetch every task passed.
-		if t := m.selected(); t != nil && m.detailInflight == 0 && !m.selPending &&
-			(m.detail == nil || m.detail.Task.ID != t.Task.ID || m.now().Sub(m.detailAt) >= detailEvery) {
-			cmds = append(cmds, m.detailCmd(t.Task.ID, t.Task.Slug))
+		// Shown details are refreshed with Peek (notes, sessions): the
+		// dirty check, already running git in every open task's rw
+		// worktrees, asks for their state (detailRepos).
+		if t := m.selected(); t != nil && m.detailInflight == 0 && !m.selPending {
+			shown := m.detail != nil && m.detail.Task.ID == t.Task.ID
+			if !shown || m.detailRepos || m.now().Sub(m.detailAt) >= detailEvery {
+				cmds = append(cmds, m.detailCmd(t.Task.ID, t.Task.Slug, shown && !m.detailRepos))
+			}
 		}
 		// The top bar's count of learnings to review (one query).
 		cmds = append(cmds, m.countCmd())
@@ -893,7 +915,7 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 		}
 		m.selPending = false
 		if t := m.selected(); t != nil {
-			return m.detailCmd(t.Task.ID, t.Task.Slug)
+			return m.detailCmd(t.Task.ID, t.Task.Slug, false)
 		}
 		return nil
 
@@ -1062,8 +1084,30 @@ func (m *Model) detailLoaded(msg detailMsg) tea.Cmd {
 		return nil
 	}
 	m.detailErr = ""
+	if msg.peek {
+		if m.detail != nil && m.detail.Task.ID == msg.id {
+			keepRepoState(msg.view.RepoStatus, m.detail.RepoStatus)
+		} else {
+			m.detailRepos = true // no state to keep: the next read checks
+		}
+	}
 	m.detail, m.detailAt = msg.view, m.now()
 	return nil
+}
+
+// keepRepoState copies into a Peek's repos (cur) the state (dirty, error)
+// the last read found for the same repos (prev): a repo is the same when
+// its name, mode and path are. A repo new to cur stays without state
+// until the next Get.
+func keepRepoState(cur, prev []app.RepoStatus) {
+	for i := range cur {
+		for _, p := range prev {
+			if p.Name == cur[i].Name && p.Mode == cur[i].Mode && p.Path == cur[i].Path {
+				cur[i].Dirty, cur[i].Err = p.Dirty, p.Err
+				break
+			}
+		}
+	}
 }
 
 // recovered handles the result of recoverCmd.
@@ -1099,7 +1143,28 @@ func (m *Model) dirtyChecked(msg dirtyMsg) tea.Cmd {
 	}
 	m.dirtyErr = ""
 	m.dirty = msg.dirty
-	return next
+	// The selected task's repos' state shown in the details is refreshed
+	// once per dirty check (the periodic detail read only peeks): now, or
+	// at the next list tick if a read is already on its way.
+	t := m.selected()
+	if t == nil || !t.Task.Status.Open() || !hasRW(t.Task) {
+		return next
+	}
+	m.detailRepos = true
+	if m.detailInflight != 0 || m.selPending {
+		return next
+	}
+	return tea.Batch(next, m.detailCmd(t.Task.ID, t.Task.Slug, false))
+}
+
+// hasRW reports whether task t has a rw repo.
+func hasRW(t model.Task) bool {
+	for _, r := range t.Repos {
+		if r.Mode == model.ModeRW {
+			return true
+		}
+	}
+	return false
 }
 
 // projectReposLoaded applies the repos of the project named in the form.

@@ -312,6 +312,14 @@ func (b *trackedBackend) Get(ctx context.Context, ref string) (*app.TaskView, er
 	return b.Backend.Get(ctx, ref)
 }
 
+func (b *trackedBackend) Peek(ctx context.Context, ref string) (*app.TaskView, error) {
+	if !b.tr.begin() {
+		return nil, errStopped
+	}
+	defer b.tr.end()
+	return b.Backend.Peek(ctx, ref)
+}
+
 func (b *trackedBackend) NewTask(ctx context.Context, o app.NewTaskOpts) (*model.Task, error) {
 	if !b.tr.begin() {
 		return nil, errStopped

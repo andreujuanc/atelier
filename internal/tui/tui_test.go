@@ -38,7 +38,7 @@ type fakeBackend struct {
 	calls    []call
 	doneErr  error // returned by Done/Cancel when force is false
 	forceErr error // returned by Done/Cancel when force is true
-	getErr   error // returned by Get
+	getErr   error // returned by Get and Peek
 	listErr  error // returned by List
 	projects []string
 	newTask  *model.Task
@@ -54,7 +54,7 @@ type fakeBackend struct {
 	// refuses with an *app.BusyError while it returns something.
 	addBusy    func() []string
 	addRestart int               // AddRepos' Restarted when it adds
-	notesText  map[string]string // notes per slug (Get, GetNotes, SetNotes)
+	notesText  map[string]string // notes per slug (Get, Peek, GetNotes, SetNotes)
 	notesErr   error             // GetNotes' error
 	setErr     error             // SetNotes' error (other than a conflict)
 	renameErr  error
@@ -151,6 +151,25 @@ func (f *fakeBackend) Get(ctx context.Context, ref string) (*app.TaskView, error
 					rs.Err = "git status: exit status 128"
 				}
 				v.RepoStatus = append(v.RepoStatus, rs)
+			}
+			v.Notes = f.notesText[ref]
+			return &v, nil
+		}
+	}
+	return nil, fmt.Errorf("task %s not found", ref)
+}
+
+// Peek is Get without the repos' state (no Dirty or Err).
+func (f *fakeBackend) Peek(ctx context.Context, ref string) (*app.TaskView, error) {
+	f.rec("Peek", ref)
+	if f.getErr != nil {
+		return nil, f.getErr
+	}
+	for _, t := range f.tasks {
+		if t.Task.Slug == ref {
+			v := t
+			for _, r := range t.Task.Repos {
+				v.RepoStatus = append(v.RepoStatus, app.RepoStatus{Name: r.Name, Mode: r.Mode, BaseBranch: r.BaseBranch})
 			}
 			v.Notes = f.notesText[ref]
 			return &v, nil
@@ -781,9 +800,106 @@ func TestDirtyRepoShown(t *testing.T) {
 	fb := &fakeBackend{tasks: []app.TaskView{tv(1, "alpha", model.StatusActive)}}
 	fb.tasks[0].Task.Repos[0].Name = "dirtyrepo"
 	m, _ := newTest(t, fb)
-	drain(m, m.detailCmd(1, "alpha"))
+	drain(m, m.detailCmd(1, "alpha", false))
 	if !strings.Contains(plainView(m), "rw  dirtyrepo *") {
 		t.Fatalf("dirty marker missing:\n%s", plainView(m))
+	}
+}
+
+// TestDetailRefreshPeeks: the periodic detail read peeks (notes, sessions:
+// no git) and keeps the repos' state the last Get found; each finished
+// dirty check reads the selected open task's repos again (Get), as do a
+// new selection and reload.
+func TestDetailRefreshPeeks(t *testing.T) {
+	fb := &fakeBackend{tasks: []app.TaskView{tv(1, "alpha", model.StatusActive), tv(2, "omega", model.StatusDone),
+		tv(3, "rofs", model.StatusActive)}, notesText: map[string]string{}}
+	fb.tasks[0].Task.Repos[0].Name = "dirtyrepo"
+	fb.tasks[1].Task.Repos[0].Name = "gonerepo"
+	fb.tasks[2].Task.Repos = fb.tasks[2].Task.Repos[1:] // ro only
+	m, sched := newTest(t, fb)
+	selectSlug(t, m, "alpha")
+	drain(m, m.selectionChanged())
+	for _, msg := range *sched {
+		if msg, ok := msg.(selTickMsg); ok {
+			drain(m, func() tea.Msg { return msg })
+		}
+	}
+	if fb.count("Get") != 1 || m.selPending || m.detailRepos || !strings.Contains(plainView(m), "rw  dirtyrepo *") {
+		t.Fatalf("selection: %d gets, pending %v:\n%s", fb.count("Get"), m.selPending, plainView(m))
+	}
+	clock := m.now()
+	tick := func(d time.Duration) {
+		t.Helper()
+		clock = clock.Add(d)
+		m.now = func() time.Time { return clock }
+		_, cmd := m.Update(listTickMsg{})
+		drain(m, cmd)
+	}
+	// ticks past detailEvery peek: fresh notes, the dirty mark kept
+	fb.notesText["alpha"] = "a fresh note"
+	tick(detailEvery + time.Second)
+	tick(detailEvery + time.Second)
+	if fb.count("Get") != 1 || fb.count("Peek") != 2 {
+		t.Fatalf("ticks: %d gets, %d peeks", fb.count("Get"), fb.count("Peek"))
+	}
+	if v := plainView(m); !strings.Contains(v, "rw  dirtyrepo *") || !strings.Contains(v, "a fresh note") {
+		t.Fatalf("after peeks:\n%s", v)
+	}
+	// a repo the last Get did not see shows without state until the next
+	fb.tasks[0].Task.Repos = append(fb.tasks[0].Task.Repos, model.TaskRepo{Name: "gonerepo", Mode: model.ModeRW})
+	tick(detailEvery + time.Second)
+	if v := plainView(m); !strings.Contains(v, "rw  dirtyrepo *") || !strings.Contains(v, "rw  gonerepo") ||
+		strings.Contains(v, "missing") {
+		t.Fatalf("new repo after a peek:\n%s", v)
+	}
+	// a finished dirty check reads the repos again, once
+	drain(m, func() tea.Msg { return dirtyMsg{dirty: map[int64]bool{1: true}} })
+	if c := fb.last("Get"); fb.count("Get") != 2 || c.args[0] != "alpha" || m.detailRepos {
+		t.Fatalf("dirty check: %d gets", fb.count("Get"))
+	}
+	if v := plainView(m); !strings.Contains(v, "missing") {
+		t.Fatalf("after the dirty check's Get:\n%s", v)
+	}
+	tick(time.Second)
+	if fb.count("Get") != 2 || fb.count("Peek") != 3 {
+		t.Fatalf("tick after the dirty check: %d gets, %d peeks", fb.count("Get"), fb.count("Peek"))
+	}
+	// a failed dirty check does not
+	drain(m, func() tea.Msg { return dirtyMsg{err: errors.New("boom")} })
+	if fb.count("Get") != 2 {
+		t.Fatalf("failed dirty check: %d gets", fb.count("Get"))
+	}
+	// one finishing while a read is in flight: the next tick, even within
+	// detailEvery, reads the repos
+	inflight := m.detailCmd(1, "alpha", true)
+	drain(m, func() tea.Msg { return dirtyMsg{} })
+	if fb.count("Get") != 2 || !m.detailRepos {
+		t.Fatalf("dirty check over a read in flight: %d gets, detailRepos %v", fb.count("Get"), m.detailRepos)
+	}
+	drain(m, inflight)
+	tick(time.Millisecond)
+	if fb.count("Get") != 3 || m.detailRepos {
+		t.Fatalf("tick after it: %d gets, detailRepos %v", fb.count("Get"), m.detailRepos)
+	}
+	// reload reads the repos
+	drain(m, m.reload())
+	if fb.count("Get") != 4 {
+		t.Fatalf("reload: %d gets", fb.count("Get"))
+	}
+	// closed, or without a rw repo: the dirty check reads nothing
+	for _, slug := range []string{"omega", "rofs"} {
+		selectSlug(t, m, slug)
+		*sched = nil
+		drain(m, m.selectionChanged())
+		drain(m, func() tea.Msg { return (*sched)[0] })
+		gets := fb.count("Get")
+		if c := fb.last("Get"); c.args[0] != slug {
+			t.Fatalf("selection of %s: %+v", slug, c)
+		}
+		drain(m, func() tea.Msg { return dirtyMsg{} })
+		if fb.count("Get") != gets || m.detailRepos {
+			t.Fatalf("dirty check with %s: %d → %d gets", slug, gets, fb.count("Get"))
+		}
 	}
 }
 
@@ -1535,7 +1651,8 @@ func TestTicks(t *testing.T) {
 	if fb.count("Get") != 1 || m.selPending {
 		t.Fatalf("debounced fetch: %d gets, pending %v", fb.count("Get"), m.selPending)
 	}
-	// detail: not fetched again within 3s
+	// detail: not read again within 3s, then peeked (the dirty check
+	// reads the repos' state: TestDetailRefreshPeeks)
 	gets := fb.count("Get")
 	m.Update(listTickMsg{})
 	if fb.count("Get") != gets {
@@ -1543,15 +1660,15 @@ func TestTicks(t *testing.T) {
 	}
 	_, cmd = m.Update(listTickMsg{})
 	drain(m, cmd)
-	if fb.count("Get") != gets {
-		t.Fatalf("Get within 3s: %d → %d", gets, fb.count("Get"))
+	if fb.count("Get") != gets || fb.count("Peek") != 0 {
+		t.Fatalf("read within 3s: %d → %d gets, %d peeks", gets, fb.count("Get"), fb.count("Peek"))
 	}
 	now := m.now()
 	m.now = func() time.Time { return now.Add(4 * time.Second) }
 	_, cmd = m.Update(listTickMsg{})
 	drain(m, cmd)
-	if fb.count("Get") != gets+1 {
-		t.Fatalf("Get after 3s: %d → %d", gets, fb.count("Get"))
+	if fb.count("Get") != gets || fb.count("Peek") != 1 {
+		t.Fatalf("read after 3s: %d → %d gets, %d peeks", gets, fb.count("Get"), fb.count("Peek"))
 	}
 	// recover
 	r := fb.count("Recover")
@@ -2115,14 +2232,14 @@ func TestDetailStaleDropped(t *testing.T) {
 	fb := &fakeBackend{tasks: sampleTasks()}
 	m, _ := newTest(t, fb) // beta (id 2) selected
 	// a reply for another task is dropped
-	alpha := m.detailCmd(1, "alpha")
+	alpha := m.detailCmd(1, "alpha", false)
 	m.Update(alpha())
 	if m.detail != nil {
 		t.Fatalf("detail for unselected task applied: %+v", m.detail.Task.Slug)
 	}
 	// per-request in-flight tracking and ordering
-	c1 := m.detailCmd(2, "beta")
-	c2 := m.detailCmd(2, "beta")
+	c1 := m.detailCmd(2, "beta", false)
+	c2 := m.detailCmd(2, "beta", false)
 	r1, r2 := c1(), c2()
 	m.Update(r1)
 	if m.detailInflight == 0 {
@@ -2167,12 +2284,12 @@ func TestRemovedRepoOfClosedTask(t *testing.T) {
 	active.Task.Repos[0].Name = "gonerepo"
 	fb := &fakeBackend{tasks: []app.TaskView{done, active}}
 	m, _ := newTest(t, fb) // live (active) first
-	drain(m, m.detailCmd(2, "live"))
+	drain(m, m.detailCmd(2, "live", false))
 	if !strings.Contains(plainView(m), "gonerepo  missing") {
 		t.Fatalf("active task: no missing marker:\n%s", plainView(m))
 	}
 	key(m, "j")
-	drain(m, m.detailCmd(1, "old"))
+	drain(m, m.detailCmd(1, "old", false))
 	v := plainView(m)
 	if strings.Contains(v, "missing") || !strings.Contains(v, "gonerepo  removed") {
 		t.Fatalf("done task repo:\n%s", v)
@@ -2592,7 +2709,7 @@ func selectTask(t *testing.T, m *Model, slug string) {
 	if sel == nil || sel.Task.Slug != slug {
 		t.Fatalf("cannot select %s (rows %v)", slug, rowSlugs(m))
 	}
-	drain(m, m.detailCmd(sel.Task.ID, slug))
+	drain(m, m.detailCmd(sel.Task.ID, slug, false))
 }
 
 func TestAssistantKey(t *testing.T) {
@@ -4151,10 +4268,10 @@ func TestRefreshErrorsShownOnce(t *testing.T) {
 	tick()
 	wantStatus("detail error", "detail: database is locked", true)
 	m.setOK("task beta renamed")
-	gets := fb.count("Get")
+	peeks := fb.count("Peek")
 	tick()
-	if fb.count("Get") != gets+1 {
-		t.Fatalf("detail not read again: %d → %d", gets, fb.count("Get"))
+	if fb.count("Peek") != peeks+1 {
+		t.Fatalf("detail not read again: %d → %d", peeks, fb.count("Peek"))
 	}
 	wantStatus("same detail error", "task beta renamed", false)
 	fb.getErr = errors.New("disk I/O error")

@@ -665,6 +665,30 @@ func TestGetListSetStatus(t *testing.T) {
 	if fmt.Sprint(v.RepoStatus) != fmt.Sprint(want) || len(v.Sessions) != 1 {
 		t.Fatalf("view = %+v", v)
 	}
+	// Peek: the same view from the store alone, the repos without their
+	// state; with no git on PATH it still answers (it runs none).
+	if _, err := e.app.ReplaceNotes(ctx, "view", "peeked"); err != nil {
+		t.Fatal(err)
+	}
+	path := os.Getenv("PATH")
+	t.Setenv("PATH", "")
+	p, err := e.app.Peek(ctx, "vi")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range want {
+		want[i].Dirty, want[i].Err = false, ""
+	}
+	if fmt.Sprint(p.RepoStatus) != fmt.Sprint(want) || len(p.Sessions) != 1 || p.Notes != "peeked" || p.Task.ID != task.ID {
+		t.Fatalf("peek = %+v", p)
+	}
+	if v, err := e.app.Get(ctx, "vi"); err != nil || v.RepoStatus[0].Err == "" {
+		t.Fatalf("Get without git = %+v, %v", v, err)
+	}
+	if _, err := e.app.Peek(ctx, "nope"); err == nil {
+		t.Fatal("Peek of unknown task succeeded")
+	}
+	os.Setenv("PATH", path)
 
 	views, err := e.app.List(ctx)
 	if err != nil {

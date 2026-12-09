@@ -611,7 +611,8 @@ Task reference `<task>` = slug, numeric id, or unique slug prefix. Exit codes: 0
   `a`/`x`/`l`/`u` run `atl harness add/rm/login/update`, `b` `atl image build` on the terminal (`a`/`x`/`u`/`b` refused
   first by `App.CheckManagedImage`), `c` a settings form (model, args and env lines, `App.SetHarnessSettings`), `d` sets/unsets the default,
   `S` restarts the stale tasks (one: `S`'s dialog; several: `atl restart --stale`). docs/harness.md.
-- Ticks: reload from DB every 1s (`App.List`; dirty status via `App.Get` for selected task only, at most every 3s);
+- Ticks: reload from DB every 1s (`App.List`; the selected task's details via `App.Peek`, store only, at most every 3s;
+  its repos' dirty/missing state via `App.Get` on selection, reload and after each `App.DirtyTasks` check, every 5s);
   `App.Recover` every 5s. Errors shown in a status line, never crash.
 - Model logic (update/selection/grouping/filter) unit-tested without a terminal.
 - Look (charm v2: bubbletea, bubbles, lipgloss): `theme.go` holds every style, light and dark variants picked from

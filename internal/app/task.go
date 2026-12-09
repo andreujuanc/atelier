@@ -688,6 +688,30 @@ func (a *App) List(ctx context.Context, statuses ...model.Status) ([]TaskView, e
 // Get returns one task with sessions, notes and repo status (dirty
 // check for rw worktrees).
 func (a *App) Get(ctx context.Context, ref string) (*TaskView, error) {
+	v, err := a.Peek(ctx, ref)
+	if err != nil {
+		return nil, err
+	}
+	for i, r := range v.Task.Repos {
+		if r.Mode != model.ModeRW {
+			continue
+		}
+		rs := &v.RepoStatus[i]
+		if _, err := a.checkWorktree(ctx, &v.Task, r); errors.Is(err, os.ErrNotExist) {
+			rs.Err = "missing"
+		} else if err != nil {
+			rs.Err = err.Error()
+		} else if rs.Dirty, err = gitx.IsDirty(ctx, rs.Path); err != nil {
+			rs.Err = err.Error()
+		}
+	}
+	return v, nil
+}
+
+// Peek is Get without the repo checks: it only reads the store and runs
+// no git. RepoStatus lists the task's repos (name, mode, path, base
+// branch) with Dirty and Err unset.
+func (a *App) Peek(ctx context.Context, ref string) (*TaskView, error) {
 	t, err := a.Store.ResolveTask(ctx, ref)
 	if err != nil {
 		return nil, err
@@ -702,17 +726,7 @@ func (a *App) Get(ctx context.Context, ref string) (*TaskView, error) {
 	}
 	v := &TaskView{Task: *t, Sessions: sessions, Notes: notes, RepoStatus: make([]RepoStatus, 0, len(t.Repos))}
 	for _, r := range t.Repos {
-		rs := RepoStatus{Name: r.Name, Mode: r.Mode, Path: a.RepoPathFor(t, r), BaseBranch: r.BaseBranch}
-		if r.Mode == model.ModeRW {
-			if _, err := a.checkWorktree(ctx, t, r); errors.Is(err, os.ErrNotExist) {
-				rs.Err = "missing"
-			} else if err != nil {
-				rs.Err = err.Error()
-			} else if rs.Dirty, err = gitx.IsDirty(ctx, rs.Path); err != nil {
-				rs.Err = err.Error()
-			}
-		}
-		v.RepoStatus = append(v.RepoStatus, rs)
+		v.RepoStatus = append(v.RepoStatus, RepoStatus{Name: r.Name, Mode: r.Mode, Path: a.RepoPathFor(t, r), BaseBranch: r.BaseBranch})
 	}
 	return v, nil
 }
