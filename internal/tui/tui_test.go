@@ -2025,7 +2025,50 @@ func TestTrackedBackendTracksEveryCall(t *testing.T) {
 			if err, _ := out[len(out)-1].Interface().(error); !errors.Is(err, errStopped) {
 				t.Errorf("%s after close: %v", name, err)
 			}
+			for j, v := range out[:len(out)-1] {
+				if !v.IsZero() {
+					t.Errorf("%s after close: result %d = %v, want zero", name, j, v)
+				}
+			}
 		}()
+	}
+}
+
+func TestTrackedBackendCall(t *testing.T) {
+	tr := &tracker{}
+	b := &trackedBackend{tr: tr}
+	boom := errors.New("boom")
+
+	// open: f runs as a tracked call and its results come back as they are
+	ran := false
+	waited := make(chan struct{})
+	n, err := tracked(b, func() (int, error) {
+		ran = true
+		go func() { tr.wg.Wait(); close(waited) }()
+		select {
+		case <-waited:
+			t.Error("call not tracked while it runs")
+		case <-time.After(20 * time.Millisecond):
+		}
+		return 7, boom
+	})
+	<-waited // the call ended
+	if !ran || n != 7 || !errors.Is(err, boom) {
+		t.Fatalf("tracked = %d, %v (ran %v), want 7, boom", n, err, ran)
+	}
+	if err := b.call(func() error { return boom }); !errors.Is(err, boom) {
+		t.Fatalf("call = %v, want boom", err)
+	}
+	tr.wg.Wait() // every call ended
+
+	// stopped: f does not run; the zero value and errStopped
+	tr.close()
+	n, err = tracked(b, func() (int, error) {
+		t.Error("f ran after close")
+		return 7, nil
+	})
+	if n != 0 || !errors.Is(err, errStopped) {
+		t.Fatalf("tracked after close = %d, %v", n, err)
 	}
 }
 

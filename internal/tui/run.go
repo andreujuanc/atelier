@@ -228,6 +228,34 @@ func orderedSend(deliver func(string), fallback io.Writer) (send func(string), f
 	return send, flush, stop
 }
 
+// lineWriter calls send for each complete non-empty line written, in
+// order (send is called with the writer's lock held).
+type lineWriter struct {
+	mu   sync.Mutex
+	buf  []byte
+	send func(string)
+}
+
+var _ io.Writer = (*lineWriter)(nil)
+
+func (w *lineWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.buf = append(w.buf, p...)
+	for {
+		i := bytes.IndexByte(w.buf, '\n')
+		if i < 0 {
+			break
+		}
+		line := string(bytes.TrimSpace(w.buf[:i]))
+		w.buf = w.buf[i+1:]
+		if line != "" {
+			w.send(line)
+		}
+	}
+	return len(p), nil
+}
+
 // shutdown closes tr and waits for the tracked backend calls. Unless force,
 // their context stays live until they all return (or parent is
 // cancelled); then cancel is called and they get up to grace more. It
@@ -296,248 +324,174 @@ type trackedBackend struct {
 	tr *tracker
 }
 
-func (b *trackedBackend) List(ctx context.Context) ([]app.TaskView, error) {
-	if !b.tr.begin() {
-		return nil, errStopped
-	}
-	defer b.tr.end()
-	return b.Backend.List(ctx)
-}
-
-func (b *trackedBackend) Get(ctx context.Context, ref string) (*app.TaskView, error) {
-	if !b.tr.begin() {
-		return nil, errStopped
-	}
-	defer b.tr.end()
-	return b.Backend.Get(ctx, ref)
-}
-
-func (b *trackedBackend) Peek(ctx context.Context, ref string) (*app.TaskView, error) {
-	if !b.tr.begin() {
-		return nil, errStopped
-	}
-	defer b.tr.end()
-	return b.Backend.Peek(ctx, ref)
-}
-
-func (b *trackedBackend) NewTask(ctx context.Context, o app.NewTaskOpts) (*model.Task, error) {
-	if !b.tr.begin() {
-		return nil, errStopped
-	}
-	defer b.tr.end()
-	return b.Backend.NewTask(ctx, o)
-}
-
-func (b *trackedBackend) OpenOrChoose(ctx context.Context, ref, harness string) (*exec.Cmd, []app.SessionChoice, error) {
-	if !b.tr.begin() {
-		return nil, nil, errStopped
-	}
-	defer b.tr.end()
-	return b.Backend.OpenOrChoose(ctx, ref, harness)
-}
-
-func (b *trackedBackend) OpenSession(ctx context.Context, ref string, sessionID int64) (*exec.Cmd, error) {
-	if !b.tr.begin() {
-		return nil, errStopped
-	}
-	defer b.tr.end()
-	return b.Backend.OpenSession(ctx, ref, sessionID)
-}
-
-func (b *trackedBackend) OpenNew(ctx context.Context, ref, harness string) (*exec.Cmd, error) {
-	if !b.tr.begin() {
-		return nil, errStopped
-	}
-	defer b.tr.end()
-	return b.Backend.OpenNew(ctx, ref, harness)
-}
-
-func (b *trackedBackend) NewSession(ctx context.Context, ref, harness string) (*model.Session, error) {
-	if !b.tr.begin() {
-		return nil, errStopped
-	}
-	defer b.tr.end()
-	return b.Backend.NewSession(ctx, ref, harness)
-}
-
-func (b *trackedBackend) Resume(ctx context.Context, ref string) (int, error) {
-	if !b.tr.begin() {
-		return 0, errStopped
-	}
-	defer b.tr.end()
-	return b.Backend.Resume(ctx, ref)
-}
-
-func (b *trackedBackend) SetStatus(ctx context.Context, ref string, st model.Status) error {
+// call runs f as a tracked call: shutdown waits for it, and once the TUI
+// stopped it is refused with errStopped (f does not run).
+func (b *trackedBackend) call(f func() error) error {
 	if !b.tr.begin() {
 		return errStopped
 	}
 	defer b.tr.end()
-	return b.Backend.SetStatus(ctx, ref, st)
+	return f()
+}
+
+// tracked is b.call for a call with a result: the zero value when refused.
+func tracked[T any](b *trackedBackend, f func() (T, error)) (T, error) {
+	var r T
+	err := b.call(func() (err error) {
+		r, err = f()
+		return err
+	})
+	return r, err
+}
+
+func (b *trackedBackend) List(ctx context.Context) ([]app.TaskView, error) {
+	return tracked(b, func() ([]app.TaskView, error) { return b.Backend.List(ctx) })
+}
+
+func (b *trackedBackend) Get(ctx context.Context, ref string) (*app.TaskView, error) {
+	return tracked(b, func() (*app.TaskView, error) { return b.Backend.Get(ctx, ref) })
+}
+
+func (b *trackedBackend) Peek(ctx context.Context, ref string) (*app.TaskView, error) {
+	return tracked(b, func() (*app.TaskView, error) { return b.Backend.Peek(ctx, ref) })
+}
+
+func (b *trackedBackend) NewTask(ctx context.Context, o app.NewTaskOpts) (*model.Task, error) {
+	return tracked(b, func() (*model.Task, error) { return b.Backend.NewTask(ctx, o) })
+}
+
+func (b *trackedBackend) OpenOrChoose(ctx context.Context, ref, harness string) (cmd *exec.Cmd, choices []app.SessionChoice, err error) {
+	err = b.call(func() (err error) {
+		cmd, choices, err = b.Backend.OpenOrChoose(ctx, ref, harness)
+		return err
+	})
+	return cmd, choices, err
+}
+
+func (b *trackedBackend) OpenSession(ctx context.Context, ref string, sessionID int64) (*exec.Cmd, error) {
+	return tracked(b, func() (*exec.Cmd, error) { return b.Backend.OpenSession(ctx, ref, sessionID) })
+}
+
+func (b *trackedBackend) OpenNew(ctx context.Context, ref, harness string) (*exec.Cmd, error) {
+	return tracked(b, func() (*exec.Cmd, error) { return b.Backend.OpenNew(ctx, ref, harness) })
+}
+
+func (b *trackedBackend) NewSession(ctx context.Context, ref, harness string) (*model.Session, error) {
+	return tracked(b, func() (*model.Session, error) { return b.Backend.NewSession(ctx, ref, harness) })
+}
+
+func (b *trackedBackend) Resume(ctx context.Context, ref string) (int, error) {
+	return tracked(b, func() (int, error) { return b.Backend.Resume(ctx, ref) })
+}
+
+func (b *trackedBackend) SetStatus(ctx context.Context, ref string, st model.Status) error {
+	return b.call(func() error { return b.Backend.SetStatus(ctx, ref, st) })
 }
 
 func (b *trackedBackend) Done(ctx context.Context, ref string, force bool) (*model.Task, error) {
-	if !b.tr.begin() {
-		return nil, errStopped
-	}
-	defer b.tr.end()
-	return b.Backend.Done(ctx, ref, force)
+	return tracked(b, func() (*model.Task, error) { return b.Backend.Done(ctx, ref, force) })
 }
 
 func (b *trackedBackend) Cancel(ctx context.Context, ref string, force bool) (*model.Task, error) {
-	if !b.tr.begin() {
-		return nil, errStopped
-	}
-	defer b.tr.end()
-	return b.Backend.Cancel(ctx, ref, force)
+	return tracked(b, func() (*model.Task, error) { return b.Backend.Cancel(ctx, ref, force) })
 }
 
 func (b *trackedBackend) PR(ctx context.Context, ref string) ([]app.PRResult, error) {
-	if !b.tr.begin() {
-		return nil, errStopped
-	}
-	defer b.tr.end()
-	return b.Backend.PR(ctx, ref)
+	return tracked(b, func() ([]app.PRResult, error) { return b.Backend.PR(ctx, ref) })
 }
 
 func (b *trackedBackend) Recover(ctx context.Context) (int, error) {
-	if !b.tr.begin() {
-		return 0, errStopped
-	}
-	defer b.tr.end()
-	return b.Backend.Recover(ctx)
+	return tracked(b, func() (int, error) { return b.Backend.Recover(ctx) })
 }
 
 func (b *trackedBackend) ProjectNames() ([]string, error) {
-	if !b.tr.begin() {
-		return nil, errStopped
-	}
-	defer b.tr.end()
-	return b.Backend.ProjectNames()
+	return tracked(b, func() ([]string, error) { return b.Backend.ProjectNames() })
 }
 
 func (b *trackedBackend) ProjectRepos(name string) ([]app.RepoArg, error) {
-	if !b.tr.begin() {
-		return nil, errStopped
-	}
-	defer b.tr.end()
-	return b.Backend.ProjectRepos(name)
+	return tracked(b, func() ([]app.RepoArg, error) { return b.Backend.ProjectRepos(name) })
 }
 
 func (b *trackedBackend) AvailableRepos(ctx context.Context) ([]string, error) {
-	if !b.tr.begin() {
-		return nil, errStopped
-	}
-	defer b.tr.end()
-	return b.Backend.AvailableRepos(ctx)
+	return tracked(b, func() ([]string, error) { return b.Backend.AvailableRepos(ctx) })
 }
 
 func (b *trackedBackend) AddRepos(ctx context.Context, ref string, repos []app.RepoArg, o app.AddOpts) (*app.AddResult, error) {
-	if !b.tr.begin() {
-		return nil, errStopped
-	}
-	defer b.tr.end()
-	return b.Backend.AddRepos(ctx, ref, repos, o)
+	return tracked(b, func() (*app.AddResult, error) { return b.Backend.AddRepos(ctx, ref, repos, o) })
 }
 
-func (b *trackedBackend) Assistant(ctx context.Context, slug string) (*exec.Cmd, string, error) {
-	if !b.tr.begin() {
-		return nil, "", errStopped
-	}
-	defer b.tr.end()
-	return b.Backend.Assistant(ctx, slug)
+func (b *trackedBackend) Assistant(ctx context.Context, slug string) (cmd *exec.Cmd, hint string, err error) {
+	err = b.call(func() (err error) {
+		cmd, hint, err = b.Backend.Assistant(ctx, slug)
+		return err
+	})
+	return cmd, hint, err
 }
 
 func (b *trackedBackend) GetNotes(ctx context.Context, ref string) (string, error) {
-	if !b.tr.begin() {
-		return "", errStopped
-	}
-	defer b.tr.end()
-	return b.Backend.GetNotes(ctx, ref)
+	return tracked(b, func() (string, error) { return b.Backend.GetNotes(ctx, ref) })
 }
 
 func (b *trackedBackend) SetNotes(ctx context.Context, ref, text, base string) (string, error) {
-	if !b.tr.begin() {
-		return "", errStopped
-	}
-	defer b.tr.end()
-	return b.Backend.SetNotes(ctx, ref, text, base)
-}
-
-// lineWriter calls send for each complete non-empty line written, in
-// order (send is called with the writer's lock held).
-type lineWriter struct {
-	mu   sync.Mutex
-	buf  []byte
-	send func(string)
-}
-
-var _ io.Writer = (*lineWriter)(nil)
-
-func (w *lineWriter) Write(p []byte) (int, error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	w.buf = append(w.buf, p...)
-	for {
-		i := bytes.IndexByte(w.buf, '\n')
-		if i < 0 {
-			break
-		}
-		line := string(bytes.TrimSpace(w.buf[:i]))
-		w.buf = w.buf[i+1:]
-		if line != "" {
-			w.send(line)
-		}
-	}
-	return len(p), nil
+	return tracked(b, func() (string, error) { return b.Backend.SetNotes(ctx, ref, text, base) })
 }
 
 func (b *trackedBackend) AddCheck(ctx context.Context, ref string, repos []app.RepoArg) ([]string, error) {
-	if !b.tr.begin() {
-		return nil, errStopped
-	}
-	defer b.tr.end()
-	return b.Backend.AddCheck(ctx, ref, repos)
+	return tracked(b, func() ([]string, error) { return b.Backend.AddCheck(ctx, ref, repos) })
 }
 
 func (b *trackedBackend) RemoveRepos(ctx context.Context, ref string, names []string, o app.RemoveOpts) (*app.RemoveResult, error) {
-	if !b.tr.begin() {
-		return nil, errStopped
-	}
-	defer b.tr.end()
-	return b.Backend.RemoveRepos(ctx, ref, names, o)
+	return tracked(b, func() (*app.RemoveResult, error) { return b.Backend.RemoveRepos(ctx, ref, names, o) })
 }
 
 func (b *trackedBackend) RemoveCheck(ctx context.Context, ref string, names []string) ([]string, error) {
-	if !b.tr.begin() {
-		return nil, errStopped
-	}
-	defer b.tr.end()
-	return b.Backend.RemoveCheck(ctx, ref, names)
+	return tracked(b, func() ([]string, error) { return b.Backend.RemoveCheck(ctx, ref, names) })
 }
 
 func (b *trackedBackend) RestartTask(ctx context.Context, ref string, force bool) (app.RestartResult, error) {
-	if !b.tr.begin() {
-		return app.RestartResult{}, errStopped
-	}
-	defer b.tr.end()
-	return b.Backend.RestartTask(ctx, ref, force)
+	return tracked(b, func() (app.RestartResult, error) { return b.Backend.RestartTask(ctx, ref, force) })
 }
 
 func (b *trackedBackend) RestartCheck(ctx context.Context, ref string) ([]string, error) {
-	if !b.tr.begin() {
-		return nil, errStopped
-	}
-	defer b.tr.end()
-	return b.Backend.RestartCheck(ctx, ref)
+	return tracked(b, func() ([]string, error) { return b.Backend.RestartCheck(ctx, ref) })
 }
 
 func (b *trackedBackend) Rename(ctx context.Context, ref, title string) (*model.Task, error) {
-	if !b.tr.begin() {
-		return nil, errStopped
-	}
-	defer b.tr.end()
-	return b.Backend.Rename(ctx, ref, title)
+	return tracked(b, func() (*model.Task, error) { return b.Backend.Rename(ctx, ref, title) })
+}
+
+func (b *trackedBackend) Learnings(ctx context.Context) ([]app.LearningView, error) {
+	return tracked(b, func() ([]app.LearningView, error) { return b.Backend.Learnings(ctx) })
+}
+
+func (b *trackedBackend) Learning(ctx context.Context, id int64) (l app.LearningView, occ []store.LearningOccurrence, err error) {
+	err = b.call(func() (err error) {
+		l, occ, err = b.Backend.Learning(ctx, id)
+		return err
+	})
+	return l, occ, err
+}
+
+func (b *trackedBackend) ProposedLearnings(ctx context.Context) (int, error) {
+	return tracked(b, func() (int, error) { return b.Backend.ProposedLearnings(ctx) })
+}
+
+func (b *trackedBackend) DecideLearning(ctx context.Context, id int64, accept bool) error {
+	return b.call(func() error { return b.Backend.DecideLearning(ctx, id, accept) })
+}
+
+func (b *trackedBackend) EditLearning(ctx context.Context, id int64, text string) (string, error) {
+	return tracked(b, func() (string, error) { return b.Backend.EditLearning(ctx, id, text) })
+}
+
+func (b *trackedBackend) DeleteLearning(ctx context.Context, id int64) (int, error) {
+	return tracked(b, func() (int, error) { return b.Backend.DeleteLearning(ctx, id) })
+}
+
+// SetHarnessSettings writes atelier.toml (and may say so on App.Out): it
+// is tracked like every call that changes something.
+func (b *trackedBackend) SetHarnessSettings(ctx context.Context, n harness.Name, s harness.Settings) error {
+	return b.call(func() error { return b.Backend.SetHarnessSettings(ctx, n, s) })
 }
 
 // DirtyTasks only reads (it never writes to App.Out) and may take up to
@@ -550,52 +504,22 @@ func (b *trackedBackend) DirtyTasks(ctx context.Context) (map[int64]bool, error)
 	return b.Backend.DirtyTasks(ctx)
 }
 
-func (b *trackedBackend) Learnings(ctx context.Context) ([]app.LearningView, error) {
-	if !b.tr.begin() {
-		return nil, errStopped
+// SetupStatus only reads (docker, files) and may take its timeouts: like
+// DirtyTasks it is refused once the TUI stopped but not waited for.
+func (b *trackedBackend) SetupStatus(ctx context.Context) (app.SetupStatus, error) {
+	if b.tr.stopped() {
+		return app.SetupStatus{}, errStopped
 	}
-	defer b.tr.end()
-	return b.Backend.Learnings(ctx)
+	return b.Backend.SetupStatus(ctx)
 }
 
-func (b *trackedBackend) Learning(ctx context.Context, id int64) (app.LearningView, []store.LearningOccurrence, error) {
-	if !b.tr.begin() {
-		return app.LearningView{}, nil, errStopped
+// HarnessReport only reads (docker, files) with timeouts: like
+// SetupStatus it is refused once the TUI stopped but not waited for.
+func (b *trackedBackend) HarnessReport(ctx context.Context, versions bool) (app.HarnessReport, error) {
+	if b.tr.stopped() {
+		return app.HarnessReport{}, errStopped
 	}
-	defer b.tr.end()
-	return b.Backend.Learning(ctx, id)
-}
-
-func (b *trackedBackend) ProposedLearnings(ctx context.Context) (int, error) {
-	if !b.tr.begin() {
-		return 0, errStopped
-	}
-	defer b.tr.end()
-	return b.Backend.ProposedLearnings(ctx)
-}
-
-func (b *trackedBackend) DecideLearning(ctx context.Context, id int64, accept bool) error {
-	if !b.tr.begin() {
-		return errStopped
-	}
-	defer b.tr.end()
-	return b.Backend.DecideLearning(ctx, id, accept)
-}
-
-func (b *trackedBackend) EditLearning(ctx context.Context, id int64, text string) (string, error) {
-	if !b.tr.begin() {
-		return "", errStopped
-	}
-	defer b.tr.end()
-	return b.Backend.EditLearning(ctx, id, text)
-}
-
-func (b *trackedBackend) DeleteLearning(ctx context.Context, id int64) (int, error) {
-	if !b.tr.begin() {
-		return 0, errStopped
-	}
-	defer b.tr.end()
-	return b.Backend.DeleteLearning(ctx, id)
+	return b.Backend.HarnessReport(ctx, versions)
 }
 
 // execQuiet is how long after a child on the terminal ends a SIGINT (or
@@ -746,32 +670,4 @@ func (c cmdExec) SetStderr(w io.Writer) {
 	if c.Stderr == nil {
 		c.Stderr = w
 	}
-}
-
-// SetupStatus only reads (docker, files) and may take its timeouts: like
-// DirtyTasks it is refused once the TUI stopped but not waited for.
-func (b *trackedBackend) SetupStatus(ctx context.Context) (app.SetupStatus, error) {
-	if b.tr.stopped() {
-		return app.SetupStatus{}, errStopped
-	}
-	return b.Backend.SetupStatus(ctx)
-}
-
-// HarnessReport only reads (docker, files) with timeouts: like
-// SetupStatus it is refused once the TUI stopped but not waited for.
-func (b *trackedBackend) HarnessReport(ctx context.Context, versions bool) (app.HarnessReport, error) {
-	if b.tr.stopped() {
-		return app.HarnessReport{}, errStopped
-	}
-	return b.Backend.HarnessReport(ctx, versions)
-}
-
-// SetHarnessSettings writes atelier.toml (and may say so on App.Out): it
-// is tracked like every call that changes something.
-func (b *trackedBackend) SetHarnessSettings(ctx context.Context, n harness.Name, s harness.Settings) error {
-	if !b.tr.begin() {
-		return errStopped
-	}
-	defer b.tr.end()
-	return b.Backend.SetHarnessSettings(ctx, n, s)
 }
