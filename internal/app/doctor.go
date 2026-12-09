@@ -75,8 +75,9 @@ func (a *App) Doctor(ctx context.Context) []Check {
 	// Claude-only setup hears nothing of it.
 	showAgy := a.agyRelevant(checks[agy].OK && !checks[agy].Warn)
 	// With the sandbox on, the agent harnesses run in containers only
-	// (task sessions, the assistant, atl token): not needed where atl
-	// runs; which are in the task image is checked when a session starts.
+	// (task sessions, the assistant, atl harness login): not needed where
+	// atl runs; which are in the task image is checked when a session
+	// starts.
 	if sb, err := sandbox.FromEnv(); err == nil && sb != nil {
 		checks[claude] = claudeNotNeeded(checks[claude])
 		checks[agy] = agyNotNeeded(checks[agy])
@@ -222,7 +223,7 @@ func agyPreferred() bool {
 
 // agyRelevant reports whether doctor has anything to say about
 // Antigravity: sessions are set to run it ($ATL_HARNESS), credentials for
-// agy are set or stored (atl token), agy is found where atl runs (found), or the task image is
+// agy are set or stored (atl harness login), agy is found where atl runs (found), or the task image is
 // known to have it (imageHasAgy's remembered answer: no docker call).
 func (a *App) agyRelevant(found bool) bool {
 	if found || agyPreferred() || a.harnessLogin(harness.Antigravity).loggedIn() {
@@ -312,10 +313,10 @@ func checkAgyAuth(login harnessLogin, mounts []string) Check {
 }
 
 // checkClaudeToken says where the token of sandboxed sessions comes from
-// (harnessLogin): atl's environment, or the file `atl token` stored it in,
-// with its age. A stored token warns from tokenWarnBefore before a year
-// old, and after: it still counts as logged in (storedTokenAge). It never
-// shows the value.
+// (harnessLogin): atl's environment, or the file `atl harness login
+// claude` stored it in, with its age. A stored token warns from
+// tokenWarnBefore before a year old, and after: it still counts as logged
+// in (storedTokenAge). It never shows the value.
 func (a *App) checkClaudeToken() Check {
 	const name = "claude token"
 	l := a.harnessLogin(harness.Claude)
@@ -323,7 +324,7 @@ func (a *App) checkClaudeToken() Check {
 	case len(l.env) > 0:
 		detail := "from the environment: " + l.envList() + " set (passed to task sessions by name)"
 		if _, ok, _ := a.loadToken(); ok {
-			detail += "; the token stored by `atl token` is not used while it is set"
+			detail += "; the token stored by `atl harness login claude` is not used while it is set"
 		}
 		return pass(name, detail)
 	case l.err != nil:
@@ -335,12 +336,12 @@ func (a *App) checkClaudeToken() Check {
 	on := l.storedOn()
 	switch {
 	case l.expired:
-		return warn(name, fmt.Sprintf("the token stored by `atl token` on %s is %d days old and has probably expired (they last a year): run `atl harness login claude` again", on, days))
+		return warn(name, fmt.Sprintf("the token stored by `atl harness login claude` on %s is %d days old and has probably expired (they last a year): run `atl harness login claude` again", on, days))
 	case l.expiring:
-		return warn(name, fmt.Sprintf("the token stored by `atl token` on %s is %d days old and expires by %s (they last a year): run `atl harness login claude` again",
+		return warn(name, fmt.Sprintf("the token stored by `atl harness login claude` on %s is %d days old and expires by %s (they last a year): run `atl harness login claude` again",
 			on, days, l.storedAt.Add(tokenLifetime).Local().Format(time.DateOnly)))
 	}
-	return pass(name, fmt.Sprintf("from %s: stored by `atl token` on %s, %d days old (passed to task sessions by name)",
+	return pass(name, fmt.Sprintf("from %s: stored by `atl harness login claude` on %s, %d days old (passed to task sessions by name)",
 		l.path, on, days))
 }
 

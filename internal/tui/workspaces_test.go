@@ -196,7 +196,7 @@ func TestWorkspacePickerView(t *testing.T) {
 	for _, adopt := range []bool{false, true} {
 		if adopt {
 			f.settings = []workspace.PlannedSetting{{Key: "repos", Value: "~/src/work", From: workspace.DevcontainerFile}}
-			f.skipped = []string{"CLAUDE_CODE_OAUTH_TOKEN: a secret, never written to atelier.toml (on the host, `atl token` stores it)"}
+			f.skipped = []string{"CLAUDE_CODE_OAUTH_TOKEN: a secret, never written to atelier.toml (on the host, `atl harness login claude` stores it)"}
 			m.Update(tea.WindowSizeMsg{Width: 100, Height: 20})
 			wsKey(m, "G")
 			wsKey(m, "enter")

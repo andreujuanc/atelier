@@ -132,7 +132,7 @@ main() {
 	say "" "Next steps:" \
 		"  atl workspace new work --repos ~/src/work   # where your git clones live" \
 		"  atl image build                              # task image: Claude Code, Antigravity, or both" \
-		"  atl token                                    # log the agent in, once per workspace" \
+		"  atl harness login claude                     # log the agent in (or: antigravity), once per workspace" \
 		"  atl doctor                                   # checks everything, says what to fix" \
 		"  atl                                          # the TUI" \
 		"" "Requirements and details: $GH#install-on-the-host"

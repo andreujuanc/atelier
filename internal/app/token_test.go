@@ -300,7 +300,8 @@ func TestDoctorClaudeToken(t *testing.T) {
 	} {
 		now = t0.Add(step.after)
 		c := a.checkClaudeToken()
-		if c.Level() != step.level || !strings.Contains(c.Detail, step.has) || !strings.Contains(c.Detail, "atl token") {
+		if c.Level() != step.level || !strings.Contains(c.Detail, step.has) || !strings.Contains(c.Detail, "stored by `atl harness login claude` on ") ||
+			strings.Contains(c.Detail, "atl token") {
 			t.Errorf("after %v: %s %q", step.after, c.Level(), c.Detail)
 		}
 		if strings.Contains(c.Detail, storedTestToken) {
@@ -316,7 +317,7 @@ func TestDoctorClaudeToken(t *testing.T) {
 	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", testToken)
 	c = a.checkClaudeToken()
 	if c.Level() != "ok" || !strings.Contains(c.Detail, "from the environment: $CLAUDE_CODE_OAUTH_TOKEN") ||
-		!strings.Contains(c.Detail, "not used") || strings.Contains(c.Detail, testToken) {
+		!strings.Contains(c.Detail, "stored by `atl harness login claude` is not used") || strings.Contains(c.Detail, testToken) {
 		t.Errorf("env: %s %q", c.Level(), c.Detail)
 	}
 }

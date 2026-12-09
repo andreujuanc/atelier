@@ -164,8 +164,9 @@ func (claude) BuildArg() string                { return "INSTALL_CLAUDE" }
 func (claude) VersionArgv() []string           { return []string{"claude", "--version"} }
 func (claude) ContainerEnv() map[string]string { return nil }
 
-// AuthEnv is a token from `claude setup-token` (what `atl token` stores
-// is passed as the first), or an API key. Either logs it in (LoginEnv).
+// AuthEnv is a token from `claude setup-token` (what `atl harness login
+// claude` stores is passed as the first), or an API key. Either logs it in
+// (LoginEnv).
 func (claude) AuthEnv() []string  { return []string{"CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"} }
 func (claude) LoginEnv() []string { return claude{}.AuthEnv() }
 
@@ -214,7 +215,7 @@ func (antigravity) VersionArgv() []string    { return []string{"agy", "--version
 // from a file, its path (the file itself must be in a [sandbox] mount).
 // Those that go with ADC are passed whatever is set, but authenticate
 // nothing without $AGY_ADC_AUTH: only the key and AGY_ADC_AUTH are
-// LoginEnv. With neither, agy uses the login `atl token --agent
+// LoginEnv. With neither, agy uses the login `atl harness login
 // antigravity` stored, else asks for a Google login in its window.
 func (antigravity) AuthEnv() []string {
 	return []string{"GEMINI_API_KEY", "AGY_ADC_AUTH", "GOOGLE_CLOUD_QUOTA_PROJECT", "GOOGLE_CLOUD_LOCATION",

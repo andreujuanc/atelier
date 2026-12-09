@@ -58,7 +58,7 @@ func TestRecoverTokenLogin(t *testing.T) {
 	if !exists(scratch) || !e.app.Tmux.HasSession(ctx, TokenSession) || len(fd.find("rm")) != 0 || !exists(lockPath) {
 		t.Fatal("recovery touched a running login")
 	}
-	if _, err := e.app.lockTokenLogin(ctx); err == nil || !strings.Contains(err.Error(), "another atl token is running") {
+	if _, err := e.app.lockTokenLogin(ctx); err == nil || !strings.Contains(err.Error(), "another atl harness login is running") {
 		t.Errorf("second login: %v", err)
 	}
 

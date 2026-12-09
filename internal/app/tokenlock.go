@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-// A login of `atl token` (SetupToken, AgyLogin) holds tokenLockName in the
+// A login of `atl harness login` (SetupToken, AgyLogin) holds tokenLockName in the
 // run root while it runs: a flock (released when atl dies, however), on a
 // file that names the login's container (tokenLock.setContainer) and that
 // the login removes when it ends. An atl killed mid-login (its terminal
@@ -103,7 +103,7 @@ func (a *App) lockTokenLogin(ctx context.Context) (*tokenLock, error) {
 			return l, nil
 		}
 		if time.Now().After(deadline) {
-			return nil, errors.New("another atl token is running (its login is in the tmux session " + TokenSession + "): finish it first")
+			return nil, errors.New("another atl harness login is running (its login is in the tmux session " + TokenSession + "): finish it first")
 		}
 		select {
 		case <-ctx.Done():
@@ -164,7 +164,7 @@ func (a *App) recoverTokenLogin(ctx context.Context) {
 		}
 		if a.Tmux != nil && a.Tmux.HasSession(ctx, TokenSession) {
 			if err := a.Tmux.KillSession(ctx, TokenSession); err != nil {
-				a.warnf("remove the session of an unfinished atl token: %v", err)
+				a.warnf("remove the session of an unfinished atl harness login: %v", err)
 			}
 		}
 	}

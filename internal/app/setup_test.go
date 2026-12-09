@@ -237,7 +237,8 @@ func TestSetupStatus(t *testing.T) {
 			}},
 		{name: "stored token", sandbox: true, image: claudeOnly, token: true, tokenAge: 10 * 24 * time.Hour,
 			check: func(t *testing.T, s SetupStatus) {
-				if tok := s.Item(SetupToken); !s.Done || tok.State != SetupOK || !strings.Contains(tok.Text, "stored by atl token on 2026-05-2") {
+				if tok := s.Item(SetupToken); !s.Done || tok.State != SetupOK || !strings.Contains(tok.Text, "stored by atl harness login claude on 2026-05-2") ||
+					strings.Contains(tok.Text, "atl token") {
 					t.Errorf("token %+v", tok)
 				}
 			}},
@@ -285,7 +286,7 @@ func TestSetupStatus(t *testing.T) {
 		{name: "agy image, login stored", sandbox: true, image: agyOnly, agyLogin: true,
 			check: func(t *testing.T, s SetupStatus) {
 				a := s.Item(SetupAgyAuth)
-				if !s.Done || a.State != SetupOK || !strings.HasPrefix(a.Text, "stored by atl token on ") || strings.Contains(a.Text, "refresh") {
+				if !s.Done || a.State != SetupOK || !strings.HasPrefix(a.Text, "stored by atl harness login antigravity on ") || strings.Contains(a.Text, "refresh") {
 					t.Errorf("agy login %+v (done %v)", a, s.Done)
 				}
 			}},

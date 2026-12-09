@@ -533,7 +533,7 @@ func (a *App) setupTokenItem(preferred harness.Name, atl string) SetupItem {
 		item.State, item.Text = SetupWarn, "the token stored on "+l.storedOn()+" expires by "+
 			l.storedAt.Add(tokenLifetime).Local().Format(time.DateOnly)
 	default:
-		item.State, item.Text = SetupOK, "stored by atl token on "+l.storedOn()
+		item.State, item.Text = SetupOK, "stored by atl harness login claude on "+l.storedOn()
 	}
 	return item
 }
@@ -554,9 +554,9 @@ func (a *App) setupAgyAuthItem(s SetupStatus) SetupItem {
 			item.Text += "; Application Default Credentials: atl doctor checks them"
 		}
 	case l.stored:
-		item.State, item.Text = SetupOK, "stored by atl token (mounted read-only into task containers)"
+		item.State, item.Text = SetupOK, "stored by atl harness login antigravity (mounted read-only into task containers)"
 		if on := l.storedOn(); on != "" {
-			item.Text = "stored by atl token on " + on + " (mounted read-only into task containers)"
+			item.Text = "stored by atl harness login antigravity on " + on + " (mounted read-only into task containers)"
 		}
 	default:
 		item.State, item.Text = SetupMissing, "not logged in — press H"

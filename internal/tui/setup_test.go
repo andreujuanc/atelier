@@ -32,7 +32,7 @@ func claudeNoToken() *app.SetupStatus {
 		{ID: app.SetupDocker, Name: "Docker", State: app.SetupOK, Required: true, Text: "daemon 27.3.1"},
 		{ID: app.SetupImage, Name: "Task image", State: app.SetupOK, Required: true, Key: "H", Text: "atelier-task: Claude Code"},
 		{ID: app.SetupHarness, Name: "Default harness", State: app.SetupOK, Key: "H", Text: "none: sessions run the one installed, Claude Code"},
-		{ID: app.SetupToken, Name: "Claude token", State: app.SetupMissing, Required: true, Key: "H", Fix: "atl token",
+		{ID: app.SetupToken, Name: "Claude token", State: app.SetupMissing, Required: true, Key: "H", Fix: "atl harness login claude",
 			Text: "not set: Claude Code sessions need it"},
 	}}
 }
@@ -151,7 +151,7 @@ func TestSetupView(t *testing.T) {
 	}
 	v := checkView(t, m, 120, 40)
 	for _, want := range []string{"Setup", "1 thing(s) to set up before sessions can start.", "✗ Claude token", "H Harnesses screen: l logs in Claude Code",
-		"or run: atl token", "! Antigravity login  (optional)", "not logged in — press H", "H Harnesses screen: l logs in Antigravity",
+		"or run: atl harness login claude", "! Antigravity login  (optional)", "not logged in — press H", "H Harnesses screen: l logs in Antigravity",
 		"H harnesses", "esc close"} {
 		if !strings.Contains(v, want) {
 			t.Errorf("no %q in\n%s", want, v)

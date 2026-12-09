@@ -3,10 +3,13 @@ package cli
 import (
 	"bytes"
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/spf13/cobra"
 )
 
 const cliTestToken = "sk-ant-oat01-Ab3_dEf-GhIjKlMnOpQrStUvWxYz0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVW-xyzAA"
@@ -61,13 +64,33 @@ func TestTokenPasteAndDoctor(t *testing.T) {
 
 	_, out, errs = atl(t, "doctor")
 	all.WriteString(out + errs)
-	if !strings.Contains(out, "claude token") || !strings.Contains(out, "from "+file+": stored by `atl token` on ") ||
+	if !strings.Contains(out, "claude token") || !strings.Contains(out, "from "+file+": stored by `atl harness login claude` on ") ||
 		!strings.Contains(out, "0 days old") {
 		t.Errorf("doctor with a stored token:\n%s", out)
 	}
 	if strings.Contains(all.String(), cliTestToken) || strings.Contains(all.String(), cliTestToken[20:50]) {
 		t.Errorf("the token was printed:\n%s", all.String())
 	}
+}
+
+// TestHelpNamesHarnessLogin: help sends you to atl harness login; only atl
+// token's own help and harness login's note on its older name say atl
+// token.
+func TestHelpNamesHarnessLogin(t *testing.T) {
+	var walk func(cmd *cobra.Command)
+	walk = func(cmd *cobra.Command) {
+		help := cmd.Short + "\n" + cmd.Long
+		if cmd.Name() != "token" {
+			help = strings.ReplaceAll(help, "(atl token is the older name)", "")
+			if strings.Contains(help, "atl token") {
+				t.Errorf("%s help names atl token:\n%s", cmd.CommandPath(), help)
+			}
+		}
+		for _, sub := range cmd.Commands() {
+			walk(sub)
+		}
+	}
+	walk((&cli{stdout: io.Discard, stderr: io.Discard}).rootCmd())
 }
 
 // TestTokenAgentFlag: atl token --agent picks the agent; Antigravity has
