@@ -148,7 +148,7 @@ func PushBranch(ctx context.Context, dir string, origin Origin, branch string, f
 		return err
 	}
 	ref := "refs/heads/" + branch
-	commit, err := branchCommit(ctx, dir, ref)
+	commit, _, err := branchCommit(ctx, dir, ref)
 	if err != nil {
 		return err
 	}
@@ -175,13 +175,18 @@ func PushBranch(ctx context.Context, dir string, origin Origin, branch string, f
 }
 
 // branchCommit returns the commit id ref (a branch, refs/heads/...) names
-// in the repo at dir, read without following a symlink (see readRef).
-func branchCommit(ctx context.Context, dir, ref string) (string, error) {
+// in the repo at dir, read without following a symlink (see readRef), and
+// whether the repo keeps its refs in reftable (usesReftable).
+func branchCommit(ctx context.Context, dir, ref string) (commit string, reftable bool, err error) {
 	common, err := revParsePath(ctx, dir, "--path-format=absolute", "--git-common-dir")
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
-	return refCommit(ctx, dir, common, ref)
+	if reftable, err = usesReftable(ctx, dir); err != nil {
+		return "", false, err
+	}
+	commit, err = refCommit(ctx, dir, common, ref, reftable)
+	return commit, reftable, err
 }
 
 // objectID matches a full object id, SHA-1 or SHA-256.

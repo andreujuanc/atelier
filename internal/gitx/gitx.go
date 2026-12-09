@@ -32,6 +32,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -265,6 +266,18 @@ func revParsePath(ctx context.Context, dir string, opts ...string) (string, erro
 	return strings.TrimSuffix(out, "\n"), err
 }
 
+// revParsePaths returns the n paths `git rev-parse <opts>` prints in dir, a
+// line each. ok is false when it fails, or when its output has another
+// newline (a path with a newline in it): the caller then asks for each
+// path alone (revParsePath), so that a failure's error is that call's.
+func revParsePaths(ctx context.Context, dir string, n int, opts ...string) (paths []string, ok bool) {
+	out, err := output(ctx, dir, "", append([]string{"rev-parse"}, opts...)...)
+	if err != nil || strings.Count(out, "\n") != n || !strings.HasSuffix(out, "\n") {
+		return nil, false
+	}
+	return strings.Split(strings.TrimSuffix(out, "\n"), "\n"), true
+}
+
 // ConfigValue returns the value git uses for config key in dir (a repo, or
 // any directory for the user's global value): "" if it is unset or cannot be
 // read.
@@ -274,6 +287,30 @@ func ConfigValue(ctx context.Context, dir, key string) string {
 		return ""
 	}
 	return out
+}
+
+// configValues returns what ConfigValue returns in dir for each of keys
+// (or none for a key), from one git config instead of one per key. keys
+// are named as git lists them: section and variable name in lower case, a
+// subsection as written.
+func configValues(ctx context.Context, dir string, keys ...string) map[string]string {
+	quoted := make([]string, len(keys))
+	for i, k := range keys {
+		quoted[i] = regexp.QuoteMeta(k)
+	}
+	vals := map[string]string{}
+	// -z: "<key>\n<value>" or, with no value, "<key>", each ended by a NUL;
+	// in the order git reads them, so the last of a key is the one it uses.
+	out, err := output(ctx, dir, "", "config", "-z", "--get-regexp", "^("+strings.Join(quoted, "|")+")$")
+	if err != nil {
+		return vals
+	}
+	for _, entry := range strings.Split(out, "\x00") {
+		if k, v, _ := strings.Cut(entry, "\n"); slices.Contains(keys, k) {
+			vals[k] = strings.TrimSpace(v)
+		}
+	}
+	return vals
 }
 
 func samePath(a, b string) bool {
@@ -362,10 +399,8 @@ func CheckWorktree(ctx context.Context, path, repo string) error {
 // alone (one path per call), as is either path when the joint call fails,
 // so its error is the one that call gives.
 func commonDirAndTop(ctx context.Context, dir string) (common, top string, err error) {
-	out, err := output(ctx, dir, "", "rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel")
-	if err == nil && strings.Count(out, "\n") == 2 && strings.HasSuffix(out, "\n") {
-		common, top, _ = strings.Cut(strings.TrimSuffix(out, "\n"), "\n")
-		return common, top, nil
+	if paths, ok := revParsePaths(ctx, dir, 2, "--path-format=absolute", "--git-common-dir", "--show-toplevel"); ok {
+		return paths[0], paths[1], nil
 	}
 	if common, err = revParsePath(ctx, dir, "--path-format=absolute", "--git-common-dir"); err != nil {
 		return "", "", err
@@ -430,6 +465,11 @@ func DefaultBranch(ctx context.Context, repo string) (string, error) {
 	if !ok {
 		return "", fmt.Errorf("repo %s has no origin remote", repo)
 	}
+	return defaultBranch(ctx, repo)
+}
+
+// defaultBranch is DefaultBranch in repo, which has an origin remote.
+func defaultBranch(ctx context.Context, repo string) (string, error) {
 	// Full ref names avoid --short ambiguity (e.g. a local branch named
 	// "origin/main"); a dangling origin/HEAD (target pruned) falls through.
 	const prefix = "refs/remotes/origin/"
@@ -462,7 +502,7 @@ func IntegrationBranch(ctx context.Context, repo string) (string, error) {
 			return b, nil
 		}
 	}
-	return DefaultBranch(ctx, repo)
+	return defaultBranch(ctx, repo)
 }
 
 // RevParse resolves rev to a full commit sha.
@@ -596,11 +636,7 @@ func addWorktree(ctx context.Context, repo, path, branch string, origin Origin, 
 		return err
 	}
 	ref := "refs/heads/" + branch
-	commit, err := branchCommit(ctx, repo, ref)
-	if err != nil {
-		return err
-	}
-	reftable, err := usesReftable(ctx, repo)
+	commit, reftable, err := branchCommit(ctx, repo, ref)
 	if err != nil {
 		return err
 	}
@@ -661,7 +697,8 @@ func emptyDir(dir string) {
 }
 
 // checkoutKeys are the settings of the repo's config that shape how files
-// are written, which checkout copies (none runs a program).
+// are written, which checkout copies (none runs a program), named as git
+// lists them (configValues).
 var checkoutKeys = []string{"core.autocrlf", "core.eol", "core.safecrlf", "core.symlinks", "core.ignorecase",
 	"core.precomposeunicode", "core.filemode", "core.checkroundtripencoding"}
 
@@ -699,12 +736,13 @@ func checkout(ctx context.Context, repo, wt, commit string, origin Origin, cfg [
 		return err
 	}
 	kv := [][2]string{{"core.bare", "false"}, {"core.splitIndex", "false"}}
+	vals := configValues(ctx, repo, append([]string{"filter.lfs.process", "filter.lfs.smudge"}, checkoutKeys...)...)
 	for _, k := range checkoutKeys {
-		if v := ConfigValue(ctx, repo, k); v != "" {
+		if v := vals[k]; v != "" {
 			kv = append(kv, [2]string{k, v})
 		}
 	}
-	if ConfigValue(ctx, repo, "filter.lfs.process") != "" || ConfigValue(ctx, repo, "filter.lfs.smudge") != "" {
+	if vals["filter.lfs.process"] != "" || vals["filter.lfs.smudge"] != "" {
 		kv = append(kv, [2]string{"filter.lfs.clean", lfsDefaults["filter.lfs.clean"][0]},
 			[2]string{"filter.lfs.smudge", lfsDefaults["filter.lfs.smudge"][0]},
 			[2]string{"filter.lfs.process", lfsDefaults["filter.lfs.process"][0]},

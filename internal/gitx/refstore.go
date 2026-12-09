@@ -579,12 +579,14 @@ func deleteBranch(ctx context.Context, repo, branch, oid string) error {
 		}
 		return nil
 	}
-	if reftable, err := usesReftable(ctx, repo); err != nil {
+	reftable, err := usesReftable(ctx, repo)
+	if err != nil {
 		return err
-	} else if !reftable {
+	}
+	if !reftable {
 		return updateRef(d, ref, "", check)
 	}
-	cur, err := refCommit(ctx, repo, common, ref)
+	cur, err := refCommit(ctx, repo, common, ref, reftable)
 	if err != nil {
 		return err
 	}
