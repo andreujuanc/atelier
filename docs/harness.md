@@ -252,9 +252,12 @@ are two tables for one harness by its aliases), naming the setting:
   Code's `--resume`, `-r`, `--continue`, `-c`, `--session-id`, `--from-pr`, `--teleport`;
   agy's `--resume`, `--conversation`, `-r`, `--continue`, `-c`), fork it or keep it from being
   saved (Claude Code's `--fork-session`, `--no-session-persistence`), run a prompt and exit
-  (`--print`, `-p`; agy's `--prompt` too: a session is interactive), or the model's `--model`
-  (use `model`); with one dash or two, the value joined or not (combined short options are not
-  looked into);
+  (`--print`, `-p`; agy's `--prompt` too: a session is interactive), turn off atl's hooks in
+  the task's `.claude/settings.json`, and with them task state and the ro guard (Claude Code's
+  `--settings`, whose settings can have `disableAllHooks`, and `--setting-sources`, which can
+  leave out the project's: put settings in your user settings or in the task's
+  `.claude/settings.local.json` instead), or the model's `--model` (use `model`); with one dash
+  or two, the value joined or not (combined short options are not looked into);
 - a variable that is not a name, or that atl sets itself (`ATL_*`, `DOCKER_*`, `HOME`, `PATH`,
   `SHELL`, `TERM`, `CLAUDE_CONFIG_DIR`, `COMPOSE_PROJECT_NAME`, `GIT_CONFIG_GLOBAL`,
   `WAYLAND_DISPLAY`, a harness's `ContainerEnv`);

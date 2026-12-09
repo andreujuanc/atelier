@@ -66,6 +66,12 @@ var (
 	secretSuffixes = []string{"_API_KEY", "_AUTH_TOKEN", "_SECRET", "_SECRET_KEY", "_PASSWORD", "_ACCESS_TOKEN"}
 )
 
+// hookArgs are the options in a harness's ReservedArgs that would turn
+// off the hooks atl gives its sessions (task state, the ro guard): Claude
+// Code's --settings and --setting-sources. CheckSettings says so, rather
+// than that atl runs the sessions itself.
+var hookArgs = []string{"settings", "setting-sources"}
+
 // CheckSettings refuses settings s of harness h that atl will not apply:
 // a model that is not one line; an empty argument, or one of
 // h.ReservedArgs as an option (one dash or two, as agy takes either; its
@@ -97,6 +103,10 @@ func CheckSettings(h Harness, s Settings) error {
 		}
 		if name == "model" {
 			return &SettingError{"args", fmt.Errorf("%s: set the model with model, not in args", a)}
+		}
+		if slices.Contains(hookArgs, name) {
+			return &SettingError{"args", fmt.Errorf("%s: would turn off atl's hooks in %s's sessions (task state, the ro guard)",
+				a, h.Product())}
 		}
 		return &SettingError{"args", fmt.Errorf("%s: atl runs %s's sessions itself: interactive, in a new conversation or the session's own on a resume",
 			a, h.Product())}

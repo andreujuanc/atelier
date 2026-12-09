@@ -44,8 +44,9 @@ type Harness interface {
 	// ReservedArgs are the options Settings.Args may not have (CheckSettings),
 	// without their dashes: those that pick or fork the conversation, or
 	// keep it from being saved (atl resumes a session's own), that run a
-	// prompt and exit (a session is interactive), and the model's
-	// (Settings.Model sets it). A fresh slice each call.
+	// prompt and exit (a session is interactive), that would turn off
+	// atl's hooks (hookArgs), and the model's (Settings.Model sets it). A
+	// fresh slice each call.
 	ReservedArgs() []string
 	// InstructionsFile is the file in the task dir the harness reads its
 	// instructions from ("CLAUDE.md", "AGENTS.md").
@@ -189,10 +190,12 @@ func (claude) Argv(s Settings, roPaths []string, resumeID string) []string {
 // ReservedArgs: --resume, --continue (-r, -c), --session-id, --from-pr
 // and --teleport pick the conversation, --fork-session forks it,
 // --no-session-persistence keeps it from being saved, --print (-p) runs a
-// prompt and exits; --model is Settings.Model's.
+// prompt and exits; --settings (its disableAllHooks) and --setting-sources
+// (without project) would turn off atl's hooks in the task's
+// .claude/settings.json (hookArgs); --model is Settings.Model's.
 func (claude) ReservedArgs() []string {
 	return []string{"resume", "r", "continue", "c", "session-id", "from-pr", "teleport", "fork-session",
-		"no-session-persistence", "print", "p", "model"}
+		"no-session-persistence", "print", "p", "settings", "setting-sources", "model"}
 }
 
 // antigravity is Google's Antigravity CLI (agy).
