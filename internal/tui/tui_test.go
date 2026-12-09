@@ -39,6 +39,7 @@ type fakeBackend struct {
 	doneErr  error // returned by Done/Cancel when force is false
 	forceErr error // returned by Done/Cancel when force is true
 	getErr   error // returned by Get
+	listErr  error // returned by List
 	projects []string
 	newTask  *model.Task
 	// repos is AvailableRepos' result; projRepos ProjectRepos' per project.
@@ -125,6 +126,9 @@ func (f *fakeBackend) last(name string) *call {
 
 func (f *fakeBackend) List(ctx context.Context) ([]app.TaskView, error) {
 	f.rec("List")
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
 	out := make([]app.TaskView, len(f.tasks))
 	copy(out, f.tasks)
 	return out, nil
@@ -4109,4 +4113,81 @@ func (f *fakeBackend) SetHarnessSettings(ctx context.Context, n harness.Name, s 
 	}
 	f.settings[n] = s
 	return nil
+}
+
+// TestRefreshErrorsShownOnce: a list or detail read error that persists is
+// shown once, not again on every list tick over what the user was told
+// since; a different error, or the same one after a success, is shown.
+func TestRefreshErrorsShownOnce(t *testing.T) {
+	fb := &fakeBackend{tasks: sampleTasks()}
+	m, sched := newTest(t, fb)
+	// run the selection's debounced detail read, so ticks read it again
+	for _, msg := range *sched {
+		if msg, ok := msg.(selTickMsg); ok {
+			drain(m, func() tea.Msg { return msg })
+		}
+	}
+	if m.selPending || m.detail == nil {
+		t.Fatalf("detail not loaded: pending %v", m.selPending)
+	}
+	clock := m.now()
+	tick := func() {
+		t.Helper()
+		// past detailEvery, so every tick reads the detail again
+		clock = clock.Add(detailEvery + time.Second)
+		m.now = func() time.Time { return clock }
+		_, cmd := m.Update(listTickMsg{})
+		drain(m, cmd)
+	}
+	wantStatus := func(what, s string, isErr bool) {
+		t.Helper()
+		if m.status != s || m.statusErr != isErr {
+			t.Fatalf("%s: status %q (err %v), want %q (err %v)", what, m.status, m.statusErr, s, isErr)
+		}
+	}
+
+	// detail
+	fb.getErr = errors.New("database is locked")
+	tick()
+	wantStatus("detail error", "detail: database is locked", true)
+	m.setOK("task beta renamed")
+	gets := fb.count("Get")
+	tick()
+	if fb.count("Get") != gets+1 {
+		t.Fatalf("detail not read again: %d → %d", gets, fb.count("Get"))
+	}
+	wantStatus("same detail error", "task beta renamed", false)
+	fb.getErr = errors.New("disk I/O error")
+	tick()
+	wantStatus("other detail error", "detail: disk I/O error", true)
+	fb.getErr = nil
+	tick()
+	m.setOK("")
+	fb.getErr = errors.New("disk I/O error")
+	tick()
+	wantStatus("detail error after success", "detail: disk I/O error", true)
+	fb.getErr = nil
+	tick()
+	m.setOK("")
+
+	// list
+	fb.listErr = errors.New("database is locked")
+	tick()
+	wantStatus("list error", "list: database is locked", true)
+	m.setOK("task beta renamed")
+	lists := fb.count("List")
+	tick()
+	if fb.count("List") != lists+1 {
+		t.Fatalf("list not read again: %d → %d", lists, fb.count("List"))
+	}
+	wantStatus("same list error", "task beta renamed", false)
+	fb.listErr = errors.New("disk I/O error")
+	tick()
+	wantStatus("other list error", "list: disk I/O error", true)
+	fb.listErr = nil
+	tick()
+	m.setOK("")
+	fb.listErr = errors.New("disk I/O error")
+	tick()
+	wantStatus("list error after success", "list: disk I/O error", true)
 }

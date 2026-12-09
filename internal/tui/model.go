@@ -238,6 +238,10 @@ type Model struct {
 	detailSeq      int
 	detailInflight int
 	detailApplied  int
+	// detailErr and listErr are the last detail and list read errors,
+	// each shown once while it persists (every list tick retries).
+	detailErr string
+	listErr   string
 
 	listing bool
 	// relist: the list in flight was asked for before a change (reload);
@@ -1026,9 +1030,13 @@ func (m *Model) listed(msg listMsg) tea.Cmd {
 		return m.listCmd()
 	}
 	if msg.err != nil {
-		m.setErr(fmt.Errorf("list: %w", msg.err))
+		if e := msg.err.Error(); e != m.listErr {
+			m.listErr = e
+			m.setErr(fmt.Errorf("list: %w", msg.err))
+		}
 		return nil
 	}
+	m.listErr = ""
 	m.tasks, m.loaded = msg.tasks, true
 	if m.rebuild() {
 		return m.selectionChanged()
@@ -1047,9 +1055,13 @@ func (m *Model) detailLoaded(msg detailMsg) tea.Cmd {
 	}
 	m.detailApplied = msg.seq
 	if msg.err != nil {
-		m.setErr(msg.err)
+		if e := msg.err.Error(); e != m.detailErr {
+			m.detailErr = e
+			m.setErr(fmt.Errorf("detail: %w", msg.err))
+		}
 		return nil
 	}
+	m.detailErr = ""
 	m.detail, m.detailAt = msg.view, m.now()
 	return nil
 }
