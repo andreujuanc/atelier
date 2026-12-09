@@ -1436,10 +1436,14 @@ func TestPicker(t *testing.T) {
 		t.Fatalf("locked row:\n%s", view)
 	}
 	upd(" ")
-	view = ansi.Strip(strings.Join(p.lines(60, 10), "\n"))
+	raw := strings.Join(p.lines(60, 10), "\n")
+	view = ansi.Strip(raw)
 	if p.modeOf("api") != "" || !p.rm["api"] || !strings.Contains(view, "▌ [rw] api  remove") ||
 		!strings.Contains(view, "remove: api(rw)") {
 		t.Fatalf("api not marked for removal: %v %v\n%s", p.sel, p.rm, view)
+	}
+	if !strings.Contains(raw, errStyle.Render("remove: api(rw)")) {
+		t.Fatalf("removal not in the error style:\n%q", raw)
 	}
 	upd(" ")
 	if len(p.rm) != 0 || p.modeOf("api") != "" {
@@ -2106,36 +2110,12 @@ func TestOrderedSend(t *testing.T) {
 		t.Fatalf("out of order or lost: %v", got)
 	}
 	mu.Unlock()
-
-	// a consumer that never returns: send must not block after stop
-	block := make(chan struct{})
-	defer close(block)
-	var fallback bytes.Buffer
-	send, _, stop = orderedSend(func(string) { <-block }, &fallback)
-	for i := 0; i < 10; i++ {
-		send("x")
-	}
-	stop()
-	done := make(chan struct{})
-	go func() {
-		for i := 0; i < 200; i++ {
-			send("late")
-		}
-		close(done)
-	}()
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("send blocked after stop")
-	}
-	if !strings.Contains(fallback.String(), "late\n") {
-		t.Fatalf("fallback %q", fallback.String())
-	}
 }
 
 // TestOrderedSendStopKeepsQueued: lines still queued when stop is called
 // are not delivered (the program is gone) but written to the fallback, in
-// order, before the lines sent after stop.
+// order, before the lines sent after stop; while the consumer is stuck,
+// send does not block after stop.
 func TestOrderedSendStopKeepsQueued(t *testing.T) {
 	started, release := make(chan struct{}), make(chan struct{})
 	var mu sync.Mutex
@@ -2159,9 +2139,28 @@ func TestOrderedSendStopKeepsQueued(t *testing.T) {
 	}
 	<-started // "0" is being delivered, the others are queued
 	stop()
+	// The consumer is still stuck: send must not block after stop, even for
+	// more lines than the queue holds (maxQueued).
+	want := "1\n2\n3\n4\n5\n6\n7\n8\n9\n"
+	done := make(chan struct{})
+	go func() {
+		for i := 0; i < 200; i++ {
+			send(fmt.Sprint("stuck", i))
+		}
+		close(done)
+	}()
+	for i := 0; i < 200; i++ {
+		want += fmt.Sprint("stuck", i) + "\n"
+	}
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		close(release)
+		t.Fatal("send blocked after stop")
+	}
 	close(release)
 	send("late")
-	want := "1\n2\n3\n4\n5\n6\n7\n8\n9\nlate\n"
+	want += "late\n"
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		mu.Lock()

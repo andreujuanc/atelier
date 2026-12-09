@@ -47,54 +47,6 @@ func pickSpace(t *testing.T, m *Model, name string) {
 	key(m, "esc") // clears the filter
 }
 
-// Space cycles a task's ro repo keep → rw → remove → keep, its rw repo
-// keep → remove → keep, any other repo none → rw → ro → none; the filter
-// reaches task repos too.
-func TestPickerSpaceCycles(t *testing.T) {
-	p := newPicker("Pick", nil, map[string]model.Mode{"api": model.ModeRW, "docs": model.ModeRO})
-	p.setAvailable([]string{"api", "docs", "lib"}, nil)
-	state := func(name string) string {
-		switch {
-		case p.rm[name]:
-			return "remove"
-		case p.modeOf(name) != "":
-			return string(p.modeOf(name))
-		}
-		return "keep"
-	}
-	for _, c := range []struct {
-		filter string
-		want   []string
-	}{
-		{"doc", []string{"rw", "remove", "keep", "rw"}},
-		{"ap", []string{"remove", "keep", "remove"}},
-		{"li", []string{"rw", "ro", "keep", "rw"}},
-	} {
-		p.update(keyMsg("ctrl+u"))
-		p.update(keyMsg(c.filter))
-		name := p.current()
-		if len(p.visible()) != 1 {
-			t.Fatalf("filter %q: %v", c.filter, p.visible())
-		}
-		for i, w := range c.want {
-			p.update(keyMsg(" "))
-			if got := state(name); got != w {
-				t.Fatalf("%s: space %d: %s, want %s", name, i+1, got, w)
-			}
-		}
-	}
-	if got := summary(p.selection()); got != "docs(rw) lib(rw)" {
-		t.Fatalf("selection %q", got)
-	}
-	if got := summary(p.removals()); got != "api(rw)" {
-		t.Fatalf("removals %q", got)
-	}
-	view := strings.Join(p.lines(60, 10), "\n")
-	if !strings.Contains(view, errStyle.Render("remove: api(rw)")) {
-		t.Fatalf("removal not in the error style:\n%q", view)
-	}
-}
-
 // Removing ro repos alone asks nothing: enter removes them (one call).
 func TestPickerRemoveRO(t *testing.T) {
 	fb := &fakeBackend{tasks: sampleTasks(), repos: []string{"api", "docs", "lib", "web"}}

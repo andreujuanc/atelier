@@ -105,12 +105,6 @@ func waitFile(t *testing.T, path string) string {
 	}
 }
 
-func TestSessionName(t *testing.T) {
-	if got := SessionName("fix-login"); got != "atl-fix-login" {
-		t.Fatalf("SessionName = %q", got)
-	}
-}
-
 // TestSecretEnv: a window gets the variables of WindowSpec.SecretEnv and
 // its command as they are, whatever characters they have, when the launch
 // creates the session or a window in it, and when it starts the server
@@ -187,8 +181,9 @@ func TestNewWindowAndTags(t *testing.T) {
 	envFile := filepath.Join(dir, "env")
 	pwdFile := filepath.Join(dir, "pwd")
 	script := fmt.Sprintf("pwd > %s; env > %s.tmp && mv %s.tmp %s; exec sleep 300", pwdFile, envFile, envFile, envFile)
+	// A task's session, as SessionName names it.
 	id1, err := c.NewWindow(ctx, WindowSpec{
-		Session: "atl-x", Name: "claude-1", Dir: dir,
+		Session: SessionName("x"), Name: "claude-1", Dir: dir,
 		Env:  map[string]string{"ATL_SESSION": "1", "ATL_TASK": "x", "WITH_SPACE": "a b"},
 		Argv: []string{"sh", "-c", script},
 		Tag:  "1",
