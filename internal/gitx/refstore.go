@@ -225,7 +225,18 @@ func (s *refStore) sync(ctx context.Context, dir string) (stale []string, err er
 			changed[name] = ""
 		}
 	}
-	names := slices.Sorted(maps.Keys(changed))
+	// Deletions first, as git does: a prune can swap a ref for one where
+	// it was a directory or the other way round (origin/a/b gone, origin/a
+	// new), and the new ref can be written only once the old is gone.
+	names := slices.SortedFunc(maps.Keys(changed), func(a, b string) int {
+		if da, db := changed[a] == "", changed[b] == ""; da != db {
+			if da {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a, b)
+	})
 	if s.reftable && len(names) > 0 {
 		errs = append(errs, syncReftable(ctx, dir, d, func(priv string) (string, error) {
 			stale = nil // a fresh copy of the stack, a fresh look
