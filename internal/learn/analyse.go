@@ -213,7 +213,8 @@ func CheckAnalyse(ans AnalyseAnswer, n int, known map[int64]bool) (Analysis, err
 			}
 			a.Existing[as.Index] = *as.LearningID
 		case dropped[*as.New]:
-			seen[as.Index] = false // unassigned
+			// Left unassigned, but still seen: a second assignment of
+			// the index fails like any other.
 		default:
 			if _, ok := a.Texts[*as.New]; !ok {
 				return Analysis{}, fmt.Errorf("index %d: new learning %q is not in new_learnings", as.Index, clip(*as.New, maxLabelBytes))
@@ -222,7 +223,9 @@ func CheckAnalyse(ans AnalyseAnswer, n int, known map[int64]bool) (Analysis, err
 		}
 	}
 	for i := range n {
-		if !seen[i] {
+		_, existing := a.Existing[i]
+		_, isNew := a.New[i]
+		if !existing && !isNew {
 			a.Unassigned = append(a.Unassigned, i)
 		}
 	}

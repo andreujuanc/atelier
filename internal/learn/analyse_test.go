@@ -161,6 +161,19 @@ func TestCheckAnalyse(t *testing.T) {
 			t.Errorf("%s: %v %+v", c.name, err, a)
 		}
 	}
+	// An index given a dropped label counts as assigned: a second
+	// assignment of it fails the whole answer, whatever it names.
+	for name, second := range map[string]Assignment{
+		"then a learning":     {Index: 0, LearningID: id(4)},
+		"then a new learning": {Index: 0, New: label("ok")},
+		"then the same label": {Index: 0, New: label("bad")},
+	} {
+		ans := AnalyseAnswer{Assignments: []Assignment{{Index: 0, New: label("bad")}, second},
+			NewLearnings: []NewLearning{{Label: "bad", Text: "two\nlines"}, {Label: "ok", Text: "Fine"}}}
+		if a, err := CheckAnalyse(ans, 1, known); err == nil || !strings.Contains(err.Error(), "index 0 assigned twice") {
+			t.Errorf("dropped label %s: %v %+v", name, err, a)
+		}
+	}
 	// Characters, not bytes: 200 accented letters are a valid text.
 	ans := AnalyseAnswer{Assignments: []Assignment{{Index: 0, New: label("é")}}, NewLearnings: []NewLearning{{Label: "é", Text: strings.Repeat("é", MaxLearningText)}}}
 	if a, err := CheckAnalyse(ans, 1, nil); err != nil || a.Assigned() != 1 || len(a.Dropped) != 0 {
