@@ -178,8 +178,10 @@ An update is installed only when the release's `SHA256SUMS.sig` is a valid signa
 binary's SHA-256 is the one listed. Nothing else is needed on the host: no `gh`, no login.
 Only the release workflow on `main` can sign (see [Releases](#releases)). A task can push
 branches, and a workflow on such a branch could publish a release, but it could not sign it,
-so atl refuses it. Live sessions
-and gates keep the old binary until they restart. A local build (`atl version` says `dev`)
+so atl refuses it. Without the sandbox, hooks and the status line run the new binary at
+once; the TUI and running gates keep the old one until they restart (the TUI restarts itself
+when you update from it with `U`). Sandboxed tasks get it the next time a session starts in
+them. A local build (`atl version` says `dev`)
 is replaced only with `atl update --force`. When a release changes the task image, its notes
 say so: run `atl image build` again (it builds the harnesses the workspace enables; on a local build
 of atl, `git pull` and `./build-images` first for the new base).

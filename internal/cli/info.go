@@ -28,9 +28,10 @@ const wrapWidth = 100
 //	{"id":1,"slug":"fix-login","title":"Fix login","description":"","status":"active","project":"shop",
 //	 "branch":"atl/fix-login","port_offset":100,"base":"","task_dir":"/home/u/tasks/fix-login",
 //	 "created_at":"…","updated_at":"…",
-//	 "repos":[{"name":"api","mode":"rw","path":"/home/u/tasks/fix-login/api","base_branch":"dev","dirty":true,"ahead":2,
-//	           "pushed":false,"unpushed":2,"last_commit":{"sha":"…","subject":"…","date":"…"},"error":""}],
-//	 "sessions":[{"id":3,"name":"claude-3","claude_session_id":"…","state":"waiting","tmux_target":"@4",
+//	 "repos":[{"name":"api","mode":"rw","path":"/home/u/tasks/fix-login/api","base_branch":"dev","base_local":false,
+//	           "dirty":true,"ahead":2,"pushed":false,"unpushed":2,"last_commit":{"sha":"…","subject":"…","date":"…"},
+//	           "error":""}],
+//	 "sessions":[{"id":3,"name":"claude-3","harness":"claude","claude_session_id":"…","state":"waiting","tmux_target":"@4",
 //	              "created_at":"…","last_event_at":"…","transcript_path":"/home/u/.claude/projects/…/….jsonl",
 //	              "title":"Fix the login redirect"}],
 //	 "notes":"- 2026-11-04 [user] waiting on design review\n…"}
@@ -38,11 +39,13 @@ const wrapWidth = 100
 // base is the task's base choice: "" (auto: origin/dev, else develop, else
 // the default branch), ":default" (origin's default branch) or a branch
 // name. base_branch is the origin branch a rw repo's task branch started
-// from ("" for ro). last_commit is null when HEAD could not be read; error is "missing" when
+// from ("" for ro); base_local is true when base_branch is a local branch
+// (the repo has no origin). last_commit is null when HEAD could not be read; error is "missing" when
 // the repo directory is gone, else a git error or "". unpushed is the
 // number of commits not in origin/<branch> when pushed, else equal to
 // ahead (0 when the repo directory is gone). ahead, pushed and unpushed are
-// always 0/false for ro repos. A session's title comes from its transcript
+// always 0/false for ro repos. A session's harness is the agent harness it
+// runs ("claude" when none was recorded). A session's title comes from its transcript
 // (Claude Code's title, else the first user prompt; "" if none). notes is the task's notes text, a string
 // ("" when empty, never null; before migration v5 it was an array of dated notes). repos and sessions are
 // never null.

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"sort"
 	"strings"
 	"testing"
@@ -25,6 +26,53 @@ func keys(m map[string]any) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// TestShowJSONSchemaComment holds the `atl show --json` example in info.go's
+// comment (the documented stable shape) to the fields the structs print.
+func TestShowJSONSchemaComment(t *testing.T) {
+	src, err := os.ReadFile("info.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(src)
+	start := strings.Index(s, "// `atl show --json` prints")
+	end := strings.Index(s, "type jsonShow struct")
+	if start < 0 || end < start {
+		t.Fatal("show --json schema comment not found in info.go")
+	}
+	documented := map[string]bool{}
+	for _, line := range strings.Split(s[start:end], "\n") {
+		if !strings.HasPrefix(line, "//\t") {
+			continue
+		}
+		for _, m := range regexp.MustCompile(`"([a-z_]+)":`).FindAllStringSubmatch(line, -1) {
+			documented[m[1]] = true
+		}
+	}
+	printed := map[string]bool{}
+	for _, v := range []any{jsonShow{}, jsonRepoDetail{}, jsonCommit{}, jsonShowSession{}} {
+		rt := reflect.TypeOf(v)
+		for i := 0; i < rt.NumField(); i++ {
+			printed[strings.Split(rt.Field(i).Tag.Get("json"), ",")[0]] = true
+		}
+	}
+	if !reflect.DeepEqual(documented, printed) {
+		var missing, extra []string
+		for k := range printed {
+			if !documented[k] {
+				missing = append(missing, k)
+			}
+		}
+		for k := range documented {
+			if !printed[k] {
+				extra = append(extra, k)
+			}
+		}
+		sort.Strings(missing)
+		sort.Strings(extra)
+		t.Fatalf("schema comment lacks %v, has unknown %v", missing, extra)
+	}
 }
 
 func TestShowNotesTranscript(t *testing.T) {

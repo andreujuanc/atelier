@@ -28,8 +28,10 @@ func (c *cli) updateCmd() *cobra.Command {
 		Short: "replace atl with its latest release (signed with the release key, checksum checked)",
 		Long: "Replaces the running atl binary with the latest release from GitHub, once the\n" +
 			"release's SHA256SUMS.sig checks out with the release key built into atl and the\n" +
-			"binary's checksum is the signed one. Running sessions and gates keep the old binary\n" +
-			"until they restart; the TUI restarts itself when you update from it (U).\n\n" +
+			"binary's checksum is the signed one. Without the sandbox, hooks and the status line\n" +
+			"run the new binary at once; the TUI and running gates keep the old one until they\n" +
+			"restart (the TUI restarts itself when you update from it: U). Sandboxed tasks get\n" +
+			"it the next time a session starts in them.\n\n" +
 			"A local build (version dev) is only replaced with --force.",
 		Args: args(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -66,7 +68,7 @@ func (c *cli) updateCmd() *cobra.Command {
 			if err := u.Install(cmd.Context(), rel, target); err != nil {
 				return err
 			}
-			fmt.Fprintf(c.stdout, "updated %s: %s → %s (sessions and gates use it when they restart)\n", target, cur, rel.Tag)
+			fmt.Fprintf(c.stdout, "updated %s: %s → %s (the TUI and gates use it when they restart, sandboxed tasks at their next session)\n", target, cur, rel.Tag)
 			return nil
 		},
 	}
