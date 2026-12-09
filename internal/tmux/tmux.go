@@ -178,13 +178,14 @@ type WindowSpec struct {
 	Env     map[string]string // passed with -e
 	Argv    []string          // command
 	Tag     string            // stored as window user option @atl_session; "" → untagged
-	// GlobalEnv is set in the server's global environment, which the window
-	// inherits, in the same tmux invocation that creates the window (and
-	// the server, if none runs yet: a server takes the environment of the
-	// process that starts it, which need not have these values): the values
-	// reach tmux on its standard input, never on a command line (see
-	// globalEnvScript).
-	GlobalEnv map[string]string
+	// SecretEnv is passed to the window like Env (-e), but never on a
+	// command line: the tmux command that creates the window then reaches
+	// tmux on its standard input (see launchScript), and its values are
+	// removed from errors (see redact). Unlike Env it is not left in the
+	// session's environment when the launch creates the session, and it
+	// never goes in the server's global environment: no other window (a
+	// shell the user opens, a later window of any session) inherits it.
+	SecretEnv map[string]string
 }
 
 // Error is returned when a tmux invocation fails.
@@ -360,25 +361,58 @@ func gone(err error) bool {
 	return noServer(err) || strings.Contains(te.Stderr, "can't find window") || strings.Contains(te.Stderr, "no such window")
 }
 
-// globalEnvScript is the tmux commands that set env in the server's global
-// environment, for `source-file -`: on tmux's standard input, so that no
-// value appears on a command line, nor in an error (see redact). A value
-// may not contain a single quote or a control character. "" for no env.
-func globalEnvScript(env map[string]string) (string, error) {
-	keys := make([]string, 0, len(env))
-	for k := range env {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	var script strings.Builder
-	for _, k := range keys {
-		v := env[k]
-		if k == "" || strings.ContainsFunc(k+v, func(r rune) bool { return r == '\'' || r < 0x20 || r == 0x7f }) {
-			return "", fmt.Errorf("tmux: $%s has a character atl cannot pass to tmux (a quote or a control character)", k)
+// launchScript is cmd, the tmux command that creates a window with secret
+// variables (WindowSpec.SecretEnv, named by keys) among its -e (see
+// NewWindow), as a script for `source-file -`: on tmux's standard input, so
+// that no value appears on a command line. If cmd creates the session
+// (created), the commands that remove those variables from the session's
+// environment, where new-session puts its -e ones, follow it (the new pane
+// has them by then). An argument with a NUL, which no escape carries (nor
+// a command line), is an error.
+func launchScript(cmd, keys []string, session string, created bool) (string, error) {
+	lines := [][]string{cmd}
+	if created {
+		for _, k := range keys {
+			lines = append(lines, []string{"set-environment", "-t", "=" + session, "-u", k})
 		}
-		fmt.Fprintf(&script, "set-environment -g '%s' '%s'\n", k, v)
+	}
+	var script strings.Builder
+	for _, line := range lines {
+		for j, a := range line {
+			if strings.ContainsRune(a, 0) {
+				return "", errors.New("tmux: new window: an argument or value contains a NUL character")
+			}
+			if j > 0 {
+				script.WriteByte(' ')
+			}
+			script.WriteString(scriptQuote(a))
+		}
+		script.WriteByte('\n')
 	}
 	return script.String(), nil
+}
+
+// scriptQuote quotes s as one argument of a command in a tmux script: in
+// double quotes, in which tmux's parser takes \, ", $ (a variable) and ~
+// (a home directory, even there; checked with tmux 3.5a) for itself, so
+// they get a \, and a control character (a newline would end the command)
+// is an octal escape.
+func scriptQuote(s string) string {
+	var b strings.Builder
+	b.WriteByte('"')
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; {
+		case c == '\\' || c == '"' || c == '$' || c == '~':
+			b.WriteByte('\\')
+			b.WriteByte(c)
+		case c < 0x20 || c == 0x7f:
+			fmt.Fprintf(&b, `\%03o`, c)
+		default:
+			b.WriteByte(c)
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
 }
 
 // redact removes env's values from a tmux error, the longest first: a value
@@ -428,10 +462,14 @@ func (c *Client) NewWindow(ctx context.Context, spec WindowSpec) (string, error)
 	if spec.Session == "" {
 		return "", errors.New("tmux: new window: empty session name")
 	}
-	script, err := globalEnvScript(spec.GlobalEnv)
-	if err != nil {
-		return "", err
+	secretKeys := make([]string, 0, len(spec.SecretEnv))
+	for k := range spec.SecretEnv {
+		if k == "" || strings.Contains(k, "=") {
+			return "", fmt.Errorf("tmux: new window: invalid variable name %q", k)
+		}
+		secretKeys = append(secretKeys, k)
 	}
+	sort.Strings(secretKeys)
 	argv, err := withPaneEnv(spec.Env, spec.Argv)
 	if err != nil {
 		return "", err
@@ -439,7 +477,7 @@ func (c *Client) NewWindow(ctx context.Context, spec WindowSpec) (string, error)
 	// tmux expands formats (#{...}, #(command)) in a new session's name and
 	// a new window's name and directory: "##" there is a "#".
 	noFormat := func(s string) string { return strings.ReplaceAll(s, "#", "##") }
-	build := func(exists bool) [][]string {
+	build := func(exists bool) []string {
 		var args []string
 		if exists {
 			args = []string{"new-window", "-t", "=" + spec.Session + ":"}
@@ -460,14 +498,23 @@ func (c *Client) NewWindow(ctx context.Context, spec WindowSpec) (string, error)
 		for _, k := range keys {
 			args = append(args, "-e", k+"="+spec.Env[k])
 		}
-		args = append(args, "-P", "-F", "#{window_id}", "--")
-		args = append(args, commandArgs(argv)...)
-		if script != "" {
-			// One invocation: if it starts the server, the variables are
-			// set in it before the window is created.
-			return [][]string{{"source-file", "-"}, args}
+		for _, k := range secretKeys {
+			args = append(args, "-e", k+"="+spec.SecretEnv[k])
 		}
-		return [][]string{args}
+		args = append(args, "-P", "-F", "#{window_id}", "--")
+		return append(args, commandArgs(argv)...)
+	}
+	launch := func(exists bool) (string, error) {
+		if len(secretKeys) == 0 {
+			return c.runCmds(ctx, "", build(exists))
+		}
+		script, err := launchScript(build(exists), secretKeys, spec.Session, !exists)
+		if err != nil {
+			return "", err
+		}
+		// source-file does not start a server; start-server does (with
+		// c.config), in the same invocation.
+		return c.runCmds(ctx, script, []string{"start-server"}, []string{"source-file", "-"})
 	}
 
 	if err := ctx.Err(); err != nil {
@@ -477,21 +524,21 @@ func (c *Client) NewWindow(ctx context.Context, spec WindowSpec) (string, error)
 	defer cancel()
 
 	exists := c.HasSession(ctx, spec.Session)
-	out, err := c.runCmds(ctx, script, build(exists)...)
+	out, err := launch(exists)
 	if serverExited(err) {
 		// Reached a server on its way out (just killed, or its last
 		// session just closed), which ran nothing: once more, with the
 		// server that is there now, or a new one.
 		exists = c.HasSession(ctx, spec.Session)
-		out, err = c.runCmds(ctx, script, build(exists)...)
+		out, err = launch(exists)
 	}
 	var te *Error
 	if !exists && err != nil && strings.TrimSpace(out) == "" && errors.As(err, &te) && strings.Contains(te.Stderr, "duplicate session") {
 		// Lost a race with another atl creating the same session.
-		out, err = c.runCmds(ctx, script, build(true)...)
+		out, err = launch(true)
 	}
 	if err != nil {
-		return "", fmt.Errorf("tmux: launch window in session %s: %w", spec.Session, redact(err, spec.GlobalEnv))
+		return "", fmt.Errorf("tmux: launch window in session %s: %w", spec.Session, redact(err, spec.SecretEnv))
 	}
 	id := strings.TrimSpace(out)
 	if !strings.HasPrefix(id, "@") || strings.ContainsAny(id, " \n") {

@@ -119,8 +119,9 @@ const agyLoginWindow = "agy-login"
 // window's real size), runs agy in its container ("$@", see agyLoginArgv),
 // with the helper of tokenContainerScript that sends the window's size
 // again, then waits for Enter so that agy's last screen can be read. The
-// tmux server's environment may hold credentials of sessions: they are
-// not for this window (docker run passes only the variables it names).
+// tmux server's environment may hold credentials (atl's own, or ones an
+// older atl put there for sessions): they are not for this window (docker
+// run passes only the variables it names).
 const agyLoginScript = `unset CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY GEMINI_API_KEY AGY_ADC_AUTH
 cat << 'EOF'
 Antigravity login for atl's task sessions

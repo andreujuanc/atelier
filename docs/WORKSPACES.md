@@ -471,7 +471,7 @@ All workspaces share one Docker daemon, the host's ports and possibly canonical 
   binary, token (one line each, as `ensureSandbox`), `InstallBin`, the gate, then `Ensure`
   with busy = the assistant window is alive (a changed spec warns and waits for the window
   to close). The window is `sandbox.WindowArgv(true, sandboxArgv(...))` with
-  `ATL_ASSISTANT` passed by name and the token in `GlobalEnv`, as a task session.
+  `ATL_ASSISTANT` passed by name and the token in `SecretEnv`, as a task session.
   `--continue` is decided from the assistant's Claude dir with the sandbox on. atl never
   removes the container (README says `docker rm -f` it); doctor does not list it.
 - W5, the assistant's gate: `atl gate --assistant` (`assistantGate`), started by

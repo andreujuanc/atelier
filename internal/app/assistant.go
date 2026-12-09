@@ -137,8 +137,8 @@ func (a *App) Assistant(ctx context.Context, taskRef string) (attach *exec.Cmd, 
 	var auth map[string]string
 	if a.Sandbox != nil {
 		// As for a task session (see launch): the token by name, from the
-		// tmux server's global environment; docker exec once the terminal
-		// is attached (the caller attaches right away).
+		// window's own environment (SecretEnv); docker exec once the
+		// terminal is attached (the caller attaches right away).
 		if auth, err = a.sandboxAuth(); err != nil {
 			return nil, "", fmt.Errorf("assistant: %w", err)
 		}
@@ -150,7 +150,7 @@ func (a *App) Assistant(ctx context.Context, taskRef string) (attach *exec.Cmd, 
 		Dir:       dir,
 		Env:       a.windowEnv(env),
 		Argv:      argv,
-		GlobalEnv: auth,
+		SecretEnv: auth,
 	}); err != nil {
 		return nil, "", fmt.Errorf("assistant: %w", err)
 	}

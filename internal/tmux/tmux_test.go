@@ -111,47 +111,67 @@ func TestSessionName(t *testing.T) {
 	}
 }
 
-// TestGlobalEnv: a window gets the variables of WindowSpec.GlobalEnv from
-// the server's global environment, whether a server runs already or the
-// launch starts it (the first session after a reboot), and they are not in
-// this process's environment (a stored token is not); values a tmux
-// command cannot carry are refused without being repeated.
-func TestGlobalEnv(t *testing.T) {
+// TestSecretEnv: a window gets the variables of WindowSpec.SecretEnv and
+// its command as they are, whatever characters they have, when the launch
+// creates the session or a window in it, and when it starts the server
+// (the first session after a reboot); they are not in this process's
+// environment (a stored token is not). They are left neither in the
+// server's global environment nor in the session's, so a window launched
+// without them (a shell the user opens) does not get them.
+func TestSecretEnv(t *testing.T) {
 	c := testClient(t)
 	ctx := context.Background()
-	secret := "sk-ant-oat01-Abc_def-123$HOME~#{x}"
+	secret := "sk-ant-oat01-Abc_def-123$HOME~#{x}'\"\\ a;\n\tb\x1b%if"
+	weird := []string{"a'b", `c"d`, "$HOME", `e\f`, "g\nh", "#{session_name}", "i;", "~", "%if", "{"}
+	t.Setenv("ATL_T_TOKEN", "")
 	os.Unsetenv("ATL_T_TOKEN")
 	dir := t.TempDir()
-	launch := func(name string) string {
+	launch := func(name string, secretEnv bool) string {
 		t.Helper()
 		out := filepath.Join(dir, name)
-		_, err := c.NewWindow(ctx, WindowSpec{
-			Session: "atl-x", Name: name, GlobalEnv: map[string]string{"ATL_T_TOKEN": secret},
-			Argv: []string{"sh", "-c", fmt.Sprintf(`printf 'token=%%s\n' "${ATL_T_TOKEN:-<unset>}" > %s.tmp && mv %s.tmp %s; sleep 30`, out, out, out)},
-		})
-		if err != nil {
-			t.Fatal(err)
+		spec := WindowSpec{
+			Session: "atl-x", Name: name,
+			Argv: append([]string{"sh", "-c", fmt.Sprintf(`{ printf 'token=%%s\n' "${ATL_T_TOKEN-<unset>}"; for a; do printf '[%%s]' "$a"; done; echo; } > %s.tmp && mv %s.tmp %s; sleep 30`, out, out, out), "sh"}, weird...),
+		}
+		if secretEnv {
+			spec.SecretEnv = map[string]string{"ATL_T_TOKEN": secret}
+		}
+		if _, err := c.NewWindow(ctx, spec); err != nil {
+			t.Fatalf("window %s: %v", name, err)
 		}
 		return waitFile(t, out)
 	}
-	if got := launch("running"); got != "token="+secret+"\n" {
-		t.Errorf("with a server running: window saw %q", got)
+	args := "[" + strings.Join(weird, "][") + "]\n"
+	notLeft := func(when string) {
+		t.Helper()
+		for _, target := range [][]string{{"-g"}, {"-t", "=atl-x"}} {
+			if out, err := c.run(ctx, append(append([]string{"show-environment"}, target...), "ATL_T_TOKEN")...); err == nil {
+				t.Errorf("%s: show-environment %v = %q", when, target, out)
+			}
+		}
 	}
-	// tmux 3.4 prints a $ in the value as \$ (the value itself is intact:
-	// the window above saw it).
-	if out, err := c.run(ctx, "show-environment", "-g", "ATL_T_TOKEN"); err != nil || strings.ReplaceAll(out, `\$`, "$") != "ATL_T_TOKEN="+secret {
-		t.Errorf("global env = %q, %v", out, err)
+	if got := launch("first", true); got != "token="+secret+"\n"+args {
+		t.Errorf("first window of the session: window saw %q", got)
 	}
+	notLeft("after new-session")
+	if got := launch("plain", false); got != "token=<unset>\n"+args {
+		t.Errorf("window without the secret saw %q", got)
+	}
+	if got := launch("second", true); got != "token="+secret+"\n"+args {
+		t.Errorf("second window of the session: window saw %q", got)
+	}
+	notLeft("after new-window")
 	if _, err := c.run(ctx, "kill-server"); err != nil {
 		t.Fatal(err)
 	}
-	if got := launch("fresh"); got != "token="+secret+"\n" {
+	if got := launch("fresh", true); got != "token="+secret+"\n"+args {
 		t.Errorf("first window of a new server: window saw %q", got)
 	}
-	for _, bad := range []string{"a'b", "a\nb", "a\x1bb"} {
-		_, err := c.NewWindow(ctx, WindowSpec{Session: "atl-x", GlobalEnv: map[string]string{"ATL_T_TOKEN": bad}, Argv: []string{"true"}})
-		if err == nil || strings.Contains(err.Error(), bad) {
-			t.Errorf("value %q: %v", bad, err)
+	notLeft("with a new server")
+	for _, bad := range []map[string]string{{"ATL_T_TOKEN": "a\x00secret"}, {"ATL=T": "secret"}, {"": "secret"}} {
+		_, err := c.NewWindow(ctx, WindowSpec{Session: "atl-x", SecretEnv: bad, Argv: []string{"true"}})
+		if err == nil || strings.Contains(err.Error(), "secret") {
+			t.Errorf("%q: %v", bad, err)
 		}
 	}
 }
@@ -660,35 +680,40 @@ func TestServerEnv(t *testing.T) {
 // TestArgsEndingInSemicolon: tmux splits its command line into commands at
 // every argument that ends in ";", so such an argument (a word of a prompt,
 // a value) would lose its ";" and what follows it would run as tmux
-// commands. Each one reaches its command as it is.
+// commands. Each one reaches its command as it is, on a command line and
+// in the script a window with WindowSpec.SecretEnv is created by.
 func TestArgsEndingInSemicolon(t *testing.T) {
+	for _, secret := range []map[string]string{nil, {"G": "g;"}} {
+		c := testClient(t)
+		ctx := context.Background()
+		dir := t.TempDir()
+		out := filepath.Join(dir, "out")
+		args := []string{"do it;", `a\;`, ";", "kill-server"}
+		script := `for a; do printf '[%s]' "$a"; done > ` + out + `.tmp; echo >> ` + out + `.tmp; mv ` + out + `.tmp ` + out + `; exec sleep 300`
+		_, err := c.NewWindow(ctx, WindowSpec{
+			Session: "atl-x", Name: "w;", Dir: dir,
+			Env:       map[string]string{"E": "v;"},
+			SecretEnv: secret,
+			Argv:      append([]string{"sh", "-c", script, "sh"}, args...),
+		})
+		if err != nil {
+			t.Fatalf("secret %v: NewWindow: %v", secret, err)
+		}
+		if got, want := strings.TrimSpace(waitFile(t, out)), `[do it;][a\;][;][kill-server]`; got != want {
+			t.Errorf("secret %v: argv = %s, want %s", secret, got, want)
+		}
+		if !c.HasSession(ctx, "atl-x") {
+			t.Fatalf("secret %v: session gone: part of an argument ran as a tmux command", secret)
+		}
+		if names, err := c.run(ctx, "list-windows", "-t", "=atl-x", "-F", "#{window_name}"); err != nil || names != "w;" {
+			t.Errorf("secret %v: window name = %q, %v", secret, names, err)
+		}
+		if e, err := c.run(ctx, "show-environment", "-t", "=atl-x", "E"); err == nil && e != "" && e != "E=v;" {
+			t.Errorf("secret %v: session env = %q", secret, e)
+		}
+	}
 	c := testClient(t)
 	ctx := context.Background()
-	dir := t.TempDir()
-	out := filepath.Join(dir, "out")
-	args := []string{"do it;", `a\;`, ";", "kill-server"}
-	script := `for a; do printf '[%s]' "$a"; done > ` + out + `.tmp; echo >> ` + out + `.tmp; mv ` + out + `.tmp ` + out + `; exec sleep 300`
-	_, err := c.NewWindow(ctx, WindowSpec{
-		Session: "atl-x", Name: "w;", Dir: dir,
-		Env:       map[string]string{"E": "v;"},
-		GlobalEnv: map[string]string{"G": "g"},
-		Argv:      append([]string{"sh", "-c", script, "sh"}, args...),
-	})
-	if err != nil {
-		t.Fatalf("NewWindow: %v", err)
-	}
-	if got, want := strings.TrimSpace(waitFile(t, out)), `[do it;][a\;][;][kill-server]`; got != want {
-		t.Errorf("argv = %s, want %s", got, want)
-	}
-	if !c.HasSession(ctx, "atl-x") {
-		t.Fatal("session gone: part of an argument ran as a tmux command")
-	}
-	if names, err := c.run(ctx, "list-windows", "-t", "=atl-x", "-F", "#{window_name}"); err != nil || names != "w;" {
-		t.Errorf("window name = %q, %v", names, err)
-	}
-	if e, err := c.run(ctx, "show-environment", "-t", "=atl-x", "E"); err == nil && e != "" && e != "E=v;" {
-		t.Errorf("session env = %q", e)
-	}
 	// tmux takes a final `\;` for ";" whatever comes before it: any number
 	// of backslashes before a final ";" reach the command as they are.
 	texts := []string{"text;", ";", "text;;"}
@@ -708,31 +733,33 @@ func TestArgsEndingInSemicolon(t *testing.T) {
 
 // TestNewWindowFormatChars: tmux expands formats (#{...}, #(command)) in a
 // new window's directory, name and session name; atl's are taken as they
-// are.
+// are, also in the script a window with WindowSpec.SecretEnv is created by.
 func TestNewWindowFormatChars(t *testing.T) {
-	c := testClient(t)
-	ctx := context.Background()
-	dir := filepath.Join(t.TempDir(), "a#{session_name}##b")
-	if err := os.Mkdir(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	pwdFile := filepath.Join(filepath.Dir(dir), "pwd")
-	script := fmt.Sprintf("pwd > %s.tmp && mv %s.tmp %s; exec sleep 300", pwdFile, pwdFile, pwdFile)
-	for _, session := range []string{"atl-#{host}", "atl-#{host}"} { // new-session, then new-window
-		if _, err := c.NewWindow(ctx, WindowSpec{Session: session, Name: "w#{window_id}", Dir: dir, Argv: []string{"sh", "-c", script}}); err != nil {
-			t.Fatalf("NewWindow: %v", err)
+	for _, secret := range []map[string]string{nil, {"G": "g#{host}"}} {
+		c := testClient(t)
+		ctx := context.Background()
+		dir := filepath.Join(t.TempDir(), "a#{session_name}##b")
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
 		}
-		realDir, _ := filepath.EvalSymlinks(dir)
-		if got := strings.TrimSpace(waitFile(t, pwdFile)); got != dir && got != realDir {
-			t.Errorf("window dir = %q, want %q", got, dir)
+		pwdFile := filepath.Join(filepath.Dir(dir), "pwd")
+		script := fmt.Sprintf("pwd > %s.tmp && mv %s.tmp %s; exec sleep 300", pwdFile, pwdFile, pwdFile)
+		for _, session := range []string{"atl-#{host}", "atl-#{host}"} { // new-session, then new-window
+			if _, err := c.NewWindow(ctx, WindowSpec{Session: session, Name: "w#{window_id}", Dir: dir, SecretEnv: secret, Argv: []string{"sh", "-c", script}}); err != nil {
+				t.Fatalf("secret %v: NewWindow: %v", secret, err)
+			}
+			realDir, _ := filepath.EvalSymlinks(dir)
+			if got := strings.TrimSpace(waitFile(t, pwdFile)); got != dir && got != realDir {
+				t.Errorf("secret %v: window dir = %q, want %q", secret, got, dir)
+			}
+			os.Remove(pwdFile)
 		}
-		os.Remove(pwdFile)
-	}
-	if !c.HasSession(ctx, "atl-#{host}") {
-		t.Error("session atl-#{host} missing")
-	}
-	if names, err := c.run(ctx, "list-windows", "-t", "=atl-#{host}", "-F", "#{window_name}"); err != nil || names != "w#{window_id}\nw#{window_id}" {
-		t.Errorf("window names = %q, %v", names, err)
+		if !c.HasSession(ctx, "atl-#{host}") {
+			t.Errorf("secret %v: session atl-#{host} missing", secret)
+		}
+		if names, err := c.run(ctx, "list-windows", "-t", "=atl-#{host}", "-F", "#{window_name}"); err != nil || names != "w#{window_id}\nw#{window_id}" {
+			t.Errorf("secret %v: window names = %q, %v", secret, names, err)
+		}
 	}
 }
 

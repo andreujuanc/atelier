@@ -161,10 +161,11 @@ func (a *App) launch(ctx context.Context, t *model.Task, s *model.Session, dir, 
 		for k, v := range h.ContainerEnv() {
 			env[k] = v
 		}
-		// The window takes the token from the tmux server's global
-		// environment: set from atl's own (current) one, or the stored
-		// token, on tmux's standard input, in the same tmux call that
-		// creates the window, and the server if none runs yet.
+		// The window gets the token (from atl's own, current,
+		// environment, or the stored one) in its own environment only
+		// (tmux.WindowSpec.SecretEnv): never on a command line, nor in
+		// the tmux server's or session's environment, which other
+		// windows (a shell the user opens) inherit.
 		// The window starts docker exec so that the agent has the window's
 		// size from its first frame on (sandbox.WindowArgv).
 		argv = sandbox.WindowArgv(attachFollows(ctx), a.sandboxArgv(container, dir, env, auth, argv))
@@ -177,7 +178,7 @@ func (a *App) launch(ctx context.Context, t *model.Task, s *model.Session, dir, 
 		Env:       a.windowEnv(env),
 		Argv:      argv,
 		Tag:       strconv.FormatInt(s.ID, 10),
-		GlobalEnv: auth,
+		SecretEnv: auth,
 	})
 }
 

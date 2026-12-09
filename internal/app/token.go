@@ -196,8 +196,8 @@ const tokenWindow = "setup-token"
 
 // tokenScript runs in the token window: after claude, the screen stays
 // until the user presses Enter, so they can read it. The tmux server's
-// environment may hold the token of sandboxed sessions (see launch): it is
-// not for setup-token.
+// environment may hold a token (atl's own, or one an older atl put there
+// for sandboxed sessions): it is not for setup-token.
 const tokenScript = `unset CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY
 claude setup-token
 printf '\n%s ' 'Press Enter to go back to atl (it reads the token from this screen).'
