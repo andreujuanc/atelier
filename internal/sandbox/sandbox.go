@@ -447,22 +447,22 @@ exit $st`
 
 // ScriptArgs are the docker arguments that run a project's setup or
 // teardown script in the task container (by the full ID Ensure returned) as
-// user ("uid:gid"), in workdir, with env as its only variables besides the
-// container's own (whose DOCKER_HOST is the task's gate): nothing of the
-// docker client's environment goes in. run marks the script's processes
-// (ScriptVar) for KillScriptArgs; what the script leaves running ends when
-// it exits (scriptWrapper). No terminal, no stdin.
-func ScriptArgs(container, user, workdir string, env map[string]string, run, script string) []string {
+// user ("uid:gid"), in workdir, with the variables named in envKeys as its
+// only ones besides the container's own (whose DOCKER_HOST is the task's
+// gate): nothing else of the docker client's environment goes in. They are
+// passed on from that environment by name, so their values are on no
+// command line; an entry NAME=VALUE sets NAME to VALUE. run marks the
+// script's processes (ScriptVar, which envKeys cannot set) for
+// KillScriptArgs; what the script leaves running ends when it exits
+// (scriptWrapper). No terminal, no stdin.
+func ScriptArgs(container, user, workdir string, envKeys []string, run, script string) []string {
 	args := []string{"exec", "-u", user, "-w", workdir}
-	keys := make([]string, 0, len(env))
-	for k := range env {
-		if k != ScriptVar {
-			keys = append(keys, k)
-		}
-	}
+	keys := slices.DeleteFunc(slices.Clone(envKeys), func(k string) bool {
+		return k == ScriptVar || strings.HasPrefix(k, ScriptVar+"=")
+	})
 	sort.Strings(keys)
-	for _, k := range keys {
-		args = append(args, "-e", k+"="+env[k])
+	for _, k := range slices.Compact(keys) {
+		args = append(args, "-e", k)
 	}
 	return append(args, container, "sh", "-c", scriptWrapper, "atl-script", sessionScript, run, script)
 }

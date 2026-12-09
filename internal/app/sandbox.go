@@ -543,9 +543,11 @@ func (a *App) scriptContainer(ctx context.Context, t *model.Task) (string, error
 
 // runInContainer runs script in the task's container (by its full ID) with
 // docker exec (sandbox.ScriptArgs): as the user sessions run as, in dir,
-// with vars over the container's own environment and nothing of atl's. Its
-// output and exit status are the script's, as with project.RunScript. On
-// a cancelled ctx the script's processes in the container end first
+// with vars over the container's own environment and nothing of atl's.
+// vars go by name (scriptExecEnv): a project's [env] is not on the docker
+// client's command line, which ps shows every local user for the whole run.
+// Its output and exit status are the script's, as with project.RunScript.
+// On a cancelled ctx the script's processes in the container end first
 // (sandbox.KillScriptArgs), then the docker client: dockerd keeps running
 // what a dead client started.
 func (a *App) runInContainer(ctx context.Context, t *model.Task, container, dir string, vars map[string]string, script string, out io.Writer) error {
@@ -565,12 +567,43 @@ func (a *App) runInContainer(ctx context.Context, t *model.Task, container, dir 
 			killErr = err
 		}
 	}
-	argv := append([]string{"docker"}, sandbox.ScriptArgs(container, sandboxUser(), dir, vars, run, script)...)
-	err := project.Run(ctx, argv, "", nil, out, kill)
+	keys, env := scriptExecEnv(vars)
+	argv := append([]string{"docker"}, sandbox.ScriptArgs(container, sandboxUser(), dir, keys, run, script)...)
+	err := project.Run(ctx, argv, "", env, out, kill)
 	if killErr != nil {
 		a.warnf("task %s: end the interrupted script in its container: %v", t.Slug, killErr)
 	}
 	return err
+}
+
+// scriptExecEnv splits a script's vars for sandbox.ScriptArgs: keys, its
+// envKeys, and env, the docker client's environment (atl's with vars over
+// it), from which docker exec takes the values of the variables keys names.
+// Those the docker client itself reads (dockerClientVar) would change where
+// and how it runs if they were in its environment: they go by value
+// (NAME=VALUE in keys), and so do tmux.PaneVars, as in sandboxArgv.
+func scriptExecEnv(vars map[string]string) (keys, env []string) {
+	env = os.Environ()
+	for k, v := range vars {
+		if dockerClientVar(k) || slices.Contains(tmux.PaneVars, k) {
+			keys = append(keys, k+"="+v)
+			continue
+		}
+		keys = append(keys, k)
+		env = append(env, k+"="+v) // the last wins (os/exec)
+	}
+	return keys, env
+}
+
+// dockerClientVar reports whether the docker CLI reads variable k (its own
+// DOCKER_*, HOME for its config, the proxy and TLS variables of Go's
+// net/http and crypto/tls, GODEBUG) or the dynamic loader does (LD_*).
+func dockerClientVar(k string) bool {
+	switch strings.ToUpper(k) {
+	case "HOME", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR", "GODEBUG":
+		return true
+	}
+	return strings.HasPrefix(k, "DOCKER_") || strings.HasPrefix(k, "LD_")
 }
 
 // noContainer reports whether a docker exec failed because the container is

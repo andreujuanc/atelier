@@ -38,7 +38,8 @@ func procsWith(kv string) []int {
 func marked(run string) int { return len(procsWith(ScriptVar + "=" + run)) }
 
 // TestScriptArgs: a project script runs in the task container as the
-// given user, in the given dir, with exactly the given variables (ATL_SCRIPT
+// given user, in the given dir, with exactly the given variables, by name
+// (their values on no command line) but for NAME=VALUE entries (ATL_SCRIPT
 // is the run's, whatever they say), by sh -c; with sh it runs as docker
 // exec would run it there: marked with the run, the run dir's atl first on
 // PATH, with the script's exit status and all of its output. What it leaves
@@ -54,8 +55,8 @@ func TestScriptArgs(t *testing.T) {
 	})
 	script := `echo "run=$ATL_SCRIPT foo=$FOO"; echo "path=$PATH"; sleep 300 & ` +
 		`[ -z "$ESCAPE" ] || env -u ` + ScriptVar + ` ` + escaped + ` sleep 300 & echo started; sleep 0.2; echo end; exit 3`
-	args := ScriptArgs(oldID, "1000:1000", "/tasks/x/api", map[string]string{"FOO": "a b", "BAR": "1", ScriptVar: "forged"}, scriptRun, script)
-	head := []string{"exec", "-u", "1000:1000", "-w", "/tasks/x/api", "-e", "BAR=1", "-e", "FOO=a b", oldID, "sh", "-c"}
+	args := ScriptArgs(oldID, "1000:1000", "/tasks/x/api", []string{"FOO", "PATH=/x", "BAR", ScriptVar, ScriptVar + "=forged", "FOO"}, scriptRun, script)
+	head := []string{"exec", "-u", "1000:1000", "-w", "/tasks/x/api", "-e", "BAR", "-e", "FOO", "-e", "PATH=/x", oldID, "sh", "-c"}
 	if !slices.Equal(args[:len(head)], head) {
 		t.Fatalf("args = %q", args)
 	}

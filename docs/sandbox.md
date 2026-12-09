@@ -104,7 +104,9 @@ or Antigravity config dir, atelier's database, state dir (logs) or config dir (p
 
 A project's `setup` and `teardown` run in the task's container (`docker exec`), as your user,
 in each rw worktree, with the project's `[env]` and the `ATL_*` variables, not atl's
-environment; `docker` in them goes through the gate. atl starts the container first if
+environment; `docker` in them goes through the gate. Their values are not on the `docker exec`
+command line (visible to every local user in `ps`), but for `PATH`, `SHELL` and those the
+docker client reads itself (`HOME`, `DOCKER_*`, the proxy variables). atl starts the container first if
 needed: for `setup` when the task is created or reopened or a repo is added (a container that
 cannot start is a warning, as a failed setup is), for `teardown` on `atl done`/`atl cancel`
 (one that cannot start fails the close; `--force` closes without the teardown). What a script
