@@ -257,12 +257,8 @@ func (a *App) addRepoLocked(ctx context.Context, id int64, name string, mode mod
 		msg += ": worktree at " + wt
 	}
 	fmt.Fprintln(a.out(), msg)
-	if need, err := a.addNeedsRestart(ctx, t, []RepoArg{{Name: name, Mode: mode}}); err == nil && need {
-		// A session started while the repo was being added (the check
-		// above found none): it may not see it.
-		a.warnf("a session started in %s while %s was being added may not see it; restart the task's sessions (close them, then r)",
-			t.Slug, name)
-	}
+	// No session can have started since the addNeedsRestart check above:
+	// the caller holds the launch lock exclusive (lockLaunches).
 	return t, nil
 }
 

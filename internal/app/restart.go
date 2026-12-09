@@ -322,6 +322,9 @@ func (a *App) AddRepos(ctx context.Context, ref string, repos []RepoArg, o AddOp
 		return nil, fmt.Errorf("task %s is %s; repos can only be added to open tasks", t.Slug, t.Status)
 	}
 
+	// Check every repo before restarting anything. addRepoLocked checks
+	// each again (cheap git calls, no fetch): the restart may take a while,
+	// and its checks yield what the add records.
 	res := &AddResult{Task: t}
 	var ok []want
 	seen := map[string]bool{}
