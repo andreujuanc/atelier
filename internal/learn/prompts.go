@@ -30,8 +30,7 @@ type Prompt struct {
 	// "" if there was none since the previous prompt.
 	ReplyBefore string `json:"reply_before"`
 
-	uuid          string // the transcript entry's (Collector de-duplicates by it)
-	claudeSession string // the transcript entry's sessionId
+	uuid string // the transcript entry's (Collector de-duplicates by it)
 }
 
 // entry is the part of a Claude Code transcript JSONL line used.
@@ -73,15 +72,6 @@ type block struct {
 // maxLine bounds one transcript line that is parsed (as app's
 // maxTranscriptLine): a longer one is read past and skipped.
 var maxLine = 32 << 20
-
-// ParsePrompts returns every prompt in a transcript (see Collector.Parse),
-// in file order, with no cap on their number. Tests use it; atl learn uses
-// a Collector.
-func ParsePrompts(r io.Reader, cfg Config) ([]Prompt, error) {
-	var out []Prompt
-	err := parse(r, cfg, nil, func(p Prompt) { out = append(out, p) })
-	return out, err
-}
 
 // parse reads a Claude Code transcript (JSONL) and calls emit with each
 // thing the user typed in it, in file order, with the end of the reply
@@ -135,7 +125,7 @@ func parse(r io.Reader, cfg Config, pastes *Pastes, emit func(Prompt)) error {
 				case "user":
 					if kind, text, ok := typed(&e, pastes); ok {
 						p := Prompt{Kind: kind, Text: capBytes(text, cfg.PromptCap), ReplyBefore: reply.String(),
-							uuid: e.UUID, claudeSession: e.SessionID}
+							uuid: e.UUID}
 						if ts, err := time.Parse(time.RFC3339Nano, e.Timestamp); err == nil {
 							p.At = ts.UTC()
 						}

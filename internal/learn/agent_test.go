@@ -134,7 +134,7 @@ func TestReadAgy(t *testing.T) {
 		t.Errorf("analyse: %+v %v %v", ans, cost, err)
 	}
 	// Claude's errors are result errors too.
-	if _, err := ParsePreclean([]byte(`{"type":"result","is_error":true,"result":"Not logged in"}`)); !errors.As(err, new(*ResultError)) || err.Error() != "claude: Not logged in" {
+	if _, err := (Call{}).ParsePreclean([]byte(`{"type":"result","is_error":true,"result":"Not logged in"}`)); !errors.As(err, new(*ResultError)) || err.Error() != "claude: Not logged in" {
 		t.Errorf("claude: %v", err)
 	}
 }

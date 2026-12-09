@@ -57,7 +57,7 @@ const PrecleanSchema = `{"type":"object","additionalProperties":false,"required"
 // PrecleanArgs is the claude command of a pre-clean with model, effort
 // (Config.PrecleanModel, PrecleanEffort) and at most maxUSD spent
 // (Config.MaxCallUSD); the extract goes in on stdin (PrecleanInput), the
-// answer comes out on stdout (ParsePreclean). No tools (--tools with an
+// answer comes out on stdout (Call.ParsePreclean). No tools (--tools with an
 // empty list), MCP servers, slash commands or skills; no settings files
 // at all (--setting-sources with an empty list: no env block, hooks or
 // permissions of anyone's), and none of the user's customizations
@@ -333,15 +333,12 @@ type PrecleanResult struct {
 // maxErrorText bounds the model's text quoted in a parse error.
 const maxErrorText = 300
 
-// ParsePreclean reads the stdout of `claude -p --output-format json`
-// (PrecleanArgs, see readClaude and decodeAnswer). The occurrences are its
-// structured_output (--json-schema) or else the JSON object in its result
-// text, prose around it skipped. A result that is an error (is_error) is
-// an error, with its text.
-func ParsePreclean(stdout []byte) (PrecleanResult, error) { return parsePreclean(readClaude, stdout) }
-
-// parsePreclean reads a pre-clean's stdout with read (readClaude,
-// readAgy).
+// parsePreclean reads a pre-clean's stdout with read: readClaude for
+// `claude -p --output-format json` (PrecleanArgs), readAgy (see
+// decodeAnswer). The occurrences are its structured_output
+// (--json-schema) or else the JSON object in its result text, prose
+// around it skipped. A result that is an error (is_error) is an error,
+// with its text.
 func parsePreclean(read envelopeReader, stdout []byte) (PrecleanResult, error) {
 	var ans struct {
 		Occurrences *[]RawOccurrence `json:"occurrences"`

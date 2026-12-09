@@ -133,7 +133,7 @@ func TestParsePreclean(t *testing.T) {
 		{"warning lines first", "warning: something\n{\"not\":\"a result\"}\n" + result(`"structured_output":`+occ) + "\n"},
 	}
 	for _, c := range good {
-		res, err := ParsePreclean([]byte(c.out))
+		res, err := (Call{}).ParsePreclean([]byte(c.out))
 		if err != nil {
 			t.Errorf("%s: %v", c.name, err)
 			continue
@@ -143,7 +143,7 @@ func TestParsePreclean(t *testing.T) {
 			t.Errorf("%s: %+v", c.name, res)
 		}
 	}
-	if res, err := ParsePreclean([]byte(result(`"structured_output":{"occurrences":[]}`))); err != nil || len(res.Occurrences) != 0 {
+	if res, err := (Call{}).ParsePreclean([]byte(result(`"structured_output":{"occurrences":[]}`))); err != nil || len(res.Occurrences) != 0 {
 		t.Errorf("none found: %v %+v", err, res)
 	}
 
@@ -162,7 +162,7 @@ func TestParsePreclean(t *testing.T) {
 			"no {\"occurrences\""},
 	}
 	for _, c := range bad {
-		res, err := ParsePreclean([]byte(c.out))
+		res, err := (Call{}).ParsePreclean([]byte(c.out))
 		if err == nil || !strings.Contains(err.Error(), c.err) {
 			t.Errorf("%s: %v, want %q", c.name, err, c.err)
 		}
@@ -171,7 +171,7 @@ func TestParsePreclean(t *testing.T) {
 		}
 	}
 	long := strings.Repeat("é", 400)
-	if _, err := ParsePreclean([]byte(result(`"result":` + jsonString(long)))); err == nil || len(err.Error()) > 400 || !strings.HasSuffix(err.Error(), "é…") {
+	if _, err := (Call{}).ParsePreclean([]byte(result(`"result":` + jsonString(long)))); err == nil || len(err.Error()) > 400 || !strings.HasSuffix(err.Error(), "é…") {
 		t.Errorf("a long answer in the error: %v", err)
 	}
 }

@@ -190,7 +190,7 @@ func TestParseAnalyse(t *testing.T) {
 		"structured output": result(`"structured_output":` + ans),
 		"result text":       result(`"result":` + jsonString("Sure:\n"+ans)),
 	} {
-		got, cost, err := ParseAnalyse([]byte(out))
+		got, cost, err := (Call{}).ParseAnalyse([]byte(out))
 		if err != nil || cost != 0.01 || len(got.Assignments) != 2 || *got.Assignments[0].LearningID != 3 || *got.Assignments[1].New != "a" ||
 			got.Assignments[1].LearningID != nil || len(got.NewLearnings) != 1 || got.NewLearnings[0].Text != "Be brief" {
 			t.Errorf("%s: %v %v %+v", name, err, cost, got)
@@ -204,11 +204,11 @@ func TestParseAnalyse(t *testing.T) {
 		"no object":      {result(`"result":"I could not decide."`), `no {"assignments"`},
 		"truncated JSON": {result(`"structured_output":` + ans)[:50], "no result"},
 	} {
-		if _, _, err := ParseAnalyse([]byte(c.out)); err == nil || !strings.Contains(err.Error(), c.err) {
+		if _, _, err := (Call{}).ParseAnalyse([]byte(c.out)); err == nil || !strings.Contains(err.Error(), c.err) {
 			t.Errorf("%s: %v, want %q", name, err, c.err)
 		}
 	}
-	if _, cost, _ := ParseAnalyse([]byte(`{"type":"result","is_error":true,"total_cost_usd":0.2,"result":"x"}`)); cost != 0.2 {
+	if _, cost, _ := (Call{}).ParseAnalyse([]byte(`{"type":"result","is_error":true,"total_cost_usd":0.2,"result":"x"}`)); cost != 0.2 {
 		t.Errorf("an error's cost: %v", cost)
 	}
 }

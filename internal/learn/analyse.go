@@ -61,7 +61,7 @@ const (
 
 // AnalyseArgs is the claude command of an Analyse call, as PrecleanArgs
 // with Analyse's schema and prompt; the input goes in on stdin
-// (AnalyseInput), the answer comes out on stdout (ParseAnalyse).
+// (AnalyseInput), the answer comes out on stdout (Call.ParseAnalyse).
 func AnalyseArgs(model, effort string, maxUSD float64) []string {
 	return claudeArgs(model, effort, maxUSD, AnalyseSchema, analysePromptV1)
 }
@@ -128,15 +128,9 @@ type AnalyseAnswer struct {
 	NewLearnings []NewLearning `json:"new_learnings"`
 }
 
-// ParseAnalyse reads the stdout of an Analyse call (AnalyseArgs) as
-// ParsePreclean does, and returns its answer and cost (also with an
-// error, when the result says it).
-func ParseAnalyse(stdout []byte) (AnalyseAnswer, float64, error) {
-	return parseAnalyse(readClaude, stdout)
-}
-
-// parseAnalyse reads an Analyse call's stdout with read (readClaude,
-// readAgy).
+// parseAnalyse reads an Analyse call's stdout (AnalyseArgs) with read
+// (readClaude, readAgy) as parsePreclean does, and returns its answer and
+// cost (also with an error, when the result says it).
 func parseAnalyse(read envelopeReader, stdout []byte) (AnalyseAnswer, float64, error) {
 	var ans struct {
 		Assignments  *[]Assignment  `json:"assignments"`

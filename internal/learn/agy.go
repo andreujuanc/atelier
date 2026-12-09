@@ -108,15 +108,6 @@ func ReadAgyHistory(r io.Reader, ids map[string]bool, workspace string, into *Ag
 	}
 }
 
-// ParseAgyPrompts returns every prompt in an agy transcript of
-// conversation (see parseAgy), in file order. Tests use it; atl learn
-// uses a Collector.
-func ParseAgyPrompts(r io.Reader, cfg Config, conversation string, hist *AgyHistory) ([]Prompt, error) {
-	var out []Prompt
-	err := parseAgy(r, cfg, conversation, hist, func(p Prompt) { out = append(out, p) })
-	return out, err
-}
-
 // ParseAgy adds what the user typed in the agy transcript of conversation
 // (an id) of session (see parseAgy). On a read error, what was read before
 // it is kept.

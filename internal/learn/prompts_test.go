@@ -25,7 +25,8 @@ func assistant(blocks string) string {
 
 func prompts(t *testing.T, cfg Config, lines ...string) []Prompt {
 	t.Helper()
-	ps, err := ParsePrompts(strings.NewReader(strings.Join(lines, "\n")+"\n"), cfg)
+	var ps []Prompt
+	err := parse(strings.NewReader(strings.Join(lines, "\n")+"\n"), cfg, nil, func(p Prompt) { ps = append(ps, p) })
 	if err != nil {
 		t.Fatal(err)
 	}
