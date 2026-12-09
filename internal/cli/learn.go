@@ -26,8 +26,8 @@ func (c *cli) learnCmd() *cobra.Command {
 		Use:   "learn [--task <task>] [--agent claude|antigravity] [--retry-skipped] [--dry-run [--json]]",
 		Short: "Learn your preferences across tasks (--dry-run: print each task's extract, call no model)",
 		Long: "The model calls go to the analysis agent: --agent, else the workspace's default agent (harness in\n" +
-			"atelier.toml, $ATL_HARNESS), else the one the task image (with the sandbox off: PATH) has, as for\n" +
-			"atl token. Claude Code runs claude -p (model haiku unless [learn] preclean_model/analyse_model say\n" +
+			"atelier.toml, $ATL_HARNESS), else the one the task image (with the sandbox off: PATH) has.\n" +
+			"Claude Code runs claude -p (model haiku unless [learn] preclean_model/analyse_model say\n" +
 			"otherwise); Antigravity runs agy (its default model unless agy_preclean_model/agy_analyse_model).\n" +
 			"See docs/learning.md.",
 		Args: args(cobra.NoArgs),

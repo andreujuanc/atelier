@@ -11,6 +11,7 @@ import (
 
 	"github.com/andreujuanc/atelier/internal/model"
 	"github.com/andreujuanc/atelier/internal/store"
+	"github.com/andreujuanc/atelier/internal/textutil"
 )
 
 const maxSymlinks = 40
@@ -21,6 +22,10 @@ const maxSymlinks = 40
 // worktree (a session launched while the repo was ro still has the clone as
 // an --add-dir after it is upgraded to rw). It fails open (exit 0, error for
 // the log) on anything it cannot resolve.
+//
+// Paths are compared with the clone roots ignoring case (withinFold): on a
+// case-insensitive file system <repos>/DOCS/x is inside the clone docs, and
+// resolvePath keeps the caller's spelling, not the one on disk.
 //
 // Paths are resolved where the hook runs. Through a sandboxed task's gate
 // that is next to atl, not in the task container, so the container's own
@@ -37,7 +42,7 @@ func (d db) guard(ctx context.Context, in Input, env func(string) string) (int, 
 		// A path argument atl cannot read as a local path (a URI): no
 		// telling where the tool writes.
 		return 2, fmt.Sprintf("atelier: %s; refusing the %s tool call: the read-only repo guard cannot check where it writes (give a plain file path)",
-			in.badPaths[0], orDash(in.ToolName)), nil
+			in.badPaths[0], textutil.OrDash(in.ToolName)), nil
 	}
 	targets, decodeErr := inputTargets(in)
 	if len(targets) == 0 {
@@ -49,7 +54,7 @@ func (d db) guard(ctx context.Context, in Input, env func(string) string) (int, 
 			// to check, nothing to log.
 			return 0, "", nil
 		}
-		return 0, "", fmt.Errorf("ro guard: no file_path or notebook_path in %s tool_input", orDash(in.ToolName))
+		return 0, "", fmt.Errorf("ro guard: no file_path or notebook_path in %s tool_input", textutil.OrDash(in.ToolName))
 	}
 
 	task, err := d.guardTask(ctx, in, env)
@@ -59,10 +64,17 @@ func (d db) guard(ctx context.Context, in Input, env func(string) string) (int, 
 	if task == nil {
 		return 0, "", errors.New("ro guard: cannot resolve task (no ATL_TASK, session or task cwd); allowing")
 	}
-	if len(task.Repos) == 0 || p.Repos == "" {
-		// No repos dir set (atl refuses to run without one; the hook
-		// never fails): no canonical clone to keep edits out of.
+	if len(task.Repos) == 0 {
+		// No repos: no canonical clone to keep edits out of.
 		return 0, "", nil
+	}
+	if p.Repos == "" {
+		// atl refuses to run without a repos dir, but the hook takes it
+		// only from its own environment, which can lack it (Claude
+		// started by hand in the task dir with the sandbox off): no
+		// telling where the clones are. Allowed, but logged, so the guard
+		// is not off unnoticed.
+		return 0, "", errors.New("ro guard: repos dir not set ($ATL_REPOS unset in the hook's environment); allowing")
 	}
 
 	var candidates []candidate
@@ -97,7 +109,7 @@ func (d db) guard(ctx context.Context, in Input, env func(string) string) (int, 
 		root := p.RepoPath(name)
 		for _, r := range []string{root, realPath(root)} {
 			for _, c := range candidates {
-				if _, ok := within(r, c.landing); ok {
+				if withinFold(r, c.landing) {
 					what := c.given
 					if c.landing != c.given {
 						what += " (resolves to " + c.landing + ")"
@@ -112,6 +124,26 @@ func (d db) guard(ctx context.Context, in Input, env func(string) string) (int, 
 		}
 	}
 	return 0, "", resolveErr
+}
+
+// withinFold reports whether path is root or inside it, comparing whole
+// components with Unicode case folding (strings.EqualFold). A fold can change
+// a component's byte length (U+212A KELVIN SIGN vs "k"), so a byte prefix
+// cannot be folded. Both must be clean. For the ro guard only, a deny list:
+// the allow lists keep within, so a case mismatch there fails closed.
+func withinFold(root, path string) bool {
+	sep := string(filepath.Separator)
+	rs := strings.Split(strings.TrimSuffix(root, sep), sep)
+	ps := strings.Split(path, sep)
+	if len(ps) < len(rs) {
+		return false
+	}
+	for i, r := range rs {
+		if !strings.EqualFold(r, ps[i]) {
+			return false
+		}
+	}
+	return true
 }
 
 // inputTargets returns the tool targets of in: tool_input's (guardTargets)

@@ -15,7 +15,7 @@ import (
 
 // sessionPicker is the modal list Enter shows for a task that has sessions
 // to choose from: "New session" first, then the task's live sessions and
-// its resumable past ones (in the order app.OpenChoices returns them),
+// its resumable past ones (in the order app.OpenOrChoose returns them),
 // opening on the most recently active session. It
 // looks and moves like the repo picker: up/down (ctrl+p/ctrl+n, j/k),
 // pgup/pgdown, home/end move, enter picks, esc cancels.
@@ -52,29 +52,13 @@ func (p *sessionPicker) picked() *app.SessionChoice {
 
 // update handles a key.
 func (p *sessionPicker) update(msg tea.KeyPressMsg) pickResult {
-	switch msg.String() {
+	switch k := msg.String(); k {
 	case "esc":
 		return pickCancel
 	case "enter":
 		return pickConfirm
-	case "up", "ctrl+p", "k":
-		p.cursor--
-	case "down", "ctrl+n", "j":
-		p.cursor++
-	case "pgup":
-		p.cursor -= 10
-	case "pgdown":
-		p.cursor += 10
-	case "home":
-		p.cursor = 0
-	case "end":
-		p.cursor = p.rows() - 1
-	}
-	if p.cursor >= p.rows() {
-		p.cursor = p.rows() - 1
-	}
-	if p.cursor < 0 {
-		p.cursor = 0
+	default:
+		p.cursor, _ = navKey(k, p.cursor, p.rows(), navLetters|navTab)
 	}
 	return pickContinue
 }

@@ -75,10 +75,10 @@ func (a *App) Assistant(ctx context.Context, taskRef string) (attach *exec.Cmd, 
 		prompt = []string{AssistantPrompt(slug)}
 	}
 	dir := a.Paths.AssistantDir()
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, "", fmt.Errorf("assistant: create %s: %w", dir, err)
 	}
-	if err := os.MkdirAll(a.Paths.StateDir, 0o755); err != nil {
+	if err := a.Paths.EnsureStateDir(); err != nil {
 		return nil, "", fmt.Errorf("assistant: %w", err)
 	}
 	unlock, err := lockFile(ctx, a.assistantLock(), syscall.LOCK_EX, assistantLockWait,
@@ -137,8 +137,8 @@ func (a *App) Assistant(ctx context.Context, taskRef string) (attach *exec.Cmd, 
 	var auth map[string]string
 	if a.Sandbox != nil {
 		// As for a task session (see launch): the token by name, from the
-		// tmux server's global environment; docker exec once the terminal
-		// is attached (the caller attaches right away).
+		// window's own environment (SecretEnv); docker exec once the
+		// terminal is attached (the caller attaches right away).
 		if auth, err = a.sandboxAuth(); err != nil {
 			return nil, "", fmt.Errorf("assistant: %w", err)
 		}
@@ -150,7 +150,7 @@ func (a *App) Assistant(ctx context.Context, taskRef string) (attach *exec.Cmd, 
 		Dir:       dir,
 		Env:       a.windowEnv(env),
 		Argv:      argv,
-		GlobalEnv: auth,
+		SecretEnv: auth,
 	}); err != nil {
 		return nil, "", fmt.Errorf("assistant: %w", err)
 	}
@@ -195,7 +195,7 @@ func (a *App) assistantSpec(ctx context.Context) (sandbox.Spec, error) {
 	spec := sandbox.Spec{
 		ID:      id,
 		Image:   img,
-		User:    fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()),
+		User:    sandboxUser(),
 		Workdir: dir,
 		NoPull:  true,
 		Env: map[string]string{
@@ -267,21 +267,13 @@ func (a *App) ensureAssistantSandbox(ctx context.Context, busy bool) (string, er
 	if err := os.WriteFile(a.assistantMarker(), []byte(a.now().UTC().Format(time.RFC3339)+"\n"), 0o600); err != nil {
 		return "", err
 	}
-	fresh := func() error {
-		if missing, err := sandbox.ImageMissing(ctx, a.docker(), spec.Image); err == nil && missing {
-			return assistantImageMissing(spec.Image)
-		}
+	seed := func() error {
 		return a.seedClaudeDirAt(a.Paths.AssistantClaudeDir(), []string{a.Paths.AssistantDir()}, "the assistant")
 	}
-	container, stale, err := sandbox.Ensure(ctx, a.docker(), spec, func(bool) bool { return busy }, fresh)
+	container, stale, err := a.ensureAgentContainer(ctx, a.docker(), spec, func(bool) bool { return busy }, seed,
+		func() error { return assistantImageMissing(spec.Image) }, "the assistant's container")
 	if err != nil {
-		if errors.Is(err, sandbox.ErrNotAgent) {
-			return "", err
-		}
-		if missing, ierr := sandbox.ImageMissing(ctx, a.docker(), spec.Image); ierr == nil && missing {
-			return "", assistantImageMissing(spec.Image)
-		}
-		return "", fmt.Errorf("the assistant's container (image %s): %w", spec.Image, err)
+		return "", err
 	}
 	if stale {
 		a.warnf("the assistant's container predates a change (image, paths, $HOME, $LANG, $LC_ALL, $TZ or $ATL_CONTEXT); it is replaced once the assistant is closed")
@@ -291,17 +283,8 @@ func (a *App) ensureAssistantSandbox(ctx context.Context, busy bool) (string, er
 
 // assistantImageMissing is the one line that says the assistant's image
 // is not on the Docker daemon, which atl does not pull for it.
-func assistantImageMissing(image string) error { return unpulledImageMissing(image, "the assistant") }
-
-// unpulledImageMissing is the one line that says the workspace's task
-// image is not on the Docker daemon, which atl does not pull for who (it
-// runs the image's claude with the token).
-func unpulledImageMissing(image, who string) error {
-	if sandbox.AtlImage(image) {
-		return missingImage(image, "default")
-	}
-	return errors.New("task image " + image + " (from $ATL_SANDBOX_IMAGE) is not on the Docker daemon, and atl does not pull it for " + who + " " +
-		"(it runs the image's claude): build it with " + sandbox.BuildImage + ", or pull it yourself")
+func assistantImageMissing(image string) error {
+	return unpulledImageMissing(image, "for the assistant (it runs the image's claude)")
 }
 
 // endAssistantProcs ends everything that runs in the assistant's container
@@ -437,8 +420,9 @@ func (a *App) assistantMarker() string {
 
 // assistantKept are the files of the assistant dir that atl writes itself
 // and rewrites right after leaveAssistantContainer: all else there is
-// moved. .claude/settings.json only when it is what atl would write afresh
-// (foreignAssistantSettings), as the merge would keep what else is in it.
+// moved. .claude/settings.json only when it is what atl would write afresh,
+// next to atl or for its container (foreignAssistantSettings), as the
+// merge would keep what else is in it.
 const (
 	assistantKeptMD       = "CLAUDE.md"
 	assistantKeptSettings = "settings.json"
@@ -450,8 +434,9 @@ const (
 // is removed, its tmux session (whose window ran in it) ended and its gate
 // stopped, then everything in the dir that atl does not write
 // itself (assistantKept) is moved, symlinks as they are, into a new dir
-// <state dir>/assistant-quarantine/<time>/, at the same relative paths, and
-// one warning names what moved; then the marker goes. The container had
+// <data dir>/assistant-quarantine/<time>/ (next to the assistant dir, on
+// its filesystem: a rename cannot cross one), at the same relative paths,
+// and one warning names what moved; then the marker goes. The container had
 // the dir read-write: what it left there (instructions, settings, MCP
 // servers, a .git with hooks or core.fsmonitor that any git run there
 // would execute) would act on the host. If Docker cannot confirm that the
@@ -464,7 +449,7 @@ func (a *App) leaveAssistantContainer(ctx context.Context, dir string) error {
 	} else if err != nil {
 		return err
 	}
-	if err := a.removeAssistantContainer(ctx); err != nil {
+	if err := a.removeAgentContainer(ctx, a.assistantID()); err != nil {
 		return fmt.Errorf("the assistant ran in its container, which can write to %s, and atl cannot make sure that container is gone (%s): "+
 			"start Docker so that atl removes it, then start the assistant again", dir, strings.Join(strings.Fields(err.Error()), " "))
 	}
@@ -485,32 +470,15 @@ func (a *App) leaveAssistantContainer(ctx context.Context, dir string) error {
 	return os.Remove(marker)
 }
 
-// removeAssistantContainer removes the assistant's container (only atl's
-// own, see sandbox.Agent); one that is not there is fine.
-func (a *App) removeAssistantContainer(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-	defer cancel()
-	c, err := sandbox.Agent(ctx, a.docker(), a.assistantID())
-	if sandbox.IsNoSuch(err) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if _, err := a.docker()(ctx, "rm", "-f", c.ID); err != nil && !sandbox.IsNoSuch(err) {
-		return err
-	}
-	return nil
-}
-
 // quarantineAssistant moves everything in the assistant dir but
-// assistantKept into a new quarantine dir (see leaveAssistantContainer)
-// and returns what it moved, relative to dir, and that dir. Nothing is
+// assistantKept into a new quarantine dir next to dir (see
+// leaveAssistantContainer) and returns what it moved, relative to dir, and
+// that dir. Nothing is
 // followed: dir and its .claude are opened with O_NOFOLLOW, and each entry
 // is renamed as it is (a symlink stays a symlink; a .claude that is not a
 // directory goes whole). It stops at the first move that fails.
 func (a *App) quarantineAssistant(dir string) (moved []string, q string, err error) {
-	q = filepath.Join(a.Paths.StateDir, "assistant-quarantine", a.now().UTC().Format("20060102T150405.000000000Z"))
+	q = filepath.Join(filepath.Dir(dir), "assistant-quarantine", a.now().UTC().Format("20060102T150405.000000000Z"))
 	keepSettings := !a.foreignAssistantSettings(dir)
 	d, err := os.OpenFile(dir, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
 	if errors.Is(err, os.ErrNotExist) {
@@ -596,9 +564,13 @@ const maxAssistantSettings = 1 << 20
 
 // foreignAssistantSettings reports whether the assistant dir's
 // .claude/settings.json is there and is not what atl would write afresh
-// (gen.WriteAssistantFiles into an empty dir): next to atl, atl owns that
+// (gen.WriteAssistantFiles into an empty dir), for the assistant next to
+// atl (hooks that run a.AtlBin) or for its container (sandbox.InBin, as
+// the launch that wrote the marker left it): next to atl, atl owns that
 // file and does not merge it, since the assistant's container could have
-// added hooks or allow rules to it. It is read without following a
+// added hooks or allow rules to it. The container form is fine to keep:
+// the merge right after replaces its atl hooks and rules with the host's.
+// It is read without following a
 // symlink, as a regular file only, at most maxAssistantSettings bytes; a
 // file atl cannot read so counts as foreign, and so does one it cannot
 // render the fresh form for.
@@ -620,9 +592,18 @@ func (a *App) foreignAssistantSettings(dir string) bool {
 		return true
 	}
 	defer os.RemoveAll(tmp)
-	if err := gen.WriteAssistantFiles(tmp, a.hookBin(), a.Sandbox != nil); err != nil {
-		return true
+	for i, bin := range []string{a.AtlBin, sandbox.InBin} {
+		root := filepath.Join(tmp, fmt.Sprint(i))
+		if err := gen.WriteAssistantFiles(root, bin, false); err != nil {
+			return true
+		}
+		fresh, err := os.ReadFile(filepath.Join(root, ".claude", "settings.json"))
+		if err != nil {
+			return true
+		}
+		if bytes.Equal(have, fresh) {
+			return false
+		}
 	}
-	fresh, err := os.ReadFile(filepath.Join(tmp, ".claude", "settings.json"))
-	return err != nil || !bytes.Equal(have, fresh)
+	return true
 }

@@ -18,6 +18,7 @@ import (
 	"github.com/andreujuanc/atelier/internal/app"
 	"github.com/andreujuanc/atelier/internal/harness"
 	"github.com/andreujuanc/atelier/internal/sandbox"
+	"github.com/andreujuanc/atelier/internal/textutil"
 	"github.com/andreujuanc/atelier/internal/workspace"
 )
 
@@ -90,6 +91,16 @@ const (
 	wsBuild
 )
 
+// wsPrepStep is the step a Prepare under way (wsPreparedMsg) answers.
+type wsPrepStep int
+
+const (
+	prepAdopt  wsPrepStep = iota // enter on a directory without atelier.toml
+	prepName                     // the new workspace's name (n)
+	prepRepos                    // its repos dir
+	prepFinish                   // its steps' answers: create it, or ask before adopting
+)
+
 type (
 	wsLoadedMsg struct {
 		rows []workspace.Entry
@@ -111,6 +122,16 @@ type (
 		name string
 		info app.ImageInfo
 		err  error
+	}
+	// wsPreparedMsg is what Prepare said of workspace name for step (the
+	// seq-th Prepare started); agents are the new workspace's (prepFinish).
+	wsPreparedMsg struct {
+		seq    int
+		step   wsPrepStep
+		name   string
+		agents []harness.Name
+		plan   *workspace.Plan
+		err    error
 	}
 )
 
@@ -137,6 +158,10 @@ type WorkspacePicker struct {
 	nameInput   textinput.Model
 	adopt       *workspace.Plan // what the adopt confirmation shows
 	creating    bool
+	// preparing says what the Prepare under way checks ("": none); its
+	// answer is the prepSeq-th (an older one is dropped).
+	preparing string
+	prepSeq   int
 
 	// The new workspace (n): its repos dir (newRepos: as typed, made
 	// absolute and checked; reposShown: shown, with the repos found), the agents
@@ -224,13 +249,78 @@ func (m *WorkspacePicker) create(p *workspace.Plan) tea.Cmd {
 }
 
 // prepare plans workspace name with the settings of cfg (see
-// WorkspaceSelector.Prepare): a new one is created at once, adopting a
-// directory is asked first, showing what it writes. A refusal (a box's
-// workspace whose repos are not known) is shown on the status line and
-// reported. agents, if not nil, are recorded for the workspace
-// (Plan.Agents).
-func (m *WorkspacePicker) prepare(name string, cfg workspace.Config, agents []harness.Name) (tea.Cmd, bool) {
-	p, err := m.s.Prepare(name, cfg)
+// WorkspaceSelector.Prepare) for step, off the Update loop: Prepare scans
+// the repos dir (git in each of its directories), slow on a network or
+// hung file system. what says what it checks meanwhile; keys wait for its
+// answer (a wsPreparedMsg, see prepared), but esc, which drops it.
+func (m *WorkspacePicker) prepare(step wsPrepStep, what, name string, cfg workspace.Config, agents []harness.Name) tea.Cmd {
+	m.prepSeq++
+	m.preparing = what
+	m.setStatus("", false)
+	prep, seq := m.s.Prepare, m.prepSeq
+	return func() tea.Msg {
+		p, err := prep(name, cfg)
+		return wsPreparedMsg{seq: seq, step: step, name: name, agents: agents, plan: p, err: err}
+	}
+}
+
+// prepared applies the answer of the Prepare under way to the step that
+// asked it; an answer dropped (esc) or superseded is ignored.
+func (m *WorkspacePicker) prepared(msg wsPreparedMsg) tea.Cmd {
+	if m.preparing == "" || msg.seq != m.prepSeq {
+		return nil
+	}
+	m.preparing = ""
+	p, err := msg.plan, msg.err
+	switch msg.step {
+	case prepAdopt:
+		if errors.As(err, new(*workspace.ReposError)) || errors.As(err, new(*workspace.AdoptDBError)) {
+			// Its repos dir is not known (nothing in its
+			// devcontainer.json, no $ATL_REPOS), or not usable: the new
+			// workspace's steps, from the repos dir.
+			m.newName, m.newRepos, m.reposShown, m.choice, m.created = msg.name, "", "", nil, nil
+			m.mode = wsRepos
+			m.reposInput.SetValue("")
+			m.reposInput.Focus()
+			m.setStatus("adopting "+msg.name+": "+firstLine(err.Error()), true)
+			return nil
+		}
+		cmd, _ := m.planned(p, err, nil)
+		return cmd
+	case prepName:
+		// What refuses the name itself (a path too long for the gate's
+		// socket, ...) is said now; the repos dir (a box's workspace's too)
+		// is not refused yet: the next step asks it.
+		if err != nil && !errors.As(err, new(*workspace.AdoptDBError)) && !errors.As(err, new(*workspace.ReposError)) {
+			m.setStatus(firstLine(err.Error()), true)
+			return nil
+		}
+		// Next: its repos dir.
+		m.newName = msg.name
+		m.nameInput.Blur()
+		m.mode = wsRepos
+		m.reposInput.Focus()
+		m.setStatus("", false)
+		return nil
+	case prepRepos:
+		return m.reposChecked(p, err)
+	case prepFinish:
+		cmd, ok := m.planned(p, err, msg.agents)
+		if !ok {
+			m.mode, m.choice = wsRepos, nil
+			m.reposInput.Focus()
+		}
+		return cmd
+	}
+	return nil
+}
+
+// planned goes on with Prepare's plan p of a workspace (err: its
+// refusal): a new one is created at once, adopting a directory is asked
+// first, showing what it writes. A refusal (a box's workspace whose repos
+// are not known) is shown on the status line and reported. agents, if not
+// nil, are recorded for the workspace (Plan.Agents).
+func (m *WorkspacePicker) planned(p *workspace.Plan, err error, agents []harness.Name) (tea.Cmd, bool) {
 	if err != nil {
 		m.setStatus(firstLine(err.Error()), true)
 		return nil, false
@@ -315,6 +405,8 @@ func (m *WorkspacePicker) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.choice = nil
 		return m, m.load()
+	case wsPreparedMsg:
+		return m, m.prepared(msg)
 	case wsImageMsg:
 		if m.mode != wsProbe || msg.name != m.newName {
 			return m, nil // cancelled meanwhile
@@ -334,7 +426,7 @@ func (m *WorkspacePicker) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// Its output was on the terminal; its last line here, and the
 			// workspace selected: its setup checklist says what is left.
 			text := "atl image build: " + firstLine(msg.err.Error())
-			if s := lastLine(msg.stderr); s != "" {
+			if s := textutil.LastLine(msg.stderr); s != "" {
 				text = "atl image build: " + strings.TrimPrefix(s, "atl: ")
 			}
 			m.mode, m.created = wsNormal, nil
@@ -366,6 +458,17 @@ func (m *WorkspacePicker) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 		m.setStatus("busy: creating the workspace…", false)
 		return nil
 	}
+	if m.preparing != "" {
+		// Only esc: it drops the check under way (its answer is ignored),
+		// then is esc in the step shown (cancel).
+		if key != "esc" {
+			return nil
+		}
+		m.preparing = ""
+		if m.mode == wsNormal {
+			return nil
+		}
+	}
 	switch m.mode {
 	case wsFilter:
 		return m.filterKey(msg)
@@ -393,27 +496,19 @@ func (m *WorkspacePicker) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 		return nil
 	}
 	// Fast-typed letters may arrive as one event ("jj"): one at a time.
-	if rs := []rune(msg.Text); len(rs) > 1 && msg.Mod&(tea.ModAlt|tea.ModCtrl) == 0 {
-		var cmds []tea.Cmd
-		for _, r := range rs {
-			cmds = append(cmds, m.handleKey(runeKey(r)))
-		}
-		return tea.Batch(cmds...)
+	if cmd, ok := replayRunes(msg, m.handleKey); ok {
+		return cmd
+	}
+	if d, ok := navDelta(key, len(m.vis), m.listHeight, navLetters); ok {
+		m.move(d)
+		return nil
 	}
 	switch key {
 	case "q":
 		return tea.Quit
-	case "j", "down":
-		m.move(1)
-	case "k", "up":
-		m.move(-1)
-	case "pgdown":
-		m.move(m.listHeight())
-	case "pgup":
-		m.move(-m.listHeight())
-	case "home", "g":
+	case "g": // as home
 		m.move(-len(m.vis))
-	case "end", "G":
+	case "G": // as end
 		m.move(len(m.vis))
 	case "/":
 		m.mode = wsFilter
@@ -445,19 +540,7 @@ func (m *WorkspacePicker) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 		}
 		if !r.Workspace {
 			m.newAgents = "" // adopting: no agent steps
-			if _, err := m.s.Prepare(r.Name, workspace.Config{}); errors.As(err, new(*workspace.ReposError)) || errors.As(err, new(*workspace.AdoptDBError)) {
-				// Its repos dir is not known (nothing in its
-				// devcontainer.json, no $ATL_REPOS), or not usable: the new
-				// workspace's steps, from the repos dir.
-				m.newName, m.newRepos, m.reposShown, m.choice, m.created = r.Name, "", "", nil, nil
-				m.mode = wsRepos
-				m.reposInput.SetValue("")
-				m.reposInput.Focus()
-				m.setStatus("adopting "+r.Name+": "+firstLine(err.Error()), true)
-				return nil
-			}
-			cmd, _ := m.prepare(r.Name, workspace.Config{}, nil)
-			return cmd
+			return m.prepare(prepAdopt, "checking what adopting "+r.Name+" writes…", r.Name, workspace.Config{}, nil)
 		}
 		m.chosen = r.Name
 		return tea.Quit
@@ -504,20 +587,9 @@ func (m *WorkspacePicker) newKey(msg tea.KeyPressMsg) tea.Cmd {
 			m.setStatus(err.Error(), true)
 			return nil
 		}
-		// What refuses the name itself (a path too long for the gate's
-		// socket, ...) is said now; the repos dir (a box's workspace's too)
-		// is not refused yet: the next step asks it.
-		if _, err := m.s.Prepare(name, workspace.Config{}); err != nil && !errors.As(err, new(*workspace.AdoptDBError)) && !errors.As(err, new(*workspace.ReposError)) {
-			m.setStatus(firstLine(err.Error()), true)
-			return nil
-		}
-		// Next: its repos dir.
-		m.newName = name
-		m.nameInput.Blur()
-		m.mode = wsRepos
-		m.reposInput.Focus()
-		m.setStatus("", false)
-		return nil
+		// What refuses the name itself is said, else its repos dir is
+		// asked (prepared).
+		return m.prepare(prepName, "checking workspace "+name+"…", name, workspace.Config{}, nil)
 	}
 	m.setStatus("", false)
 	var cmd tea.Cmd
@@ -535,10 +607,9 @@ func (m *WorkspacePicker) cancelNew() {
 
 // reposKey handles a key while the new workspace's repos dir is typed: it
 // has no default, so one is required. enter resolves it ("~" and a
-// relative path made absolute) and checks it, as Prepare does
-// (workspace.ValidateReposDir: it must exist and hold git repos), saying
-// why not; then the image's agents are asked (ImageAgents) before the
-// agents step.
+// relative path made absolute) and checks it with Prepare
+// (workspace.ValidateReposDir: it must exist and hold git repos), see
+// reposChecked.
 func (m *WorkspacePicker) reposKey(msg tea.KeyPressMsg) tea.Cmd {
 	switch msg.String() {
 	case "esc":
@@ -550,37 +621,43 @@ func (m *WorkspacePicker) reposKey(msg tea.KeyPressMsg) tea.Cmd {
 			m.setStatus("type the directory that holds your git repos (there is no default)", true)
 			return nil
 		}
-		p, err := m.s.Prepare(m.newName, workspace.Config{Repos: typed})
-		if err != nil {
-			m.setStatus(firstLine(err.Error()), true)
-			return nil
-		}
-		m.newRepos, m.reposShown = p.ReposDir, m.abbrev(p.ReposDir)
-		if n := len(p.ReposFound); n > 0 {
-			m.reposShown += fmt.Sprintf(" (%d git repo(s): %s)", n, strings.Join(p.ReposFound, ", "))
-		}
-		m.image, m.sharedImage = sandbox.DefaultImage, true
-		if sb := p.Config.Sandbox; sb != nil && sb.Image != "" && sb.Image != sandbox.DefaultImage {
-			m.image, m.sharedImage = sb.Image, false
-		}
-		m.imageAgents, m.customImage = nil, false
-		m.reposInput.Blur()
-		m.setStatus("", false)
-		if m.s.HostOnly || m.s.ImageAgents == nil {
-			m.askAgents()
-			return nil
-		}
-		m.mode = wsProbe
-		ask, ctx, name, tag := m.s.ImageAgents, m.ctx, m.newName, m.image
-		return func() tea.Msg {
-			info, err := ask(ctx, tag)
-			return wsImageMsg{name: name, info: info, err: err}
-		}
+		return m.prepare(prepRepos, "checking the repos dir "+typed+"…", m.newName, workspace.Config{Repos: typed}, nil)
 	}
 	m.setStatus("", false)
 	var cmd tea.Cmd
 	m.reposInput, cmd = m.reposInput.Update(msg)
 	return cmd
+}
+
+// reposChecked applies Prepare's check of the new workspace's repos dir
+// (p its plan, err its refusal), saying why not; then the image's agents
+// are asked (ImageAgents) before the agents step.
+func (m *WorkspacePicker) reposChecked(p *workspace.Plan, err error) tea.Cmd {
+	if err != nil {
+		m.setStatus(firstLine(err.Error()), true)
+		return nil
+	}
+	m.newRepos, m.reposShown = p.ReposDir, abbrevHome(m.s.Home, p.ReposDir)
+	if n := len(p.ReposFound); n > 0 {
+		m.reposShown += fmt.Sprintf(" (%d git repo(s): %s)", n, strings.Join(p.ReposFound, ", "))
+	}
+	m.image, m.sharedImage = sandbox.DefaultImage, true
+	if sb := p.Config.Sandbox; sb != nil && sb.Image != "" && sb.Image != sandbox.DefaultImage {
+		m.image, m.sharedImage = sb.Image, false
+	}
+	m.imageAgents, m.customImage = nil, false
+	m.reposInput.Blur()
+	m.setStatus("", false)
+	if m.s.HostOnly || m.s.ImageAgents == nil {
+		m.askAgents()
+		return nil
+	}
+	m.mode = wsProbe
+	ask, ctx, name, tag := m.s.ImageAgents, m.ctx, m.newName, m.image
+	return func() tea.Msg {
+		info, err := ask(ctx, tag)
+		return wsImageMsg{name: name, info: info, err: err}
+	}
 }
 
 // imageText names the new workspace's task image for a sentence.
@@ -678,15 +755,10 @@ func (m *WorkspacePicker) stepKey(key string) tea.Cmd {
 // finishNew plans the new workspace with its steps' answers (the agents
 // recorded for it) and creates it (or asks before adopting the
 // directory). A refusal goes back to the repos dir, the setting it may
-// need (a box's workspace).
+// need (a box's workspace): see prepared.
 func (m *WorkspacePicker) finishNew() tea.Cmd {
 	cfg := workspace.Config{Repos: m.newRepos, Harness: m.newHarness}
-	cmd, ok := m.prepare(m.newName, cfg, m.chosenAgents())
-	if !ok {
-		m.mode, m.choice = wsRepos, nil
-		m.reposInput.Focus()
-	}
-	return cmd
+	return m.prepare(prepFinish, "planning workspace "+m.newName+"…", m.newName, cfg, m.chosenAgents())
 }
 
 // buildKey handles the question that follows creating a workspace: y or
@@ -717,7 +789,7 @@ func (m *WorkspacePicker) buildKey(key string) tea.Cmd {
 // written, then whether to build its task image now.
 func (m *WorkspacePicker) buildLines(w, h int) []string {
 	p := m.created
-	out := []string{trunc(okStyle.Render("✓ ")+titleStyle.Render("Workspace "+clean(p.Name)+" created")+dimStyle.Render("  "+clean(m.abbrev(p.Dir))), w), ""}
+	out := []string{trunc(okStyle.Render("✓ ")+titleStyle.Render("Workspace "+clean(p.Name)+" created")+dimStyle.Render("  "+clean(abbrevHome(m.s.Home, p.Dir))), w), ""}
 	for _, s := range p.Settings {
 		out = append(out, trunc("  • "+clean(s.String()), w))
 	}
@@ -820,21 +892,6 @@ func (m *WorkspacePicker) clampOffset() {
 
 // --- view ---
 
-// abbrev shows p with the home directory as "~".
-func (m *WorkspacePicker) abbrev(p string) string {
-	h := m.s.Home
-	if h == "" || h == "/" {
-		return p
-	}
-	if p == h {
-		return "~"
-	}
-	if rest, ok := strings.CutPrefix(p, h+"/"); ok {
-		return "~/" + rest
-	}
-	return p
-}
-
 // boxed reports whether the list is drawn in a box (room enough).
 func (m *WorkspacePicker) boxed() bool { return m.width >= 24 && m.height >= 8 }
 
@@ -857,7 +914,7 @@ func (m *WorkspacePicker) render() string {
 	if w <= 0 || h <= 0 {
 		return ""
 	}
-	head := brandStyle.Render(" atelier ") + " " + titleStyle.Render("workspaces") + dimStyle.Render("  "+clean(m.abbrev(m.s.Root)))
+	head := brandStyle.Render(" atelier ") + " " + titleStyle.Render("workspaces") + dimStyle.Render("  "+clean(abbrevHome(m.s.Home, m.s.Root)))
 	lines := []string{trunc(head, w)}
 	var body []string
 	title := "Workspaces"
@@ -925,7 +982,7 @@ func (m *WorkspacePicker) listLines(w, h int) []string {
 	case !m.loaded:
 		msg = "loading…"
 	case len(m.rows) == 0:
-		out := wrapText("no workspaces in "+clean(m.abbrev(m.s.Root))+" yet — press n to create one.", w, w, titleStyle)
+		out := wrapText("no workspaces in "+clean(abbrevHome(m.s.Home, m.s.Root))+" yet — press n to create one.", w, w, titleStyle)
 		out = append(out, "")
 		intro := "A workspace holds your tasks, the repos they work on and its settings. n asks its name, " +
 			"its repos dir, the agents of its task image (Claude Code, Antigravity or both) and its default harness, " +
@@ -962,7 +1019,7 @@ func (m *WorkspacePicker) rowLine(r workspace.Entry, sel bool, w, nameW int) str
 	if !r.Workspace {
 		name = dimStyle
 	}
-	segs := []seg{{padRight(clean(r.Name), nameW), name}, {"  " + clean(m.abbrev(r.Dir)), dimStyle}}
+	segs := []seg{{padRight(clean(r.Name), nameW), name}, {"  " + clean(abbrevHome(m.s.Home, r.Dir)), dimStyle}}
 	if !r.Workspace {
 		segs = append(segs, seg{"  not adopted", warnStyle.Bold(false)})
 	}
@@ -978,7 +1035,7 @@ func (m *WorkspacePicker) adoptLines(w, h int) []string {
 	}
 	p := m.adopt
 	out := []string{
-		trunc(markStyle.Render("Adopt "+clean(m.abbrev(p.Dir))+" as workspace "+clean(p.Name)+"?"), w),
+		trunc(markStyle.Render("Adopt "+clean(abbrevHome(m.s.Home, p.Dir))+" as workspace "+clean(p.Name)+"?"), w),
 		dimStyle.Render(trunc("It writes "+workspace.File+" (keeping what is there) with:", w)),
 		"",
 	}
@@ -1027,6 +1084,8 @@ func (m *WorkspacePicker) statusLine(w int) string {
 		}
 	}
 	switch {
+	case m.preparing != "":
+		return trunc(keyStyle.Render("working… ")+clean(m.preparing), w)
 	case m.creating:
 		return trunc(keyStyle.Render("working… ")+"creating the workspace", w)
 	case m.status != "" && m.statusErr:
@@ -1042,6 +1101,14 @@ func (m *WorkspacePicker) statusLine(w int) string {
 }
 
 func (m *WorkspacePicker) helpLine(w int) string {
+	if m.preparing != "" {
+		items := []helpItem{{"esc", "cancel"}}
+		if m.mode == wsNew || m.mode == wsRepos {
+			// The status line is the input: what is checked, here.
+			items = append([]helpItem{{"", "working… " + clean(m.preparing)}}, items...)
+		}
+		return helpStyled(items, w)
+	}
 	var items []helpItem
 	switch m.mode {
 	case wsFilter:
@@ -1072,7 +1139,7 @@ func (m *WorkspacePicker) helpLine(w int) string {
 				return errStyle.Render(trunc("✗ "+clean(err.Error()), w))
 			}
 			if r := m.row(name); r != nil && !r.Workspace {
-				items = []helpItem{{"", clean(m.abbrev(r.Dir)) + " exists without " + workspace.File + ": it is adopted (asked at the end)"},
+				items = []helpItem{{"", clean(abbrevHome(m.s.Home, r.Dir)) + " exists without " + workspace.File + ": it is adopted (asked at the end)"},
 					{"enter", "next: its repos dir"}, {"esc", "cancel"}}
 			}
 		}

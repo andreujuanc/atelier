@@ -27,6 +27,7 @@ import (
 	"github.com/andreujuanc/atelier/internal/model"
 	"github.com/andreujuanc/atelier/internal/project"
 	"github.com/andreujuanc/atelier/internal/sandbox"
+	"github.com/andreujuanc/atelier/internal/textutil"
 	"github.com/andreujuanc/atelier/internal/tmux"
 	"github.com/andreujuanc/atelier/internal/workspace"
 )
@@ -41,12 +42,6 @@ func (c *cli) newCmd() *cobra.Command {
 		Args:  args(cobra.MinimumNArgs(1)),
 		RunE: func(cmd *cobra.Command, a []string) error {
 			o.Title = strings.Join(a, " ")
-			if strings.TrimSpace(o.Title) == "" {
-				return usagef("title is required")
-			}
-			if err := model.CheckTitleLen(strings.Join(strings.Fields(o.Title), " ")); err != nil {
-				return usageError{err}
-			}
 			for _, r := range repos {
 				ra, err := parseRepoArg("--repo", r)
 				if err != nil {
@@ -65,7 +60,7 @@ func (c *cli) newCmd() *cobra.Command {
 			}
 			t, err := ap.NewTask(cmd.Context(), o)
 			if err != nil {
-				return err
+				return titleUsage(err)
 			}
 			fmt.Fprintf(c.stdout, "%s\t%s\n", t.Slug, ap.Paths.TaskDir(t.Slug))
 			return nil
@@ -197,10 +192,8 @@ func (c *cli) rmCmd() *cobra.Command {
 			}
 			// Restarting the task's sessions kills their windows: run from
 			// one of them, this process gets its SIGHUP and would die with
-			// the sessions closed. Caught, not ignored (see finishCmd).
-			hup := make(chan os.Signal, 1)
-			signal.Notify(hup, syscall.SIGHUP)
-			defer signal.Stop(hup)
+			// the sessions closed.
+			defer catchHangup()()
 			res, err := ap.RemoveRepos(cmd.Context(), a[0], a[1:], app.RemoveOpts{Force: force, ForceRestart: forceRestart})
 			var busy *app.BusyError
 			if errors.As(err, &busy) {
@@ -277,35 +270,56 @@ func (c *cli) restartCmd() *cobra.Command {
 					}
 				}
 			}
-			// Restarting a task's sessions kills their windows: run from
-			// one of them, this process gets its SIGHUP (as atl rm).
-			hup := make(chan os.Signal, 1)
-			signal.Notify(hup, syscall.SIGHUP)
-			defer signal.Stop(hup)
-			var busy []string
-			for _, slug := range slugs {
-				res, err := ap.RestartTask(ctx, slug, forceRestart)
-				var b *app.BusyError
-				switch {
-				case errors.As(err, &b):
-					busy = append(busy, b.Slug)
-					errs = append(errs, err)
-				case err != nil:
-					errs = append(errs, err)
-				default:
-					fmt.Fprintf(c.stdout, "%s\t%d\n", slug, res.Resumed)
-				}
-			}
-			if len(busy) > 0 {
-				errs = append(errs, fmt.Errorf("restart once they finish: %s restart %s (or pass --force-restart to end them)",
-					ap.AtlCommand(), strings.Join(busy, " ")))
-			}
-			return errors.Join(errs...)
+			err = c.restartTasks(ctx, ap, slugs, forceRestart, func(slug string, resumed int) {
+				fmt.Fprintf(c.stdout, "%s\t%d\n", slug, resumed)
+			})
+			return errors.Join(append(errs, err)...) // the tasks not found (or docker's error), then the restarts'
 		},
 	}
 	cmd.Flags().BoolVar(&stale, "stale", false, "every open task whose container was made from an older image than its image name has now")
 	cmd.Flags().BoolVar(&forceRestart, "force-restart", false, "restart even while things run in a task (ends them)")
 	return cmd
+}
+
+// restartTasks restarts each of slugs (app.RestartTask, forced or not),
+// calling done for each one restarted. One that fails does not stop the
+// others; the busy ones are listed with the command to run once they
+// finish. It returns every error joined, nil if all were restarted.
+func (c *cli) restartTasks(ctx context.Context, ap *app.App, slugs []string, force bool, done func(slug string, resumed int)) error {
+	// Restarting a task's sessions kills their windows: run from one of
+	// them, this process gets its SIGHUP (as atl rm).
+	defer catchHangup()()
+	var busy []string
+	var errs []error
+	for _, slug := range slugs {
+		res, err := ap.RestartTask(ctx, slug, force)
+		var b *app.BusyError
+		switch {
+		case errors.As(err, &b):
+			busy = append(busy, b.Slug)
+			errs = append(errs, err)
+		case err != nil:
+			errs = append(errs, err)
+		default:
+			done(slug, res.Resumed)
+		}
+	}
+	if len(busy) > 0 {
+		errs = append(errs, fmt.Errorf("restart once they finish: %s restart %s (or pass --force-restart to end them)",
+			ap.AtlCommand(), strings.Join(busy, " ")))
+	}
+	return errors.Join(errs...)
+}
+
+// catchHangup catches SIGHUP until the returned stop is called: for the
+// commands that kill tmux windows they may be run from, where this
+// process gets its SIGHUP and would die halfway. Caught, not ignored: an
+// ignored signal stays ignored in what atl starts (teardown and its
+// background processes).
+func catchHangup() (stop func()) {
+	hup := make(chan os.Signal, 1)
+	signal.Notify(hup, syscall.SIGHUP)
+	return func() { signal.Stop(hup) }
 }
 
 func (c *cli) reposCmd() *cobra.Command {
@@ -337,10 +351,13 @@ func (c *cli) reposCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			// Pin every repo it can, reporting each one that fails.
+			var errs []error
 			for _, name := range a {
 				old, had, now, err := ap.RepinOrigin(cmd.Context(), name)
 				if err != nil {
-					return err
+					errs = append(errs, err)
+					continue
 				}
 				switch {
 				case !had:
@@ -351,7 +368,7 @@ func (c *cli) reposCmd() *cobra.Command {
 					fmt.Fprintf(c.stdout, "%s: pinned %s (was %s)\n", name, now, old)
 				}
 			}
-			return nil
+			return errors.Join(errs...)
 		},
 	})
 	return cmd
@@ -473,13 +490,6 @@ func sessionsSummary(sessions []model.Session) string {
 	return fmt.Sprintf("%d (%s)", n, strings.Join(extra, ", "))
 }
 
-func orDash(s string) string {
-	if s == "" {
-		return "-"
-	}
-	return s
-}
-
 func (c *cli) lsCmd() *cobra.Command {
 	var status string
 	var asJSON bool
@@ -511,7 +521,7 @@ func (c *cli) lsCmd() *cobra.Command {
 			fmt.Fprintln(tw, "ID\tSLUG\tSTATUS\tPROJECT\tSESSIONS\tTITLE")
 			for _, v := range views {
 				t := v.Task
-				fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%s\t%s\n", t.ID, t.Slug, t.Status, orDash(t.Project),
+				fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%s\t%s\n", t.ID, t.Slug, t.Status, textutil.OrDash(t.Project),
 					sessionsSummary(v.Sessions), sanitize(t.Title))
 			}
 			return tw.Flush()
@@ -815,22 +825,30 @@ func (c *cli) renameCmd() *cobra.Command {
 		Short: "Change a task's title (slug, branch, tmux session and dirs keep the original name); prints the new title",
 		Args:  args(cobra.MinimumNArgs(2)),
 		RunE: func(cmd *cobra.Command, a []string) error {
-			title, err := model.NormalizeTitle(strings.Join(a[1:], " "))
-			if err != nil {
-				return usageError{err}
-			}
 			ap, err := c.App()
 			if err != nil {
 				return err
 			}
-			t, err := ap.Rename(cmd.Context(), a[0], title)
+			t, err := ap.Rename(cmd.Context(), a[0], strings.Join(a[1:], " "))
 			if err != nil {
-				return err
+				return titleUsage(err)
 			}
 			fmt.Fprintln(c.stdout, t.Title)
 			return nil
 		},
 	}
+}
+
+// titleUsage turns err into a usage error (exit 2) if it rejects a title:
+// app.NewTask and app.Rename validate titles, so `atl new` and `atl rename`
+// report a bad one the same way.
+func titleUsage(err error) error {
+	for _, e := range []error{model.ErrTitleEmpty, model.ErrTitleControl, model.ErrTitleUTF8, model.ErrTitleTooLong} {
+		if errors.Is(err, e) {
+			return usageError{err}
+		}
+	}
+	return err
 }
 
 func (c *cli) diffCmd() *cobra.Command {
@@ -963,11 +981,7 @@ func (c *cli) finishCmd(verb string) *cobra.Command {
 			// Closing kills the task's tmux session: run from a window
 			// of it, this process gets its SIGHUP and would die with the
 			// task half closed (worktrees left, status still open).
-			// Caught, not ignored: an ignored signal stays ignored in
-			// what atl starts (teardown and its background processes).
-			hup := make(chan os.Signal, 1)
-			signal.Notify(hup, syscall.SIGHUP)
-			defer signal.Stop(hup)
+			defer catchHangup()()
 			t, err := finish(cmd.Context(), a[0], force)
 			if err != nil {
 				return err
@@ -1017,8 +1031,12 @@ func (c *cli) statuslineCmd() *cobra.Command {
 		Short:              "Claude Code status line: the task title (internal)",
 		Hidden:             true,
 		DisableFlagParsing: true,
-		RunE: func(*cobra.Command, []string) error {
-			hook.StatusLineMain()
+		RunE: func(_ *cobra.Command, a []string) error {
+			// a may hold the root's -w (`atl -w ws statusline`):
+			// StatusLineMain takes it, as on main.go's fast path.
+			if code := hook.StatusLineMain(a); code != 0 {
+				return exitCodeError{code}
+			}
 			return nil
 		},
 	}
@@ -1380,6 +1398,8 @@ func (c *cli) hookCmd() *cobra.Command {
 		Hidden:             true,
 		DisableFlagParsing: true,
 		RunE: func(_ *cobra.Command, a []string) error {
+			// a may hold the root's -w (`atl -w ws hook <event>`):
+			// hook.Main takes it, as on main.go's fast path.
 			if code := hook.Main(a); code != 0 {
 				return exitCodeError{code}
 			}

@@ -4,13 +4,12 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"os/exec"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
-	"github.com/charmbracelet/x/ansi"
 
 	"github.com/andreujuanc/atelier/internal/app"
 	"github.com/andreujuanc/atelier/internal/harness"
@@ -33,7 +32,7 @@ func claudeNoToken() *app.SetupStatus {
 		{ID: app.SetupDocker, Name: "Docker", State: app.SetupOK, Required: true, Text: "daemon 27.3.1"},
 		{ID: app.SetupImage, Name: "Task image", State: app.SetupOK, Required: true, Key: "H", Text: "atelier-task: Claude Code"},
 		{ID: app.SetupHarness, Name: "Default harness", State: app.SetupOK, Key: "H", Text: "none: sessions run the one installed, Claude Code"},
-		{ID: app.SetupToken, Name: "Claude token", State: app.SetupMissing, Required: true, Key: "H", Fix: "atl token",
+		{ID: app.SetupToken, Name: "Claude token", State: app.SetupMissing, Required: true, Key: "H", Fix: "atl harness login claude",
 			Text: "not set: Claude Code sessions need it"},
 	}}
 }
@@ -152,7 +151,7 @@ func TestSetupView(t *testing.T) {
 	}
 	v := checkView(t, m, 120, 40)
 	for _, want := range []string{"Setup", "1 thing(s) to set up before sessions can start.", "✗ Claude token", "H Harnesses screen: l logs in Claude Code",
-		"or run: atl token", "! Antigravity login  (optional)", "not logged in — press H", "H Harnesses screen: l logs in Antigravity",
+		"or run: atl harness login claude", "! Antigravity login  (optional)", "not logged in — press H", "H Harnesses screen: l logs in Antigravity",
 		"H harnesses", "esc close"} {
 		if !strings.Contains(v, want) {
 			t.Errorf("no %q in\n%s", want, v)
@@ -193,16 +192,7 @@ func TestSetupView(t *testing.T) {
 	m2, _ := newTest(t, fb2)
 	for _, size := range [][2]int{{200, 50}, {80, 24}, {41, 12}, {40, 8}, {30, 10}, {12, 6}} {
 		m2.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
-		v := m2.View().Content
-		lines := strings.Split(v, "\n")
-		if len(lines) > size[1] {
-			t.Errorf("%v: %d lines", size, len(lines))
-		}
-		for _, l := range lines {
-			if ansi.StringWidth(l) > size[0] {
-				t.Errorf("%v: line too wide: %q", size, ansi.Strip(l))
-			}
-		}
+		fits(t, m2.View().Content, size[0], size[1], fmt.Sprint(size))
 	}
 }
 
@@ -317,19 +307,6 @@ func TestSetupViewShort(t *testing.T) {
 	v = checkView(t, m, 80, 12)
 	if !strings.Contains(v, "✗ Claude token") || strings.Contains(v, "✓ Docker") {
 		t.Errorf("short screen:\n%s", v)
-	}
-}
-
-// TestLearnExecNilStderr: a learnExec without a tail (as the selector's
-// build had) takes a command that writes to stderr without panicking.
-func TestLearnExecNilStderr(t *testing.T) {
-	var term bytes.Buffer
-	x := &learnExec{cmd: exec.Command("sh", "-c", "echo boom >&2; exit 1"), what: "atl image build"}
-	x.SetStdin(strings.NewReader("\n"))
-	x.SetStdout(&term)
-	x.SetStderr(&term)
-	if err := x.Run(); err == nil || !strings.Contains(term.String(), "boom") || !strings.Contains(term.String(), "atl image build failed") {
-		t.Errorf("run: %v %q", err, term.String())
 	}
 }
 

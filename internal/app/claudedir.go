@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -36,9 +37,11 @@ func (a *App) claudeConfigDirFor(t *model.Task) string {
 // Claude Code keeps there. What the task can read of the user's setup is
 // theirs to keep free of secrets, except where atl knows to look: the
 // settings that run a program for credentials (settingsDropped) and the
-// variables of the settings' env block whose names look secret
-// (secretEnvName) are dropped from the copy of settings.json; skills,
-// agents, commands and CLAUDE.md are copied as they are.
+// variables of the settings' env block that look secret (secretEnv) are
+// dropped from the copy of settings.json; skills,
+// agents, commands and CLAUDE.md are copied as they are. Symlinks in them
+// are followed: what they lead to is copied too, unless it is in the user's
+// Claude dir outside of these (seedCopy.carried).
 var claudeCopied = []string{"settings.json", "CLAUDE.md", "keybindings.json", "skills", "agents", "commands"}
 
 // settingsDropped are the settings that run a program to get credentials:
@@ -46,19 +49,43 @@ var claudeCopied = []string{"settings.json", "CLAUDE.md", "keybindings.json", "s
 // and take precedence over the token.
 var settingsDropped = []string{"apiKeyHelper", "awsAuthRefresh", "awsCredentialExport", "gcpAuthRefresh", "otelHeadersHelper"}
 
-// secretEnvName reports whether a variable of the settings' env block looks
-// like it holds a secret, by its name: one that has KEY, TOKEN, SECRET,
-// PASSWORD, PASSWD, CREDENTIAL or AUTH in it, or starts with AWS_, in any
-// case. Claude Code exports the env block to every session, so the task
-// could read it.
+// secretEnv reports whether a variable of the settings' env block looks like
+// it holds a secret: by its name (secretEnvName), or by its value, a URL
+// with a password in it (a proxy's, a gateway's). Claude Code exports the
+// env block to every session, so the task could read it.
+func secretEnv(name string, value json.RawMessage) bool {
+	if secretEnvName(name) {
+		return true
+	}
+	var s string
+	if json.Unmarshal(value, &s) != nil {
+		return false
+	}
+	u, err := url.Parse(strings.TrimSpace(s))
+	if err != nil || u.User == nil {
+		return false
+	}
+	_, ok := u.User.Password()
+	return ok
+}
+
+// secretEnvName reports whether a variable's name looks like it holds a
+// secret: one that has KEY, TOKEN, SECRET, PASSWORD, PASSWD, CREDENTIAL,
+// AUTH, HEADERS, COOKIE or DSN in it, ends in _PASS, _PWD or _DATABASE_URL,
+// is DATABASE_URL or starts with AWS_, in any case.
 func secretEnvName(name string) bool {
 	u := strings.ToUpper(name)
-	for _, w := range []string{"KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "AUTH"} {
+	for _, w := range []string{"KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "AUTH", "HEADERS", "COOKIE", "DSN"} {
 		if strings.Contains(u, w) {
 			return true
 		}
 	}
-	return strings.HasPrefix(u, "AWS_")
+	for _, s := range []string{"_PASS", "_PWD", "_DATABASE_URL"} {
+		if strings.HasSuffix(u, s) {
+			return true
+		}
+	}
+	return u == "DATABASE_URL" || strings.HasPrefix(u, "AWS_")
 }
 
 // Bounds of what seedClaudeDir copies from the user's dir.
@@ -98,7 +125,7 @@ func (a *App) seedClaudeDirAt(dir string, trusted []string, who string) error {
 	}
 	defer d.Close()
 	if user := config.ClaudeConfigDir(); user != "" {
-		c := &seedCopy{forbidden: forbiddenSources(user), dst: d}
+		c := newSeedCopy(user, d)
 		for _, name := range claudeCopied {
 			if err := c.refresh(filepath.Join(user, name), name); err != nil {
 				a.warnf("%s: copy %s of your Claude config: %v", who, name, err)
@@ -176,30 +203,70 @@ func (a *App) pruneClaudeDir(t *model.Task) {
 	os.Remove(dir)
 }
 
-// forbiddenSources are the real paths in the user's Claude dir that are
-// never copied, even through a symlink in a copied directory: the
-// credentials, the state file and the transcripts.
-func forbiddenSources(user string) []string {
+// seedCopy copies from the user's Claude dir within the seed bounds into
+// dst, the task's Claude dir. Symlinks in what it copies are followed
+// (they are the user's: skills kept in a dotfiles repo, say), but never to
+// anything else in the user's Claude dir (carried).
+type seedCopy struct {
+	user         string   // the real path of the user's Claude dir
+	allowed      []string // the real paths of claudeCopied there, those in it
+	forbidden    []string // the credentials, the state file, the transcripts
+	dst          *nofollow.Dir
+	bytes, files int
+}
+
+// newSeedCopy returns a seedCopy from the user's Claude dir user into dst.
+func newSeedCopy(user string, dst *nofollow.Dir) *seedCopy {
 	real := user
 	if r, err := filepath.EvalSymlinks(user); err == nil {
 		real = r
 	}
-	out := []string{filepath.Join(real, ".credentials.json"), filepath.Join(real, ".claude.json"), filepath.Join(real, "projects")}
+	c := &seedCopy{user: real, dst: dst}
+	for _, name := range claudeCopied {
+		p := filepath.Join(real, name)
+		if r, err := filepath.EvalSymlinks(p); err == nil {
+			p = r
+		}
+		// One that leads to the whole dir (or above it) allows nothing in it.
+		if p != real && inPath(real, p) {
+			c.allowed = append(c.allowed, p)
+		}
+	}
+	c.forbidden = []string{filepath.Join(real, ".credentials.json"), filepath.Join(real, ".claude.json"), filepath.Join(real, "projects")}
 	if f := userStateFile(); f != "" {
 		if r, err := filepath.EvalSymlinks(f); err == nil {
 			f = r
 		}
-		out = append(out, f)
+		c.forbidden = append(c.forbidden, f)
 	}
-	return out
+	return c
 }
 
-// seedCopy copies from the user's Claude dir within the seed bounds into
-// dst, the task's Claude dir.
-type seedCopy struct {
-	forbidden    []string
-	dst          *nofollow.Dir
-	bytes, files int
+// carried reports whether real, a resolved path, is copied: never if it is,
+// or is in, a forbidden path; in the user's Claude dir, only if it is, or is
+// in, an allowed one (not the input history, IDE lock files or anything
+// else Claude Code keeps there, through a symlink in a copied directory).
+func (c *seedCopy) carried(real string) bool {
+	for _, f := range c.forbidden {
+		if inPath(f, real) {
+			return false
+		}
+	}
+	if !inPath(c.user, real) {
+		return true
+	}
+	for _, a := range c.allowed {
+		if inPath(a, real) {
+			return true
+		}
+	}
+	return false
+}
+
+// inPath reports whether path is root or in it.
+func inPath(root, path string) bool {
+	rel, err := filepath.Rel(root, path)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 // refresh replaces name (a top-level entry of the task's Claude dir) with a
@@ -223,10 +290,8 @@ func (c *seedCopy) copy(src, dst string, depth int) error {
 	if err != nil {
 		return err
 	}
-	for _, f := range c.forbidden {
-		if rel, err := filepath.Rel(f, real); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-			return nil // never carried over
-		}
+	if !c.carried(real) {
+		return nil // never carried over
 	}
 	fi, err := os.Stat(real)
 	if err != nil {
@@ -270,8 +335,8 @@ func (c *seedCopy) copy(src, dst string, depth int) error {
 	return nil // sockets, devices, pipes: not setup
 }
 
-// dropSettings removes settingsDropped and the env variables whose names
-// look secret (secretEnvName) from a settings file. A file that is not a
+// dropSettings removes settingsDropped and the env variables that look
+// secret (secretEnv) from a settings file. A file that is not a
 // JSON object is copied as it is (Claude Code reports it); an env that is
 // not an object is dropped.
 func dropSettings(data []byte) []byte {
@@ -292,8 +357,8 @@ func dropSettings(data []byte) []byte {
 			delete(root, "env")
 			changed = true
 		} else {
-			for k := range env {
-				if secretEnvName(k) {
+			for k, v := range env {
+				if secretEnv(k, v) {
 					delete(env, k)
 					changed = true
 				}

@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -119,8 +121,9 @@ const agyLoginWindow = "agy-login"
 // window's real size), runs agy in its container ("$@", see agyLoginArgv),
 // with the helper of tokenContainerScript that sends the window's size
 // again, then waits for Enter so that agy's last screen can be read. The
-// tmux server's environment may hold credentials of sessions: they are
-// not for this window (docker run passes only the variables it names).
+// tmux server's environment may hold credentials (atl's own, or ones an
+// older atl put there for sessions): they are not for this window (docker
+// run passes only the variables it names).
 const agyLoginScript = `unset CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY GEMINI_API_KEY AGY_ADC_AUTH
 cat << 'EOF'
 Antigravity login for atl's task sessions
@@ -299,6 +302,29 @@ func (a *App) agyAuthToken() string {
 		return p
 	}
 	return ""
+}
+
+// agyLoginLabel is the label of a task container that names the login
+// whose token it mounts (agyLoginID).
+const agyLoginLabel = "atelier.agy-login"
+
+// agyLoginID names the login of the token file tok (agyAuthToken): a
+// short hash of its content, read through package nofollow (at most
+// maxAgyAuthFile bytes). The token is a random secret, so the hash tells
+// nothing of it; it is a label, not in the environment, for the task's
+// agent not to see it anyway.
+func agyLoginID(tok string) (string, error) {
+	d, err := nofollow.Open(filepath.Dir(tok))
+	if err != nil {
+		return "", err
+	}
+	defer d.Close()
+	data, err := d.ReadFile(filepath.Base(tok), maxAgyAuthFile)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])[:16], nil
 }
 
 // prepareAgyTokenMount makes the place of agy's token in a task's agy

@@ -29,6 +29,13 @@ const (
 	PolarityContradict = "contradict"
 )
 
+// Strengths, by name.
+const (
+	StrengthStrong = "strong"
+	StrengthNormal = "normal"
+	StrengthMild   = "mild"
+)
+
 // TrendWindow is how far back a learning's trend looks: its score now
 // minus its score then.
 const TrendWindow = 30 * 24 * time.Hour
@@ -65,11 +72,11 @@ type Score struct {
 // decay; 0 for an unknown strength.
 func (c Config) Weight(strength string) float64 {
 	switch strength {
-	case "strong":
+	case StrengthStrong:
 		return c.WeightStrong
-	case "normal":
+	case StrengthNormal:
 		return c.WeightNormal
-	case "mild":
+	case StrengthMild:
 		return c.WeightMild
 	}
 	return 0

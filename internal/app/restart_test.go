@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"os"
@@ -27,9 +28,9 @@ func gitInit(t *testing.T, path string) {
 	}
 }
 
-// With the sandbox on and a live session, AddRepo refuses; AddRepos refuses
-// while things run (changing nothing), and otherwise closes the session,
-// replaces the container, adds the repo and resumes the same conversation.
+// With the sandbox on and a live session, AddRepos refuses while things
+// run (changing nothing), and otherwise closes the session, replaces the
+// container, adds the repo and resumes the same conversation.
 func TestAddReposRestartsSandboxedSessions(t *testing.T) {
 	e, fd := sandboxEnv(t)
 	ctx := context.Background()
@@ -64,10 +65,6 @@ func TestAddReposRestartsSandboxedSessions(t *testing.T) {
 		return names
 	}
 
-	if _, err := e.app.AddRepo(ctx, "boxed", RepoArg{"docs", model.ModeRO}, true); !errors.Is(err, ErrRestartNeeded) {
-		t.Fatalf("AddRepo with a live sandboxed session: %v", err)
-	}
-
 	sid := fmt.Sprint(s.ID)
 	idle := "1\t0\t\t/sbin/docker-init -- sleep infinity\n7\t1\t\tsleep infinity\n8\t0\t" + sid + "\tclaude --resume x\n" +
 		"9\t8\t" + sid + "\tnode /mcp/server.js\n"
@@ -93,8 +90,8 @@ func TestAddReposRestartsSandboxedSessions(t *testing.T) {
 
 	// Idle, but a background subagent still works (in Claude's own process,
 	// so only its Stop hook tells): busy.
-	if err := e.app.Store.SetIdle(ctx, s.ID, "subagent: Review the diff", e.app.now()); err != nil {
-		t.Fatal(err)
+	if ok, err := e.app.Store.SetLiveState(ctx, s.ID, -1, model.StateIdle, "subagent: Review the diff", e.app.now()); !ok || err != nil {
+		t.Fatalf("SetLiveState = %v, %v", ok, err)
 	}
 	fd.ps = idle
 	_, err = e.app.AddRepos(ctx, "boxed", []RepoArg{{"docs", model.ModeRO}}, AddOpts{NoFetch: true})
@@ -106,8 +103,8 @@ func TestAddReposRestartsSandboxedSessions(t *testing.T) {
 	}
 
 	// Idle: restarted around the add.
-	if err := e.app.Store.SetIdle(ctx, s.ID, "", e.app.now()); err != nil {
-		t.Fatal(err)
+	if ok, err := e.app.Store.SetLiveState(ctx, s.ID, -1, model.StateIdle, "", e.app.now()); !ok || err != nil {
+		t.Fatalf("SetLiveState = %v, %v", ok, err)
 	}
 	os.Remove(filepath.Join(e.out, "argv-"+sid))
 	res, err := e.app.AddRepos(ctx, "boxed", []RepoArg{{"docs", model.ModeRO}}, AddOpts{NoFetch: true})
@@ -278,12 +275,14 @@ func TestAddReposForcedEndsUnreportedSession(t *testing.T) {
 // container replaced and the same conversations resumed. StaleTasks finds
 // the tasks whose container was made from an older image than its image
 // name has now (fakeDocker.oldImage: a container made before atl asked,
-// as any has the image ID), which the warning of a kept container names.
+// as any has the image ID), which the warning of a kept container names;
+// it inspects the containers of all the open tasks at once.
 func TestRestartTask(t *testing.T) {
 	e, fd := sandboxEnv(t)
 	ctx := context.Background()
 	task := e.task(t, "boxed", model.StatusActive, true)
-	e.task(t, "bare", model.StatusActive, true) // no container of its own
+	e.task(t, "bare", model.StatusActive, true)    // no container of its own
+	e.task(t, "later", model.StatusBacklog, false) // nor this one
 	s, err := e.app.NewSession(ctx, "boxed", "")
 	if err != nil {
 		t.Fatal(err)
@@ -297,7 +296,11 @@ func TestRestartTask(t *testing.T) {
 	fd.ps = idle
 	stale := func() []string {
 		t.Helper()
+		inspects := len(fd.find("inspect"))
 		ts, err := e.app.StaleTasks(ctx)
+		if n := len(fd.find("inspect")) - inspects; n > 1 {
+			t.Errorf("StaleTasks ran docker inspect %d times for 3 tasks, 1 container; want once", n)
+		}
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -342,8 +345,8 @@ func TestRestartTask(t *testing.T) {
 	}
 
 	// Idle: restarted onto the current image.
-	if err := e.app.Store.SetIdle(ctx, s.ID, "", e.app.now()); err != nil {
-		t.Fatal(err)
+	if ok, err := e.app.Store.SetLiveState(ctx, s.ID, -1, model.StateIdle, "", e.app.now()); !ok || err != nil {
+		t.Fatalf("SetLiveState = %v, %v", ok, err)
 	}
 	if running, err := e.app.RestartCheck(ctx, "boxed"); err != nil || len(running) != 0 {
 		t.Fatalf("RestartCheck idle = %q, %v", running, err)
@@ -457,6 +460,200 @@ func TestRestartTaskHarnesses(t *testing.T) {
 	}
 	if got := e.session(t, as.ID); got.State.Live() {
 		t.Fatalf("agy session live without agy: %+v", got)
+	}
+}
+
+// A hook of the closed session's Claude may move its row while a restart
+// claims it: the claim is tried again from the state the row has now, so
+// the session is resumed rather than silently left closed; a row that
+// keeps moving is an error. A SQLite trigger plays the hook, firing on the
+// claim's own update of the row back to stopped.
+func TestRestartTaskRowMovedDuringClaim(t *testing.T) {
+	e, _ := sandboxEnv(t)
+	ctx := context.Background()
+	task := e.task(t, "boxed", model.StatusActive, true)
+	s, err := e.app.NewSession(ctx, "boxed", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.argv(t, s.ID)
+	if err := e.app.Store.SetClaudeSessionID(ctx, s.ID, "cid-1", e.app.now()); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", e.app.Paths.DB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	sid := fmt.Sprint(s.ID)
+
+	for _, tc := range []struct {
+		name, trigger, err string
+	}{
+		{"ended by a SessionEnd", `CREATE TRIGGER race BEFORE UPDATE ON sessions
+			WHEN OLD.state = 'idle' AND NEW.state = 'stopped'
+			BEGIN UPDATE sessions SET state = 'ended' WHERE id = OLD.id; SELECT RAISE(IGNORE); END`, ""},
+		{"set running by a prompt", `CREATE TRIGGER race BEFORE UPDATE ON sessions
+			WHEN OLD.state = 'idle' AND NEW.state = 'stopped'
+			BEGIN UPDATE sessions SET state = 'running' WHERE id = OLD.id; SELECT RAISE(IGNORE); END`, ""},
+		{"never still", `CREATE TRIGGER race BEFORE UPDATE ON sessions
+			WHEN OLD.state IN ('idle', 'running') AND NEW.state = 'stopped'
+			BEGIN UPDATE sessions SET state = CASE OLD.state WHEN 'idle' THEN 'running' ELSE 'idle' END
+				WHERE id = OLD.id; SELECT RAISE(IGNORE); END`,
+			"session " + sid + ": its state kept changing; not resumed"},
+	} {
+		os.Remove(filepath.Join(e.out, "argv-"+sid))
+		oldTarget := e.session(t, s.ID).TmuxTarget
+		// With the session closed, its Claude's hook sets it idle again;
+		// the trigger moves it once more when the claim sets it stopped.
+		change := func(ctx context.Context) {
+			if err := e.app.Store.SetSessionState(ctx, s.ID, model.StateIdle, e.app.now()); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.Exec(tc.trigger); err != nil {
+				t.Fatal(err)
+			}
+		}
+		n, ran, err := e.app.restartTask(ctx, task, true, "restart", change)
+		if _, derr := db.Exec(`DROP TRIGGER race`); derr != nil {
+			t.Fatal(derr)
+		}
+		if tc.err != "" {
+			if n != 0 || !ran || err == nil || !strings.Contains(err.Error(), tc.err) {
+				t.Fatalf("%s: restartTask = %d, %v, %v", tc.name, n, ran, err)
+			}
+			if _, serr := os.Stat(filepath.Join(e.out, "argv-"+sid)); serr == nil {
+				t.Fatalf("%s: resumed all the same", tc.name)
+			}
+			continue
+		}
+		if n != 1 || !ran || err != nil {
+			t.Fatalf("%s: restartTask = %d, %v, %v", tc.name, n, ran, err)
+		}
+		if argv := e.argv(t, s.ID); !slices.Equal(argv, []string{"--resume=cid-1"}) {
+			t.Fatalf("%s: resumed argv %q", tc.name, argv)
+		}
+		if got := e.session(t, s.ID); got.TmuxTarget == oldTarget || !got.State.Live() {
+			t.Fatalf("%s: session not resumed: %+v", tc.name, got)
+		}
+	}
+}
+
+// reportedSession starts a session in task slug whose Claude has reported
+// conversation conv, its stub's argv record read and removed.
+func (e *env) reportedSession(t *testing.T, slug, conv string) *model.Session {
+	t.Helper()
+	ctx := context.Background()
+	s, err := e.app.NewSession(ctx, slug, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.argv(t, s.ID)
+	os.Remove(filepath.Join(e.out, fmt.Sprintf("argv-%d", s.ID)))
+	if err := e.app.Store.SetClaudeSessionID(ctx, s.ID, conv, e.app.now()); err != nil {
+		t.Fatal(err)
+	}
+	return e.session(t, s.ID)
+}
+
+// failUpdate makes the store's updates of sessions that match when (a
+// SQL condition on OLD and NEW) fail, until the returned func is called.
+func failUpdate(t *testing.T, e *env, when string) func() {
+	t.Helper()
+	db, err := sql.Open("sqlite", e.app.Paths.DB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	if _, err := db.Exec(`CREATE TRIGGER fail BEFORE UPDATE ON sessions WHEN ` + when +
+		` BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END`); err != nil {
+		t.Fatal(err)
+	}
+	return func() {
+		t.Helper()
+		if _, err := db.Exec(`DROP TRIGGER fail`); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// A restart that cannot close all the sessions of the task (a session's
+// state write fails) goes no further: what it closed is resumed, and the
+// error says what failed, the resume of what it could not stop included.
+func TestRestartTaskCloseFails(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	task := e.task(t, "plain", model.StatusActive, true)
+	a := e.reportedSession(t, "plain", "cid-a")
+	b := e.reportedSession(t, "plain", "cid-b")
+	failUpdate(t, e, fmt.Sprintf("OLD.id = %d AND NEW.state = 'stopped'", b.ID))
+
+	changed := false
+	n, ran, err := e.app.restartTask(ctx, task, true, "restart", func(context.Context) { changed = true })
+	if n != 0 || ran || changed || err == nil || !strings.Contains(err.Error(), "task plain: close its sessions: ") ||
+		!strings.Contains(err.Error(), "disk I/O error") || !strings.Contains(err.Error(), fmt.Sprintf("session %d: ", b.ID)) {
+		t.Fatalf("restartTask = %d, %v, %v (changed %v)", n, ran, err, changed)
+	}
+	if argv := e.argv(t, a.ID); !slices.Equal(argv, []string{"--resume=cid-a"}) {
+		t.Errorf("closed session resumed with %q", argv)
+	}
+	if got := e.session(t, a.ID); got.TmuxTarget == a.TmuxTarget || !got.State.Live() {
+		t.Errorf("closed session not resumed: %+v", got)
+	}
+	if _, err := os.Stat(filepath.Join(e.out, fmt.Sprintf("argv-%d", b.ID))); err == nil {
+		t.Error("the session that could not be stopped was launched again")
+	}
+}
+
+// resumeSessions resumes what it can and says why not the rest: a session
+// with a live window again is left as it is (someone resumed it), and an
+// unknown one and one whose claim fails are errors, the others resumed all
+// the same. Nothing to resume does nothing; a task closed meanwhile is an
+// error, its sessions left closed.
+func TestResumeSessionsPartly(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	task := e.task(t, "plain", model.StatusActive, true)
+	s2 := e.reportedSession(t, "plain", "cid-2")
+	s3 := e.reportedSession(t, "plain", "cid-3")
+	closed, err := e.app.stopSessions(ctx, task)
+	if err != nil || len(closed) != 2 || !slices.Contains(closed, s2.ID) || !slices.Contains(closed, s3.ID) {
+		t.Fatalf("stopSessions = %v, %v", closed, err)
+	}
+	s1 := e.reportedSession(t, "plain", "cid-1")
+	allow := failUpdate(t, e, fmt.Sprintf("OLD.id = %d AND NEW.state = 'idle'", s3.ID))
+	argv := func(id int64) bool {
+		_, err := os.Stat(filepath.Join(e.out, fmt.Sprintf("argv-%d", id)))
+		return err == nil
+	}
+
+	n, err := e.app.resumeSessions(ctx, task, []int64{s1.ID, 99999, s2.ID, s3.ID})
+	if n != 1 || err == nil || !strings.Contains(err.Error(), "session 99999: ") ||
+		!strings.Contains(err.Error(), fmt.Sprintf("claim session %d: ", s3.ID)) || strings.Contains(err.Error(), fmt.Sprintf("session %d:", s1.ID)) {
+		t.Fatalf("resumeSessions = %d, %v", n, err)
+	}
+	if got := e.session(t, s1.ID); got.TmuxTarget != s1.TmuxTarget || argv(s1.ID) {
+		t.Errorf("the session running again was touched: %+v", got)
+	}
+	if got := e.argv(t, s2.ID); !slices.Equal(got, []string{"--resume=cid-2"}) || !e.session(t, s2.ID).State.Live() {
+		t.Errorf("s2 resumed with %q", got)
+	}
+	if got := e.session(t, s3.ID); got.State != model.StateStopped || argv(s3.ID) {
+		t.Errorf("s3, its claim failed: %+v", got)
+	}
+	allow()
+
+	if n, err := e.app.resumeSessions(ctx, task, nil); n != 0 || err != nil {
+		t.Errorf("nothing to resume: %d, %v", n, err)
+	}
+	if err := e.app.Store.SetTaskStatus(ctx, task.ID, model.StatusDone); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := e.app.resumeSessions(ctx, task, []int64{s3.ID}); n != 0 || err == nil || !strings.Contains(err.Error(), "cannot start sessions in it") {
+		t.Errorf("task closed: %d, %v", n, err)
+	}
+	if got := e.session(t, s3.ID); got.State != model.StateStopped || argv(s3.ID) {
+		t.Errorf("s3 in the closed task: %+v", got)
 	}
 }
 

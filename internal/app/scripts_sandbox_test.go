@@ -20,9 +20,11 @@ import (
 // in the task container (sandbox.ScriptArgs). It records its arguments,
 // NUL-separated, in a file of its own in $1 of the template, then runs the
 // command after the container here: in the -w dir, with only the -e
-// variables and a PATH, as a container would, and in a session of its own
-// (setsid -w), as dockerd's process is: a signal to the docker client's
-// process group does not reach it.
+// variables and a PATH, as a container would (a variable given by name
+// takes its value from the stub's environment, as docker exec does, and is
+// left out if unset there), and in a session of its own (setsid -w), as
+// dockerd's process is: a signal to the docker client's process group does
+// not reach it.
 const dockerExecStub = `#!/bin/sh
 printf '%%s\0' "$@" > %q/exec-$$
 [ "$1" = exec ] || exit 1
@@ -32,7 +34,12 @@ while [ $# -gt 0 ]; do
 	case $1 in
 	-u) shift 2 ;;
 	-w) w=$2; shift 2 ;;
-	-e) set -- "$@" "$2"; shift 2; ne=$((ne + 1)) ;;
+	-e)
+		case $2 in
+		*=*) set -- "$@" "$2"; ne=$((ne + 1)) ;;
+		*) if v=$(printenv "$2"); then set -- "$@" "$2=$v"; ne=$((ne + 1)); fi ;;
+		esac
+		shift 2 ;;
 	*) break ;;
 	esac
 done
@@ -129,6 +136,8 @@ name = "docs"
 mode = "ro"
 [env]
 FOO = "bar"
+TOKEN = "project-secret"
+HOME = "/home/project"
 ATL_PORT_OFFSET = "9999"
 ATL_SCRIPT = "forged"
 `)
@@ -152,11 +161,22 @@ ATL_SCRIPT = "forged"
 	if !slices.Equal(args[:5], []string{"exec", "-u", user, "-w", wt}) || !slices.Contains(args, fakeContainerID) {
 		t.Errorf("docker %q", args)
 	}
+	// The project's env goes by name: its values are on no command line
+	// (ps shows it to every local user). HOME, which the docker client
+	// reads, goes by value.
+	if !slices.Contains(args, "TOKEN") || !slices.Contains(args, "FOO") || !slices.Contains(args, "HOME=/home/project") {
+		t.Errorf("docker %q: the project's env is not passed on", args)
+	}
+	for _, a := range args {
+		if strings.Contains(a, "project-secret") || strings.HasPrefix(a, "FOO=") {
+			t.Errorf("docker argument %q: a project env value on the command line", a)
+		}
+	}
 	if got := strings.TrimSpace(readFile(t, filepath.Join(wt, "pwd.out"))); got != wt {
 		t.Errorf("setup ran in %s, want %s", got, wt)
 	}
 	env := readFile(t, filepath.Join(wt, "env.out"))
-	for _, want := range []string{"FOO=bar", "ATL_REPO=api", "ATL_WORKTREE=" + wt, "ATL_TASK=" + task.Slug,
+	for _, want := range []string{"FOO=bar", "TOKEN=project-secret", "HOME=/home/project", "ATL_REPO=api", "ATL_WORKTREE=" + wt, "ATL_TASK=" + task.Slug,
 		"ATL_TASK_DIR=" + e.app.Paths.TaskDir(task.Slug), "ATL_BRANCH=atl/boxed-setup",
 		"ATL_PORT_OFFSET=" + strconv.Itoa(task.PortOffset), "PATH=" + sandbox.RunMount + "/bin:",
 		"COMPOSE_PROJECT_NAME=" + sandbox.ComposeProject(e.app.sandboxID(task))} {
@@ -171,7 +191,7 @@ ATL_SCRIPT = "forged"
 	}
 
 	// atl add: the new repo's setup, in a container that has it.
-	if _, err := e.app.AddRepo(ctx, task.Slug, RepoArg{Name: "lib", Mode: model.ModeRW}, true); err != nil {
+	if _, err := addOneRepo(ctx, e.app, task.Slug, RepoArg{Name: "lib", Mode: model.ModeRW}, true); err != nil {
 		t.Fatal(err)
 	}
 	lib := e.app.Paths.WorktreePath(task.Slug, "lib")
@@ -412,5 +432,31 @@ name = "api"
 	}
 	if len(fd.calls) != 0 {
 		t.Errorf("docker %q", fd.calls)
+	}
+}
+
+// TestScriptExecEnv: a script's variables go to docker exec by name, their
+// values in the docker client's environment over atl's; those the docker
+// client reads itself, and PATH and SHELL, go by value and leave its
+// environment alone.
+func TestScriptExecEnv(t *testing.T) {
+	t.Setenv("TOKEN", "atl's")
+	t.Setenv("DOCKER_HOST", "unix:///atl.sock")
+	t.Setenv("LD_PRELOAD", "")
+	keys, env := scriptExecEnv(map[string]string{"TOKEN": "s3cret", "DOCKER_HOST": "tcp://x:1",
+		"https_proxy": "http://p", "HOME": "/h", "LD_PRELOAD": "/x.so", "PATH": "/p", "ATL_REPO": "api"})
+	slices.Sort(keys)
+	want := []string{"ATL_REPO", "DOCKER_HOST=tcp://x:1", "HOME=/h", "LD_PRELOAD=/x.so", "PATH=/p", "TOKEN", "https_proxy=http://p"}
+	if !slices.Equal(keys, want) {
+		t.Errorf("keys = %q, want %q", keys, want)
+	}
+	cmd := exec.Command("sh", "-c", `printf '%s|%s|%s|%s' "$TOKEN" "$ATL_REPO" "$DOCKER_HOST" "$LD_PRELOAD"`)
+	cmd.Env = env
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(out); got != "s3cret|api|unix:///atl.sock|" {
+		t.Errorf("docker client environment: %q", got)
 	}
 }

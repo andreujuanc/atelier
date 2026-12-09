@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -59,7 +58,7 @@ const imageHarnessProbe = "atl-image-harnesses"
 
 // imageHarnessProbeArgs is the docker command (for App.Docker) that
 // prints, one per line, which harness binaries are on a session's PATH in
-// image (an image ID): harnessProbeArgs's script in a throwaway container
+// image (an image ID): harnessProbeScript in a throwaway container
 // of the image, never pulled, with no network, with agyImageProbeArgs's
 // PATH: the project's (path, if not "") or the image's. The binaries are
 // the script's arguments.
@@ -68,9 +67,7 @@ func imageHarnessProbeArgs(image, path string) []string {
 	if path != "" {
 		args = append(args, "-e", "PATH="+path)
 	}
-	args = append(args, "--entrypoint", "sh", image, "-c",
-		`PATH=`+filepath.Dir(sandbox.InBin)+`:$PATH; for b; do command -v "$b" >/dev/null 2>&1 && printf '%s\n' "$b"; done; exit 0`,
-		imageHarnessProbe)
+	args = append(args, "--entrypoint", "sh", image, "-c", harnessProbeScript, imageHarnessProbe)
 	for _, h := range harness.All() {
 		args = append(args, h.Binary())
 	}

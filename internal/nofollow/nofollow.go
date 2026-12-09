@@ -7,10 +7,12 @@
 // symlink anywhere on the way, the last component included, is an error
 // (ErrSymlink), never followed, so a task that swaps a directory or a file
 // for a symlink cannot make atl read, write, create, rename or remove
-// anything outside the Dir. Files are opened without blocking and only
-// regular ones are read (ErrNotRegular), so a FIFO or a device cannot hang
-// or feed atl. Writes go to a new temporary file that is then renamed over
-// the target: a symlink at the target is replaced, not written through.
+// anything outside the Dir. A file to read is first opened by path only
+// (O_PATH: nothing is opened for reading and no driver runs) and reopened
+// only if it is a regular file (else ErrNotRegular), so a FIFO or a device
+// can neither hang nor feed atl, nor be opened by it at all. Writes go to a
+// new temporary file that is then renamed over the target: a symlink at the
+// target is replaced, not written through.
 //
 // What is under the Dir is still the task's: atl must treat what it reads as
 // data, and a file it wrote can be changed afterwards.
@@ -25,6 +27,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -55,6 +58,22 @@ func Open(path string) (*Dir, error) {
 		return nil, pathErr("open", path, err)
 	}
 	return &Dir{fd: fd, path: path}, nil
+}
+
+// OpenDir opens the directory rel under d as a Dir of its own, following
+// no symlink on the way or at rel itself (ErrSymlink). Its Path is d's
+// joined with rel.
+func (d *Dir) OpenDir(rel string) (*Dir, error) {
+	fd, base, err := d.parent("open", rel)
+	if err != nil {
+		return nil, err
+	}
+	defer d.closeParent(fd)
+	sub, err := unix.Openat(fd, base, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, pathErr("open", d.join(rel), err)
+	}
+	return &Dir{fd: sub, path: d.join(rel)}, nil
 }
 
 // Close closes d.
@@ -160,32 +179,35 @@ func (d *Dir) Readlink(rel string) (string, error) {
 }
 
 // OpenFile opens the regular file rel for reading, without following a
-// symlink and without blocking on a FIFO or device.
+// symlink. Anything else (a FIFO, device, socket or directory) is
+// ErrNotRegular and is never opened itself: rel is opened by path only
+// (O_PATH) and checked by fstat, and only a regular file is then reopened
+// for reading, the same inode, through /proc/self/fd.
 func (d *Dir) OpenFile(rel string) (*os.File, error) {
 	fd, base, err := d.parent("open", rel)
 	if err != nil {
 		return nil, err
 	}
 	defer d.closeParent(fd)
-	f, err := unix.Openat(fd, base, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
-	if errors.Is(err, unix.ENXIO) {
-		// What open(2) says of a unix socket (or a device with no driver).
-		err = ErrNotRegular
-	}
+	p, err := unix.Openat(fd, base, unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return nil, pathErr("open", d.join(rel), err)
 	}
+	defer unix.Close(p)
 	var st unix.Stat_t
-	if err := unix.Fstat(f, &st); err != nil {
-		unix.Close(f)
+	if err := unix.Fstat(p, &st); err != nil {
 		return nil, pathErr("open", d.join(rel), err)
 	}
-	if st.Mode&unix.S_IFMT != unix.S_IFREG {
-		unix.Close(f)
+	switch st.Mode & unix.S_IFMT {
+	case unix.S_IFREG:
+	case unix.S_IFLNK: // O_PATH|O_NOFOLLOW opens a symlink itself, not ELOOP
+		return nil, &fs.PathError{Op: "open", Path: d.join(rel), Err: ErrSymlink}
+	default:
 		return nil, &fs.PathError{Op: "open", Path: d.join(rel), Err: ErrNotRegular}
 	}
-	if err := unix.SetNonblock(f, false); err != nil {
-		unix.Close(f)
+	// No O_NOFOLLOW: the magic link is followed, to p's own inode.
+	f, err := unix.Open("/proc/self/fd/"+strconv.Itoa(p), unix.O_RDONLY|unix.O_NOCTTY|unix.O_CLOEXEC, 0)
+	if err != nil {
 		return nil, pathErr("open", d.join(rel), err)
 	}
 	return os.NewFile(uintptr(f), d.join(rel)), nil
@@ -223,7 +245,14 @@ func (d *Dir) WriteFile(rel string, data []byte, perm os.FileMode) error {
 	if _, err := rand.Read(rnd[:]); err != nil {
 		return err
 	}
-	tmp := "." + base + ".tmp" + hex.EncodeToString(rnd[:])
+	// The temporary name adds 17 bytes to base: cut base so that it stays
+	// within NAME_MAX (255) for any valid base. The random part and O_EXCL
+	// keep it unique, and it is renamed or removed before WriteFile returns.
+	prefix := base
+	if len(prefix) > 200 {
+		prefix = prefix[:200]
+	}
+	tmp := "." + prefix + ".tmp" + hex.EncodeToString(rnd[:])
 	f, err := unix.Openat(fd, tmp, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
 	if err != nil {
 		return pathErr("write", d.join(rel), err)
@@ -312,6 +341,20 @@ func (d *Dir) CreateExcl(rel string, data []byte, perm os.FileMode) error {
 	if werr != nil {
 		unix.Unlinkat(fd, base, 0)
 		return pathErr("create", d.join(rel), werr)
+	}
+	return nil
+}
+
+// Symlink creates rel, a symlink to target (taken as it is: neither checked
+// nor followed); anything already at rel is an error (fs.ErrExist).
+func (d *Dir) Symlink(target, rel string) error {
+	fd, base, err := d.parent("symlink", rel)
+	if err != nil {
+		return err
+	}
+	defer d.closeParent(fd)
+	if err := unix.Symlinkat(target, fd, base); err != nil {
+		return pathErr("symlink", d.join(rel), err)
 	}
 	return nil
 }

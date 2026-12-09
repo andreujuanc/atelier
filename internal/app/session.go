@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"strconv"
 	"strings"
 	"syscall"
 
@@ -96,7 +95,11 @@ func (a *App) launch(ctx context.Context, t *model.Task, s *model.Session, dir, 
 		// argument it would be an option (claude's is joined to --resume).
 		return "", fmt.Errorf("conversation id %q looks like an option; not resuming it", resumeID)
 	}
-	if err := a.prepareTaskDir(ctx, t, h); err != nil {
+	tag, err := a.windowTag(ctx, s.ID)
+	if err != nil {
+		return "", err
+	}
+	if err := a.prepareTaskDir(t, h); err != nil {
 		return "", fmt.Errorf("prepare task dir: %w", err)
 	}
 	// Its settings as atelier.toml has them now: an edit (atl harness
@@ -138,18 +141,20 @@ func (a *App) launch(ctx context.Context, t *model.Task, s *model.Session, dir, 
 		// It names the container by the ID ensureSandbox checked to be atl's
 		// own: the token goes there.
 		var container string
+		var img *launchImage
 		if selected != nil {
-			container = selected.container
+			container, img = selected.container, selected.image
 		} else {
-			if container, err = a.ensureContainer(ctx, t); err != nil {
+			img = a.newLaunchImage(t)
+			if container, err = a.ensureContainer(ctx, t, img); err != nil {
 				return "", fmt.Errorf("sandbox: %w", err)
 			}
-			if err := a.checkHarnessAvailable(ctx, t, h, container); err != nil {
+			if err := a.checkHarnessAvailable(ctx, t, h, container, img); err != nil {
 				return "", err
 			}
 		}
 		if h.Name() == harness.Antigravity {
-			if err := a.agyMountMissing(ctx, t, container); err != nil {
+			if err := a.agyMountMissing(ctx, t, container, img); err != nil {
 				return "", err
 			}
 			// Its config dir is mounted at ~/.gemini (sandboxSpecFor); its
@@ -161,10 +166,11 @@ func (a *App) launch(ctx context.Context, t *model.Task, s *model.Session, dir, 
 		for k, v := range h.ContainerEnv() {
 			env[k] = v
 		}
-		// The window takes the token from the tmux server's global
-		// environment: set from atl's own (current) one, or the stored
-		// token, on tmux's standard input, in the same tmux call that
-		// creates the window, and the server if none runs yet.
+		// The window gets the token (from atl's own, current,
+		// environment, or the stored one) in its own environment only
+		// (tmux.WindowSpec.SecretEnv): never on a command line, nor in
+		// the tmux server's or session's environment, which other
+		// windows (a shell the user opens) inherit.
 		// The window starts docker exec so that the agent has the window's
 		// size from its first frame on (sandbox.WindowArgv).
 		argv = sandbox.WindowArgv(attachFollows(ctx), a.sandboxArgv(container, dir, env, auth, argv))
@@ -176,8 +182,8 @@ func (a *App) launch(ctx context.Context, t *model.Task, s *model.Session, dir, 
 		Dir:       dir,
 		Env:       a.windowEnv(env),
 		Argv:      argv,
-		Tag:       strconv.FormatInt(s.ID, 10),
-		GlobalEnv: auth,
+		Tag:       tag,
+		SecretEnv: auth,
 	})
 }
 
@@ -257,6 +263,13 @@ func (a *App) Resume(ctx context.Context, ref string) (int, error) {
 	if _, err := a.Recover(ctx); err != nil {
 		return 0, err
 	}
+	return a.resumeStopped(ctx, t)
+}
+
+// resumeStopped is Resume past its Recover, which the caller has run: it
+// ends t's stopped sessions that have no conversation id and claims and
+// relaunches the others, returning the number relaunched.
+func (a *App) resumeStopped(ctx context.Context, t *model.Task) (int, error) {
 	sessions, err := a.Store.ListSessions(ctx, t.ID)
 	if err != nil {
 		return 0, err
@@ -323,11 +336,11 @@ func (a *App) resumeClaimed(ctx context.Context, t *model.Task, id int64, dir st
 	if err == nil && s.Name == "" {
 		s.Name = sessionName(*s)
 	}
-	var tags map[string]string
+	var wins sessionWindows
 	if err == nil {
-		tags, err = a.Tmux.TaggedWindows(bg)
+		wins, err = a.sessionWindows(bg)
 	}
-	if live, ok := tags[strconv.FormatInt(id, 10)]; ok && err == nil {
+	if live, ok := wins.window(id); ok && err == nil {
 		if err := a.Store.AdoptLaunch(bg, id, live, s.Name); err != nil {
 			return "", fmt.Errorf("record live window %s: %w", live, err)
 		}
@@ -356,7 +369,7 @@ func (a *App) resumeClaimed(ctx context.Context, t *model.Task, id int64, dir st
 	// session, which this caller now owns), sparing the new window. This runs
 	// after the launch so that, when the dead window was the tmux session's
 	// only one, the tmux session survives.
-	if _, kerr := a.Tmux.KillTaggedWindows(bg, strconv.FormatInt(id, 10), win); kerr != nil {
+	if kerr := a.killSessionWindows(bg, id, win); kerr != nil {
 		a.warnf("session %d: kill old windows: %v", id, kerr)
 	}
 	if err := a.Store.SetSessionLaunch(bg, id, win, s.Name); err != nil {
@@ -372,7 +385,8 @@ func (a *App) resumeClaimed(ctx context.Context, t *model.Task, id int64, dir st
 // It runs Recover first and attaches straight away only if one of the task's
 // sessions has a live tagged window: a tmux session holding nothing but dead
 // (remain-on-exit) windows does not count, so a crashed agent is relaunched
-// rather than attached to. A new session gets harnessName as NewSession's
+// rather than attached to. Stopped sessions are resumed as by Resume, without
+// a second Recover. A new session gets harnessName as NewSession's
 // explicit choice (a *harness.ChoiceError when one is needed); when no new
 // session starts, a harnessName given is ignored, with a warning.
 func (a *App) Open(ctx context.Context, ref, harnessName string) (*exec.Cmd, error) {
@@ -404,7 +418,7 @@ func (a *App) Open(ctx context.Context, ref, harnessName string) (*exec.Cmd, err
 	}
 	for _, s := range sessions {
 		if s.State == model.StateStopped && s.ClaudeSessionID != "" {
-			if _, err := a.Resume(ctx, t.Slug); err != nil {
+			if _, err := a.resumeStopped(ctx, t); err != nil {
 				fmt.Fprintf(a.out(), "warning: %v\n", err)
 			}
 			break
@@ -427,11 +441,11 @@ func (a *App) hasLiveWindow(ctx context.Context, t *model.Task, name string) (bo
 	if !a.Tmux.HasSession(ctx, name) {
 		return false, nil
 	}
-	tags, err := a.Tmux.TaggedWindows(ctx)
+	wins, err := a.sessionWindows(ctx)
 	if err != nil {
 		return false, err
 	}
-	if len(tags) == 0 {
+	if wins.empty() {
 		return false, nil
 	}
 	sessions, err := a.Store.ListSessions(ctx, t.ID)
@@ -439,7 +453,7 @@ func (a *App) hasLiveWindow(ctx context.Context, t *model.Task, name string) (bo
 		return false, err
 	}
 	for _, s := range sessions {
-		if _, ok := tags[strconv.FormatInt(s.ID, 10)]; ok {
+		if _, ok := wins.window(s.ID); ok {
 			return true, nil
 		}
 	}

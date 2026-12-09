@@ -61,8 +61,9 @@ expired). Installed means:
 - sandbox on: one `docker exec` in the task's container (started first if needed) running
   `command -v` for each binary, with a session's PATH (the project's `PATH` if it sets one, else
   the image's, after `/run/atl/bin`), bounded by a timeout;
-- sandbox off: the project's `PATH`, then atl's own. A window atl creates gets the PATH of the
-  tmux client that creates it (atl's), not the tmux server's, so atl's PATH is the window's.
+- sandbox off: the window's PATH: the project's `PATH` if it sets one (the window looks only
+  there), else atl's own. A window atl creates gets the PATH of the tmux client that creates it
+  (atl's), not the tmux server's, so without a project `PATH` atl's PATH is the window's.
 
 The login check only reads the environment and atl's files; no version probe runs at a session
 start. `harness.Select` picks among them (`harness.Options`):
@@ -180,7 +181,11 @@ comment lines right above it (unless they open the file) and its keys up to the 
 (the comment lines right before that table stay). A harness that is no header line of its own
 (`[harnesses]` with `claude = {}`, dotted `harnesses.claude = {}`), or two tables for one
 harness by its aliases, are left to edit by hand; so is adding a table when `harnesses` is
-set that way (a table after it is not valid TOML 1.0). Older atl binaries do not know
+set that way (a table after it is not valid TOML 1.0). Removing the default harness's table
+removes the `harness` line in the same rewrite: when either cannot go, the file is left as it
+was. atl's edits of the file (these, `SetHarness`, a harness's settings) lock its directory
+while they read and replace it, so the TUI and `atl harness` in a terminal never lose one
+another's. Older atl binaries do not know
 `[harnesses.*]`: they refuse an `atelier.toml` that has it (unknown keys are an error), so
 update atl everywhere that uses the workspace.
 
@@ -252,9 +257,12 @@ are two tables for one harness by its aliases), naming the setting:
   Code's `--resume`, `-r`, `--continue`, `-c`, `--session-id`, `--from-pr`, `--teleport`;
   agy's `--resume`, `--conversation`, `-r`, `--continue`, `-c`), fork it or keep it from being
   saved (Claude Code's `--fork-session`, `--no-session-persistence`), run a prompt and exit
-  (`--print`, `-p`; agy's `--prompt` too: a session is interactive), or the model's `--model`
-  (use `model`); with one dash or two, the value joined or not (combined short options are not
-  looked into);
+  (`--print`, `-p`; agy's `--prompt` too: a session is interactive), turn off atl's hooks in
+  the task's `.claude/settings.json`, and with them task state and the ro guard (Claude Code's
+  `--settings`, whose settings can have `disableAllHooks`, and `--setting-sources`, which can
+  leave out the project's: put settings in your user settings or in the task's
+  `.claude/settings.local.json` instead), or the model's `--model` (use `model`); with one dash
+  or two, the value joined or not (combined short options are not looked into);
 - a variable that is not a name, or that atl sets itself (`ATL_*`, `DOCKER_*`, `HOME`, `PATH`,
   `SHELL`, `TERM`, `CLAUDE_CONFIG_DIR`, `COMPOSE_PROJECT_NAME`, `GIT_CONFIG_GLOBAL`,
   `WAYLAND_DISPLAY`, a harness's `ContainerEnv`);
@@ -343,8 +351,8 @@ Tool events take matcher groups (`PreToolUse` and `PostToolUse`, matcher `*`), t
 plain handler list (agy ignores their matcher). Input is camelCase JSON, keys matched in any
 case; agy's `transcriptPath` is not recorded: atl finds a conversation's log by its id
 (`antigravity-cli/brain/<id>/.system_generated/logs/transcript_full.jsonl`), for `atl learn`,
-conversation titles and the session picker; the ids a row leaves (`/clear`) are recorded in
-`session_transcripts` ([learning.md](learning.md#antigravity-sessions)).
+`atl transcript`, conversation titles and the session picker; the ids a row leaves (`/clear`)
+are recorded in `session_transcripts` ([learning.md](learning.md#antigravity-sessions)).
 
 | agy event       | atl event        | effect |
 |-----------------|------------------|--------|
@@ -404,8 +412,8 @@ agy blocks the tool call unless stdout is exactly `{"decision":"allow"}` or
 `{"decision":"deny","reason":"..."}` and the exit 0, so the hook always prints one decision
 and exits 0: allow on internal errors (no database, no gate, a panic, an unreadable
 `--harness`), as Claude Code's guard does, but deny for an input too large to check. Checked
-are the args `Path`, `TargetFile`, `File`, `FilePath` and `AbsolutePath` (any case), each with
-its percent-decoded form too. A `file:` URI is taken as its local path; another scheme, or a
+are the args `Path`, `TargetFile`, `File`, `FilePath`, `AbsolutePath` and `NotebookPath` (any
+case, `_` and `-` ignored: `target_file` too), each with its percent-decoded form too. A `file:` URI is taken as its local path; another scheme, or a
 `file:` URI that is not a local absolute path, is denied (atl cannot tell where it writes).
 Tools that only read (`read_file`, `list_dir`, ...: `agyReadOnlyTools`) and those with no path
 argument (`run_command`, ...) are let through without a word. In a task container the request
@@ -528,7 +536,11 @@ Three ways, which can be combined (the variables win in agy over the stored logi
   Each task container whose image has agy then gets the token file bind-mounted **read-only**
   at `~/.gemini/antigravity-cli/antigravity-oauth-token` (over the task's own config dir; the
   mount is in the spec only while the file exists, so the container is replaced, once idle,
-  when it appears or goes). Before that, whatever the task left at that path (a symlink, a
+  when it appears or goes). A new login replaces the stored file, which a running container
+  never sees through its mount of the old one: the container's label `atelier.agy-login` (a
+  short SHA-256 of the token, part of the spec) changes with it, so the container is replaced
+  too, once idle (until then the stale warning names `atl restart`).
+  Before the mount, whatever the task left at that path (a symlink, a
   directory, a FIFO, `antigravity-cli` itself as a symlink) is removed without following it
   and an empty file made for the mount; a regular file is left (hidden under the mount, never
   read). agy refreshes an expired access token in memory and only logs that it cannot save

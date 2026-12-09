@@ -160,19 +160,3 @@ func TestLearnExtractsAgy(t *testing.T) {
 		t.Errorf("annotated title %q, %v", d.SessionTitles[sessions[0].ID], err)
 	}
 }
-
-func TestPbtxtTitle(t *testing.T) {
-	for in, want := range map[string]string{
-		`title:"Replying With Ok"`:           "Replying With Ok",
-		"other: 1\ntitle: \"Two\\nLines\"\n": "Two Lines",
-		`title:"unterminated`:                "",
-		`subtitle:"x"`:                       "",
-		`title: 3`:                           "",
-		`title:"esc \x1b[31m red"`:           "esc [31m red",
-		`title:"a\"b" extra:"c"`:             `a"b`,
-	} {
-		if got := pbtxtTitle(in); got != want {
-			t.Errorf("%q: %q, want %q", in, got, want)
-		}
-	}
-}

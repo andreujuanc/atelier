@@ -3,10 +3,12 @@ package app
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/andreujuanc/atelier/internal/model"
@@ -232,6 +234,64 @@ func TestFailedCloseLeavesSessionsResumable(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestCloseInterruptedInTeardownStaysOpen: an interrupt (ctx cancelled)
+// before anything is removed leaves the task open, its worktree in place
+// and its sessions resumable, even with --force (which only goes on past
+// a failed teardown).
+func TestCloseInterruptedInTeardownStaysOpen(t *testing.T) {
+	e := newTaskEnv(t)
+	e.addRepo(t, "api", "main")
+	marker := filepath.Join(t.TempDir(), "started")
+	e.writeProject(t, "shop", `
+teardown = 'touch "$MARKER"; exec sleep 300'
+[[repos]]
+name = "api"
+[env]
+MARKER = "`+marker+`"
+`)
+	task, err := e.app.NewTask(context.Background(), NewTaskOpts{Title: "td int", Project: "shop"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &model.Session{TaskID: task.ID, State: model.StateIdle, ClaudeSessionID: "cid"}
+	if err := e.app.Store.CreateSession(context.Background(), s); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := e.app.Done(ctx, task.Slug, true)
+		done <- err
+	}()
+	for deadline := time.Now().Add(20 * time.Second); !exists(marker) && time.Now().Before(deadline); {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !exists(marker) {
+		t.Fatal("the teardown did not start")
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Done = %v, want context.Canceled", err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("Done did not return after the cancel")
+	}
+	bg := context.Background()
+	if st, _ := e.app.Store.GetTask(bg, task.ID); st.Status != model.StatusActive {
+		t.Fatalf("status %s", st.Status)
+	}
+	if !exists(e.app.Paths.WorktreePath(task.Slug, "api")) {
+		t.Fatal("worktree removed")
+	}
+	git(t, e.canonical("api"), "rev-parse", "--verify", "refs/heads/atl/td-int")
+	if got, _ := e.app.Store.GetSession(bg, s.ID); got.State != model.StateStopped {
+		t.Fatalf("session %s, want stopped", got.State)
 	}
 }
 

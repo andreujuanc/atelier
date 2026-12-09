@@ -18,9 +18,6 @@ import (
 	"github.com/andreujuanc/atelier/internal/sandbox"
 )
 
-// settingKeys are atelier.toml's keys, in the order of the design's table.
-var settingKeys = []string{"repos", "git_config", "context", "tmux_socket", "harness", "sandbox.image", "sandbox.mounts", "sandbox.context", "sandbox.registries"}
-
 // getKey returns setting key of c; sandbox.mounts joined with ':' (a
 // mount never contains one).
 func getKey(c *Config, key string) string {
@@ -105,20 +102,11 @@ func fill(dst *Config, src Config, from map[string]string, source func(key strin
 // environment.
 var envFillKeys = []string{"repos", "context", "sandbox.image", "sandbox.mounts", "sandbox.context", "sandbox.registries"}
 
-// keyVar is the environment variable of a setting.
-func keyVar(key string) string {
-	for v, k := range envKeys {
-		if k == key {
-			return v
-		}
-	}
-	return ""
-}
-
 // envConfig is the settings the user's environment gives `atl workspace
-// new` ($ATL_REPOS, $ATL_SANDBOX_MOUNTS, $ATL_SANDBOX_IMAGE,
-// $ATL_SANDBOX_CONTEXT, $ATL_CONTEXT); values atl set itself for a
-// workspace (see AtlSet) are not taken: they are that workspace's.
+// new`: the variables of envFillKeys ($ATL_REPOS, $ATL_CONTEXT,
+// $ATL_SANDBOX_IMAGE, $ATL_SANDBOX_MOUNTS, $ATL_SANDBOX_CONTEXT,
+// $ATL_SANDBOX_REGISTRIES); values atl set itself for a workspace (see
+// AtlSet) are not taken: they are that workspace's.
 func envConfig() Config {
 	var c Config
 	for _, k := range envFillKeys {
@@ -126,11 +114,6 @@ func envConfig() Config {
 	}
 	return c
 }
-
-// FillFromEnv sets the settings c does not have from the user's
-// environment (see envConfig), so that `atl workspace new` run in an old
-// box writes that box's settings.
-func FillFromEnv(c *Config) { fill(c, envConfig(), nil, nil) }
 
 // Plan is what Create writes for a new or adopted workspace, as Prepare
 // computed it (without writing anything).
@@ -225,7 +208,7 @@ func Prepare(root, name string, flags Config) (*Plan, error) {
 		return nil, err
 	}
 	dir := filepath.Join(root, name)
-	if err := CheckSocketBudget(dir); err != nil {
+	if err := checkSocketBudget(dir); err != nil {
 		return nil, err
 	}
 	if _, err := os.Lstat(filepath.Join(dir, File)); err == nil {
@@ -393,8 +376,14 @@ func (p *Plan) Write() error {
 		buf.Reset()
 		buf.WriteString(out)
 	}
+	// The database, config and logs are the user's alone; tasks holds the
+	// worktrees, created like any other checkout.
 	for _, d := range []string{"tasks", "data", "config", "state"} {
-		if err := os.MkdirAll(filepath.Join(p.Dir, d), 0o755); err != nil {
+		perm := os.FileMode(0o700)
+		if d == "tasks" {
+			perm = 0o755
+		}
+		if err := os.MkdirAll(filepath.Join(p.Dir, d), perm); err != nil {
 			return err
 		}
 	}
@@ -513,7 +502,7 @@ func (e *AdoptDBError) Error() string {
 // reposKnown reports whether adopting dir finds its repos without a flag:
 // in its .devcontainer/devcontainer.json or the user's $ATL_REPOS.
 func reposKnown(dir string) bool {
-	if UserEnv("ATL_REPOS") != "" {
+	if UserEnv(ReposVar) != "" {
 		return true
 	}
 	im, found, err := readDevcontainer(dir)

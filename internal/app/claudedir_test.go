@@ -41,7 +41,7 @@ func TestSeedCopyForbiddenNamesStartingWithDots(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer d.Close()
-	c := &seedCopy{forbidden: forbiddenSources(user), dst: d}
+	c := newSeedCopy(user, d)
 	if err := c.refresh(filepath.Join(user, "skills"), "skills"); err != nil {
 		t.Fatal(err)
 	}
@@ -50,6 +50,65 @@ func TestSeedCopyForbiddenNamesStartingWithDots(t *testing.T) {
 	}
 	if got := readFile(t, filepath.Join(dst, "skills", "..fine.md")); got != "fine" {
 		t.Errorf("skills/..fine.md = %q", got)
+	}
+}
+
+// TestSeedCopyFollowsSymlinksNotIntoUserDir: symlinks in a copied
+// directory are followed out of the user's Claude dir, and into it only to
+// what is copied anyway (a top-level entry that is a symlink in it, too);
+// never to anything else Claude Code keeps there (the input history, IDE
+// lock files).
+func TestSeedCopyFollowsSymlinksNotIntoUserDir(t *testing.T) {
+	user := t.TempDir()
+	outside := t.TempDir()
+	files := map[string]string{
+		filepath.Join(user, "history.jsonl"):             "SECRET-HISTORY",
+		filepath.Join(user, "ide", "1.lock"):             "SECRET-IDE-TOKEN",
+		filepath.Join(user, "skills", "own", "SKILL.md"): "own",
+		filepath.Join(user, "my-agents", "a.md"):         "agent",
+		filepath.Join(outside, "skill", "SKILL.md"):      "ext",
+	}
+	for p, s := range files {
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(s), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	links := map[string]string{
+		filepath.Join(user, "skills", "h"):   "../history.jsonl",
+		filepath.Join(user, "skills", "i"):   "../ide",
+		filepath.Join(user, "skills", "dup"): "own",
+		filepath.Join(user, "skills", "ext"): filepath.Join(outside, "skill"),
+		filepath.Join(user, "agents"):        "my-agents",
+	}
+	for p, target := range links {
+		if err := os.Symlink(target, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dst := t.TempDir()
+	d, err := nofollow.Open(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	c := newSeedCopy(user, d)
+	for _, name := range []string{"skills", "agents"} {
+		if err := c.refresh(filepath.Join(user, name), name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, p := range []string{"skills/h", "skills/i"} {
+		if _, err := os.Lstat(filepath.Join(dst, p)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s (elsewhere in the user's Claude dir) was carried over: %v", p, err)
+		}
+	}
+	for p, want := range map[string]string{"skills/ext/SKILL.md": "ext", "skills/own/SKILL.md": "own", "skills/dup/SKILL.md": "own", "agents/a.md": "agent"} {
+		if got := readFile(t, filepath.Join(dst, p)); got != want {
+			t.Errorf("%s = %q, want %q", p, got, want)
+		}
 	}
 }
 
@@ -182,5 +241,46 @@ func TestWriteClaudeStateTrustsEach(t *testing.T) {
 	if len(st.Projects) != 3 || !st.Projects[taskDir].Trusted || !st.Projects[docs].Trusted || !st.Projects[real].Trusted ||
 		len(st.Projects[docs].Tools) != 1 {
 		t.Errorf("projects: %+v", st.Projects)
+	}
+}
+
+// TestSecretEnvName: the names of the settings' env block that look like
+// they hold a secret, in any case; the others are kept.
+func TestSecretEnvName(t *testing.T) {
+	for _, name := range []string{
+		"GITHUB_TOKEN", "MY_API_KEY", "NPM_SECRET", "Db_Password", "PGPASSWD", "GOOGLE_APPLICATION_CREDENTIALS",
+		"OAUTH_CLIENT", "aws_profile", "ANTHROPIC_CUSTOM_HEADERS", "OTEL_EXPORTER_OTLP_HEADERS",
+		"OTEL_EXPORTER_OTLP_LOGS_HEADERS", "DATABASE_URL", "app_database_url", "SENTRY_DSN", "DB_PASS",
+		"MYSQL_PWD", "SESSION_COOKIE",
+	} {
+		if !secretEnvName(name) {
+			t.Errorf("secretEnvName(%q) = false, want true", name)
+		}
+	}
+	for _, name := range []string{"EDITOR", "NODE_OPTIONS", "PWD", "ANTHROPIC_BASE_URL", "HTTPS_PROXY", "DATABASE", "PASSAGE"} {
+		if secretEnvName(name) {
+			t.Errorf("secretEnvName(%q) = true, want false", name)
+		}
+	}
+}
+
+// TestDropSettingsURLCredentials: an env variable whose value is a URL with
+// a password in it is dropped whatever its name; a URL without one, or
+// with a user only, and a value that is not a string are kept.
+func TestDropSettingsURLCredentials(t *testing.T) {
+	in := `{"env":{"HTTPS_PROXY":"http://u:SECRET@proxy:3128","ANTHROPIC_BASE_URL":" https://me:SECRET@gw.example/v1",` +
+		`"NO_PROXY":"localhost","HTTP_PROXY":"http://proxy:3128","GIT_URL":"ssh://git@github.com/x","DEBUG":1}}`
+	var got struct{ Env map[string]any }
+	if err := json.Unmarshal(dropSettings([]byte(in)), &got); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{"NO_PROXY": "localhost", "HTTP_PROXY": "http://proxy:3128", "GIT_URL": "ssh://git@github.com/x", "DEBUG": float64(1)}
+	if len(got.Env) != len(want) {
+		t.Errorf("env = %v, want %v", got.Env, want)
+	}
+	for k, v := range want {
+		if got.Env[k] != v {
+			t.Errorf("env[%s] = %v, want %v", k, got.Env[k], v)
+		}
 	}
 }

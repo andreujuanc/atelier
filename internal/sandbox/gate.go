@@ -475,11 +475,20 @@ func awaitHangup(conn net.Conn, done <-chan struct{}) bool {
 	}
 }
 
+// maxRequestBody is the largest JSON request body the gate reads (Docker's
+// clients send a few KiB).
+const maxRequestBody = 4 << 20
+
 func decodeBody(r *http.Request) (map[string]any, error) {
 	body := map[string]any{}
-	dec := json.NewDecoder(r.Body)
+	lr := &io.LimitedReader{R: r.Body, N: maxRequestBody + 1}
+	dec := json.NewDecoder(lr)
 	dec.UseNumber() // keep 64-bit numbers intact on the way through
-	if err := dec.Decode(&body); err != nil && err != io.EOF {
+	err := dec.Decode(&body)
+	if lr.N <= 0 { // cut short, err or not
+		return nil, fmt.Errorf("request body over %d MiB", maxRequestBody>>20)
+	}
+	if err != nil && err != io.EOF {
 		return nil, fmt.Errorf("unreadable request body: %v", err)
 	}
 	if body == nil { // "null"
@@ -828,6 +837,12 @@ func gateBuild(g *Gate, w http.ResponseWriter, r *http.Request, _ []string) {
 		g.deny(w, r, http.StatusForbidden, "build network mode "+q.Get("networkmode")+" is not allowed")
 	case q.Get("cgroupparent") != "":
 		g.deny(w, r, http.StatusForbidden, "build cgroup parent is not allowed")
+	case q.Has("securityopt"):
+		// The daemon refuses it on Linux today, even empty; without that
+		// the classic builder would run each RUN step with these options
+		// (seccomp, AppArmor, SELinux off), which a container create may
+		// not set either.
+		g.deny(w, r, http.StatusForbidden, "build security options are not allowed")
 	case q.Get("remote") != "":
 		// The daemon would fetch it itself, with the credentials of the
 		// host it runs on.
@@ -1463,7 +1478,8 @@ func (g *Gate) readOnlyMount(src string, m map[string]any) {
 // source checks the left side of a mount and returns what to mount instead:
 // a volume of this task (made, labelled, if none has the name and the name
 // is in the task's namespace), the gate's own socket in place of the Docker socket
-// (so nested Docker clients stay gated), or a path inside the task directory
+// or of InSocket, the task's $DOCKER_HOST, which testcontainers mounts into
+// Ryuk (so nested Docker clients stay gated), or a path inside the task directory
 // with its symlinks resolved. A path that resolves to one of ROMounts, or
 // into one, is allowed too, if it exists (the daemon would create a missing
 // bind source there), with ro true: it must be mounted read-only.
@@ -1486,7 +1502,7 @@ func (g *Gate) source(src string) (path string, ro bool, err error) {
 		}
 		return src, false, err
 	}
-	if oneOf(filepath.Clean(src), "/var/run/docker.sock", "/run/docker.sock") {
+	if oneOf(filepath.Clean(src), "/var/run/docker.sock", "/run/docker.sock", InSocket) {
 		return g.SocketHost, false, nil
 	}
 	real, err := resolveExisting(src)

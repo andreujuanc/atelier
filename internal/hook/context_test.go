@@ -20,6 +20,17 @@ import (
 	"github.com/andreujuanc/atelier/internal/store"
 )
 
+// renderContext is renderStartContext for a task outside a sandbox, with
+// no preferences snapshot.
+func renderContext(t model.Task, notes string, p config.Paths, envText string, now time.Time) string {
+	return renderSandboxContext(t, notes, p, envText, false, nil, now)
+}
+
+// renderSandboxContext is renderStartContext with no preferences snapshot.
+func renderSandboxContext(t model.Task, notes string, p config.Paths, envText string, sandboxed bool, roMounts []string, now time.Time) string {
+	return renderStartContext(t, notes, p, envText, "", sandboxed, roMounts, now)
+}
+
 // sessionStartContext checks that out is exactly one SessionStart hook
 // JSON object (plus a newline) and returns its additionalContext.
 func sessionStartContext(t *testing.T, out string) string {

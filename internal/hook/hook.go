@@ -24,6 +24,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime/debug"
@@ -37,6 +38,7 @@ import (
 	"github.com/andreujuanc/atelier/internal/model"
 	"github.com/andreujuanc/atelier/internal/sandbox"
 	"github.com/andreujuanc/atelier/internal/store"
+	"github.com/andreujuanc/atelier/internal/textutil"
 	"github.com/andreujuanc/atelier/internal/workspace"
 )
 
@@ -51,6 +53,7 @@ type Input struct {
 	ToolName         string          `json:"tool_name"`
 	ToolInput        json.RawMessage `json:"tool_input"`      // file_path / notebook_path
 	TranscriptPath   string          `json:"transcript_path"` // every event: the session's transcript JSONL
+	AgentID          string          `json:"agent_id"`        // tool events: the subagent making the call ("" for the main agent)
 	// BackgroundTasks (Stop) is the background work Claude still has in
 	// flight as it goes idle (absent from older Claude Code versions).
 	BackgroundTasks []BackgroundTask `json:"background_tasks"`
@@ -77,6 +80,11 @@ type Input struct {
 	// agent and not the user drives (see agyTransition).
 	hasPrompt, noPrompt bool
 }
+
+// maxHookSessions is how many live rows for Claudes atl did not launch a
+// sandboxed task keeps: a SessionStart through its gate that makes another
+// ends the oldest (Store.EndExtraHookSessions).
+const maxHookSessions = 16
 
 // db is the database a hook works on, and how much of it it may touch.
 type db struct {
@@ -108,18 +116,26 @@ const (
 	EventSessionEnd       = "SessionEnd"
 	EventPreToolUse       = "PreToolUse"
 	EventPostToolUse      = "PostToolUse"
+	// EventPermissionRequest comes as a permission prompt is about to be
+	// shown (its hook prints nothing: any decision would answer the
+	// prompt); EventPostToolUseFailure after a tool call that failed.
+	EventPermissionRequest  = "PermissionRequest"
+	EventPostToolUseFailure = "PostToolUseFailure"
 	// EventAssistantGuard is the atelier assistant's PreToolUse guard (see
 	// assistant.go); it never opens the database.
 	EventAssistantGuard = "AssistantGuard"
 	// EventAssistantStart is the atelier assistant's SessionStart (see
-	// assistant.go): it only reads the injection snapshot.
+	// assistant.go): it opens the database as the other hooks do
+	// (openStore: never creates it, but may migrate it) and reads only
+	// the injection snapshot; it writes no session state.
 	EventAssistantStart = "AssistantStart"
 )
 
 func knownEvent(e string) bool {
 	switch e {
 	case EventSessionStart, EventUserPromptSubmit, EventNotification, EventStop,
-		EventSessionEnd, EventPreToolUse, EventPostToolUse:
+		EventSessionEnd, EventPreToolUse, EventPostToolUse,
+		EventPermissionRequest, EventPostToolUseFailure:
 		return true
 	}
 	return false
@@ -137,7 +153,9 @@ const (
 	dbBusyTimeout = 500 * time.Millisecond
 )
 
-// Main runs `atl hook <args...>`: args[0] is the event name. It reads the
+// Main runs `atl hook <args...>`: args[0] is the event name, after an
+// optional --harness flag (harnessArg); -w/--workspace flags anywhere
+// before a "--" set $ATL_WORKSPACE for the run (workspaceArg). It reads the
 // hook JSON from stdin and returns the process exit code: 2 only when the
 // ro guard blocks a tool call, 0 otherwise. Errors are appended to
 // Paths.HookLog(). The only stdout output is the SessionStart task context
@@ -150,18 +168,29 @@ func Main(args []string) int {
 }
 
 func run(args []string, stdin io.Reader, stdout, stderr io.Writer, env func(string) string) int {
+	wsName, args, wsErr := workspaceArg(args)
+	if wsErr == nil {
+		defer setWorkspace(wsName)()
+	}
 	h, args, err := harnessArg(args)
+	if err == nil && wsErr != nil {
+		err = wsErr
+	}
 	if err != nil {
-		// No harness to answer in the format of: log, and print nothing,
-		// but for a PreToolUse: only Antigravity's hooks name a harness,
-		// and agy blocks the tool call of a PreToolUse that prints no
-		// decision, so it gets agy's allow.
+		// A bad --harness (no harness to answer in the format of) or a -w
+		// without its value: log, and print nothing, but for a PreToolUse
+		// of Antigravity or of no known harness: only Antigravity's hooks
+		// name a harness, and agy blocks the tool call of a PreToolUse
+		// that prints no decision, so it gets agy's allow. Never exit 2,
+		// which blocks Claude Code's tool call.
 		var p config.Paths
 		if env(sandbox.InEnv) == "" {
-			p, _ = workspace.Paths()
+			var ws *workspace.Applied
+			p, ws, _ = workspace.HookPaths()
+			defer ws.Undo()
 		}
 		logError(p, stderr, firstArg(args), "", err)
-		if firstArg(args) == EventPreToolUse {
+		if h != harness.Claude && firstArg(args) == EventPreToolUse {
 			writeAgyDecision(stdout, false, "")
 		}
 		return 0
@@ -225,7 +254,8 @@ func runEvent(h harness.Name, args []string, stdin io.Reader, stdout, stderr io.
 		}
 	}()
 
-	p, err := workspace.Paths()
+	p, ws, err := workspace.HookPaths()
+	defer ws.Undo()
 	if err != nil {
 		logError(p, stderr, event, "", err)
 		if event == EventAssistantGuard {
@@ -314,13 +344,20 @@ func typeErrorOnly(err error, data []byte) bool {
 	return !ok || json.Unmarshal(raw, &sid) == nil
 }
 
-// handleMain opens the store (unless d has one) and runs Handle, mapping its
+// handleMain opens the store (unless d has one) and runs d.handle, mapping its
 // result to the process exit code. For a SessionStart resolved to a task it
 // then writes the task context JSON to stdout (stdout is nil for callers
-// that must never print it).
+// that must never print it). Without a database there is no task: it does
+// nothing (a PreToolUse is allowed, and logged).
 func (d db) handleMain(stdout, stderr io.Writer, env func(string) string, event string, in Input) int {
 	if d.st == nil {
-		st, err := store.OpenWithTimeout(d.p.DB, dbBusyTimeout)
+		st, err := openStore(d.p)
+		if errors.Is(err, errNoDB) {
+			if event == EventPreToolUse {
+				logError(d.p, stderr, event, in.SessionID, fmt.Errorf("ro guard: %w; allowing", err))
+			}
+			return 0
+		}
 		if err != nil {
 			logError(d.p, stderr, event, in.SessionID, err)
 			return 0
@@ -353,12 +390,28 @@ func (d db) handleMain(stdout, stderr io.Writer, env func(string) string, event 
 	return 0
 }
 
+// errNoDB is openStore's error when there is no database.
+var errNoDB = errors.New("no atelier database")
+
+// openStore opens the database at p.DB for a hook, which never creates
+// one: an error wrapping errNoDB when there is none. Hooks run in every
+// session of a task directory, also one whose Claude was started outside
+// any workspace (no $ATL_WORKSPACE, see workspace.HookPaths): they must
+// not leave a stray, migrated database in the XDG data dir.
+func openStore(p config.Paths) (*store.Store, error) {
+	if _, err := os.Stat(p.DB); errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("%w at %s (is $%s set?)", errNoDB, p.DB, workspace.Var)
+	}
+	return store.OpenWithTimeout(p.DB, dbBusyTimeout)
+}
+
 // guardPartial runs the ro guard on PreToolUse input that could not be
 // read or decoded in full (truncated, oversized or malformed), using
 // whatever fields a streaming decode recovers from its prefix. If a target
-// path is recovered the guard decides as usual; otherwise an oversized
-// input is refused (exit 2: the guard cannot see where the write goes) and
-// any other undecodable input fails open.
+// path is recovered the guard decides, but an oversized input it allows is
+// still refused (exit 2: the guard cannot see the whole call). Without a
+// target an oversized input is refused (exit 2: the guard cannot see where
+// the write goes) and any other undecodable input fails open.
 func (d db) guardPartial(stderr io.Writer, env func(string) string, event string, data []byte, oversized bool, landings []candidate) int {
 	return d.guardPartialWith(partialInput, stderr, env, event, data, oversized, landings)
 }
@@ -383,7 +436,7 @@ func (d db) guardPartialWith(partial func([]byte) (Input, bool), stderr io.Write
 // large for the ro guard and returns exit code 2.
 func refuseOversized(stderr io.Writer, tool string) int {
 	fmt.Fprintf(stderr, "atelier: hook input exceeds %d bytes; refusing the %s tool call because the read-only repo guard cannot inspect it\n",
-		maxInput, orDash(tool))
+		maxInput, textutil.OrDash(tool))
 	return 2
 }
 
@@ -516,21 +569,11 @@ func skipRest(dec *json.Decoder, tok json.Token) error {
 // logError appends one line to the hook log. If the log cannot be written
 // the error goes to stderr instead (never stdout).
 func logError(p config.Paths, stderr io.Writer, event, sid string, err error) {
-	// One line per error: the event name and session id come from the hook
-	// input (in a sandboxed task, from the task), so they cannot add lines.
-	oneLineField := func(s string) string {
-		return strings.Map(func(r rune) rune {
-			if r < 0x20 || r == 0x7f {
-				return '?'
-			}
-			return r
-		}, s)
-	}
 	line := fmt.Sprintf("%s event=%s session_id=%s error=%s\n", time.Now().Format(time.RFC3339),
-		oneLineField(orDash(event)), oneLineField(orDash(sid)), strings.ReplaceAll(err.Error(), "\n", "\\n"))
+		logField(textutil.OrDash(event)), logField(textutil.OrDash(sid)), logField(err.Error()))
 	if p.StateDir != "" {
-		if mkErr := os.MkdirAll(p.StateDir, 0o755); mkErr == nil {
-			f, ferr := os.OpenFile(p.HookLog(), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+		if mkErr := p.EnsureStateDir(); mkErr == nil {
+			f, ferr := os.OpenFile(p.HookLog(), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 			if ferr == nil {
 				_, werr := f.WriteString(line)
 				if cerr := f.Close(); werr == nil && cerr == nil {
@@ -542,11 +585,32 @@ func logError(p config.Paths, stderr io.Writer, event, sid string, err error) {
 	fmt.Fprint(stderr, "atl hook: "+line)
 }
 
-func orDash(s string) string {
-	if s == "" {
-		return "-"
+// logField escapes s for one field of a hook log line. The event name,
+// session id and error text can carry the hook input (in a sandboxed task,
+// from the task: a tool name, a path), so none may add lines or put
+// terminal controls in a log a person reads with cat or tail: newline,
+// carriage return and tab become \n, \r and \t; any other control
+// character (C0, DEL, C1) \xNN; the bidi controls and the line and
+// paragraph separators \uNNNN.
+func logField(s string) string {
+	var b strings.Builder
+	for _, r := range s { // invalid UTF-8 reads as U+FFFD
+		switch {
+		case r == '\n':
+			b.WriteString(`\n`)
+		case r == '\r':
+			b.WriteString(`\r`)
+		case r == '\t':
+			b.WriteString(`\t`)
+		case unicode.IsControl(r): // only C0, DEL and C1: all below 0x100
+			fmt.Fprintf(&b, `\x%02x`, r)
+		case unicode.Is(unicode.Bidi_Control, r), r == '\u2028', r == '\u2029':
+			fmt.Fprintf(&b, `\u%04x`, r)
+		default:
+			b.WriteRune(r)
+		}
 	}
-	return s
+	return b.String()
 }
 
 // Handle is the testable core of `atl hook`. It returns the exit code (2
@@ -567,7 +631,7 @@ func (d db) handle(ctx context.Context, event string, in Input, env func(string)
 		exit, msg, err = d.guard(ctx, in, env)
 		return exit, msg, 0, err
 	case EventSessionStart, EventUserPromptSubmit, EventNotification, EventStop,
-		EventSessionEnd, EventPostToolUse:
+		EventSessionEnd, EventPostToolUse, EventPermissionRequest, EventPostToolUseFailure:
 		taskID, err = d.transition(ctx, event, in, env, now)
 		return 0, "", taskID, err
 	default:
@@ -610,15 +674,28 @@ func (d db) transition(ctx context.Context, event string, in Input, env func(str
 		return 0, err
 	}
 	if sess == nil {
-		if event != EventSessionStart {
-			return 0, nil // not a session atelier knows about
+		if event != EventSessionStart || in.SessionID == "" {
+			// Not a session atelier knows about; or one without an id,
+			// whose row no later event could find (nor end).
+			return 0, nil
 		}
 		task, err := d.findTask(ctx, in, env)
 		if err != nil || task == nil {
 			return 0, err
 		}
-		return task.ID, st.CreateSession(ctx, &model.Session{TaskID: task.ID, ClaudeSessionID: in.SessionID,
-			State: model.StateIdle, CreatedAt: now, LastEventAt: now, TranscriptPath: in.TranscriptPath, Harness: string(harness.Claude)})
+		// A Claude atl did not launch: its row has no name and no window
+		// (Recover ends it once stale: Store.EndStaleHookSessions).
+		if err := st.CreateSession(ctx, &model.Session{TaskID: task.ID, ClaudeSessionID: in.SessionID,
+			State: model.StateIdle, CreatedAt: now, LastEventAt: now, TranscriptPath: in.TranscriptPath, Harness: string(harness.Claude)}); err != nil {
+			return task.ID, err
+		}
+		if d.scope != 0 {
+			// The task can start any number of them: only the latest few stay live.
+			if _, err := st.EndExtraHookSessions(ctx, task.ID, maxHookSessions, now); err != nil {
+				return task.ID, err
+			}
+		}
+		return task.ID, nil
 	}
 	if err := transitionState(ctx, event, in, sess.ID, envLaunch(env, sess.ID), st, now); err != nil {
 		return sess.TaskID, err
@@ -686,7 +763,37 @@ func transcriptIn(dir, path string) error {
 
 // transitionState applies event's state change to session id; launch is
 // the session's launch the event's Claude was started at (envLaunch).
+//
+// Only a SessionStart (a resume) makes a session atl stopped or ended live
+// again. Every other event changes the state of a live session at launch
+// only (store.SetLiveState): one atl stopped, ended or launched again
+// since gets it late, from its old Claude (still finishing a turn, or
+// being killed), and keeps its state; the event only bumps last_event_at.
+// A row the hooks made (a Claude atl did not launch) is the exception:
+// Recover ends it while its Claude may still run, whose next event sets
+// it live again.
+//
+// A session is waiting while one of its agents (the main one, or one of
+// its subagents, which run at the same time) has a permission prompt open:
+// from its PermissionRequest until that agent runs a tool again (its
+// PostToolUse or PostToolUseFailure); a tool another agent runs meanwhile
+// leaves it waiting. A prompt denied with no later tool call of its agent
+// is forgotten at the end of the turn or the next prompt. A waiting set by
+// a permission Notification alone (from a Claude Code without the
+// PermissionRequest hook) ends at any tool call, as no prompt is recorded.
 func transitionState(ctx context.Context, event string, in Input, id, launch int64, st *store.Store, now time.Time) error {
+	// touchUnless bumps last_event_at when the event changed nothing.
+	touchUnless := func(ok bool, err error) error {
+		if err != nil || ok {
+			return err
+		}
+		return st.TouchSession(ctx, id, now)
+	}
+	if endsTurn(event, in) {
+		if err := st.ClearPrompts(ctx, id, launch); err != nil {
+			return err
+		}
+	}
 	switch event {
 	case EventSessionStart:
 		if in.Source == "compact" || in.agy {
@@ -704,30 +811,41 @@ func transitionState(ctx context.Context, event string, in Input, id, launch int
 		}
 		return st.SetClaudeSession(ctx, id, in.SessionID, now)
 	case EventUserPromptSubmit:
-		return st.SetSessionState(ctx, id, model.StateRunning, now)
+		return touchUnless(st.SetLiveState(ctx, id, launch, model.StateRunning, "", now))
 	case EventNotification:
 		if isPermissionPrompt(in) {
-			return st.SetSessionState(ctx, id, model.StateWaiting, now)
+			return touchUnless(st.SetLiveState(ctx, id, launch, model.StateWaiting, "", now))
 		}
 		return st.TouchSession(ctx, id, now)
-	case EventPostToolUse:
-		ok, err := st.SetStateIf(ctx, id, model.StateWaiting, model.StateRunning, now)
-		if err != nil || ok {
-			return err
-		}
-		return st.TouchSession(ctx, id, now)
+	case EventPermissionRequest:
+		return touchUnless(st.OpenPrompt(ctx, id, launch, in.AgentID, now))
+	case EventPostToolUse, EventPostToolUseFailure:
+		return touchUnless(st.ClosePrompt(ctx, id, launch, in.AgentID, now))
 	case EventStop:
-		return st.SetIdle(ctx, id, strings.Join(backgroundLines(in.BackgroundTasks), "\n"), now)
+		bg := strings.Join(backgroundLines(in.BackgroundTasks), "\n")
+		return touchUnless(st.SetLiveState(ctx, id, launch, model.StateIdle, bg, now))
 	case EventSessionEnd:
 		// Only a live session ends: one atl stopped or ended itself gets this
 		// from its Claude being killed, and stays as atl left it (resumable).
-		ok, err := st.EndLive(ctx, id, launch, now)
-		if err != nil || ok {
-			return err
-		}
-		return st.TouchSession(ctx, id, now)
+		return touchUnless(st.EndLive(ctx, id, launch, now))
 	}
 	return nil
+}
+
+// endsTurn reports whether event ends a session's turn or starts a new one,
+// so that no permission prompt of it can still be open. Antigravity has
+// none (no PermissionRequest).
+func endsTurn(event string, in Input) bool {
+	if in.agy {
+		return false
+	}
+	switch event {
+	case EventUserPromptSubmit, EventStop, EventSessionEnd:
+		return true
+	case EventSessionStart:
+		return in.Source != "compact"
+	}
+	return false
 }
 
 // isPermissionPrompt reports whether a Notification asks the user for a

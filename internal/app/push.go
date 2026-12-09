@@ -43,9 +43,6 @@ func (a *App) Push(ctx context.Context, ref string, o PushOpts, out io.Writer) (
 		return nil, err
 	}
 	branch := t.Branch
-	if branch == "" {
-		branch = "atl/" + t.Slug
-	}
 	var todo []model.TaskRepo
 	for _, r := range repos {
 		if r.Mode == model.ModeRW {

@@ -36,7 +36,7 @@ func (a *App) AvailableRepos(ctx context.Context) ([]string, error) {
 }
 
 // taskLockWait is how long lockTask waits for another operation on the
-// same task (AddRepo, done/cancel, a CLAUDE.md rewrite) to finish, and
+// same task (atl add or rm, done/cancel, a CLAUDE.md rewrite) to finish, and
 // lockLaunches for the task's launches.
 const taskLockWait = 30 * time.Second
 
@@ -61,6 +61,51 @@ func (a *App) lockTask(ctx context.Context, id int64) (func(), error) {
 // and a slow launch (a docker run, an image pull) holds up only those.
 func (a *App) lockLaunches(ctx context.Context, id int64) (func(), error) {
 	return a.launchLock(ctx, id, syscall.LOCK_EX)
+}
+
+// lockTaskLaunches resolves task ref and takes its lock (lockTask) and then
+// its launch lock exclusive (lockLaunches), so neither another operation on
+// the task nor a launch into it runs until the returned func releases both.
+// It returns the task re-read under them, so current. Nothing the caller
+// runs takes either lock again (flock is per open file: that would
+// deadlock).
+func (a *App) lockTaskLaunches(ctx context.Context, ref string) (*model.Task, func(), error) {
+	t, err := a.Store.ResolveTask(ctx, ref)
+	if err != nil {
+		return nil, nil, err
+	}
+	unlockTask, err := a.lockTask(ctx, t.ID)
+	if err != nil {
+		return nil, nil, err
+	}
+	unlockLaunches, err := a.lockLaunches(ctx, t.ID)
+	if err != nil {
+		unlockTask()
+		return nil, nil, err
+	}
+	unlock := func() {
+		unlockLaunches()
+		unlockTask()
+	}
+	if t, err = a.Store.GetTask(ctx, t.ID); err != nil {
+		unlock()
+		return nil, nil, err
+	}
+	return t, unlock, nil
+}
+
+// lockOpenTask is lockTaskLaunches for an open task: a closed one is
+// refused ("task <slug> is <status>; " and why), with both locks released.
+func (a *App) lockOpenTask(ctx context.Context, ref, why string) (*model.Task, func(), error) {
+	t, unlock, err := a.lockTaskLaunches(ctx, ref)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !t.Status.Open() {
+		unlock()
+		return nil, nil, fmt.Errorf("task %s is %s; %s", t.Slug, t.Status, why)
+	}
+	return t, unlock, nil
 }
 
 // launchLock takes task id's launch lock (see lockLaunches) of kind how.
@@ -118,54 +163,29 @@ func lockFile(ctx context.Context, path string, how int, wait time.Duration, bus
 	}
 }
 
-// AddRepo adds repo r (mode rw if empty) to the open task ref. For rw it
+// addRepoLocked adds repo name to the open task with id, its caller
+// (AddRepos) holding the task's lock and its launch lock (lockTask,
+// lockLaunches), with name and mode checked (validRepoArg). For rw it
 // fetches origin (unless noFetch) and creates a worktree on the task's
-// branch at the base branch chosen by the task's Base (see taskBase: a repo with no origin starts from a local branch); ro needs nothing on disk. The repo is
-// then recorded (a failed insert, e.g. because the task was closed
-// meanwhile, undoes the worktree and, if this call created it, the
-// branch), CLAUDE.md is regenerated and the project's setup script runs in
-// the new worktree (a failure is a warning). Concurrent AddRepo calls on
-// one task (from any process) are serialised by a lock file. It returns
-// the updated task.
+// branch at the base branch chosen by the task's Base (see taskBase: a
+// repo with no origin starts from a local branch); ro needs nothing on
+// disk. The repo is then recorded (a failed insert, e.g. because the task
+// was closed meanwhile, undoes the worktree and, if this call created it,
+// the branch), CLAUDE.md is regenerated and the project's setup script
+// runs in the new worktree (a failure is a warning). It returns the
+// updated task.
 //
 // Adding a repo the task has as ro again as rw upgrades it: the worktree is
 // created as above and the same repo row becomes rw. Any other repeat is an
 // error.
 //
-// It refuses (ErrRestartNeeded), before anything changes, while the task
-// has sessions that would not see the repo (see addNeedsRestart): AddRepos
-// is the call that restarts them around the add.
-func (a *App) AddRepo(ctx context.Context, ref string, r RepoArg, noFetch bool) (*model.Task, error) {
-	if err := outsideSandbox("add a repo"); err != nil {
-		return nil, err
-	}
-	name, mode, err := validRepoArg(r.Name, r.Mode)
-	if err != nil {
-		return nil, err
-	}
-	t, err := a.Store.ResolveTask(ctx, ref)
-	if err != nil {
-		return nil, err
-	}
-	unlock, err := a.lockTask(ctx, t.ID)
-	if err != nil {
-		return nil, err
-	}
-	defer unlock()
-	// A launch under way has read the task's repos: it ends first, and
-	// none starts until the repo is in (see lockLaunches).
-	unlockLaunches, err := a.lockLaunches(ctx, t.ID)
-	if err != nil {
-		return nil, err
-	}
-	defer unlockLaunches()
-	return a.addRepoLocked(ctx, t.ID, name, mode, noFetch)
-}
-
-// addRepoLocked is AddRepo for the task with id, under the task's lock,
-// with name and mode checked (validRepoArg).
+// It refuses (errRestartNeeded) while the task has sessions that would not
+// see the repo (see addNeedsRestart), after removing what an unfinished
+// (killed) add of it left (undoKilledAdd) and before anything else
+// changes: AddRepos restarts them first, so this only keeps a repo from
+// being added under them should that ever fail to hold.
 func (a *App) addRepoLocked(ctx context.Context, id int64, name string, mode model.Mode, noFetch bool) (*model.Task, error) {
-	// Re-read under the lock: another AddRepo may have just finished.
+	// Re-read under the lock: another add may have just finished.
 	t, err := a.Store.GetTask(ctx, id)
 	if err != nil {
 		return nil, err
@@ -185,7 +205,7 @@ func (a *App) addRepoLocked(ctx context.Context, id int64, name string, mode mod
 	if need, err := a.addNeedsRestart(ctx, t, []RepoArg{{Name: name, Mode: mode}}); err != nil {
 		return nil, err
 	} else if need {
-		return nil, fmt.Errorf("task %s has running sessions: %w", t.Slug, ErrRestartNeeded)
+		return nil, fmt.Errorf("task %s has running sessions that would not see repo %s: %w", t.Slug, name, errRestartNeeded)
 	}
 	repo := a.Paths.RepoPath(name)
 	tr := model.TaskRepo{Name: name, Mode: mode}
@@ -241,12 +261,8 @@ func (a *App) addRepoLocked(ctx context.Context, id int64, name string, mode mod
 		t.Repos = append(t.Repos, tr)
 	}
 
-	// atelier owns CLAUDE.md: rewrite it so it lists the new repo.
-	if err := gen.WriteClaudeMD(a.Paths.TaskDir(t.Slug), *t, a.repoInfos(t)); err != nil {
-		a.warnf("repo %s added but CLAUDE.md not updated: %v", name, err)
-	}
-	// And, as far as atl wrote them, what agy is told (AGENTS.md, the links).
-	a.refreshAgyRepos(t)
+	// Rewrite what the task's sessions are told so it lists the new repo.
+	a.writeRepoFiles(t, name, "added")
 	if mode == model.ModeRW {
 		if err := a.runSetup(ctx, t, func(x model.TaskRepo) bool { return x.Name == name }); err != nil {
 			a.warnf("setup for %s in task %s failed (repo kept): %v", name, t.Slug, err)
@@ -260,16 +276,12 @@ func (a *App) addRepoLocked(ctx context.Context, id int64, name string, mode mod
 		msg += ": worktree at " + wt
 	}
 	fmt.Fprintln(a.out(), msg)
-	if need, err := a.addNeedsRestart(ctx, t, []RepoArg{{Name: name, Mode: mode}}); err == nil && need {
-		// A session started while the repo was being added (the check
-		// above found none): it may not see it.
-		a.warnf("a session started in %s while %s was being added may not see it; restart the task's sessions (close them, then r)",
-			t.Slug, name)
-	}
+	// No session can have started since the addNeedsRestart check above:
+	// the caller holds the launch lock exclusive (lockLaunches).
 	return t, nil
 }
 
-// afterWorktreeAdd, if set (tests only), runs in AddRepo between the
+// afterWorktreeAdd, if set (tests only), runs in addRepoLocked between the
 // worktree's creation and the repo's insert.
 var afterWorktreeAdd func(wt string)
 

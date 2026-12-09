@@ -23,7 +23,7 @@ func main() {
 		case "hook":
 			os.Exit(hook.Main(os.Args[2:]))
 		case "statusline":
-			os.Exit(hook.StatusLineMain())
+			os.Exit(hook.StatusLineMain(os.Args[2:]))
 		}
 	}
 	os.Exit(cli.Execute())

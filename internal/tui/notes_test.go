@@ -14,18 +14,13 @@ import (
 )
 
 // checkView fails if a line of the view is wider than w or the view has
-// more than h lines.
+// not exactly h lines; it returns the plain view.
 func checkView(t *testing.T, m *Model, w, h int) string {
 	t.Helper()
 	v := m.View().Content
-	lines := strings.Split(v, "\n")
-	if len(lines) != h {
-		t.Errorf("view has %d lines, want %d", len(lines), h)
-	}
-	for _, l := range lines {
-		if ansi.StringWidth(l) > w {
-			t.Errorf("line wider than %d: %q", w, ansi.Strip(l))
-		}
+	fits(t, v, w, 0, "view")
+	if n := strings.Count(v, "\n") + 1; n != h {
+		t.Errorf("view has %d lines, want %d", n, h)
 	}
 	return ansi.Strip(v)
 }
@@ -62,12 +57,12 @@ func TestNotesArea(t *testing.T) {
 	// more lines than fit: the top is shown, then how many more
 	var many []string
 	for i := 0; i < 80; i++ {
-		many = append(many, "line "+strings.Repeat("x", i%7))
+		many = append(many, fmt.Sprintf("line %02d %s", i, strings.Repeat("x", i%7)))
 	}
 	fb.notesText["alpha"] = strings.Join(many, "\n")
 	drain(m, m.reload())
 	v = checkView(t, m, 120, 40)
-	if !strings.Contains(v, "│ line \n") && !strings.Contains(v, "│ line") {
+	if !strings.Contains(v, "│ line 00 ") || strings.Contains(v, "line 79") {
 		t.Fatalf("top of the notes not shown:\n%s", v)
 	}
 	if !strings.Contains(v, "more line(s) — m to edit and scroll") {
@@ -708,6 +703,13 @@ func TestWrappedNotesCache(t *testing.T) {
 		if got := plain(c.notes, c.w); got != c.want {
 			t.Errorf("wrappedNotes(%q, %d) = %q, want %q", c.notes, c.w, got, c.want)
 		}
+	}
+	// a repeat call with the same notes and width is a hit: the cached
+	// lines come back, not a fresh wrap
+	a := m.wrappedNotes("aaa bbb", 4)
+	b := m.wrappedNotes("aaa bbb", 4)
+	if len(a) == 0 || &a[0] != &b[0] {
+		t.Error("repeat wrappedNotes call missed the cache")
 	}
 }
 

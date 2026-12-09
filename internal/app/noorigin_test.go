@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -109,6 +110,22 @@ func TestNewTaskNoOrigin(t *testing.T) {
 	}
 }
 
+func TestNewTaskNoOriginTagNamedLikeBranch(t *testing.T) {
+	// A tag named like the checked-out branch must not turn the auto base
+	// into "heads/work" (what `git symbolic-ref --short HEAD` prints then).
+	e := newTaskEnv(t)
+	ctx := context.Background()
+	_, workSHA := e.addLocalRepo(t, "solo")
+	git(t, e.canonical("solo"), "tag", "work", "main")
+	task, err := e.app.NewTask(ctx, NewTaskOpts{Title: "x", Repos: []RepoArg{{"solo", model.ModeRW}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := task.Repos[0]; r.BaseBranch != "work" || r.BaseCommit != workSHA || !r.BaseLocal {
+		t.Fatalf("solo repo %+v", r)
+	}
+}
+
 func TestNewTaskNoOriginErrors(t *testing.T) {
 	e := newTaskEnv(t)
 	ctx := context.Background()
@@ -197,11 +214,11 @@ func TestAddRepoNoOrigin(t *testing.T) {
 		t.Fatalf("%d warnings:\n%s", n, o)
 	}
 
-	// AddRepo, an ro repo upgraded to rw.
-	if _, err := e.app.AddRepo(ctx, task.Slug, RepoArg{Name: "lib", Mode: model.ModeRO}, false); err != nil {
+	// AddRepos, an ro repo upgraded to rw.
+	if _, err := addOneRepo(ctx, e.app, task.Slug, RepoArg{Name: "lib", Mode: model.ModeRO}, false); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.app.AddRepo(ctx, task.Slug, RepoArg{Name: "lib", Mode: model.ModeRW}, false); err != nil {
+	if _, err := addOneRepo(ctx, e.app, task.Slug, RepoArg{Name: "lib", Mode: model.ModeRW}, false); err != nil {
 		t.Fatal(err)
 	}
 	stored, err := e.app.Store.GetTask(ctx, task.ID)
@@ -460,5 +477,21 @@ func TestOriginPinFormats(t *testing.T) {
 	}
 	if got := readFile(t, path); got != "{\n  \"urls\": [\n    \"/o.git\"\n  ]\n}\n" {
 		t.Errorf("written %q", got)
+	}
+}
+
+// TestPinOriginsStopped: a repo whose git check is stopped by ctx is not
+// taken for a missing repo and silently left unpinned: pinOrigins fails.
+func TestPinOriginsStopped(t *testing.T) {
+	e := newTaskEnv(t)
+	e.addRepo(t, "api", "main")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	task := &model.Task{Repos: []model.TaskRepo{{Name: "api", Mode: model.ModeRW}}}
+	if err := e.app.pinOrigins(ctx, task); !errors.Is(err, context.Canceled) {
+		t.Errorf("pinOrigins with ctx canceled = %v, want context.Canceled", err)
+	}
+	if exists(e.app.Paths.OriginPin("api")) {
+		t.Error("pinned with ctx canceled")
 	}
 }

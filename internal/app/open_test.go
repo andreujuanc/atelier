@@ -1,12 +1,9 @@
 package app
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,145 +17,6 @@ import (
 	"github.com/andreujuanc/atelier/internal/hook"
 	"github.com/andreujuanc/atelier/internal/model"
 )
-
-// readTranscriptInfoAt is readTranscriptInfo of the file at path.
-func readTranscriptInfoAt(path string) (transcriptInfo, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return transcriptInfo{}, err
-	}
-	defer f.Close()
-	return readTranscriptInfo(f)
-}
-
-func TestReadTranscriptInfo(t *testing.T) {
-	info, err := readTranscriptInfoAt(filepath.Join("testdata", "transcript.jsonl"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := transcriptInfo{Title: "Login fix", FirstPrompt: "Fix the login bug", LastPrompt: "Ship it"}
-	if info != want {
-		t.Fatalf("info = %+v, want %+v", info, want)
-	}
-
-	dir := t.TempDir()
-	write := func(name string, lines ...string) string {
-		p := filepath.Join(dir, name)
-		if err := os.WriteFile(p, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		return p
-	}
-	user := func(text string) string {
-		b, _ := json.Marshal(text)
-		return `{"type":"user","message":{"role":"user","content":` + string(b) + `}}`
-	}
-
-	// A custom title (/rename) beats generated ones, even newer ones; the
-	// newest of each kind wins. Text is sanitised to one line.
-	p := write("titles.jsonl",
-		`{"type":"summary","summary":"old summary","leafUuid":"x"}`,
-		`{"type":"ai-title","aiTitle":"first ai title","sessionId":"s"}`,
-		user("first\nprompt\u001b[2J here"),
-		`{"type":"custom-title","customTitle":"my name","sessionId":"s"}`,
-		`{"type":"custom-title","customTitle":"my\tnewer\u202ename","sessionId":"s"}`,
-		`{"type":"custom-title","customTitle":"   ","sessionId":"s"}`,
-		`{"type":"ai-title","aiTitle":"later ai title","sessionId":"s"}`,
-		user("[Request interrupted by user]"),
-		user("last one"),
-		user("<command-name>/clear</command-name>"),
-	)
-	info, err = readTranscriptInfoAt(p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want = transcriptInfo{Title: "my newer name", FirstPrompt: "first prompt [2J here", LastPrompt: "last one"}
-	if info != want {
-		t.Fatalf("info = %+v, want %+v", info, want)
-	}
-
-	// Generated titles only: the newest wins.
-	p = write("ai.jsonl", `{"type":"summary","summary":"a summary"}`, `{"type":"ai-title","aiTitle":"the ai title"}`, user("hi"))
-	if info, _ := readTranscriptInfoAt(p); info.Title != "the ai title" || info.FirstPrompt != "hi" || info.LastPrompt != "hi" {
-		t.Fatalf("ai info = %+v", info)
-	}
-	// Nothing usable.
-	p = write("empty.jsonl", "not json", `{"type":"assistant","message":{"content":"x"}}`)
-	if info, err := readTranscriptInfoAt(p); err != nil || info != (transcriptInfo{}) {
-		t.Fatalf("empty info = %+v, %v", info, err)
-	}
-	// Long texts are capped.
-	p = write("long.jsonl", `{"type":"ai-title","aiTitle":"`+strings.Repeat("t", 500)+`"}`, user(strings.Repeat("p", 500)))
-	if info, _ := readTranscriptInfoAt(p); len([]rune(info.Title)) != maxTitleRunes+1 || len([]rune(info.LastPrompt)) != maxPromptRunes+1 {
-		t.Fatalf("caps: %d %d", len([]rune(info.Title)), len([]rune(info.LastPrompt)))
-	}
-
-	// A large file is read at its head and tail only.
-	var lines []string
-	lines = append(lines, user("the very first prompt"))
-	filler := `{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"` + strings.Repeat("x", 1000) + `"}]}}`
-	for i := 0; i < 2500; i++ {
-		lines = append(lines, filler)
-		if i == 1250 {
-			lines = append(lines, user("lost in the middle"), `{"type":"custom-title","customTitle":"middle title"}`)
-		}
-	}
-	lines = append(lines, `{"type":"ai-title","aiTitle":"tail title"}`, user("the last prompt"))
-	p = write("big.jsonl", lines...)
-	if fi, _ := os.Stat(p); fi.Size() <= 2*transcriptWindow {
-		t.Fatalf("big transcript only %d bytes", fi.Size())
-	}
-	info, err = readTranscriptInfoAt(p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := (transcriptInfo{Title: "tail title", FirstPrompt: "the very first prompt", LastPrompt: "the last prompt"}); info != want {
-		t.Fatalf("big info = %+v, want %+v", info, want)
-	}
-
-	if _, err := readTranscriptInfoAt(filepath.Join(dir, "missing.jsonl")); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("missing transcript: %v", err)
-	}
-}
-
-// shrunkFile is a transcript that was cut short after it was stat'ed:
-// Stat still reports size, but only what the Reader holds is there.
-type shrunkFile struct {
-	*bytes.Reader
-	size int64
-}
-
-func (f shrunkFile) Stat() (fs.FileInfo, error) { return shrunkInfo(f.size), nil }
-
-type shrunkInfo int64
-
-func (s shrunkInfo) Name() string       { return "shrunk.jsonl" }
-func (s shrunkInfo) Size() int64        { return int64(s) }
-func (s shrunkInfo) Mode() fs.FileMode  { return 0o644 }
-func (s shrunkInfo) ModTime() time.Time { return time.Time{} }
-func (s shrunkInfo) IsDir() bool        { return false }
-func (s shrunkInfo) Sys() any           { return nil }
-
-// A large transcript cut short between its stat and the read of its tail
-// still gives its last line, even one not ended by a newline yet: only
-// the bytes read are scanned, not the rest of the buffer.
-func TestReadTranscriptInfoShrunk(t *testing.T) {
-	filler := `{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"` + strings.Repeat("x", 1000) + `"}]}}` + "\n"
-	var b strings.Builder
-	b.WriteString(`{"type":"user","message":{"role":"user","content":"first"}}` + "\n")
-	for b.Len() < 3*transcriptWindow {
-		b.WriteString(filler)
-	}
-	b.WriteString(`{"type":"user","message":{"role":"user","content":"last"}}`) // no newline yet
-	data := []byte(b.String())
-	info, err := readTranscriptInfo(shrunkFile{bytes.NewReader(data), int64(len(data)) + 4096})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := (transcriptInfo{FirstPrompt: "first", LastPrompt: "last"}); info != want {
-		t.Fatalf("info = %+v, want %+v", info, want)
-	}
-}
 
 // projectDir is Claude Code's transcript dir for dir ($HOME/.claude/projects/<key>).
 func projectDir(dir string) string {
@@ -228,7 +86,20 @@ func choiceIDs(cs []SessionChoice) []int64 {
 	return out
 }
 
-func TestOpenChoices(t *testing.T) {
+// choose is OpenOrChoose on task ref where it offers choices: the test
+// fails if it launched a session instead.
+func (e *env) choose(t *testing.T, ref string) []SessionChoice {
+	t.Helper()
+	cmd, choices, err := e.app.OpenOrChoose(context.Background(), ref, "")
+	if err != nil || cmd != nil {
+		t.Fatalf("OpenOrChoose(%s) = %v, %+v, %v; want choices", ref, cmd, choices, err)
+	}
+	return choices
+}
+
+// TestOpenOrChooseChoices: the sessions OpenOrChoose offers, after
+// Recover (see sessionChoices).
+func TestOpenOrChooseChoices(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
 	task := e.task(t, "t", model.StatusActive, true)
@@ -259,10 +130,7 @@ func TestOpenChoices(t *testing.T) {
 	e.pastSession(t, task.ID, model.StateEnded, "cid-gone", filepath.Join(proj, "gone.jsonl"), base.Add(time.Minute)) // transcript gone
 	e.pastSession(t, other.ID, model.StateEnded, "cid-other", "", base.Add(40*time.Minute))                           // another task
 
-	choices, err := e.app.OpenChoices(ctx, "t")
-	if err != nil {
-		t.Fatal(err)
-	}
+	choices := e.choose(t, "t")
 	if got, want := choiceIDs(choices), []int64{live.ID, stopped.ID, ended.ID, older.ID}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("choices = %v, want %v (%+v)", got, want, choices)
 	}
@@ -283,10 +151,7 @@ func TestOpenChoices(t *testing.T) {
 	// Its window gone, the live session becomes stopped (Recover) and joins
 	// the past ones, newest first.
 	e.crash(t)
-	choices, err = e.app.OpenChoices(ctx, "t")
-	if err != nil {
-		t.Fatal(err)
-	}
+	choices = e.choose(t, "t")
 	if got, want := choiceIDs(choices), []int64{live.ID, stopped.ID, ended.ID, older.ID}; !reflect.DeepEqual(got, want) || choices[0].Live {
 		t.Fatalf("after crash choices = %v, want %v, all past (%+v)", got, want, choices)
 	}
@@ -295,7 +160,10 @@ func TestOpenChoices(t *testing.T) {
 	if err := e.app.Store.SetTaskStatus(ctx, task.ID, model.StatusDone); err != nil {
 		t.Fatal(err)
 	}
-	if choices, err := e.app.OpenChoices(ctx, "t"); err != nil || len(choices) != 0 {
+	if task, err = e.app.Store.GetTask(ctx, task.ID); err != nil {
+		t.Fatal(err)
+	}
+	if choices, err := e.app.sessionChoices(ctx, task); err != nil || len(choices) != 0 {
 		t.Fatalf("closed task choices = %+v, %v", choices, err)
 	}
 }
@@ -372,7 +240,7 @@ func TestOpenSessionResumesEnded(t *testing.T) {
 		t.Fatalf("resumed session = %+v", got)
 	}
 	tags, _ := e.app.Tmux.TaggedWindows(ctx)
-	if tags[strconv.FormatInt(ended.ID, 10)] != got.TmuxTarget {
+	if tags[e.tag(t, ended.ID)] != got.TmuxTarget {
 		t.Errorf("tags = %v", tags)
 	}
 	if w := e.activeWindow(t, "atl-t"); w != got.TmuxTarget {
@@ -497,7 +365,7 @@ func TestOpenSessionConcurrent(t *testing.T) {
 		got := e.session(t, s.ID)
 		var tagged []string
 		for _, l := range strings.Split(e.tmux(t, "list-windows", "-a", "-F", "#{@atl_session}"), "\n") {
-			if l == strconv.FormatInt(s.ID, 10) {
+			if l == e.tag(t, s.ID) {
 				tagged = append(tagged, l)
 			}
 		}
@@ -557,8 +425,8 @@ func TestOpenLiveWindowOfPastRow(t *testing.T) {
 	}
 	win := e.session(t, s.ID).TmuxTarget
 	pid := e.tmux(t, "display-message", "-p", "-t", win, "#{pane_pid}")
-	tag := strconv.FormatInt(s.ID, 10)
-	argvFile := filepath.Join(e.out, "argv-"+tag)
+	sid := strconv.FormatInt(s.ID, 10)
+	argvFile := filepath.Join(e.out, "argv-"+sid)
 	if err := os.Remove(argvFile); err != nil {
 		t.Fatal(err)
 	}
@@ -570,8 +438,8 @@ func TestOpenLiveWindowOfPastRow(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if tags[tag] != win {
-			t.Errorf("%s: tagged window = %q, want the running %s", what, tags[tag], win)
+		if tags[e.tag(t, s.ID)] != win {
+			t.Errorf("%s: tagged window = %q, want the running %s", what, tags[e.tag(t, s.ID)], win)
 		}
 		if got := e.tmux(t, "display-message", "-p", "-t", win, "#{pane_pid} #{pane_dead}"); got != pid+" 0" {
 			t.Errorf("%s: pane = %q, want %q", what, got, pid+" 0")
@@ -588,16 +456,8 @@ func TestOpenLiveWindowOfPastRow(t *testing.T) {
 		if err := e.app.Store.SetSessionState(ctx, s.ID, st, time.Time{}); err != nil {
 			t.Fatal(err)
 		}
-		choices, err := e.app.OpenChoices(ctx, "t")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(choices) != 1 || !choices[0].Live || choices[0].Window != win || choices[0].Title != "Live title" {
+		if choices := e.choose(t, "t"); len(choices) != 1 || !choices[0].Live || choices[0].Window != win || choices[0].Title != "Live title" {
 			t.Fatalf("%s row with a live window: choices = %+v", st, choices)
-		}
-		cmd, choices, err := e.app.OpenOrChoose(ctx, "t", "")
-		if err != nil || cmd != nil || len(choices) != 1 || !choices[0].Live {
-			t.Fatalf("%s: OpenOrChoose = %v, %+v, %v", st, cmd, choices, err)
 		}
 		if _, err := e.app.OpenSession(ctx, "t", s.ID); err != nil {
 			t.Fatalf("%s: OpenSession: %v", st, err)
@@ -624,12 +484,12 @@ func TestOpenLiveWindowOfPastRow(t *testing.T) {
 	// That Claude, adopted rather than launched again, still ends the
 	// session when it exits: the launch it was started at stays current.
 	launch := ""
-	for _, kv := range strings.Split(readFile(t, filepath.Join(e.out, "env-"+tag)), "\n") {
+	for _, kv := range strings.Split(readFile(t, filepath.Join(e.out, "env-"+sid)), "\n") {
 		if v, ok := strings.CutPrefix(kv, "ATL_LAUNCH="); ok {
 			launch = v
 		}
 	}
-	env := map[string]string{"ATL_SESSION": tag, "ATL_TASK": "t", "ATL_LAUNCH": launch}
+	env := map[string]string{"ATL_SESSION": sid, "ATL_TASK": "t", "ATL_LAUNCH": launch}
 	in := hook.Input{SessionID: "cid-1", Cwd: e.app.Paths.TaskDir("t")}
 	if _, _, err := hook.Handle(ctx, hook.EventSessionEnd, in, func(k string) string { return env[k] }, e.app.Store, e.app.Paths, time.Now()); err != nil {
 		t.Fatal(err)
@@ -661,10 +521,7 @@ func TestOpenResumableOnlyFromTaskDir(t *testing.T) {
 	// A transcript in the task dir's project dir: offered.
 	here := e.pastSession(t, task.ID, model.StateEnded, "cid-here", e.transcript(t, "here", "Here", "y"), now.Add(-2*time.Minute))
 
-	choices, err := e.app.OpenChoices(ctx, "t")
-	if err != nil {
-		t.Fatal(err)
-	}
+	choices := e.choose(t, "t")
 	if got, want := choiceIDs(choices), []int64{launched.ID, here.ID}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("choices = %v, want %v (%+v)", got, want, choices)
 	}

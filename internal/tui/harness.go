@@ -57,21 +57,14 @@ func newHarnessPicker(id int64, slug string, action harnessAction, ce *harness.C
 
 // update handles a key.
 func (p *harnessPicker) update(msg tea.KeyPressMsg) pickResult {
-	switch msg.String() {
+	switch k := msg.String(); k {
 	case "esc":
 		return pickCancel
 	case "enter":
 		return pickConfirm
-	case "up", "ctrl+p", "k":
-		p.cursor--
-	case "down", "ctrl+n", "j", "tab":
-		p.cursor++
-	case "home":
-		p.cursor = 0
-	case "end":
-		p.cursor = len(p.names) - 1
+	default:
+		p.cursor, _ = navKey(k, p.cursor, len(p.names), navLetters|navTab)
 	}
-	p.cursor = max(min(p.cursor, len(p.names)-1), 0)
 	return pickContinue
 }
 
@@ -174,17 +167,17 @@ func (m *Model) retryWithHarness(p *harnessPicker, name harness.Name) tea.Cmd {
 	h := string(name)
 	if action == harnessSession {
 		m.busy[id] = "session " + slug
-		return func() tea.Msg {
+		return m.afterOut(func() tea.Msg {
 			s, err := be.NewSession(ctx, slug, h)
 			text := ""
 			if err == nil {
 				text = fmt.Sprintf("started %s in %s", s.Name, slug)
 			}
 			return opMsg{id: id, slug: slug, op: "session", text: text, err: err}
-		}
+		})
 	}
 	m.busy[id] = "open " + slug
-	return func() tea.Msg {
+	return m.afterOut(func() tea.Msg {
 		var (
 			cmd     *exec.Cmd
 			choices []app.SessionChoice
@@ -196,7 +189,7 @@ func (m *Model) retryWithHarness(p *harnessPicker, name harness.Name) tea.Cmd {
 			cmd, err = be.OpenNew(ctx, slug, h)
 		}
 		return openMsg{id: id, slug: slug, cmd: cmd, choices: choices, err: err, action: action}
-	}
+	})
 }
 
 // harnessChoiceErr is err, but a *harness.ChoiceError (a new session needs

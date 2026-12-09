@@ -133,7 +133,7 @@ func TestParsePreclean(t *testing.T) {
 		{"warning lines first", "warning: something\n{\"not\":\"a result\"}\n" + result(`"structured_output":`+occ) + "\n"},
 	}
 	for _, c := range good {
-		res, err := ParsePreclean([]byte(c.out))
+		res, err := (Call{}).ParsePreclean([]byte(c.out))
 		if err != nil {
 			t.Errorf("%s: %v", c.name, err)
 			continue
@@ -143,7 +143,7 @@ func TestParsePreclean(t *testing.T) {
 			t.Errorf("%s: %+v", c.name, res)
 		}
 	}
-	if res, err := ParsePreclean([]byte(result(`"structured_output":{"occurrences":[]}`))); err != nil || len(res.Occurrences) != 0 {
+	if res, err := (Call{}).ParsePreclean([]byte(result(`"structured_output":{"occurrences":[]}`))); err != nil || len(res.Occurrences) != 0 {
 		t.Errorf("none found: %v %+v", err, res)
 	}
 
@@ -156,9 +156,13 @@ func TestParsePreclean(t *testing.T) {
 		{"wrong shape", result(`"structured_output":{"items":[]}`), "structured output is not"},
 		{"wrong types", result(`"structured_output":{"occurrences":"none"}`), "structured output is not"},
 		{"an error", `{"type":"result","is_error":true,"total_cost_usd":0.5,"result":"Not logged in · Please run /login"}`, "claude: Not logged in"},
+		{"an error with a line after it", `{"type":"result","is_error":true,"subtype":"error_max_turns","total_cost_usd":0.5}` + "\n" +
+			`{"type":"log","result":"stale"}`, "claude: error_max_turns"},
+		{"no answer with a line after it", result(`"result":""`) + "\n" + `{"type":"x","structured_output":` + occ + `,"total_cost_usd":"bad"}`,
+			"no {\"occurrences\""},
 	}
 	for _, c := range bad {
-		res, err := ParsePreclean([]byte(c.out))
+		res, err := (Call{}).ParsePreclean([]byte(c.out))
 		if err == nil || !strings.Contains(err.Error(), c.err) {
 			t.Errorf("%s: %v, want %q", c.name, err, c.err)
 		}
@@ -167,7 +171,7 @@ func TestParsePreclean(t *testing.T) {
 		}
 	}
 	long := strings.Repeat("é", 400)
-	if _, err := ParsePreclean([]byte(result(`"result":` + jsonString(long)))); err == nil || len(err.Error()) > 400 || !strings.HasSuffix(err.Error(), "é…") {
+	if _, err := (Call{}).ParsePreclean([]byte(result(`"result":` + jsonString(long)))); err == nil || len(err.Error()) > 400 || !strings.HasSuffix(err.Error(), "é…") {
 		t.Errorf("a long answer in the error: %v", err)
 	}
 }
@@ -212,6 +216,38 @@ func TestPrecleanArgs(t *testing.T) {
 	var schema map[string]any
 	if err := json.Unmarshal([]byte(PrecleanSchema), &schema); err != nil {
 		t.Errorf("schema: %v", err)
+	}
+}
+
+// The strengths and polarities Check accepts are the schema's, and every
+// strength is worth something by default.
+func TestPrecleanEnums(t *testing.T) {
+	var schema struct {
+		Properties struct {
+			Occurrences struct {
+				Items struct {
+					Properties struct {
+						Strength struct{ Enum []string }
+						Polarity struct{ Enum []string }
+					}
+				}
+			}
+		}
+	}
+	if err := json.Unmarshal([]byte(PrecleanSchema), &schema); err != nil {
+		t.Fatal(err)
+	}
+	p := schema.Properties.Occurrences.Items.Properties
+	if !slices.Equal(p.Strength.Enum, Strengths) {
+		t.Errorf("schema strengths %v, Strengths %v", p.Strength.Enum, Strengths)
+	}
+	if !slices.Equal(p.Polarity.Enum, Polarities) {
+		t.Errorf("schema polarities %v, Polarities %v", p.Polarity.Enum, Polarities)
+	}
+	for _, s := range Strengths {
+		if w := Defaults().Weight(s); w <= 0 {
+			t.Errorf("Weight(%q) = %v", s, w)
+		}
 	}
 }
 

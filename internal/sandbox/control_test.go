@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -64,7 +65,7 @@ func (l *controlLab) argv(t *testing.T) (string, bool) {
 func (l *controlLab) ask(t *testing.T, req ControlRequest) (int, string) {
 	t.Helper()
 	var out strings.Builder
-	code, err := ControlClient(l.sock, req, &out)
+	code, _, err := Ask(l.sock, req, nil, &out, &out, 0)
 	if err != nil {
 		t.Fatalf("%+v: %v", req, err)
 	}
@@ -289,8 +290,8 @@ func TestControlTaskOps(t *testing.T) {
 	}
 }
 
-func TestControlClientNeedsAGate(t *testing.T) {
-	if _, err := ControlClient(filepath.Join(t.TempDir(), "none.sock"), ControlRequest{Op: OpPush}, os.Stderr); err == nil {
+func TestAskNeedsAGate(t *testing.T) {
+	if _, _, err := Ask(filepath.Join(t.TempDir(), "none.sock"), ControlRequest{Op: OpPush}, nil, os.Stderr, os.Stderr, 0); err == nil {
 		t.Error("no error without a gate")
 	}
 }
@@ -398,5 +399,147 @@ func TestControlPushClientStopsReading(t *testing.T) {
 		case <-time.After(5 * time.Second):
 			t.Errorf("%s: a client that stopped reading still holds the gate", op)
 		}
+	}
+}
+
+// TestControlPushConcurrency: at most maxRemoteRunning pushes and fetches
+// run for a task at once; one more is refused at once, without running
+// atl, and once one has finished the next runs.
+func TestControlPushConcurrency(t *testing.T) {
+	dir := t.TempDir()
+	atl := filepath.Join(dir, "atl")
+	script := "#!/bin/sh\n" +
+		": > " + filepath.Join(dir, "running") + ".$$\n" +
+		"while [ ! -f " + filepath.Join(dir, "release") + " ]; do sleep 0.05; done\n" +
+		"echo done\n"
+	if err := os.WriteFile(atl, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sock := filepath.Join(dir, "atl.sock")
+	l, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.Close() })
+	// Whatever happens, the held atl processes end with the test.
+	t.Cleanup(func() { os.WriteFile(filepath.Join(dir, "release"), nil, 0o644) })
+	go (&Control{Slug: "t1", TaskID: 7, Atl: atl}).Serve(l)
+
+	running := func() int {
+		m, _ := filepath.Glob(filepath.Join(dir, "running.*"))
+		return len(m)
+	}
+	codes := make(chan int, maxRemoteRunning)
+	for i := range maxRemoteRunning {
+		op := []string{OpPush, OpFetch}[i%2]
+		go func() {
+			code, _, _ := Ask(sock, ControlRequest{Op: op}, nil, io.Discard, io.Discard, 0)
+			codes <- code
+		}()
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for running() < maxRemoteRunning {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d running, want %d", running(), maxRemoteRunning)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	for _, op := range []string{OpPush, OpFetch} {
+		var errb bytes.Buffer
+		code, ran, err := Ask(sock, ControlRequest{Op: op}, nil, io.Discard, &errb, 5*time.Second)
+		if err != nil || code != exitRefused || ran || !strings.Contains(errb.String(), "running already") {
+			t.Errorf("one more %s: %d %v %v %q", op, code, ran, err, errb.String())
+		}
+	}
+	if n := running(); n != maxRemoteRunning {
+		t.Errorf("%d atl processes ran, want %d", n, maxRemoteRunning)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "release"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for range maxRemoteRunning {
+		if code := <-codes; code != 0 {
+			t.Errorf("held request: exit %d", code)
+		}
+	}
+	var out bytes.Buffer
+	if code, ran, err := Ask(sock, ControlRequest{Op: OpPush}, nil, &out, io.Discard, 5*time.Second); err != nil || code != 0 || !ran || out.String() != "done\n" {
+		t.Errorf("after: %d %v %v %q", code, ran, err, out.String())
+	}
+}
+
+// TestControlServeConnCap: the control socket serves at most maxConns
+// connections at once; one more gets a refusal at once, and once those
+// have gone requests are answered again.
+func TestControlServeConnCap(t *testing.T) {
+	lab := newControlLab(t)
+	var held []net.Conn
+	for range maxConns {
+		conn, err := net.Dial("unix", lab.sock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { conn.Close() })
+		held = append(held, conn) // and send nothing
+	}
+	var errb bytes.Buffer
+	start := time.Now()
+	code, ran, err := Ask(lab.sock, ControlRequest{Op: OpPush}, nil, io.Discard, &errb, 5*time.Second)
+	if err != nil || code != exitRefused || ran || !strings.Contains(errb.String(), "being answered already") {
+		t.Errorf("one more connection: %d %v %v %q", code, ran, err, errb.String())
+	}
+	if d := time.Since(start); d > 3*time.Second {
+		t.Errorf("the refusal took %s", d)
+	}
+	if _, ran := lab.argv(t); ran {
+		t.Error("atl ran for a connection over the cap")
+	}
+	for _, conn := range held {
+		conn.Close()
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		code, ran, err := Ask(lab.sock, ControlRequest{Op: OpPush}, nil, io.Discard, io.Discard, 5*time.Second)
+		if err == nil && ran && code == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("after the connections closed: %d %v %v", code, ran, err)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// failingListener fails its first Accept with err.
+type failingListener struct {
+	net.Listener
+	once sync.Once
+	err  error
+}
+
+func (l *failingListener) Accept() (net.Conn, error) {
+	var err error
+	l.once.Do(func() { err = l.err })
+	if err != nil {
+		return nil, err
+	}
+	return l.Listener.Accept()
+}
+
+// TestControlServeAcceptRetries: an Accept error other than a closed
+// listener (a gate out of file descriptors) does not stop the control
+// socket: requests are answered after it.
+func TestControlServeAcceptRetries(t *testing.T) {
+	lab := newControlLab(t)
+	l, err := net.Listen("unix", lab.sock+"2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.Close() })
+	emfile := &net.OpError{Op: "accept", Net: "unix", Err: os.NewSyscallError("accept4", syscall.EMFILE)}
+	go (&Control{Slug: "t1", TaskID: 7, Atl: filepath.Join(lab.dir, "atl")}).Serve(&failingListener{Listener: l, err: emfile})
+	code, ran, err := Ask(lab.sock+"2", ControlRequest{Op: OpPush}, nil, io.Discard, io.Discard, 5*time.Second)
+	if err != nil || !ran || code != 0 {
+		t.Errorf("after a failed accept: %d %v %v", code, ran, err)
 	}
 }

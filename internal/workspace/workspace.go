@@ -19,6 +19,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 
+	"github.com/andreujuanc/atelier/internal/atomicfile"
 	"github.com/andreujuanc/atelier/internal/config"
 	"github.com/andreujuanc/atelier/internal/harness"
 	"github.com/andreujuanc/atelier/internal/learn"
@@ -102,8 +103,8 @@ func List(root string) ([]Entry, error) {
 	return out, nil
 }
 
-// Names returns the names of the workspaces (with atelier.toml) under root.
-func Names(root string) []string {
+// names returns the names of the workspaces (with atelier.toml) under root.
+func names(root string) []string {
 	es, _ := List(root)
 	var names []string
 	for _, e := range es {
@@ -425,42 +426,43 @@ func Load(dir string) (*Workspace, error) {
 		return filepath.Clean(p)
 	}
 	ws := &Workspace{Name: name, Dir: dir, Config: c}
-	add := func(key, env, value string, src Source) {
+	// Added in settingDefs order, each with its variable from there.
+	add := func(key, value string, src Source) {
 		if value == "" {
 			src = ""
 		}
-		ws.Settings = append(ws.Settings, Setting{Key: key, Var: env, Value: value, Source: src})
+		ws.Settings = append(ws.Settings, Setting{Key: key, Var: keyVar(key), Value: value, Source: src})
 	}
 	// No default: without repos (and $ATL_REPOS) atl asks for it, or
 	// refuses to run (CheckRepos).
 	if c.Repos != "" {
-		add("repos", ReposVar, path(c.Repos), FromFile)
+		add("repos", path(c.Repos), FromFile)
 	} else {
-		add("repos", ReposVar, "", "")
+		add("repos", "", "")
 	}
 	switch def := filepath.Join(dir, "gitconfig"); {
 	case c.GitConfig != "":
-		add("git_config", "GIT_CONFIG_GLOBAL", path(c.GitConfig), FromFile)
+		add("git_config", path(c.GitConfig), FromFile)
 	case isFile(def):
-		add("git_config", "GIT_CONFIG_GLOBAL", def, FromDefault)
+		add("git_config", def, FromDefault)
 	default:
-		add("git_config", "GIT_CONFIG_GLOBAL", "", "")
+		add("git_config", "", "")
 	}
-	add("context", "ATL_CONTEXT", c.Context, FromFile)
+	add("context", c.Context, FromFile)
 	if c.TmuxSocket != "" {
-		add("tmux_socket", "ATL_TMUX_SOCKET", c.TmuxSocket, FromFile)
+		add("tmux_socket", c.TmuxSocket, FromFile)
 	} else {
-		add("tmux_socket", "ATL_TMUX_SOCKET", defaultSocket(dir), FromDefault)
+		add("tmux_socket", defaultSocket(dir), FromDefault)
 	}
-	add("harness", harness.EnvVar, c.Harness, FromFile)
+	add("harness", c.Harness, FromFile)
 	sb := c.Sandbox
 	if sb == nil {
 		sb = &SandboxConfig{}
 	}
-	add("sandbox.image", "ATL_SANDBOX_IMAGE", sb.Image, FromFile)
-	add("sandbox.mounts", sandbox.MountsVar, strings.Join(sb.Mounts, ":"), FromFile)
-	add("sandbox.context", "ATL_SANDBOX_CONTEXT", sb.Context, FromFile)
-	add("sandbox.registries", sandbox.RegistriesVar, strings.Join(sb.Registries, ","), FromFile)
+	add("sandbox.image", sb.Image, FromFile)
+	add("sandbox.mounts", strings.Join(sb.Mounts, ":"), FromFile)
+	add("sandbox.context", sb.Context, FromFile)
+	add("sandbox.registries", strings.Join(sb.Registries, ","), FromFile)
 	return ws, nil
 }
 
@@ -482,9 +484,45 @@ func defaultSocket(dir string) string {
 	return "atl-" + name + "-" + valueHash(dir)[:6]
 }
 
+// settingDefs are atelier.toml's settings, in the order of the design's
+// table (and of Settings), each with its environment variable: the one
+// list settingKeys, settingVars and keyVar come from.
+var settingDefs = []struct{ key, env string }{
+	{"repos", ReposVar},
+	{"git_config", "GIT_CONFIG_GLOBAL"},
+	{"context", "ATL_CONTEXT"},
+	{"tmux_socket", "ATL_TMUX_SOCKET"},
+	{"harness", harness.EnvVar},
+	{"sandbox.image", "ATL_SANDBOX_IMAGE"},
+	{"sandbox.mounts", sandbox.MountsVar},
+	{"sandbox.context", "ATL_SANDBOX_CONTEXT"},
+	{"sandbox.registries", sandbox.RegistriesVar},
+}
+
+// settingKeys are atelier.toml's keys, in Settings order.
+var settingKeys = settingField(func(key, _ string) string { return key })
+
 // settingVars are the variables of the settings, in Settings order.
-var settingVars = []string{"ATL_REPOS", "GIT_CONFIG_GLOBAL", "ATL_CONTEXT", "ATL_TMUX_SOCKET", harness.EnvVar, "ATL_SANDBOX_IMAGE", sandbox.MountsVar, "ATL_SANDBOX_CONTEXT",
-	sandbox.RegistriesVar}
+var settingVars = settingField(func(_, env string) string { return env })
+
+// settingField is f of each of settingDefs.
+func settingField(f func(key, env string) string) []string {
+	out := make([]string, len(settingDefs))
+	for i, d := range settingDefs {
+		out[i] = f(d.key, d.env)
+	}
+	return out
+}
+
+// keyVar is the environment variable of setting key ("" for no setting).
+func keyVar(key string) string {
+	for _, d := range settingDefs {
+		if d.key == key {
+			return d.env
+		}
+	}
+	return ""
+}
 
 // WindowEnv is what atl gives every tmux window it creates (tmux -e), so
 // that the window has this process's workspace even on a tmux server
@@ -508,10 +546,10 @@ func isFile(p string) bool {
 	return err == nil && fi.Mode().IsRegular()
 }
 
-// CheckSocketBudget returns an error when the gate socket of a task in
+// checkSocketBudget returns an error when the gate socket of a task in
 // workspace dir (<dir>/run/<12 chars>/docker.sock) would not fit in a unix
 // socket path.
-func CheckSocketBudget(dir string) error {
+func checkSocketBudget(dir string) error {
 	sock := sandbox.SocketPath(config.Paths{Workspace: dir}.RunDir("x"))
 	if len(sock) > sandbox.MaxSocketPath {
 		return fmt.Errorf("workspace path %s is too long: a task's gate socket there (%s) would be %d bytes, more than the %d a unix socket path can have; use a shorter name or $%s",
@@ -547,19 +585,5 @@ func SaveLast(root, name string) error {
 	if fi, err := os.Stat(root); err != nil || !fi.IsDir() {
 		return fmt.Errorf("workspaces root %s is not a directory", root)
 	}
-	tmp, err := os.CreateTemp(root, lastFile+".*")
-	if err != nil {
-		return err
-	}
-	_, err = tmp.WriteString(name + "\n")
-	if cerr := tmp.Close(); err == nil {
-		err = cerr
-	}
-	if err == nil {
-		err = os.Rename(tmp.Name(), filepath.Join(root, lastFile))
-	}
-	if err != nil {
-		os.Remove(tmp.Name())
-	}
-	return err
+	return atomicfile.Write(filepath.Join(root, lastFile), []byte(name+"\n"), 0o600)
 }

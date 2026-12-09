@@ -1,6 +1,10 @@
 package cli
 
 import (
+	"bufio"
+	"bytes"
+	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -157,7 +161,8 @@ func TestRestartUsage(t *testing.T) {
 // the ID of the image the container was made from (every image name has
 // sha256:new now); busy-<slug> makes the activity probe find a dev server
 // left running; docker rm leaves rm-<slug>. A container's ID is the
-// sha256 of its slug.
+// sha256 of its slug, its name atl-<sandbox.ID of the task>; docker ps
+// lists them all, docker inspect takes either.
 func fakeRestartDocker(t *testing.T) (dir string) {
 	t.Helper()
 	dir = t.TempDir()
@@ -165,14 +170,27 @@ func fakeRestartDocker(t *testing.T) (dir string) {
 d="` + dir + `"
 printf '%s\n' "$*" >> "$d/log"
 cid() { printf '%s' "$1" | sha256sum | cut -c1-64; }
+agent() { printf '%s-%s' "$1" "$(printf '%s' "$ATL_TASKS/$1" | sha256sum | cut -c1-6)"; }
 for a; do last=$a; done
 case $1 in
 version) echo 29.0.0 ;;
+ps)
+	case "$*" in *label=atelier.agent*) ;; *) echo "unexpected docker $*" >&2; exit 1 ;; esac
+	for f in "$d"/c-*; do
+		slug=${f##*/c-}
+		if [ -e "$f" ] && [ ! -e "$d/rm-$slug" ]; then echo "$(cid "$slug") atl-$(agent "$slug")"; fi
+	done ;;
 inspect)
-	agent=${last#atl-}
-	slug=${agent%-*}
-	if [ ! -e "$d/c-$slug" ] || [ -e "$d/rm-$slug" ]; then echo "Error: No such container: $last" >&2; exit 1; fi
-	echo "$(cid "$slug") true $(cat "$d/c-$slug") {\"atelier.agent\":\"$agent\"}" ;;
+	shift 5 # --type container --format F
+	for x; do
+		slug=
+		for f in "$d"/c-*; do
+			s=${f##*/c-}
+			if [ "$x" = "atl-$(agent "$s")" ] || [ "$x" = "$(cid "$s")" ]; then slug=$s; fi
+		done
+		if [ -z "$slug" ] || [ -e "$d/rm-$slug" ]; then echo "Error: No such container: $x" >&2; exit 1; fi
+		echo "$(cid "$slug") true $(cat "$d/c-$slug") {\"atelier.agent\":\"$(agent "$slug")\"}"
+	done ;;
 image) echo sha256:new ;;
 exec|rm)
 	for f in "$d"/c-*; do
@@ -245,5 +263,57 @@ func TestRestartSandbox(t *testing.T) {
 	}
 	if code, out, errs := atl(t, "restart", "--stale"); code != 0 || out != "" || !strings.Contains(errs, "no task's container is on an old image") {
 		t.Fatalf("restart --stale, none left: %d %q\n%s", code, out, errs)
+	}
+}
+
+// TestOfferRestart: asked after an image rebuild, a yes restarts the
+// tasks still on the old image (as atl restart --stale, never forced):
+// one line per task restarted, the busy ones listed with the command to
+// run later in the error; a no restarts none and names that command.
+func TestOfferRestart(t *testing.T) {
+	setup(t)
+	for _, title := range []string{"alpha", "beta"} {
+		if code, _, errs := atl(t, "new", title, "--repo", "api", "--no-fetch"); code != 0 {
+			t.Fatalf("new %s: %d %s", title, code, errs)
+		}
+	}
+	dir := fakeRestartDocker(t)
+	t.Setenv("ATL_SANDBOX", "")
+	t.Setenv("ATL_SANDBOX_ID", "")
+	for name, content := range map[string]string{"c-alpha": "sha256:old", "c-beta": "sha256:old", "busy-beta": ""} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	removed := func(slug string) bool {
+		_, err := os.Stat(filepath.Join(dir, "rm-"+slug))
+		return err == nil
+	}
+	offer := func(answer string) (string, error) {
+		t.Helper()
+		var out bytes.Buffer
+		c := &cli{stdout: &out, stderr: io.Discard, ctx: context.Background()}
+		ap, err := c.App()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { ap.Close(); c.ws.Undo() })
+		err = c.offerRestart(context.Background(), ap, bufio.NewReader(strings.NewReader(answer)), true)
+		return out.String(), err
+	}
+
+	out, err := offer("n\n")
+	first, _, _ := strings.Cut(out, "\n")
+	if err != nil || (first != "Tasks still on the old image: alpha, beta." && first != "Tasks still on the old image: beta, alpha.") ||
+		!strings.Contains(out, "Later: atl") || !strings.HasSuffix(out, " restart --stale\n") || removed("alpha") || removed("beta") {
+		t.Fatalf("no: %v %q", err, out)
+	}
+
+	out, err = offer("y\n")
+	if err == nil || !strings.HasSuffix(out, "? [y/N] restarted alpha (0 session(s) resumed)\n") ||
+		!strings.Contains(err.Error(), "cannot restart task beta now: things are running in it") ||
+		!strings.Contains(err.Error(), " restart beta (or pass --force-restart to end them)") ||
+		!removed("alpha") || removed("beta") {
+		t.Fatalf("yes: %v %q", err, out)
 	}
 }

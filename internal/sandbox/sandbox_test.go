@@ -272,6 +272,40 @@ func TestDefaultImage(t *testing.T) {
 	}
 }
 
+// IsNoSuch is docker's "No such <kind>" only: a failure to reach the
+// daemon that happens to say "no such file or directory" or "no such host"
+// is not a missing object.
+func TestIsNoSuch(t *testing.T) {
+	for _, c := range []struct {
+		msg  string
+		want bool
+	}{
+		{"docker image: Error response from daemon: No such image: x", true},
+		{"docker inspect: Error: No such object: x", true},
+		{"docker inspect: Error response from daemon: No such container: atl-t-abc123", true},
+		{"docker inspect: Error response from daemon: atelier gate: No such container: x", true},
+		{"docker volume: Error response from daemon: no such volume: x", true},
+		{"docker image: failed to connect to the docker API at unix:///var/run/docker.sock; check if the path is correct and if the daemon is running: " +
+			"dial unix /var/run/docker.sock: connect: no such file or directory", false},
+		{"docker image: error during connect: Get \"http://h:2375/v1.47/images/x/json\": dial tcp: lookup h on 1.2.3.4:53: no such host", false},
+		{"docker image: Cannot connect to the Docker daemon at unix:///var/run/docker.sock", false},
+		{"docker inspect: no such containers here", false},
+	} {
+		if got := IsNoSuch(errors.New(c.msg)); got != c.want {
+			t.Errorf("IsNoSuch(%q) = %v, want %v", c.msg, got, c.want)
+		}
+	}
+	if IsNoSuch(nil) {
+		t.Error("IsNoSuch(nil) = true")
+	}
+	run := func(context.Context, ...string) (string, error) {
+		return "", errors.New("docker image: dial unix /var/run/docker.sock: connect: no such file or directory")
+	}
+	if missing, err := ImageMissing(context.Background(), run, "x"); missing || err == nil {
+		t.Errorf("ImageMissing with the daemon's socket gone = %v, %v", missing, err)
+	}
+}
+
 func TestIDDiffersPerWorkspace(t *testing.T) {
 	a, b := ID("fix-login", "/ws/a/tasks/fix-login"), ID("fix-login", "/ws/b/tasks/fix-login")
 	if a == b || !strings.HasPrefix(a, "fix-login-") || ContainerName(a) != "atl-"+a {
@@ -376,6 +410,21 @@ func TestSpecRunArgs(t *testing.T) {
 	other.Mounts = append(other.Mounts, Mount{Src: "/repos/docs", Dst: "/repos/docs", RO: true})
 	if other.Hash() == s.Hash() {
 		t.Error("the hash does not change with the mounts")
+	}
+
+	labeled := testSpec()
+	labeled.Labels = map[string]string{"z.b": "2", "z.a": "1"}
+	got := strings.Join(labeled.RunArgs(), " ")
+	if !strings.Contains(got, "--label atelier.spec="+labeled.Hash()+" --label z.a=1 --label z.b=2 --user") {
+		t.Errorf("labels not in order in %q", got)
+	}
+	if labeled.Hash() == s.Hash() {
+		t.Error("the hash does not change with the labels")
+	}
+	relabeled := testSpec()
+	relabeled.Labels = map[string]string{"z.b": "3", "z.a": "1"}
+	if relabeled.Hash() == labeled.Hash() {
+		t.Error("the hash does not change with a label's value")
 	}
 }
 
@@ -719,6 +768,36 @@ func TestEnsurePriorImage(t *testing.T) {
 	}
 }
 
+// TestEnsureKnownImageID: with the image's current ID in the spec
+// (Spec.ImageID), Ensure tells a container on an older image by it, without
+// asking docker for it again; the ID is not part of the hash.
+func TestEnsureKnownImageID(t *testing.T) {
+	ctx := context.Background()
+	spec := testSpec()
+	hash := spec.Hash()
+	for _, tc := range []struct {
+		name, id  string
+		busy      bool
+		want      string
+		wantStale bool
+	}{
+		{"same image", oldImage, false, "inspect", false},
+		{"image rebuilt, idle: replace", newImage, false, "inspect rm run", false},
+		{"image rebuilt, sessions running: keep", newImage, true, "inspect", true},
+	} {
+		spec.ImageID = tc.id
+		if spec.Hash() != hash {
+			t.Fatalf("%s: the image ID changed the spec's hash", tc.name)
+		}
+		// docker would answer the other ID: Ensure must not ask.
+		d := &agentDaemon{t: t, c: atlsContainer(spec, true, hash), image: "sha256:asked"}
+		_, stale, err := Ensure(ctx, d.run, spec, func(bool) bool { return tc.busy }, nil)
+		if err != nil || stale != tc.wantStale || d.verbs() != tc.want {
+			t.Errorf("%s: calls %q stale %v err %v; want %q stale %v", tc.name, d.verbs(), stale, err, tc.want, tc.wantStale)
+		}
+	}
+}
+
 // TestEnsureMakesHome: $HOME is the home dir of the user running atl,
 // which the image has only when built for that path (atelier's images put
 // it in /home/<user>; a host may have it in /var/home/<user>). Ensure runs
@@ -966,6 +1045,89 @@ func TestEnsureAdoptsOnlyItsOwn(t *testing.T) {
 	got, stale, err := Ensure(context.Background(), run, spec, nil, nil)
 	if err != nil || stale || got != cid || calls[len(calls)-1] != "start "+cid {
 		t.Errorf("own container: %q %v %v, calls %q", got, stale, err, calls)
+	}
+}
+
+// TestAgents: the task containers of many sandboxes are found in two docker
+// calls (ps, then one inspect), checked as Agent checks one; a container
+// removed between the two is skipped.
+func TestAgents(t *testing.T) {
+	const (
+		ownID      = "1111111111111111111111111111111111111111111111111111111111111111"
+		impostorID = "2222222222222222222222222222222222222222222222222222222222222222"
+		strangerID = "3333333333333333333333333333333333333333333333333333333333333333"
+	)
+	own := &container{Id: ownID, Image: oldImage}
+	own.State.Running = true
+	own.Config.Labels = map[string]string{LabelAgent: "t-a", labelSpec: "h"}
+	impostor := &container{Id: impostorID} // has t-b's name, another sandbox's label
+	impostor.Config.Labels = map[string]string{LabelAgent: "t-other"}
+	stranger := &container{Id: strangerID} // not one of the sandboxes asked for
+	stranger.Config.Labels = map[string]string{LabelAgent: "t-x"}
+	byID := map[string]*container{ownID: own, impostorID: impostor, strangerID: stranger}
+	ids := []string{"t-a", "t-b", "t-c"} // t-c has no container
+
+	agents := func(gone string) (map[string]AgentContainer, map[string]error, []string, error) {
+		var calls []string
+		run := func(_ context.Context, args ...string) (string, error) {
+			calls = append(calls, strings.Join(args, " "))
+			switch args[0] {
+			case "ps":
+				if !slices.Contains(args, "label="+LabelAgent) {
+					t.Fatalf("docker ps not filtered on %s: %q", LabelAgent, args)
+				}
+				return ownID + " atl-t-a\n" + impostorID + " atl-t-b\n" + strangerID + " atl-t-x", nil
+			case "inspect":
+				var lines []string
+				for _, cid := range args[5:] { // inspect --type container --format F <ids>
+					if cid == gone {
+						return "", errors.New("docker inspect: Error: No such container: " + cid)
+					}
+					lines = append(lines, byID[cid].inspect(t, args))
+				}
+				return strings.Join(lines, "\n"), nil
+			}
+			return "", fmt.Errorf("unexpected docker %q", args)
+		}
+		found, bad, err := Agents(context.Background(), run, ids)
+		return found, bad, calls, err
+	}
+
+	found, bad, calls, err := agents("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]AgentContainer{"t-a": {ID: ownID, Running: true, Hash: "h", Image: oldImage}}
+	if len(calls) != 2 || !strings.HasPrefix(calls[1], "inspect ") || !strings.HasSuffix(calls[1], " "+ownID+" "+impostorID) {
+		t.Errorf("docker calls %q; want ps, then one inspect of t-a's and t-b's", calls)
+	}
+	if len(found) != 1 || found["t-a"] != want["t-a"] {
+		t.Errorf("found %+v; want %+v", found, want)
+	}
+	if len(bad) != 1 || !errors.Is(bad["t-b"], ErrNotAgent) || !strings.Contains(bad["t-b"].Error(), "atl-t-b") {
+		t.Errorf("bad %v; want t-b's, not atl's", bad)
+	}
+
+	// t-b's is removed after the listing: each is asked alone, t-b's skipped.
+	found, bad, calls, err = agents(impostorID)
+	if err != nil || len(calls) != 4 || len(found) != 1 || found["t-a"] != want["t-a"] || len(bad) != 0 {
+		t.Errorf("after a removal: found %+v, bad %v, err %v, calls %q", found, bad, err, calls)
+	}
+
+	// No sandbox: no docker call.
+	if found, bad, err := Agents(context.Background(), func(context.Context, ...string) (string, error) {
+		t.Fatal("docker called")
+		return "", nil
+	}, nil); err != nil || len(found) != 0 || len(bad) != 0 {
+		t.Errorf("no ids: %v %v %v", found, bad, err)
+	}
+
+	// docker fails: the error, nothing found.
+	down := errors.New("docker ps: Cannot connect to the Docker daemon")
+	if found, _, err := Agents(context.Background(), func(context.Context, ...string) (string, error) {
+		return "", down
+	}, ids); err != down || found != nil {
+		t.Errorf("docker down: %v %v", found, err)
 	}
 }
 

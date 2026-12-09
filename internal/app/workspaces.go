@@ -122,30 +122,43 @@ func (a *App) workspaceName() string {
 // outside the database: something is at its task dir, or branch
 // atl/<slug>, or one below it (atl/<slug>/x, which keeps git from creating
 // atl/<slug>), exists in the canonical clone of one of its rw repos,
-// locally or on origin as last fetched.
-func (a *App) slugTaken(ctx context.Context, repos []model.TaskRepo) func(string) (bool, error) {
+// locally or on origin as last fetched. It lists those clones' atl/
+// branches up front, so the predicate it returns (which
+// store.CreateTaskAutoPort calls with the database's write lock held) runs
+// no git, only an Lstat of the task dir.
+func (a *App) slugTaken(ctx context.Context, repos []model.TaskRepo) (func(string) (bool, error), error) {
+	branches := map[string]bool{} // slugs an atl/ branch is at or below
+	for _, r := range repos {
+		if r.Mode != model.ModeRW {
+			continue
+		}
+		refs, err := gitx.RefNames(ctx, a.Paths.RepoPath(r.Name), "refs/heads/atl/", "refs/remotes/origin/atl/")
+		if err != nil {
+			return nil, fmt.Errorf("repo %s: %w", r.Name, err)
+		}
+		for _, ref := range refs {
+			name, ok := strings.CutPrefix(ref, "refs/heads/atl/")
+			if !ok {
+				if name, ok = strings.CutPrefix(ref, "refs/remotes/origin/atl/"); !ok {
+					continue
+				}
+			}
+			for i := range len(name) {
+				if name[i] == '/' {
+					branches[name[:i]] = true
+				}
+			}
+			branches[name] = true
+		}
+	}
 	return func(slug string) (bool, error) {
 		if _, err := os.Lstat(a.Paths.TaskDir(slug)); err == nil {
 			return true, nil
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return false, fmt.Errorf("task dir: %w", err)
 		}
-		for _, r := range repos {
-			if r.Mode != model.ModeRW {
-				continue
-			}
-			for _, ref := range []string{"refs/heads/atl/" + slug, "refs/remotes/origin/atl/" + slug} {
-				ok, err := gitx.RefOrBelowExists(ctx, a.Paths.RepoPath(r.Name), ref)
-				if err != nil {
-					return false, fmt.Errorf("repo %s: %w", r.Name, err)
-				}
-				if ok {
-					return true, nil
-				}
-			}
-		}
-		return false, nil
-	}
+		return branches[slug], nil
+	}, nil
 }
 
 // checkPortOffsets warns about open tasks of this workspace that share a

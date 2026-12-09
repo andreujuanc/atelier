@@ -540,6 +540,84 @@ func TestFetchPrunesPackedRef(t *testing.T) {
 	git(t, f.repo, "fsck", "--no-progress")
 }
 
+// TestFetchPruneReadsOnlyUserConfig: fetch's prune preferences in the
+// repo's own config, and remote.origin.prune even in the user's, do not
+// apply (docs/git.md says so); fetch.prune in the user's global config
+// does.
+func TestFetchPruneReadsOnlyUserConfig(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	other := filepath.Join(f.root, "o")
+	git(t, f.root, "clone", "-q", f.origin, other)
+	git(t, other, "push", "-q", "origin", "main:feature")
+	if err := FetchOrigin(ctx, f.repo, to(f.origin), io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	git(t, other, "push", "-q", "origin", ":feature")
+	git(t, f.repo, "config", "fetch.prune", "true")
+	git(t, f.repo, "config", "remote.origin.prune", "true")
+	cfg := filepath.Join(f.root, "gitconfig")
+	writeFile(t, cfg, "[remote \"origin\"]\n\tprune = true\n")
+	t.Setenv("GIT_CONFIG_GLOBAL", cfg)
+	if err := FetchOrigin(ctx, f.repo, to(f.origin), io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if out := git(t, f.repo, "for-each-ref", "--format=%(refname)", "refs/remotes/origin/feature"); out != "refs/remotes/origin/feature" {
+		t.Errorf("repo prune prefs applied: origin/feature = %q", out)
+	}
+	writeFile(t, cfg, "[fetch]\n\tprune = true\n")
+	if err := FetchOrigin(ctx, f.repo, to(f.origin), io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if out := git(t, f.repo, "for-each-ref", "refs/remotes/origin/feature"); out != "" {
+		t.Errorf("global fetch.prune not applied: %s", out)
+	}
+}
+
+// TestFetchPrunesDFConflict: a prune that swaps a remote-tracking ref for
+// one where it was a directory (origin/a/b gone, origin/a new), or the
+// other way round, deletes before it creates, as git does: the fetch
+// succeeds and leaves only the new ref, whether the old one was loose or
+// packed.
+func TestFetchPrunesDFConflict(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		old, new string
+		packed   bool
+	}{
+		{"loose", "a/b", "a", false},
+		{"packed", "a/b", "a", true},
+		{"file to dir", "a", "a/b", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			f := newFixture(t)
+			other := filepath.Join(f.root, "o")
+			git(t, f.root, "clone", "-q", f.origin, other)
+			git(t, other, "push", "-q", "origin", "main:"+tc.old)
+			if err := FetchOrigin(ctx, f.repo, to(f.origin), io.Discard); err != nil {
+				t.Fatal(err)
+			}
+			if tc.packed {
+				git(t, f.repo, "pack-refs", "--all")
+			}
+			git(t, other, "push", "-q", "origin", ":"+tc.old)
+			git(t, other, "push", "-q", "origin", "main:"+tc.new)
+			cfg := filepath.Join(f.root, "gitconfig")
+			writeFile(t, cfg, "[fetch]\n\tprune = true\n")
+			t.Setenv("GIT_CONFIG_GLOBAL", cfg)
+			if err := FetchOrigin(ctx, f.repo, to(f.origin), io.Discard); err != nil {
+				t.Fatal(err)
+			}
+			got := git(t, f.repo, "for-each-ref", "--format=%(refname)", "refs/remotes/origin/a", "refs/remotes/origin/a/b")
+			if want := "refs/remotes/origin/" + tc.new; got != want {
+				t.Errorf("refs after the prune: %q, want %q", got, want)
+			}
+			git(t, f.repo, "fsck", "--no-progress")
+		})
+	}
+}
+
 // TestDeleteBranchPackedThenAdvanced: a branch packed (git gc, pack-refs)
 // that then got a commit has a loose ref ahead of its packed line. Deleting
 // it at its tip, or forced, removes both and leaves the other refs; at the

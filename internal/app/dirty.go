@@ -14,7 +14,8 @@ const dirtyWorkers = 4
 // DirtyTasks reports, for open tasks (backlog, active, review), which have
 // uncommitted changes in any rw worktree: the result maps task ID → true
 // for dirty tasks only. Missing worktrees and per-worktree git errors are
-// ignored (not dirty); only a failure to list tasks is returned.
+// ignored (not dirty); only a failure to list tasks, or ctx's error once
+// it is done, is returned.
 func (a *App) DirtyTasks(ctx context.Context) (map[int64]bool, error) {
 	tasks, err := a.Store.ListTasks(ctx, model.StatusBacklog, model.StatusActive, model.StatusReview)
 	if err != nil {

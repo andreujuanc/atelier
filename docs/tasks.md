@@ -21,7 +21,8 @@ branch, and the add goes on. If that worktree holds work, the add fails and keep
 
 Titles: trimmed, spaces collapsed, at most 200 characters, no control characters.
 `atl rename` (TUI `t`) changes only the title and rewrites the task's `CLAUDE.md` (and
-`AGENTS.md`, if atl wrote one).
+`AGENTS.md`, if atl wrote one). It, `atl add` and `atl rm` rewrite these files only where they
+are: a deleted one is not made again until the next session starts.
 
 ## Opening sessions
 
@@ -157,4 +158,9 @@ of your last push or fetch). `--json` is a stable snake_case object (see
 
 `atl transcript` condenses a session's Claude Code transcript to user/assistant text; tool
 calls become one-line `[tool: Name] …` summaries, tool results are skipped. `--tail N` (default
-20, 0 = all).
+20, 0 = all). Without `--session` it reads the newest session that has one recorded, of
+either harness. For an Antigravity session it reads the transcript of the session's current
+conversation (found by its id, as [learning.md](learning.md#antigravity-sessions) describes;
+not the conversations it left with `/clear`): what you typed (without agy's own blocks) and
+the model's replies, its tool calls as the same summaries; tool runs, system messages and
+errors are skipped. Like `atl learn`, it reads only as far as `transcript_full.jsonl` holds.

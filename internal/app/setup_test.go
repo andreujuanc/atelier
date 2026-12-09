@@ -17,6 +17,17 @@ import (
 	"github.com/andreujuanc/atelier/internal/workspace"
 )
 
+// pendingItems are s's items that are not OK, in order.
+func pendingItems(s SetupStatus) []SetupItem {
+	var out []SetupItem
+	for _, it := range s.Items {
+		if !it.OK() {
+			out = append(out, it)
+		}
+	}
+	return out
+}
+
 // setupCase is one machine SetupStatus looks at.
 type setupCase struct {
 	name     string
@@ -220,13 +231,14 @@ func TestSetupStatus(t *testing.T) {
 				if !s.Done || tok.State != SetupOK || !strings.Contains(tok.Text, "$CLAUDE_CODE_OAUTH_TOKEN") || strings.Contains(tok.Text, testToken) {
 					t.Errorf("token %+v (done %v)", tok, s.Done)
 				}
-				if len(s.Pending()) != 0 {
-					t.Errorf("pending %+v", s.Pending())
+				if len(pendingItems(s)) != 0 {
+					t.Errorf("pending %+v", pendingItems(s))
 				}
 			}},
 		{name: "stored token", sandbox: true, image: claudeOnly, token: true, tokenAge: 10 * 24 * time.Hour,
 			check: func(t *testing.T, s SetupStatus) {
-				if tok := s.Item(SetupToken); !s.Done || tok.State != SetupOK || !strings.Contains(tok.Text, "stored by atl token on 2026-05-2") {
+				if tok := s.Item(SetupToken); !s.Done || tok.State != SetupOK || !strings.Contains(tok.Text, "stored by atl harness login claude on 2026-05-2") ||
+					strings.Contains(tok.Text, "atl token") {
 					t.Errorf("token %+v", tok)
 				}
 			}},
@@ -236,9 +248,11 @@ func TestSetupStatus(t *testing.T) {
 					t.Errorf("token %+v (done %v)", tok, s.Done)
 				}
 			}},
+		// Over a year old: probably expired, but it still counts as logged
+		// in (as in atl harness ls and doctor), so a warning, not missing.
 		{name: "stored token expired", sandbox: true, image: claudeOnly, token: true, tokenAge: 400 * 24 * time.Hour,
 			check: func(t *testing.T, s SetupStatus) {
-				if tok := s.Item(SetupToken); s.Done || tok.State != SetupMissing || !strings.Contains(tok.Text, "expired") {
+				if tok := s.Item(SetupToken); !s.Done || tok.State != SetupWarn || !strings.Contains(tok.Text, "probably expired") || tok.Key != "H" {
 					t.Errorf("token %+v (done %v)", tok, s.Done)
 				}
 			}},
@@ -265,14 +279,14 @@ func TestSetupStatus(t *testing.T) {
 					a.Fix != "atl harness login antigravity" || strings.Contains(a.Fix, "GEMINI_API_KEY") {
 					t.Errorf("agy login %+v", a)
 				}
-				if p := s.Pending(); len(p) != 1 || p[0].ID != SetupAgyAuth {
+				if p := pendingItems(s); len(p) != 1 || p[0].ID != SetupAgyAuth {
 					t.Errorf("pending %+v", p)
 				}
 			}},
 		{name: "agy image, login stored", sandbox: true, image: agyOnly, agyLogin: true,
 			check: func(t *testing.T, s SetupStatus) {
 				a := s.Item(SetupAgyAuth)
-				if !s.Done || a.State != SetupOK || !strings.HasPrefix(a.Text, "stored by atl token on ") || strings.Contains(a.Text, "refresh") {
+				if !s.Done || a.State != SetupOK || !strings.HasPrefix(a.Text, "stored by atl harness login antigravity on ") || strings.Contains(a.Text, "refresh") {
 					t.Errorf("agy login %+v (done %v)", a, s.Done)
 				}
 			}},
@@ -286,7 +300,7 @@ func TestSetupStatus(t *testing.T) {
 		{name: "agy image with key", sandbox: true, image: agyOnly, env: map[string]string{"GEMINI_API_KEY": "AIza-secret"},
 			check: func(t *testing.T, s SetupStatus) {
 				a := s.Item(SetupAgyAuth)
-				if a.State != SetupOK || strings.Contains(a.Text, "AIza-secret") || len(s.Pending()) != 0 {
+				if a.State != SetupOK || strings.Contains(a.Text, "AIza-secret") || len(pendingItems(s)) != 0 {
 					t.Errorf("agy login %+v", a)
 				}
 			}},
@@ -323,7 +337,7 @@ func TestSetupStatus(t *testing.T) {
 					t.Errorf("image %+v", im)
 				}
 				if !slices.Equal(s.Enabled, []harness.Name{harness.Claude, harness.Antigravity}) || s.SharedImage || !s.Managed || !s.ImageMissing || s.Atl != "atl -w alpha" ||
-					!strings.Contains(s.ImageName(), "the workspace's task image atelier-task-alpha") {
+					s.Legacy || !strings.HasPrefix(s.Image, "atelier-task-alpha") {
 					t.Errorf("status %+v", s)
 				}
 			}},

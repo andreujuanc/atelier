@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -223,6 +224,86 @@ func TestStoreAgyLogin(t *testing.T) {
 	}
 }
 
+// TestStoreAgyLoginWriteFails: the token is written last, so a login whose
+// other files cannot all be stored never brings a new token (the one
+// stored before, if any, stays as it was), and the error says the store
+// failed; an auth dir that is a symlink is not written through.
+func TestStoreAgyLoginWriteFails(t *testing.T) {
+	a := &App{Paths: config.Paths{Workspace: t.TempDir()}}
+	auth := a.Paths.AgyAuthDir()
+	token := a.Paths.AgyAuthToken()
+	home := t.TempDir()
+	gemini := filepath.Join(home, ".gemini")
+	writeAgyLogin(t, gemini)
+	// block makes the stored project id a non-empty directory, which no
+	// file is renamed over.
+	block := func() {
+		t.Helper()
+		p := filepath.Join(auth, path.Base(agyProjectIDRel))
+		os.Remove(p)
+		if err := os.MkdirAll(filepath.Join(p, "x"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// No login stored yet: no token after the failure.
+	block()
+	if err := a.storeAgyLogin(home); err == nil || !strings.Contains(err.Error(), "store agy's login") {
+		t.Errorf("first login, write failing: %v", err)
+	}
+	if exists(token) {
+		t.Error("a token was stored for a login stored in part")
+	}
+
+	// A login stored before: its token stays.
+	if err := os.RemoveAll(auth); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.storeAgyLogin(home); err != nil {
+		t.Fatal(err)
+	}
+	newToken := strings.Replace(agyTestToken, "1//", "1//new-", 1)
+	if err := os.WriteFile(filepath.Join(gemini, agyTokenRel), []byte(newToken), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	block()
+	if err := a.storeAgyLogin(home); err == nil || !strings.Contains(err.Error(), "store agy's login") || strings.Contains(err.Error(), agySecret) {
+		t.Errorf("new login, write failing: %v", err)
+	}
+	if got := readFile(t, token); got != agyTestToken {
+		t.Errorf("token after a failed store = %q, want the old one", got)
+	}
+
+	// The auth dir a symlink: nothing written where it points.
+	if err := os.RemoveAll(auth); err != nil {
+		t.Fatal(err)
+	}
+	elsewhere := t.TempDir()
+	if err := os.Symlink(elsewhere, auth); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.storeAgyLogin(home); err == nil {
+		t.Error("stored through a symlinked auth dir")
+	}
+	if entries, _ := os.ReadDir(elsewhere); len(entries) != 0 {
+		t.Errorf("written through the symlink: %v", entries)
+	}
+
+	// Its parent a file: no auth dir.
+	if err := os.Remove(auth); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(filepath.Dir(auth)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Dir(auth), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.storeAgyLogin(home); err == nil {
+		t.Error("stored with no auth dir to store in")
+	}
+}
+
 // agyLoginStub is a docker that plays agy's login container: it records
 // its arguments, and with save, writes agy's login into the home its
 // HOME= names.
@@ -390,7 +471,7 @@ func TestAgyTokenMount(t *testing.T) {
 	agy := e.app.Paths.AgyDir("boxed")
 	planted := filepath.Join(agy, filepath.FromSlash(agyTokenRel))
 
-	without, err := e.app.sandboxSpec(ctx, task)
+	without, err := taskSpec(ctx, e.app, task)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -409,7 +490,7 @@ func TestAgyTokenMount(t *testing.T) {
 	if err := os.WriteFile(e.app.Paths.AgyAuthToken(), []byte(agyTestToken), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	with, err := e.app.sandboxSpec(ctx, task)
+	with, err := taskSpec(ctx, e.app, task)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -423,7 +504,7 @@ func TestAgyTokenMount(t *testing.T) {
 	if with.Hash() == without.Hash() {
 		t.Error("the spec did not change with the login")
 	}
-	if again, _ := e.app.sandboxSpec(ctx, task); again.Hash() != with.Hash() {
+	if again, _ := taskSpec(ctx, e.app, task); again.Hash() != with.Hash() {
 		t.Error("the spec is not stable")
 	}
 	if fi, err := os.Lstat(planted); err != nil || !fi.Mode().IsRegular() || fi.Size() != 0 {
@@ -447,7 +528,7 @@ func TestAgyTokenMount(t *testing.T) {
 		{"antigravity-cli a symlink", func() { os.RemoveAll(cli); os.Symlink(outside, cli) }},
 	} {
 		c.plant()
-		if _, err := e.app.sandboxSpec(ctx, task); err != nil {
+		if _, err := taskSpec(ctx, e.app, task); err != nil {
 			t.Fatalf("%s: %v", c.name, err)
 		}
 		if fi, err := os.Lstat(planted); err != nil || !fi.Mode().IsRegular() || fi.Size() != 0 {
@@ -468,14 +549,67 @@ func TestAgyTokenMount(t *testing.T) {
 	if err := os.WriteFile(planted, []byte("the task's"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.app.sandboxSpec(ctx, task); err != nil || readFile(t, planted) != "the task's" {
+	if _, err := taskSpec(ctx, e.app, task); err != nil || readFile(t, planted) != "the task's" {
 		t.Errorf("regular file: %v", err)
 	}
 
 	// The login gone: no mount again, the spec as it was.
 	os.Remove(e.app.Paths.AgyAuthToken())
-	if gone, err := e.app.sandboxSpec(ctx, task); err != nil || gone.Hash() != without.Hash() {
+	if gone, err := taskSpec(ctx, e.app, task); err != nil || gone.Hash() != without.Hash() {
 		t.Errorf("without the login again: %v", err)
+	}
+}
+
+// TestAgyReloginChangesSpec: a new login replaces the stored token by a
+// rename, which a running container's mount of the old file never shows,
+// at the same mount: the spec changes with the token's content (label
+// atelier.agy-login, a short hash of it, never the token itself), and
+// stays the same when the login stored is the same again.
+func TestAgyReloginChangesSpec(t *testing.T) {
+	e, fd := sandboxEnv(t)
+	ctx := context.Background()
+	fd.imageAgy = true
+	task := e.task(t, "boxed", model.StatusActive, true)
+	home := t.TempDir()
+	gemini := filepath.Join(home, ".gemini")
+	login := func(token string) sandbox.Spec {
+		t.Helper()
+		writeAgyLogin(t, gemini)
+		if err := os.WriteFile(filepath.Join(gemini, filepath.FromSlash(agyTokenRel)), []byte(token), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.app.storeAgyLogin(home); err != nil {
+			t.Fatal(err)
+		}
+		spec, err := taskSpec(ctx, e.app, task)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return spec
+	}
+
+	first := login(agyTestToken)
+	id := first.Labels[agyLoginLabel]
+	if len(id) != 16 || strings.Contains(agyTestToken, id) {
+		t.Fatalf("login label %q", id)
+	}
+	if args := strings.Join(first.RunArgs(), " "); !strings.Contains(args, "--label "+agyLoginLabel+"="+id) || strings.Contains(args, agySecret) {
+		t.Errorf("run args %q", args)
+	}
+	for k, v := range first.Env {
+		if strings.Contains(v, id) {
+			t.Errorf("the login label is in the environment: %s", k)
+		}
+	}
+	if again := login(agyTestToken); again.Hash() != first.Hash() {
+		t.Error("the spec changed with the same login stored again")
+	}
+	other := login(strings.Replace(agyTestToken, "someone@", "someone-else@", 1))
+	if other.Hash() == first.Hash() {
+		t.Error("the spec did not change with a new login")
+	}
+	if other.Labels[agyLoginLabel] == id {
+		t.Error("the login label did not change")
 	}
 }
 

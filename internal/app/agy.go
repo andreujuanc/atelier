@@ -45,7 +45,6 @@ const agyOnboardingOld = `{"consumerOnboardingComplete":true,"enterpriseOnboardi
 const (
 	agySettingsRel = "antigravity-cli/settings.json"
 	agyOnboardRel  = "antigravity-cli/cache/onboarding.json"
-	agyBrainRel    = "antigravity-cli/brain"
 	// agyConversationsRel holds agy's conversations, <id>.db each.
 	agyConversationsRel = "antigravity-cli/conversations"
 	maxAgySettings      = 4 << 20
@@ -101,13 +100,6 @@ func agyAuth() map[string]string {
 		}
 	}
 	return vars
-}
-
-// agyLoginSet reports whether vars (agyAuth's) has one of agy's
-// Harness.LoginEnv, which logs it in on its own: unlike the variables that
-// count only with $AGY_ADC_AUTH.
-func agyLoginSet(vars map[string]string) bool {
-	return slices.ContainsFunc(harness.MustGet(harness.Antigravity).LoginEnv(), func(k string) bool { return vars[k] != "" })
 }
 
 // agyConfigDirFor is the agy config dir the task's sessions use: the
@@ -258,6 +250,7 @@ func seedAgyOnboarding(d *nofollow.Dir) bool {
 	return err == nil && string(data) == agyOnboardingOld
 }
 
+// addTrusted adds dir to settings' trustedWorkspaces (a list of exact
 // paths) if it is missing. The settings are a task's own: a
 // trustedWorkspaces that is not a list is replaced.
 func addTrusted(settings map[string]any, dir string) {
@@ -284,6 +277,7 @@ func agyResumable(cfg string, s model.Session) error {
 	if cfg == "" {
 		return errors.New("there is no Antigravity config dir (no home directory)")
 	}
+	//lint:ignore ST1005 Antigravity is a proper noun.
 	missing := fmt.Errorf("Antigravity has no conversation %q in %s, so agy --resume cannot find it", id, filepath.Join(cfg, agyConversationsRel))
 	root := cfg
 	if r, err := filepath.EvalSymlinks(cfg); err == nil {

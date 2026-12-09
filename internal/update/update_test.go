@@ -162,6 +162,29 @@ func TestInstall(t *testing.T) {
 	assertNoTemp(t, dst)
 }
 
+// TestInstallKeepsMode: the new binary gets the permissions of the one it
+// replaces, not a fixed 0755.
+func TestInstallKeepsMode(t *testing.T) {
+	key := newKey(t)
+	gh := &fakeGitHub{tag: "v0.1.5", bin: []byte("v0.1.5\nbinary"), key: key}
+	u := testUpdater(t, gh.serve(t), key)
+	rel, err := u.Latest(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dst := target(t)
+	if err := os.Chmod(dst, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := u.Install(context.Background(), rel, dst); err != nil {
+		t.Fatal(err)
+	}
+	if fi, _ := os.Stat(dst); fi.Mode().Perm() != 0o750 {
+		t.Errorf("mode %v, want 0750", fi.Mode().Perm())
+	}
+	assertNoTemp(t, dst)
+}
+
 // TestInstallRotation: during a key rotation atl trusts both keys and
 // installs a release signed with either.
 func TestInstallRotation(t *testing.T) {
@@ -306,6 +329,7 @@ func TestCheckCaches(t *testing.T) {
 			t.Errorf("%d: Check = %q after %d calls, want %q after %d", i, got, gh.calls.Load(), c.want, c.calls)
 		}
 	}
+	assertNoTemp(t, u.Cache)
 }
 
 // TestNoBinaryForArch: SHA256SUMS lists a build the release lacks.

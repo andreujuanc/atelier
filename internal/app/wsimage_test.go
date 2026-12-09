@@ -102,6 +102,22 @@ func TestWorkspaceImage(t *testing.T) {
 	}
 }
 
+// TestWorkspaceImageSocketGone: a docker CLI that says "no such file or
+// directory" for the daemon's missing socket is docker failing, not the
+// image missing: an error, never the own image as if it were not built.
+func TestWorkspaceImageSocketGone(t *testing.T) {
+	t.Setenv("ATL_SANDBOX_IMAGE", "")
+	run := func(_ context.Context, args ...string) (string, error) {
+		return "", errors.New("docker " + args[0] + ": failed to connect to the docker API at unix:///var/run/docker.sock; " +
+			"check if the path is correct and if the daemon is running: dial unix /var/run/docker.sock: connect: no such file or directory")
+	}
+	a := &App{Docker: run, Sandbox: &sandbox.Config{Image: sandbox.DefaultImage}}
+	a.Workspace = &workspace.Applied{Workspace: &workspace.Workspace{Name: "alpha", Dir: filepath.Join(wsRoot(t), "alpha")}}
+	if tag, legacy, err := a.WorkspaceImage(context.Background()); err == nil || legacy || tag != sandbox.DefaultImage+"-alpha" {
+		t.Errorf("WorkspaceImage = %q, %v, %v; want the own image and an error", tag, legacy, err)
+	}
+}
+
 // TestPlannedHarnessesDockerError: when docker cannot say whether the
 // workspace still runs on the shared image, nothing is migrated: an
 // error, the tables untouched.
@@ -188,7 +204,7 @@ func TestBuildImageMigrates(t *testing.T) {
 	if _, err := workspace.EnableHarness(a.Workspace.Dir, "agy"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := workspace.DisableHarness(a.Workspace.Dir, "agy"); err != nil {
+	if _, _, err := workspace.DisableHarness(a.Workspace.Dir, "agy"); err != nil {
 		t.Fatal(err)
 	}
 	if err := a.BuildImageAsEnabled(ctx, image.Options{}); err != nil || !strings.Contains(strings.Join(streamed[len(streamed)-1], " "), "INSTALL_CLAUDE=1 --build-arg INSTALL_ANTIGRAVITY=0 ") {
@@ -208,9 +224,12 @@ func TestBuildImageMigrates(t *testing.T) {
 	}
 }
 
-// cleanDocker fakes the docker calls of CleanImages.
+// cleanDocker fakes the docker calls of CleanImages. With byID set,
+// inspect answers per container like docker: byID's image of each, and if
+// any is not in byID, only a "No such container" error.
 type cleanDocker struct {
 	dangling, containers, inUse string
+	byID                        map[string]string
 	calls                       [][]string
 }
 
@@ -221,6 +240,16 @@ func (f *cleanDocker) run(_ context.Context, args ...string) (string, error) {
 		return f.dangling, nil
 	case args[0] == "ps":
 		return f.containers, nil
+	case args[0] == "inspect" && f.byID != nil:
+		var out []string
+		for _, id := range args[slices.Index(args, "{{.Image}}")+1:] {
+			img, ok := f.byID[id]
+			if !ok {
+				return "", errors.New("docker inspect: Error response from daemon: No such container: " + id)
+			}
+			out = append(out, img)
+		}
+		return strings.Join(out, "\n"), nil
 	case args[0] == "inspect":
 		return f.inUse, nil
 	case args[0] == "image" && args[1] == "rm":
@@ -269,6 +298,50 @@ func TestCleanImages(t *testing.T) {
 	a.CleanImages(ctx)
 	if slices.ContainsFunc(f.calls, func(c []string) bool { return c[0] == "image" && c[1] == "rm" }) {
 		t.Errorf("removed without knowing what containers use: %q", f.calls)
+	}
+
+	// A container removed between docker ps and docker inspect uses no
+	// image: the others' are still told, without a warning. If all are
+	// gone, none is in use.
+	rmCalls := func(calls [][]string) []string {
+		var rm []string
+		for _, c := range calls {
+			if c[0] == "image" && c[1] == "rm" {
+				rm = append(rm, strings.Join(c[2:], " "))
+			}
+		}
+		return rm
+	}
+	for _, c := range []struct {
+		byID map[string]string
+		want []string
+	}{
+		{map[string]string{"c1": "sha256:used"}, []string{"sha256:old"}},
+		{map[string]string{}, []string{"sha256:old", "sha256:used"}},
+	} {
+		f = &cleanDocker{dangling: "sha256:old\nsha256:used", containers: "c1\nc2", byID: c.byID}
+		var out strings.Builder
+		a.Docker, a.Out = f.run, &out
+		a.CleanImages(ctx)
+		if got := rmCalls(f.calls); !slices.Equal(got, c.want) {
+			t.Errorf("containers %v: removed %q, want %q", c.byID, got, c.want)
+		}
+		if out.Len() != 0 {
+			t.Errorf("containers %v: output %q", c.byID, out.String())
+		}
+	}
+	// Another failure while asking for each alone: nothing removed.
+	f = &cleanDocker{dangling: "sha256:old", containers: "c1\nc2", byID: map[string]string{"c1": "sha256:used"}}
+	a.Docker = func(ctx context.Context, args ...string) (string, error) {
+		if args[0] == "inspect" && slices.Equal(args[len(args)-2:], []string{"{{.Image}}", "c1"}) {
+			return "", errors.New("docker inspect: Error response from daemon: permission denied")
+		}
+		return f.run(ctx, args...)
+	}
+	a.Out = io.Discard
+	a.CleanImages(ctx)
+	if got := rmCalls(f.calls); len(got) != 0 {
+		t.Errorf("removed %q although a container could not be told", got)
 	}
 }
 
@@ -339,7 +412,7 @@ func TestEnsureContainerDockerError(t *testing.T) {
 	e.app.Workspace = &workspace.Applied{Workspace: &workspace.Workspace{Name: "alpha", Dir: filepath.Join(wsRoot(t), "alpha")}}
 	fd.label = "idle" // a container exists
 	fd.imageErr = errors.New("docker image: Error response from daemon: permission denied")
-	if _, err := e.app.ensureContainer(ctx, task); err == nil || !strings.Contains(err.Error(), "permission denied") {
+	if _, err := e.app.ensureContainer(ctx, task, nil); err == nil || !strings.Contains(err.Error(), "permission denied") {
 		t.Fatalf("ensureContainer: %v", err)
 	}
 	for _, c := range fd.calls {

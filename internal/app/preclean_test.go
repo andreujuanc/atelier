@@ -117,6 +117,52 @@ func bySlug(pts []PrecleanTask) map[string]PrecleanTask {
 	return m
 }
 
+// precleanRun is the pre-clean step of a Learn run alone: under the learn
+// lock, with a learner of agent's (else LearnAgent's) removed before it
+// returns, and no Analyse after it.
+func precleanRun(ctx context.Context, a *App, ref, agent string) ([]PrecleanTask, error) {
+	unlock, err := a.lockLearn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	ls, err := a.newLearnerSession(ctx, agent)
+	if err != nil {
+		return nil, err
+	}
+	defer ls.close()
+	return a.preclean(ctx, ref, ls)
+}
+
+// learnDigests returns, by task id, the occurrences of the current
+// stored pre-cleans (currentDigest) of task ref, or of every task when ref
+// is "", for agent (else LearnAgent's): what the next Learn reuses. A task
+// whose pre-clean is missing or stale is left out.
+func learnDigests(ctx context.Context, a *App, ref, agent string) (map[int64][]learn.Occurrence, error) {
+	exs, err := a.LearnExtracts(ctx, ref)
+	if err != nil {
+		return nil, err
+	}
+	l, err := a.learnLearner(ctx, agent)
+	if err != nil {
+		return nil, err
+	}
+	out := map[int64][]learn.Occurrence{}
+	for _, ex := range exs {
+		if !learn.HasInput(ex.Extract) {
+			continue
+		}
+		occ, ok, err := a.currentDigest(ctx, ex, l)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			out[ex.TaskID] = occ
+		}
+	}
+	return out, nil
+}
+
 // TestPrecleanHost: with the sandbox off, each task with something to
 // read is one call of the host's claude, in an empty dir of its own, with
 // no tools and the configured model and effort; its occurrences are
@@ -141,7 +187,7 @@ func TestPrecleanHost(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.app.Preclean(ctx, "", ""); err == nil || !strings.Contains(err.Error(), "another atl learn runs in this workspace") {
+	if _, err := precleanRun(ctx, e.app, "", ""); err == nil || !strings.Contains(err.Error(), "another atl learn runs in this workspace") {
 		t.Errorf("while locked: %v", err)
 	}
 	unlock()
@@ -149,7 +195,7 @@ func TestPrecleanHost(t *testing.T) {
 		t.Errorf("%d calls while locked", n)
 	}
 
-	pts, err := e.app.Preclean(ctx, "", "")
+	pts, err := precleanRun(ctx, e.app, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -184,7 +230,7 @@ func TestPrecleanHost(t *testing.T) {
 	}
 
 	// The same input again: cached, no call.
-	pts, err = e.app.Preclean(ctx, "", "")
+	pts, err = precleanRun(ctx, e.app, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -197,7 +243,7 @@ func TestPrecleanHost(t *testing.T) {
 	// Another model or effort: the key changes, every task runs again.
 	cfg.PrecleanEffort = "medium"
 	e.learnConfig(cfg)
-	if pts, err = e.app.Preclean(ctx, "", ""); err != nil {
+	if pts, err = precleanRun(ctx, e.app, "", ""); err != nil {
 		t.Fatal(err)
 	}
 	if got = bySlug(pts); got["a"].Status != PrecleanRan || got["b"].Status != PrecleanRan || e.stubCount(t, "calls") != 4 {
@@ -211,7 +257,7 @@ func TestPrecleanHost(t *testing.T) {
 	if _, err := e.app.Store.ReplaceNotes(ctx, b.ID, model.AuthorUser, "write no prose\nand no emojis\n"); err != nil {
 		t.Fatal(err)
 	}
-	if pts, err = e.app.Preclean(ctx, "b", ""); err != nil {
+	if pts, err = precleanRun(ctx, e.app, "b", ""); err != nil {
 		t.Fatal(err)
 	}
 	if len(pts) != 1 || pts[0].Status != PrecleanRan || e.stubCount(t, "calls") != 5 {
@@ -224,7 +270,7 @@ func TestPrecleanHost(t *testing.T) {
 	}
 	for _, mode := range []string{"fail", "crash"} {
 		e.setStub(t, "mode", mode)
-		if pts, err = e.app.Preclean(ctx, "", ""); err != nil {
+		if pts, err = precleanRun(ctx, e.app, "", ""); err != nil {
 			t.Fatal(err)
 		}
 		got = bySlug(pts)
@@ -242,13 +288,13 @@ func TestPrecleanHost(t *testing.T) {
 		if d, ok, _ := e.app.Store.GetLearnDigest(ctx, a.ID); ok {
 			t.Errorf("%s: a digest is left: %+v", mode, d)
 		}
-		if ds, err := e.app.LearnDigests(ctx, "", ""); err != nil || len(ds) != 1 || len(ds[b.ID]) != 1 {
+		if ds, err := learnDigests(ctx, e.app, "", ""); err != nil || len(ds) != 1 || len(ds[b.ID]) != 1 {
 			t.Errorf("%s: current digests %v %v", mode, ds, err)
 		}
 	}
 	e.setStub(t, "mode", "")
 	calls := e.stubCount(t, "calls")
-	if pts, err = e.app.Preclean(ctx, "a", ""); err != nil || pts[0].Status != PrecleanRan || e.stubCount(t, "calls") != calls+1 {
+	if pts, err = precleanRun(ctx, e.app, "a", ""); err != nil || pts[0].Status != PrecleanRan || e.stubCount(t, "calls") != calls+1 {
 		t.Errorf("after the failures: %v %+v", err, pts)
 	}
 
@@ -256,13 +302,13 @@ func TestPrecleanHost(t *testing.T) {
 	if _, err := e.app.Store.ReplaceNotes(ctx, b.ID, model.AuthorUser, ""); err != nil {
 		t.Fatal(err)
 	}
-	if pts, err = e.app.Preclean(ctx, "b", ""); err != nil || pts[0].Status != PrecleanEmpty {
+	if pts, err = precleanRun(ctx, e.app, "b", ""); err != nil || pts[0].Status != PrecleanEmpty {
 		t.Errorf("b emptied: %v %+v", err, pts)
 	}
 	if _, ok, _ := e.app.Store.GetLearnDigest(ctx, b.ID); ok {
 		t.Error("an empty task kept its digest")
 	}
-	if ds, err := e.app.LearnDigests(ctx, "", ""); err != nil || len(ds) != 1 || len(ds[a.ID]) != 1 {
+	if ds, err := learnDigests(ctx, e.app, "", ""); err != nil || len(ds) != 1 || len(ds[a.ID]) != 1 {
 		t.Errorf("current digests: %v %v", ds, err)
 	}
 
@@ -271,7 +317,7 @@ func TestPrecleanHost(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.setStub(t, "answer", "Sure! Here are the occurrences: none.\n")
-	if pts, err = e.app.Preclean(ctx, "a", ""); err != nil || pts[0].Status != PrecleanFailed || !strings.Contains(pts[0].Err.Error(), "no result") {
+	if pts, err = precleanRun(ctx, e.app, "a", ""); err != nil || pts[0].Status != PrecleanFailed || !strings.Contains(pts[0].Err.Error(), "no result") {
 		t.Errorf("malformed: %v %+v", err, pts)
 	}
 	// The input on stdin: the extract's task, prompts and notes.
@@ -295,7 +341,7 @@ func TestPrecleanTimeoutAndParallelism(t *testing.T) {
 	e.learnConfig(cfg)
 	e.setStub(t, "delay", "0.3")
 	start := time.Now()
-	pts, err := e.app.Preclean(ctx, "", "")
+	pts, err := precleanRun(ctx, e.app, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -326,7 +372,7 @@ func TestPrecleanTimeoutAndParallelism(t *testing.T) {
 	e.setStub(t, "mode", "sleep")
 	e.learnTask(t, "slow", "write no prose, slowly\n")
 	start = time.Now()
-	pts, err = e.app.Preclean(ctx, "slow", "")
+	pts, err = precleanRun(ctx, e.app, "slow", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -387,7 +433,7 @@ func TestPrecleanSandbox(t *testing.T) {
 		}
 	}
 
-	pts, err := e.app.Preclean(ctx, "", "")
+	pts, err := precleanRun(ctx, e.app, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -463,7 +509,7 @@ func TestPrecleanSandbox(t *testing.T) {
 	rms := len(fd.find("rm"))
 	cctx, cancel := context.WithCancel(ctx)
 	time.AfterFunc(500*time.Millisecond, cancel)
-	pts, err = e.app.Preclean(cctx, "b", "")
+	pts, err = precleanRun(cctx, e.app, "b", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -476,7 +522,7 @@ func TestPrecleanSandbox(t *testing.T) {
 	precleanTimeout = 11500 * time.Millisecond // timeout(1) at 1 s
 	e.learnTask(t, "c", "write no prose, slowly\n")
 	start := time.Now()
-	pts, err = e.app.Preclean(ctx, "c", "")
+	pts, err = precleanRun(ctx, e.app, "c", "")
 	precleanTimeout = oldTimeout
 	if err != nil {
 		t.Fatal(err)
@@ -488,7 +534,7 @@ func TestPrecleanSandbox(t *testing.T) {
 	// The image is never pulled: one missing is an error that says so.
 	fd.missing = map[string]bool{"task-image": true}
 	e.setStub(t, "mode", "")
-	if _, err := e.app.Preclean(ctx, "b", ""); err == nil || !strings.Contains(err.Error(), "does not pull it for atl learn") {
+	if _, err := precleanRun(ctx, e.app, "b", ""); err == nil || !strings.Contains(err.Error(), "does not pull it for atl learn (it runs the image's claude): build it with "+sandbox.BuildImage) {
 		t.Errorf("image missing: %v", err)
 	}
 }
@@ -540,5 +586,37 @@ func TestLearnerTimeoutArgv(t *testing.T) {
 	start := time.Now()
 	if err := cmd.Run(); err == nil || time.Since(start) > 10*time.Second {
 		t.Errorf("sleep 30 under timeout 1: %v after %s", err, time.Since(start))
+	}
+}
+
+// TestLearnerAuthAgy: an Antigravity learner's login is the stored one or
+// $GEMINI_API_KEY, which alone is passed; Application Default Credentials
+// ($AGY_ADC_AUTH), whose file the learner's container does not mount, are
+// none, and are not passed with the key.
+func TestLearnerAuthAgy(t *testing.T) {
+	e := newTaskEnv(t)
+	for _, k := range agyAuthVars {
+		t.Setenv(k, "")
+	}
+	t.Setenv("AGY_ADC_AUTH", "1")
+	t.Setenv("GOOGLE_CLOUD_QUOTA_PROJECT", "proj")
+	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", "/creds/adc.json")
+	if vars, err := e.app.learnerAuth(harness.Antigravity); !errors.Is(err, errNoAgyLearnAuth) {
+		t.Fatalf("ADC alone: %v %v", vars, err)
+	}
+	t.Setenv("GEMINI_API_KEY", "secret-key")
+	vars, err := e.app.learnerAuth(harness.Antigravity)
+	if err != nil || len(vars) != 1 || vars["GEMINI_API_KEY"] != "secret-key" {
+		t.Errorf("key with ADC: %v %v", vars, err)
+	}
+	t.Setenv("GEMINI_API_KEY", "")
+	if err := os.MkdirAll(e.app.Paths.AgyAuthDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(e.app.Paths.AgyAuthToken(), []byte(agyTestToken), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if vars, err := e.app.learnerAuth(harness.Antigravity); err != nil || len(vars) != 0 {
+		t.Errorf("stored login with ADC: %v %v", vars, err)
 	}
 }

@@ -53,8 +53,9 @@ func outsideSandbox(what string) error {
 	return nil
 }
 
-// sandboxSpec describes the task's container. It sees, at the same paths as
-// here: the task dir; the git database of each rw repo's canonical clone
+// sandboxSpecFor describes the task's container, with the task image of a
+// launch (img), whose ID it passes on (sandbox.Spec.ImageID) once known.
+// It sees, at the same paths as here: the task dir; the git database of each rw repo's canonical clone
 // (a worktree keeps its objects and refs there) and each ro repo, read-only;
 // and the task's own Claude config dir (Paths.ClaudeDir, see
 // seedClaudeDir), as $CLAUDE_CONFIG_DIR; its own Antigravity config dir
@@ -64,23 +65,18 @@ func outsideSandbox(what string) error {
 // the host paths of
 // $ATL_SANDBOX_MOUNTS (sandbox.ROMounts), read-only. The run dir, with the
 // gate's sockets and the atl binary, is at sandbox.RunMount. It does not see the
-// host's Docker socket, the SSH agent, other repos, other tasks, the user's
+// host's Docker socket, the SSH agent, other repos, other tasks' dirs, the user's
 // Claude config dir (login, other sessions' transcripts), nor atelier's
 // database, state or config dirs: atl in there (hooks, status line, notes,
 // push, fetch) asks the task's gate, which answers for this task only (see
 // hook.TaskServer). Claude Code's token is not part of the spec: it is
 // passed to each session by name (see sandboxArgv), and the file `atl
 // token` stores it in (Paths.ClaudeToken) is in no mount.
-func (a *App) sandboxSpec(ctx context.Context, t *model.Task) (sandbox.Spec, error) {
-	image, _, err := a.taskImage(ctx, t)
+func (a *App) sandboxSpecFor(ctx context.Context, t *model.Task, img *launchImage) (sandbox.Spec, error) {
+	image, _, err := img.image(ctx)
 	if err != nil {
 		return sandbox.Spec{}, err
 	}
-	return a.sandboxSpecFor(ctx, t, image)
-}
-
-// sandboxSpecFor is sandboxSpec with the task image image (taskImage).
-func (a *App) sandboxSpecFor(ctx context.Context, t *model.Task, image string) (sandbox.Spec, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return sandbox.Spec{}, err
@@ -162,10 +158,11 @@ func (a *App) sandboxSpecFor(ctx context.Context, t *model.Task, image string) (
 	// A container of an image without it keeps the spec it had before
 	// (not replaced on upgrade) and the image's own ~/.gemini. An image
 	// docker cannot ask is an error: the spec is never guessed.
-	hasAgy, err := a.imageHasAgy(ctx, image, a.projectPath(t))
+	hasAgy, err := img.hasAgy(ctx)
 	if err != nil {
 		return sandbox.Spec{}, err
 	}
+	spec.ImageID = img.id
 	if hasAgy {
 		agy := a.Paths.AgyDir(t.Slug)
 		if err := os.MkdirAll(agy, 0o700); err != nil {
@@ -176,12 +173,20 @@ func (a *App) sandboxSpecFor(ctx context.Context, t *model.Task, image string) (
 		// top, at agy's place for it: the task can neither change nor
 		// replace it, and atl never reads the task's copy. Only while
 		// there is one, so the spec (and the container) changes once
-		// when it appears or goes.
+		// when it appears or goes. A new login replaces the stored file
+		// (a rename), which a running container never sees through its
+		// mount of the old one: the label agyLoginLabel names the login,
+		// so the spec changes with it too.
 		if tok := a.agyAuthToken(); tok != "" {
 			if err := prepareAgyTokenMount(agy); err != nil {
 				return sandbox.Spec{}, fmt.Errorf("task %s: Antigravity config dir: %w", t.Slug, err)
 			}
+			id, err := agyLoginID(tok)
+			if err != nil {
+				return sandbox.Spec{}, fmt.Errorf("task %s: Antigravity login: %w", t.Slug, err)
+			}
 			spec.Mounts = append(spec.Mounts, sandbox.Mount{Src: tok, Dst: filepath.Join(home, ".gemini", filepath.FromSlash(agyTokenRel)), RO: true})
+			spec.Labels = map[string]string{agyLoginLabel: id}
 		}
 	}
 	spec.Mounts = append(spec.Mounts, sandbox.Mount{Src: a.Paths.RunDir(t.Slug), Dst: sandbox.RunMount, RO: true})
@@ -237,11 +242,70 @@ func (a *App) taskImage(ctx context.Context, t *model.Task) (image, from string,
 	return image, "default", err
 }
 
+// launchImage is the task image of one launch of a session of t, asked
+// about at most once in it, when first needed: its name (taskImage), then
+// whether it has agy with the session PATH (imageHasAgy) and its ID. Each
+// asking costs docker calls (docker image inspect), and every step of a
+// launch (selectHarness, ensureContainer, agyMountMissing) needs them: so
+// they all go by the same image, too. Errors are answers as well. Not safe
+// for concurrent use.
+type launchImage struct {
+	a *App
+	t *model.Task
+
+	named      bool
+	name, from string
+	nameErr    error
+
+	asked  bool
+	agy    bool
+	agyErr error
+	id     string // the image's ID once asked; "" when docker could not tell
+}
+
+// newLaunchImage is the task image of a launch of a session of t, not yet
+// asked about.
+func (a *App) newLaunchImage(t *model.Task) *launchImage { return &launchImage{a: a, t: t} }
+
+// image is taskImage's answer for the launch.
+func (li *launchImage) image(ctx context.Context) (name, from string, err error) {
+	if !li.named {
+		li.name, li.from, li.nameErr = li.a.taskImage(ctx, li.t)
+		li.named = true
+	}
+	return li.name, li.from, li.nameErr
+}
+
+// hasAgy is imageHasAgy's answer for the launch's image (image's error
+// when that has none); it also tells the image's ID (li.id).
+func (li *launchImage) hasAgy(ctx context.Context) (bool, error) {
+	if !li.asked {
+		name, _, err := li.image(ctx)
+		if err != nil {
+			return false, err
+		}
+		li.id, li.agy, li.agyErr = li.a.imageAgy(ctx, name, li.a.projectPath(li.t))
+		li.asked = true
+	}
+	return li.agy, li.agyErr
+}
+
 // missingImage is the one line that says image is not on the Docker
 // daemon: with the command that builds it, `atl image build`, unless it
 // is a project's (from "project ...").
 func missingImage(image, from string) error {
 	return errors.New("task image " + missingImageDetail(image, from))
+}
+
+// unpulledImageMissing is the one line that says the workspace's task
+// image is not on the Docker daemon, which atl does not pull (why: for
+// whom, and why not, e.g. "for atl learn (it runs the image's claude)").
+func unpulledImageMissing(image, why string) error {
+	if sandbox.AtlImage(image) {
+		return missingImage(image, "default")
+	}
+	return errors.New("task image " + image + " (from $ATL_SANDBOX_IMAGE) is not on the Docker daemon, and atl does not pull it " + why + ": " +
+		"build it with " + sandbox.BuildImage + ", or pull it yourself")
 }
 
 func missingImageDetail(image, from string) string {
@@ -263,6 +327,32 @@ func (a *App) checkDocker(ctx context.Context) (version string, err error) {
 		return "", dockerUnreachable(err)
 	}
 	return version, nil
+}
+
+// dockerEndpoint returns the docker CLI's endpoint (its current context's,
+// or $DOCKER_HOST) when it is not the gate's upstream socket
+// (sandbox.UpstreamSocket), else "". atl's docker calls go to the endpoint,
+// tasks' Docker API through the gate to the socket: with a context that
+// names another daemon (contexts are not supported) task containers run on
+// one daemon and what they create on the other. "" too when docker cannot
+// tell.
+func (a *App) dockerEndpoint(ctx context.Context) string {
+	host, err := a.docker()(ctx, "context", "inspect", "--format", "{{.Endpoints.docker.Host}}")
+	if err != nil || host == "" {
+		return ""
+	}
+	up := sandbox.UpstreamSocket()
+	if p, ok := strings.CutPrefix(host, "unix://"); ok {
+		if p == up {
+			return ""
+		}
+		fi, perr := os.Stat(p)
+		fu, uerr := os.Stat(up)
+		if perr == nil && uerr == nil && os.SameFile(fi, fu) {
+			return ""
+		}
+	}
+	return host
 }
 
 // dockerUnreachable is the one line that says the sandbox cannot reach the
@@ -330,11 +420,15 @@ func (a *App) ensureSandbox(ctx context.Context, t *model.Task) (string, error) 
 	if err := a.checkContainerNeeds(ctx); err != nil {
 		return "", err
 	}
-	return a.ensureContainer(ctx, t)
+	return a.ensureContainer(ctx, t, nil)
 }
 
-// ensureContainer is ensureSandbox once its needs are checked.
-func (a *App) ensureContainer(ctx context.Context, t *model.Task) (string, error) {
+// ensureContainer is ensureSandbox once its needs are checked, with the
+// task image of the launch it is part of (img; nil: one of its own).
+func (a *App) ensureContainer(ctx context.Context, t *model.Task, img *launchImage) (string, error) {
+	if img == nil {
+		img = a.newLaunchImage(t)
+	}
 	runDir := a.Paths.RunDir(t.Slug)
 	if err := sandbox.MakeRunDir(runDir); err != nil {
 		return "", err
@@ -357,13 +451,13 @@ func (a *App) ensureContainer(ctx context.Context, t *model.Task) (string, error
 	if err := startGate(a.AtlBin, t.Slug, t.ID, runDir, a.gateLog(t), a.Sandbox.Mounts); err != nil {
 		return "", err
 	}
-	image, from, err := a.taskImage(ctx, t)
+	image, from, err := img.image(ctx)
 	if err != nil {
 		return "", err
 	}
 	// The spec asks the image whether it has agy (imageHasAgy), pulling it
 	// first if docker run would.
-	spec, err := a.sandboxSpecFor(ctx, t, image)
+	spec, err := a.sandboxSpecFor(ctx, t, img)
 	var noImage *missingImageError
 	if errors.As(err, &noImage) {
 		if noImage.pull != nil {
@@ -398,32 +492,69 @@ func (a *App) ensureContainer(ctx context.Context, t *model.Task) (string, error
 		}
 		return a.docker()(ctx, args...)
 	}
-	fresh := func() error {
-		if sandbox.AtlImage(spec.Image) {
-			if missing, err := sandbox.ImageMissing(ctx, a.docker(), spec.Image); err == nil && missing {
-				return missingImage(spec.Image, "default")
-			}
-		}
-		return a.seedClaudeDir(t)
-	}
-	container, stale, err := sandbox.Ensure(ctx, run, spec, busy, fresh)
+	container, stale, err := a.ensureAgentContainer(ctx, run, spec, busy, func() error { return a.seedClaudeDir(t) },
+		func() error { return missingImage(spec.Image, from) }, "task container")
 	if err != nil {
-		if errors.Is(err, sandbox.ErrNotAgent) {
-			return "", err
-		}
-		if missing, ierr := sandbox.ImageMissing(ctx, a.docker(), spec.Image); ierr == nil && missing {
-			return "", missingImage(spec.Image, from)
-		}
-		return "", fmt.Errorf("task container (image %s): %w", spec.Image, err)
+		return "", err
 	}
 	if replaced {
 		a.CleanImages(ctx)
 	}
 	if stale {
-		a.warnf("task %s: its container predates a change (repos, a rebuilt image, atl paths or environment, or $%s); it is replaced at a later session start once nothing runs in it, or now (restarting its sessions) with %s",
+		a.warnf("task %s: its container predates a change (repos, a rebuilt image, atl paths or environment, an Antigravity login, or $%s); it is replaced at a later session start once nothing runs in it, or now (restarting its sessions) with %s",
 			t.Slug, sandbox.MountsVar, a.restartHint(t))
 	}
 	return container, nil
+}
+
+// ensureAgentContainer runs sandbox.Ensure (with run and busy) for one of
+// atl's containers (a task's, the assistant's or the learner's) and makes
+// what it fails with one line: a container that is not atl's own
+// (sandbox.ErrNotAgent) as it is, an image not on the Docker daemon as
+// missing says, anything else as what's (e.g. "task container"). A new
+// container is seeded (seed) once its image is known to be there when
+// docker run would not pull it (spec.NoPull, or atl's own image, built for
+// the user).
+func (a *App) ensureAgentContainer(ctx context.Context, run sandbox.Runner, spec sandbox.Spec, busy func(imageOnly bool) bool,
+	seed, missing func() error, what string) (container string, stale bool, err error) {
+	fresh := func() error {
+		if spec.NoPull || sandbox.AtlImage(spec.Image) {
+			if gone, err := sandbox.ImageMissing(ctx, a.docker(), spec.Image); err == nil && gone {
+				return missing()
+			}
+		}
+		return seed()
+	}
+	container, stale, err = sandbox.Ensure(ctx, run, spec, busy, fresh)
+	if err != nil {
+		if errors.Is(err, sandbox.ErrNotAgent) {
+			return "", false, err
+		}
+		if gone, ierr := sandbox.ImageMissing(ctx, a.docker(), spec.Image); ierr == nil && gone {
+			return "", false, missing()
+		}
+		return "", false, fmt.Errorf("%s (image %s): %w", what, spec.Image, err)
+	}
+	return container, stale, nil
+}
+
+// removeAgentContainer removes the container of id, one of atl's own (see
+// sandbox.Agent); one that is not there is fine. It runs on, for up to 30
+// s, even when ctx has ended (an interrupted atl learn).
+func (a *App) removeAgentContainer(ctx context.Context, id string) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	c, err := sandbox.Agent(ctx, a.docker(), id)
+	if sandbox.IsNoSuch(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if _, err := a.docker()(ctx, "rm", "-f", c.ID); err != nil && !sandbox.IsNoSuch(err) {
+		return err
+	}
+	return nil
 }
 
 // restartHint names how to restart t onto a new container now
@@ -543,9 +674,11 @@ func (a *App) scriptContainer(ctx context.Context, t *model.Task) (string, error
 
 // runInContainer runs script in the task's container (by its full ID) with
 // docker exec (sandbox.ScriptArgs): as the user sessions run as, in dir,
-// with vars over the container's own environment and nothing of atl's. Its
-// output and exit status are the script's, as with project.RunScript. On
-// a cancelled ctx the script's processes in the container end first
+// with vars over the container's own environment and nothing of atl's.
+// vars go by name (scriptExecEnv): a project's [env] is not on the docker
+// client's command line, which ps shows every local user for the whole run.
+// Its output and exit status are the script's, as with project.RunScript.
+// On a cancelled ctx the script's processes in the container end first
 // (sandbox.KillScriptArgs), then the docker client: dockerd keeps running
 // what a dead client started.
 func (a *App) runInContainer(ctx context.Context, t *model.Task, container, dir string, vars map[string]string, script string, out io.Writer) error {
@@ -565,12 +698,43 @@ func (a *App) runInContainer(ctx context.Context, t *model.Task, container, dir 
 			killErr = err
 		}
 	}
-	argv := append([]string{"docker"}, sandbox.ScriptArgs(container, sandboxUser(), dir, vars, run, script)...)
-	err := project.Run(ctx, argv, "", nil, out, kill)
+	keys, env := scriptExecEnv(vars)
+	argv := append([]string{"docker"}, sandbox.ScriptArgs(container, sandboxUser(), dir, keys, run, script)...)
+	err := project.Run(ctx, argv, "", env, out, kill)
 	if killErr != nil {
 		a.warnf("task %s: end the interrupted script in its container: %v", t.Slug, killErr)
 	}
 	return err
+}
+
+// scriptExecEnv splits a script's vars for sandbox.ScriptArgs: keys, its
+// envKeys, and env, the docker client's environment (atl's with vars over
+// it), from which docker exec takes the values of the variables keys names.
+// Those the docker client itself reads (dockerClientVar) would change where
+// and how it runs if they were in its environment: they go by value
+// (NAME=VALUE in keys), and so do tmux.PaneVars, as in sandboxArgv.
+func scriptExecEnv(vars map[string]string) (keys, env []string) {
+	env = os.Environ()
+	for k, v := range vars {
+		if dockerClientVar(k) || slices.Contains(tmux.PaneVars, k) {
+			keys = append(keys, k+"="+v)
+			continue
+		}
+		keys = append(keys, k)
+		env = append(env, k+"="+v) // the last wins (os/exec)
+	}
+	return keys, env
+}
+
+// dockerClientVar reports whether the docker CLI reads variable k (its own
+// DOCKER_*, HOME for its config, the proxy and TLS variables of Go's
+// net/http and crypto/tls, GODEBUG) or the dynamic loader does (LD_*).
+func dockerClientVar(k string) bool {
+	switch strings.ToUpper(k) {
+	case "HOME", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR", "GODEBUG":
+		return true
+	}
+	return strings.HasPrefix(k, "DOCKER_") || strings.HasPrefix(k, "LD_")
 }
 
 // noContainer reports whether a docker exec failed because the container is

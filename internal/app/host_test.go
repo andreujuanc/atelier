@@ -7,9 +7,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/andreujuanc/atelier/internal/config"
+	"github.com/andreujuanc/atelier/internal/gitx"
 	"github.com/andreujuanc/atelier/internal/model"
 	"github.com/andreujuanc/atelier/internal/sandbox"
 	"github.com/andreujuanc/atelier/internal/tmux"
@@ -191,5 +193,44 @@ func TestDoctorClaudeOnHost(t *testing.T) {
 	t.Setenv("ATL_SANDBOX", "off")
 	if c := claude(); c.Level() != "ok" || c.Detail != "9.9.9 (Claude Code)" {
 		t.Errorf("sandbox off, claude installed: %s %q", c.Level(), c.Detail)
+	}
+}
+
+// TestStateLogsPrivate: the state dir atl creates and the logs in it (the
+// hook log doctor checks, the refusal log) are the user's alone, umask
+// 022 or not.
+func TestStateLogsPrivate(t *testing.T) {
+	old := syscall.Umask(0o022)
+	t.Cleanup(func() { syscall.Umask(old) })
+	a := &App{Paths: config.Paths{StateDir: filepath.Join(t.TempDir(), "state")}}
+	if ch := a.checkStateDir(); !ch.OK {
+		t.Fatalf("checkStateDir: %+v", ch)
+	}
+	refused := &gitx.RefusedError{Dir: "/r", Hazard: gitx.Hazard{Key: "core.fsmonitor", Value: "x"}}
+	if err := a.noteRefusal("api", "fetch", refused); err != refused {
+		t.Fatalf("noteRefusal: %v", err)
+	}
+	for path, want := range map[string]os.FileMode{a.Paths.StateDir: 0o700, a.Paths.HookLog(): 0o600, a.Paths.RefusalLog(): 0o600} {
+		if fi, err := os.Stat(path); err != nil || fi.Mode().Perm() != want {
+			t.Errorf("%s: %v %v, want %v", path, fi.Mode(), err, want)
+		}
+	}
+}
+
+// TestOriginPinPrivate: a pin written into a fresh workspace creates run/
+// and run/origins the user's alone, like the other run-root creators
+// (token, token lock, gate run dirs), umask 022 or not.
+func TestOriginPinPrivate(t *testing.T) {
+	old := syscall.Umask(0o022)
+	t.Cleanup(func() { syscall.Umask(old) })
+	a := &App{Paths: config.Paths{Workspace: t.TempDir()}}
+	if err := a.writePin("api", originPin{Origin: gitx.Origin{URLs: []string{"/o.git"}}}); err != nil {
+		t.Fatal(err)
+	}
+	pins := filepath.Dir(a.Paths.OriginPin("api"))
+	for _, dir := range []string{a.Paths.RunRoot(), pins} {
+		if fi, err := os.Stat(dir); err != nil || fi.Mode().Perm() != 0o700 {
+			t.Errorf("%s: %v %v, want 0700", dir, fi.Mode(), err)
+		}
 	}
 }

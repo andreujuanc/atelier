@@ -46,7 +46,7 @@ type PrecleanTask struct {
 // precleanTimeout bounds one pre-clean call.
 var precleanTimeout = 5 * time.Minute
 
-// learnLockWait bounds how long Preclean waits for another atl learn of
+// learnLockWait bounds how long Learn waits for another atl learn of
 // the workspace (the learner's container is one per workspace).
 var learnLockWait = 2 * time.Second
 
@@ -56,33 +56,6 @@ const (
 	maxPrecleanOutput = 8 << 20
 	maxPrecleanStderr = 64 << 10
 )
-
-// Preclean runs the pre-clean (docs/learning.md, "1b. Pre-clean") of task
-// ref, or of every task when ref is "": each task's extract
-// (LearnExtracts) goes to one call of the analysis agent (agent, else as
-// LearnAgent chooses; learn.Learner.PrecleanCall), unless the stored
-// digest is for the same cache key (learn.Learner.CacheKey: cached) or
-// the extract has nothing to read (empty). The calls run in the learner
-// (startLearner), at most Config.Parallelism at a time, each within
-// precleanTimeout; their occurrences are checked (learn.Check) and stored
-// with the cost. A call that fails stores nothing, and the digest a task
-// had goes when its call fails or it has nothing to read any more. The
-// learner is started only when a task needs a call, and removed before
-// Preclean returns, also when ctx is cancelled. Runs in a workspace are
-// serialised (state/learn.lock).
-func (a *App) Preclean(ctx context.Context, ref, agent string) ([]PrecleanTask, error) {
-	unlock, err := a.lockLearn(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer unlock()
-	ls, err := a.newLearnerSession(ctx, agent)
-	if err != nil {
-		return nil, err
-	}
-	defer ls.close()
-	return a.preclean(ctx, ref, ls)
-}
 
 // learnLearner is the analysis agent of a run (LearnAgent, explicit from
 // atl learn --agent) with the workspace's [learn] settings for it.
@@ -110,7 +83,7 @@ func (a *App) lockLearn(ctx context.Context) (func(), error) {
 	if err := outsideSandbox("run atl learn"); err != nil {
 		return nil, err
 	}
-	if err := os.MkdirAll(a.Paths.StateDir, 0o755); err != nil {
+	if err := a.Paths.EnsureStateDir(); err != nil {
 		return nil, err
 	}
 	return lockFile(ctx, a.learnLock(), syscall.LOCK_EX, learnLockWait, "another atl learn runs in this workspace")
@@ -149,7 +122,17 @@ func (s *learnerSession) close() {
 	}
 }
 
-// preclean is Preclean under the learn lock, with ls's learner.
+// preclean runs the pre-clean (docs/learning.md, "1b. Pre-clean") of task
+// ref, or of every task when ref is "", under the learn lock (Learn holds
+// it): each task's extract (LearnExtracts) goes to one call of ls's
+// analysis agent (learn.Learner.PrecleanCall), unless the stored digest is
+// for the same cache key (learn.Learner.CacheKey: cached) or the extract
+// has nothing to read (empty). The calls run in ls's learner
+// (startLearner), at most Config.Parallelism at a time, each within
+// precleanTimeout; their occurrences are checked (learn.Check) and stored
+// with the cost. A call that fails stores nothing, and the digest a task
+// had goes when its call fails or it has nothing to read any more. The
+// learner is started only when a task needs a call; ls.close removes it.
 func (a *App) preclean(ctx context.Context, ref string, ls *learnerSession) ([]PrecleanTask, error) {
 	exs, err := a.LearnExtracts(ctx, ref)
 	if err != nil {
@@ -287,37 +270,6 @@ func (a *App) currentDigest(ctx context.Context, ex TaskExtract, l learn.Learner
 	return occ, true, nil
 }
 
-// LearnDigests returns, by task id, the occurrences of the current
-// pre-cleans (currentDigest) of task ref, or of every task when ref is "":
-// what Analyse reads. A task whose pre-clean is missing or stale (its
-// input, the prompt, the agent, model or effort changed since) is left
-// out; Preclean makes it current. The analysis agent is agent if not "",
-// else LearnAgent's.
-func (a *App) LearnDigests(ctx context.Context, ref, agent string) (map[int64][]learn.Occurrence, error) {
-	exs, err := a.LearnExtracts(ctx, ref)
-	if err != nil {
-		return nil, err
-	}
-	l, err := a.learnLearner(ctx, agent)
-	if err != nil {
-		return nil, err
-	}
-	out := map[int64][]learn.Occurrence{}
-	for _, ex := range exs {
-		if !learn.HasInput(ex.Extract) {
-			continue
-		}
-		occ, ok, err := a.currentDigest(ctx, ex, l)
-		if err != nil {
-			return nil, err
-		}
-		if ok {
-			out[ex.TaskID] = occ
-		}
-	}
-	return out, nil
-}
-
 // runFailure is a failed call's error with the last line of its stderr.
 func runFailure(err error, stderr []byte) error {
 	lines := strings.Split(strings.TrimSpace(string(stderr)), "\n")
@@ -342,19 +294,27 @@ type learnerRun func(ctx context.Context, argv []string, stdin []byte) (stdout, 
 // errNoAgyLearnAuth is what starting a sandboxed learner of Antigravity
 // without a login says.
 var errNoAgyLearnAuth = errors.New("atl learn's analysis agent is Antigravity, which runs in atl learn's container and needs " +
-	"an Antigravity login there: run `atl harness login antigravity` (or set GEMINI_API_KEY or AGY_ADC_AUTH where atl runs)")
+	"an Antigravity login there: run `atl harness login antigravity` (or set GEMINI_API_KEY where atl runs; " +
+	"AGY_ADC_AUTH does not reach atl learn's container)")
 
 // learnerAuth returns the variables that authenticate agent's calls in the
 // learner's container, which each call gets by name: Claude Code's token
-// (sandboxAuth), or agy's agyAuthVars set, which may be none when `atl
+// (sandboxAuth), or agy's $GEMINI_API_KEY, which may be unset when `atl
 // token --agent antigravity` stored a login (mounted read-only, see
-// learnerSpec); with neither, errNoAgyLearnAuth.
+// learnerSpec); with neither, errNoAgyLearnAuth. Application Default
+// Credentials ($AGY_ADC_AUTH and the variables that go with it) are no
+// learner login and are not passed: they need a credentials file, which
+// task containers get from the [sandbox] mounts, and the learner mounts
+// none of those.
 func (a *App) learnerAuth(agent harness.Name) (map[string]string, error) {
 	if agent != harness.Antigravity {
 		return a.sandboxAuth()
 	}
-	vars := agyAuth()
-	if a.agyAuthToken() == "" && vars["GEMINI_API_KEY"] == "" && vars["AGY_ADC_AUTH"] == "" {
+	vars := map[string]string{}
+	if key := os.Getenv("GEMINI_API_KEY"); key != "" {
+		vars["GEMINI_API_KEY"] = key
+	}
+	if a.agyAuthToken() == "" && len(vars) == 0 {
 		return nil, errNoAgyLearnAuth
 	}
 	return vars, nil
@@ -398,16 +358,16 @@ func (a *App) startLearner(ctx context.Context, agent harness.Name) (learnerRun,
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := a.removeLearnerContainer(ctx); err != nil {
+	if err := a.removeAgentContainer(ctx, a.learnerID()); err != nil {
 		return nil, nil, fmt.Errorf("remove the learner's container of an earlier run: %w", err)
 	}
 	stop := func() {
-		err := a.removeLearnerContainer(ctx)
+		err := a.removeAgentContainer(ctx, a.learnerID())
 		if ctx.Err() != nil {
 			// Interrupted: a docker run ended meanwhile may still have
 			// made the container; look for it once more.
 			time.Sleep(learnerRetryWait)
-			err = errors.Join(err, a.removeLearnerContainer(ctx))
+			err = errors.Join(err, a.removeAgentContainer(ctx, a.learnerID()))
 		}
 		if err != nil {
 			a.warnf("learn: remove the learner's container %s: %v", sandbox.ContainerName(a.learnerID()), err)
@@ -417,25 +377,17 @@ func (a *App) startLearner(ctx context.Context, agent harness.Name) (learnerRun,
 	if err != nil {
 		return nil, nil, err
 	}
-	fresh := func() error {
-		if missing, err := sandbox.ImageMissing(ctx, a.docker(), spec.Image); err == nil && missing {
-			return unpulledImageMissing(spec.Image, "atl learn")
-		}
+	seed := func() error {
 		if agent == harness.Antigravity {
 			return a.seedLearnerAgyDir(a.Paths.LearnerAgyDir())
 		}
 		return a.seedLearnerClaudeDir(a.Paths.LearnerClaudeDir(), spec.Workdir)
 	}
-	container, _, err := sandbox.Ensure(ctx, a.docker(), spec, nil, fresh)
+	container, _, err := a.ensureAgentContainer(ctx, a.docker(), spec, nil, seed,
+		func() error { return unpulledImageMissing(spec.Image, "for atl learn (it runs the image's claude)") }, "the learner's container")
 	if err != nil {
 		stop()
-		if errors.Is(err, sandbox.ErrNotAgent) {
-			return nil, nil, err
-		}
-		if missing, ierr := sandbox.ImageMissing(ctx, a.docker(), spec.Image); ierr == nil && missing {
-			return nil, nil, unpulledImageMissing(spec.Image, "atl learn")
-		}
-		return nil, nil, fmt.Errorf("the learner's container (image %s): %w", spec.Image, err)
+		return nil, nil, err
 	}
 	if agent == harness.Antigravity {
 		// The image is there (the container is): asking it pulls nothing.
@@ -618,25 +570,6 @@ func (a *App) seedLearnerAgyDir(dir string) error {
 		if err := prepareAgyTokenMount(dir); err != nil {
 			return fmt.Errorf("the learner: Antigravity config dir: %w", err)
 		}
-	}
-	return nil
-}
-
-// removeLearnerContainer removes the learner's container (only atl's own,
-// see sandbox.Agent); one that is not there is fine. It runs on even when
-// ctx has ended (an interrupted atl learn).
-func (a *App) removeLearnerContainer(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-	defer cancel()
-	c, err := sandbox.Agent(ctx, a.docker(), a.learnerID())
-	if sandbox.IsNoSuch(err) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if _, err := a.docker()(ctx, "rm", "-f", c.ID); err != nil && !sandbox.IsNoSuch(err) {
-		return err
 	}
 	return nil
 }

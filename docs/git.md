@@ -12,7 +12,7 @@ atl never edits the canonical clones' checkouts. Each rw repo of a task is a wor
 |---|---|
 | `auto` (default) | `origin/dev`, else `origin/develop`, else origin's default branch |
 | `default` or `production` | origin's default branch |
-| any other name | `origin/<name>`; must exist in every rw repo or nothing is created |
+| any other name | `origin/<name>`; a name git takes for a branch, given as on origin (no `origin/` or `refs/` prefix), that must exist in every rw repo or nothing is created |
 
 The choice is stored on the task: repos added later resolve the same way. Each repo records
 its base: `atl pr` targets it, `atl diff` compares against the commit it started from,
@@ -112,9 +112,15 @@ branch cleanup, push, fetch) defends in three ways:
 | setting | refuses |
 |---|---|
 | a filter program (except the exact ones `git lfs install` writes) | `atl diff`, checkout in `atl new`/`add` |
-| git-lfs settings, `http.*`, URL rewrites, or an origin other than the pin | checkout |
-| `url.*.insteadOf` / `pushInsteadOf`; `http.*` for an https origin | push, fetch, remote check |
+| `url.*.insteadOf` / `pushInsteadOf` | push, fetch, remote check |
+| `http.*`, when origin is http(s) (or a `<helper>::` URL) | push, fetch, remote check |
+| with git-lfs on: `lfs.*` (except `lfs.repositoryformatversion`, `lfs.<url>.access`, `lfs.<url>.locksverify`), `remote.lfsdefault` / `lfspushdefault`, `remote.*.lfsurl` / `lfspushurl`, `http.*`, URL rewrites, or an origin other than the pin | checkout |
+| with git-lfs on: `lfs.extension.*`, `lfs.customtransfer.*`, `lfs.standaloneTransferAgent` | `atl diff`, checkout |
 | `include.path` / `includeIf.*.path` | all of the above |
+
+git-lfs is on when any config, yours included, has a `filter.lfs.clean`, `smudge` or `process`
+program, as `git lfs install` writes to your global config. Without it, git-lfs settings are not
+refused, and `http.*` and URL rewrites only as the first rows say.
 
 A refusal names the repo, setting and value, and is logged to `<workspace>/state/refused.log`.
 `atl doctor` lists, per repo, what it would refuse now. Fix: remove the setting and rerun.
@@ -124,15 +130,22 @@ repository: `.git/objects/info/alternates` (a clone made with `--reference`: run
 `git repack -a -d` in it, then remove the file), a symlink in `.git/objects/`, or a `commondir`
 file in the clone's `.git`. `atl show` reads HEAD and its branch without following a symlink.
 
-Push and fetch run git in a git dir of atl's own (a copy of the repo's refs, its objects, your config
-as it applies to the repo) and then copy the refs that changed into the repo without following a
-symlink: no `FETCH_HEAD` or reflog is written in the repo. Each ref (and `.git/shallow`) is
+Push and fetch run git in a git dir of atl's own (a copy of the repo's refs, its objects, and your
+system and global config, with their conditional includes taken as they apply to the repo) and
+then copy the refs that changed into the repo without following a symlink: no `FETCH_HEAD` or
+reflog is written in the repo. Each ref (and `.git/shallow`) is
 compared and swapped under git's lock files, as git updates one: it changes only if it still has
 the value it had when the push or fetch started. One that another push or fetch of the same clone
 changed meanwhile is left as it is: a fetch then runs once more from the refs as they are, and
 only if that one also finds a ref changed meanwhile does it fail naming it (the other refs are
 updated; run `atl fetch` again); `atl push`, whose push is done, prints a warning. A pruned ref
 also leaves `packed-refs`, so an older packed value does not come back.
+
+The repo's own config is not read there, except its `remote.origin.fetch` refspecs and
+`remote.origin.followRemoteHEAD=never`, and origin is a stand-in remote of another name. So
+`fetch.prune` / `fetch.pruneTags` apply only from your system or global config, and
+`remote.origin.prune`, `pruneTags` and `tagOpt` from no config at all: set `fetch.prune`
+globally, or run `git fetch --prune` in the repo yourself.
 
 Worktree checks: before running git or a project script in a worktree, atl checks that it is
 a real directory (not a symlink) and a worktree of that repo's canonical clone. If not, the

@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -181,7 +182,7 @@ func TestIsRepo(t *testing.T) {
 		{"file", filepath.Join(f.repo, "README.md"), false},
 	}
 	for _, c := range cases {
-		if got := IsRepo(c.path); got != c.want {
+		if got := IsRepo(t.Context(), c.path); got != c.want {
 			t.Errorf("IsRepo(%s) = %v, want %v", c.name, got, c.want)
 		}
 	}
@@ -189,7 +190,7 @@ func TestIsRepo(t *testing.T) {
 	// Symlink to a repo root still counts.
 	link := filepath.Join(f.root, "link")
 	if err := os.Symlink(f.repo, link); err == nil {
-		if !IsRepo(link) {
+		if !IsRepo(t.Context(), link) {
 			t.Errorf("IsRepo(symlink to repo) = false")
 		}
 	}
@@ -327,14 +328,14 @@ func TestAddWorktree(t *testing.T) {
 	ctx := context.Background()
 	f := newFixture(t)
 	wt, base := f.addWorktree(t, ctx, "x")
-	if !IsRepo(wt) {
+	if !IsRepo(t.Context(), wt) {
 		t.Fatal("worktree is not a repo root")
 	}
 	br, err := CurrentBranch(ctx, wt)
 	if err != nil || br != "atl/x" {
 		t.Fatalf("branch = %q, %v", br, err)
 	}
-	head, err := HeadCommit(ctx, wt)
+	head, err := RevParse(ctx, wt, "HEAD")
 	if err != nil || head != base {
 		t.Fatalf("head = %q, %v; want %s", head, err, base)
 	}
@@ -362,7 +363,7 @@ func TestAddBranchWorktree(t *testing.T) {
 	if br, err := CurrentBranch(ctx, again); err != nil || br != "atl/y" {
 		t.Fatalf("branch = %q, %v", br, err)
 	}
-	if head, err := HeadCommit(ctx, again); err != nil || head != base {
+	if head, err := RevParse(ctx, again, "HEAD"); err != nil || head != base {
 		t.Fatalf("head = %q, %v; want %s", head, err, base)
 	}
 	// A branch checked out in another worktree is refused.
@@ -407,7 +408,7 @@ func TestWorktreePathWithSpaces(t *testing.T) {
 	if err := AddWorktree(ctx, f.repo, wt, "atl/sp", base, to(f.origin)); err != nil {
 		t.Fatal(err)
 	}
-	if !IsRepo(wt) {
+	if !IsRepo(t.Context(), wt) {
 		t.Fatal("worktree with spaces is not a repo root")
 	}
 	if dirty, err := IsDirty(ctx, wt); err != nil || dirty {
@@ -433,7 +434,7 @@ func TestWorktreeRelativePath(t *testing.T) {
 		t.Fatal(err)
 	}
 	abs := filepath.Join(f.root, "rel-wt")
-	if !IsRepo(abs) {
+	if !IsRepo(t.Context(), abs) {
 		t.Fatal("relative worktree not created relative to cwd")
 	}
 	if err := RemoveWorktree(ctx, f.repo, "rel-wt", false); err != nil {
@@ -877,7 +878,7 @@ func TestCurrentBranchAndHead(t *testing.T) {
 	if err != nil || br != "main" {
 		t.Fatalf("branch = %q, %v", br, err)
 	}
-	head, err := HeadCommit(ctx, f.repo)
+	head, err := RevParse(ctx, f.repo, "HEAD")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -890,12 +891,38 @@ func TestCurrentBranchAndHead(t *testing.T) {
 	if err != nil || br != "" {
 		t.Fatalf("detached branch = %q, %v", br, err)
 	}
-	if h, err := HeadCommit(ctx, f.repo); err != nil || h != head {
+	if h, err := RevParse(ctx, f.repo, "HEAD"); err != nil || h != head {
 		t.Fatalf("detached head = %q, %v", h, err)
 	}
 
 	if _, err := CurrentBranch(ctx, filepath.Join(f.root, "nope")); err == nil {
 		t.Fatal("expected error for missing repo")
+	}
+}
+
+func TestCurrentBranchAmbiguousRef(t *testing.T) {
+	// `symbolic-ref --short` prints "heads/<b>" when refs/tags/<b> or
+	// refs/<b> exists; CurrentBranch must still return "<b>".
+	ctx := context.Background()
+	for _, tc := range []struct{ name, ref string }{
+		{"tag", "refs/tags/main"},
+		{"toplevel", "refs/main"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			git(t, f.repo, "update-ref", tc.ref, "HEAD")
+			if br, err := CurrentBranch(ctx, f.repo); err != nil || br != "main" {
+				t.Fatalf("branch = %q, %v; want main", br, err)
+			}
+		})
+	}
+
+	// HEAD pointing outside refs/heads/ is not on a branch.
+	f := newFixture(t)
+	git(t, f.repo, "tag", "v1")
+	git(t, f.repo, "symbolic-ref", "HEAD", "refs/tags/v1")
+	if br, err := CurrentBranch(ctx, f.repo); err != nil || br != "" {
+		t.Fatalf("HEAD -> refs/tags/v1: branch = %q, %v; want empty", br, err)
 	}
 }
 
@@ -913,12 +940,12 @@ func TestEnvIsolation(t *testing.T) {
 	t.Setenv("GIT_WORK_TREE", other.repo)
 	t.Setenv("GIT_INDEX_FILE", filepath.Join(t.TempDir(), "bogus-index"))
 	t.Setenv("GIT_CONFIG_COUNT", "1") // without KEY_0 git would die
-	if !IsRepo(f.repo) {
+	if !IsRepo(t.Context(), f.repo) {
 		t.Fatal("IsRepo affected by env")
 	}
-	got, err := HeadCommit(ctx, f.repo)
+	got, err := RevParse(ctx, f.repo, "HEAD")
 	if err != nil || got != want {
-		t.Fatalf("HeadCommit = %q, %v; want %s", got, err, want)
+		t.Fatalf("RevParse(HEAD) = %q, %v; want %s", got, err, want)
 	}
 	if dirty, err := IsDirty(ctx, f.repo); err != nil || dirty {
 		t.Fatalf("IsDirty = %v, %v (env redirected status)", dirty, err)
@@ -947,9 +974,9 @@ func TestContextCancelled(t *testing.T) {
 	f := newFixture(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	_, err := HeadCommit(ctx, f.repo)
+	_, err := RevParse(ctx, f.repo, "HEAD")
 	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("HeadCommit err = %v, want context.Canceled", err)
+		t.Fatalf("RevParse(HEAD) err = %v, want context.Canceled", err)
 	}
 	var ge *Error
 	if !errors.As(err, &ge) {
@@ -965,7 +992,7 @@ func TestDubiousOwnership(t *testing.T) {
 	ctx := context.Background()
 	f := newFixture(t)
 	t.Setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
-	if IsRepo(f.repo) {
+	if IsRepo(t.Context(), f.repo) {
 		t.Skip("installed git ignores GIT_TEST_ASSUME_DIFFERENT_OWNER")
 	}
 	if _, err := RevParse(ctx, f.repo, "HEAD"); err == nil || !strings.Contains(err.Error(), "dubious ownership") {
@@ -1083,15 +1110,41 @@ func TestRefOrBelowExists(t *testing.T) {
 	}
 }
 
-func TestUniqueCommits(t *testing.T) {
+// TestRefNames: refs at or below a pattern are listed, symbolic ones too;
+// a sibling with the same prefix is not.
+func TestRefNames(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	want := func(exp []string, patterns ...string) {
+		t.Helper()
+		got, err := RefNames(ctx, f.repo, patterns...)
+		if err != nil || !slices.Equal(got, exp) {
+			t.Errorf("RefNames(%q) = %q, %v; want %q", patterns, got, err, exp)
+		}
+	}
+	want(nil, "refs/heads/atl/")
+	git(t, f.repo, "branch", "atl/s-2")
+	git(t, f.repo, "branch", "atl/s/x")
+	git(t, f.repo, "branch", "atlas")
+	git(t, f.repo, "update-ref", "refs/remotes/origin/atl/t", "HEAD")
+	git(t, f.repo, "symbolic-ref", "refs/heads/atl/link", "refs/heads/atlas")
+	want([]string{"refs/heads/atl/link", "refs/heads/atl/s-2", "refs/heads/atl/s/x", "refs/remotes/origin/atl/t"},
+		"refs/heads/atl/", "refs/remotes/origin/atl/")
+	want([]string{"refs/heads/atl/s/x"}, "refs/heads/atl/s")
+	if _, err := RefNames(ctx, filepath.Join(f.root, "nope"), "refs/heads/atl/"); err == nil {
+		t.Error("missing repo: no error")
+	}
+}
+
+func TestUniqueCommitsAt(t *testing.T) {
 	ctx := context.Background()
 	f := newFixture(t)
 	wt, _ := f.addWorktree(t, ctx, "u")
 	want := func(label string, n int) {
 		t.Helper()
-		got, err := UniqueCommits(ctx, f.repo, "atl/u")
+		got, err := uniqueCommits(t, ctx, f.repo, "atl/u")
 		if err != nil || got != n {
-			t.Fatalf("%s: UniqueCommits = %d, %v; want %d", label, got, err, n)
+			t.Fatalf("%s: UniqueCommitsAt = %d, %v; want %d", label, got, err, n)
 		}
 	}
 	want("no commits", 0)
@@ -1120,14 +1173,24 @@ func TestUniqueCommits(t *testing.T) {
 	}
 	want("pushed under another name", 0)
 
-	if _, err := UniqueCommits(ctx, f.repo, "atl/missing"); err == nil {
-		t.Fatal("missing branch: expected error")
+	if _, err := UniqueCommitsAt(ctx, f.repo, "atl/u", strings.Repeat("1", 40)); err == nil {
+		t.Fatal("tip not in the repo: expected error")
 	}
+}
+
+// uniqueCommits is UniqueCommitsAt from branch's current tip.
+func uniqueCommits(t *testing.T, ctx context.Context, repo, branch string) (int, error) {
+	t.Helper()
+	tip, err := RevParse(ctx, repo, "refs/heads/"+branch)
+	if err != nil {
+		t.Fatalf("tip of %s: %v", branch, err)
+	}
+	return UniqueCommitsAt(ctx, repo, branch, tip)
 }
 
 // A symbolic ref that resolves to the branch (directly or via a chain, local
 // or remote) does not count as another ref; one aimed elsewhere does.
-func TestUniqueCommitsSymref(t *testing.T) {
+func TestUniqueCommitsAtSymref(t *testing.T) {
 	ctx := context.Background()
 	f := newFixture(t)
 	wt, _ := f.addWorktree(t, ctx, "x")
@@ -1135,24 +1198,24 @@ func TestUniqueCommitsSymref(t *testing.T) {
 	git(t, f.repo, "symbolic-ref", "refs/heads/alias", "refs/heads/atl/x")
 	git(t, f.repo, "symbolic-ref", "refs/heads/alias2", "refs/heads/alias")
 	git(t, f.repo, "symbolic-ref", "refs/remotes/origin/aimed", "refs/heads/atl/x")
-	if n, err := UniqueCommits(ctx, f.repo, "atl/x"); err != nil || n != 1 {
+	if n, err := uniqueCommits(t, ctx, f.repo, "atl/x"); err != nil || n != 1 {
 		t.Fatalf("with aliases: %d, %v; want 1", n, err)
 	}
 	git(t, f.repo, "branch", "keep", "atl/x")
 	git(t, f.repo, "symbolic-ref", "refs/heads/other", "refs/heads/keep")
 	git(t, f.repo, "branch", "-D", "keep")
 	// "other" now dangles; it must not break the count.
-	if n, err := UniqueCommits(ctx, f.repo, "atl/x"); err != nil || n != 1 {
+	if n, err := uniqueCommits(t, ctx, f.repo, "atl/x"); err != nil || n != 1 {
 		t.Fatalf("dangling symref: %d, %v; want 1", n, err)
 	}
 	git(t, f.repo, "branch", "keep", "atl/x")
-	if n, err := UniqueCommits(ctx, f.repo, "atl/x"); err != nil || n != 0 {
+	if n, err := uniqueCommits(t, ctx, f.repo, "atl/x"); err != nil || n != 0 {
 		t.Fatalf("symref to another branch: %d, %v; want 0", n, err)
 	}
 }
 
 // Many refs are passed on stdin, not argv.
-func TestUniqueCommitsManyRefs(t *testing.T) {
+func TestUniqueCommitsAtManyRefs(t *testing.T) {
 	ctx := context.Background()
 	f := newFixture(t)
 	wt, _ := f.addWorktree(t, ctx, "m")
@@ -1168,7 +1231,7 @@ func TestUniqueCommitsManyRefs(t *testing.T) {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("update-ref: %v %s", err, out)
 	}
-	if n, err := UniqueCommits(ctx, f.repo, "atl/m"); err != nil || n != 1 {
+	if n, err := uniqueCommits(t, ctx, f.repo, "atl/m"); err != nil || n != 1 {
 		t.Fatalf("%d, %v; want 1", n, err)
 	}
 }
@@ -1205,7 +1268,7 @@ func TestDeleteBranchIfAt(t *testing.T) {
 
 // Only local refs are consulted: commits pushed to origin are unique until a
 // fetch creates the remote-tracking ref.
-func TestUniqueCommitsLocalRefsOnly(t *testing.T) {
+func TestUniqueCommitsAtLocalRefsOnly(t *testing.T) {
 	ctx := context.Background()
 	f := newFixture(t)
 	wt, _ := f.addWorktree(t, ctx, "v")
@@ -1213,11 +1276,11 @@ func TestUniqueCommitsLocalRefsOnly(t *testing.T) {
 	// Push without updating the remote-tracking ref (newer git updates it
 	// for a push to the URL of a configured remote, spelled the same).
 	git(t, wt, "push", "-q", "file://"+f.origin, "atl/v")
-	if n, err := UniqueCommits(ctx, f.repo, "atl/v"); err != nil || n != 1 {
+	if n, err := uniqueCommits(t, ctx, f.repo, "atl/v"); err != nil || n != 1 {
 		t.Fatalf("before fetch: %d, %v", n, err)
 	}
 	git(t, f.repo, "fetch", "-q", "origin")
-	if n, err := UniqueCommits(ctx, f.repo, "atl/v"); err != nil || n != 0 {
+	if n, err := uniqueCommits(t, ctx, f.repo, "atl/v"); err != nil || n != 0 {
 		t.Fatalf("after fetch: %d, %v", n, err)
 	}
 }

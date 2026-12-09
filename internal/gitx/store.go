@@ -29,12 +29,11 @@ import (
 // a task rewriting its git dir in a tight loop can slip a change in
 // between.
 func checkGitDirs(ctx context.Context, dir string) (gitDir, common string, err error) {
-	gitDir, err = revParsePath(ctx, dir, "--path-format=absolute", "--absolute-git-dir")
-	if err != nil {
+	if paths, ok := revParsePaths(ctx, dir, 2, "--path-format=absolute", "--absolute-git-dir", "--git-common-dir"); ok {
+		gitDir, common = paths[0], paths[1]
+	} else if gitDir, err = revParsePath(ctx, dir, "--path-format=absolute", "--absolute-git-dir"); err != nil {
 		return "", "", err
-	}
-	common, err = revParsePath(ctx, dir, "--path-format=absolute", "--git-common-dir")
-	if err != nil {
+	} else if common, err = revParsePath(ctx, dir, "--path-format=absolute", "--git-common-dir"); err != nil {
 		return "", "", err
 	}
 	refuse := func(format string, args ...any) error {
@@ -104,10 +103,10 @@ func headCommit(ctx context.Context, dir, gitDir, common string) (string, error)
 		head = strings.TrimRight(string(data), " \t\r\n")
 	}
 	if ref, ok := strings.CutPrefix(head, "ref: "); ok {
-		return refCommit(ctx, dir, common, strings.TrimSpace(ref))
+		return refCommit(ctx, dir, common, strings.TrimSpace(ref), reftable)
 	}
 	if !objectID.MatchString(head) {
-		return "", fmt.Errorf("read HEAD: not a commit id: %q", firstChars(head, 80))
+		return "", fmt.Errorf("read HEAD: not a commit id: %q", firstBytes(head, 80))
 	}
 	return head, nil
 }
@@ -117,12 +116,8 @@ func headCommit(ctx context.Context, dir, gitDir, common string) (string, error)
 // one, to a ref of any repo where it runs. In a files repo that is its
 // loose ref file, else its line in packed-refs (readRef); in a reftable
 // repo, ref in a copy of its stack (reftableCommit). A symbolic ref is
-// refused.
-func refCommit(ctx context.Context, dir, common, ref string) (string, error) {
-	reftable, err := usesReftable(ctx, dir)
-	if err != nil {
-		return "", err
-	}
+// refused. reftable is what usesReftable says of dir.
+func refCommit(ctx context.Context, dir, common, ref string, reftable bool) (string, error) {
 	if !reftable {
 		return readRef(common, ref)
 	}
@@ -167,7 +162,7 @@ func liveRef(d *nofollow.Dir, ref string) (id string, loose bool, err error) {
 	if err == nil {
 		id := strings.TrimSuffix(string(data), "\n")
 		if !objectID.MatchString(id) {
-			return "", true, fmt.Errorf("not a commit id: %q", firstChars(id, 80))
+			return "", true, fmt.Errorf("not a commit id: %q", firstBytes(id, 80))
 		}
 		return id, true, nil
 	}

@@ -288,6 +288,26 @@ func TestScrolling(t *testing.T) {
 	if v := plainView(m); !strings.Contains(v, "↓ ") {
 		t.Fatalf("no hint below:\n%s", v)
 	}
+	// From the top, pgdown moves a page down and then stops at the last
+	// row.
+	key(m, "home")
+	top := m.selIdx
+	if v := plainView(m); strings.Contains(v, "↑ ") {
+		t.Fatalf("at the top: hint above\n%s", v)
+	}
+	key(m, "pgdown")
+	if got := m.selIdx; got != top+h {
+		t.Fatalf("pgdown: row %d, want %d", got, top+h)
+	}
+	if v := checkView(t, m, 80, 24); !strings.Contains(v, "↑ ") || !strings.Contains(v, "▌  Title of "+m.selected().Task.Slug) {
+		t.Fatalf("after pgdown: no hint above or selection hidden:\n%s", v)
+	}
+	for i := 0; i < 5; i++ {
+		key(m, "pgdown")
+	}
+	if got := m.selIdx; got != 40 || m.selected().Task.Slug != "t40" {
+		t.Fatalf("pgdown past the end: row %d (%s), want 40", got, m.selected().Task.Slug)
+	}
 }
 
 // TestScrollingListGrows: when the list gets taller without a resize (the

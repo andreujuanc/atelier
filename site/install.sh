@@ -69,8 +69,10 @@ main() {
 	if [ -n "${ATL_VERSION:-}" ]; then
 		tag=$ATL_VERSION
 	else
-		tag=$(curl --proto '=https' --tlsv1.2 -fsS -o /dev/null -w '%{redirect_url}' "$GH/releases/latest" | sed 's|.*/tag/||') ||
+		# No pipe: sh has no pipefail, so only curl's own status says it failed.
+		url=$(curl --proto '=https' --tlsv1.2 -fsS -o /dev/null -w '%{redirect_url}' "$GH/releases/latest") ||
 			err "could not resolve the latest release"
+		tag=${url##*/tag/}
 	fi
 	[ -n "$tag" ] || err "could not resolve the latest release tag"
 	case "$tag" in
@@ -107,8 +109,9 @@ main() {
 		*) printf '%s\n' "$out" >&2; err "unexpected openssl output; nothing installed" ;;
 	esac
 
-	# 2. checksum; --ignore-missing would pass on an empty match, so require our line
-	grep -Eq "^[0-9a-f]{64}  \*?$bin\$" SHA256SUMS || err "$bin is not listed in SHA256SUMS; nothing installed"
+	# 2. checksum; --ignore-missing would pass on an empty match, so require our
+	# line, in text ("<hash>  name") or binary ("<hash> *name") form
+	grep -Eq "^[0-9a-f]{64} [ *]$bin\$" SHA256SUMS || err "$bin is not listed in SHA256SUMS; nothing installed"
 	if ! sums=$(sha256sum --check --ignore-missing SHA256SUMS 2>&1); then
 		printf '%s\n' "$sums" >&2
 		err "checksum verification FAILED for $bin; nothing installed"
@@ -129,7 +132,7 @@ main() {
 	say "" "Next steps:" \
 		"  atl workspace new work --repos ~/src/work   # where your git clones live" \
 		"  atl image build                              # task image: Claude Code, Antigravity, or both" \
-		"  atl token                                    # log the agent in, once per workspace" \
+		"  atl harness login claude                     # log the agent in (or: antigravity), once per workspace" \
 		"  atl doctor                                   # checks everything, says what to fix" \
 		"  atl                                          # the TUI" \
 		"" "Requirements and details: $GH#install-on-the-host"

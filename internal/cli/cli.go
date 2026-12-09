@@ -1,5 +1,6 @@
-// Package cli implements atl's command line with cobra. Every command calls
-// only internal/app (and internal/hook for the hidden hook command).
+// Package cli implements atl's command line with cobra. Commands go through
+// internal/app; the hidden hook, statusline and gate commands and a few
+// helpers also use the lower packages (hook, sandbox, tmux, workspace, ...).
 package cli
 
 import (

@@ -247,7 +247,7 @@ func TestTokenFileOutsideMounts(t *testing.T) {
 			t.Fatal(err)
 		}
 		e.app.Paths = paths
-		spec, err := e.app.sandboxSpec(ctx, task)
+		spec, err := taskSpec(ctx, e.app, task)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -294,11 +294,14 @@ func TestDoctorClaudeToken(t *testing.T) {
 		{334 * 24 * time.Hour, "ok", "334 days old"},
 		{335 * 24 * time.Hour, "warn", "expires by " + t0.Add(tokenLifetime).Local().Format(time.DateOnly)}, // a local date
 		{364 * 24 * time.Hour, "warn", "364 days old"},
-		{365 * 24 * time.Hour, "FAIL", "has expired"},
+		// Probably expired, but it still counts as logged in: a warning.
+		{365 * 24 * time.Hour, "warn", "365 days old and has probably expired"},
+		{400 * 24 * time.Hour, "warn", "400 days old and has probably expired"},
 	} {
 		now = t0.Add(step.after)
 		c := a.checkClaudeToken()
-		if c.Level() != step.level || !strings.Contains(c.Detail, step.has) || !strings.Contains(c.Detail, "atl token") {
+		if c.Level() != step.level || !strings.Contains(c.Detail, step.has) || !strings.Contains(c.Detail, "stored by `atl harness login claude` on ") ||
+			strings.Contains(c.Detail, "atl token") {
 			t.Errorf("after %v: %s %q", step.after, c.Level(), c.Detail)
 		}
 		if strings.Contains(c.Detail, storedTestToken) {
@@ -314,7 +317,7 @@ func TestDoctorClaudeToken(t *testing.T) {
 	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", testToken)
 	c = a.checkClaudeToken()
 	if c.Level() != "ok" || !strings.Contains(c.Detail, "from the environment: $CLAUDE_CODE_OAUTH_TOKEN") ||
-		!strings.Contains(c.Detail, "not used") || strings.Contains(c.Detail, testToken) {
+		!strings.Contains(c.Detail, "stored by `atl harness login claude` is not used") || strings.Contains(c.Detail, testToken) {
 		t.Errorf("env: %s %q", c.Level(), c.Detail)
 	}
 }
@@ -567,23 +570,10 @@ func TestSetupTokenCustomImageNotPulled(t *testing.T) {
 	e.app.Docker = fd.run
 	e.app.Sandbox = &sandbox.Config{Image: "my-image"}
 	if _, err := e.app.SetupToken(context.Background(), func(*exec.Cmd) error { return nil }, noAsk(t)); err == nil ||
-		!strings.Contains(err.Error(), "my-image") || !strings.Contains(err.Error(), "does not pull it") {
+		!strings.Contains(err.Error(), "my-image") || !strings.Contains(err.Error(), "does not pull it (its claude makes the token): build it with "+sandbox.BuildImage) {
 		t.Errorf("custom image missing: %v", err)
 	}
 	if e.app.Tmux.HasSession(context.Background(), TokenSession) {
 		t.Error("token window started")
-	}
-}
-
-// TestTokenRECompiles: tokenRE compiles on first use (sync.OnceValue), not
-// at start; a bad pattern would panic when a token is first read instead.
-func TestTokenRECompiles(t *testing.T) {
-	defer func() {
-		if r := recover(); r != nil {
-			t.Fatalf("tokenRE: %v", r)
-		}
-	}()
-	if !tokenRE().MatchString(storedTestToken) {
-		t.Error("tokenRE does not match a token of the shape claude setup-token prints")
 	}
 }

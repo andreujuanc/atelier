@@ -149,6 +149,17 @@ const maxAtlOutput = 16 << 20
 // a request beyond it is refused at once.
 const maxAtlRunning = 3
 
+// maxRemoteRunning bounds the pushes and fetches running for a task at
+// once: each is an atl process where atl runs (with git and ssh, the user's
+// credentials, the canonical clones other tasks share) for up to
+// controlTimeout. A request beyond it is refused at once.
+const maxRemoteRunning = 2
+
+// maxConns bounds the connections a gate's control socket serves at once;
+// one more gets a refusal and is closed at once. Each holds a goroutine,
+// a request-line buffer and, while it is read, its body.
+const maxConns = 64
+
 // replyWriteTimeout bounds each reply write of a push, a fetch, an atl
 // request or a task operation.
 const replyWriteTimeout = 30 * time.Second
@@ -205,6 +216,12 @@ type Control struct {
 	atlOnce  sync.Once
 	atlSlots chan struct{} // the atl commands running for the assistant
 
+	remoteOnce  sync.Once
+	remoteSlots chan struct{} // the pushes and fetches running
+
+	connsOnce sync.Once
+	conns     chan struct{} // the connections being served
+
 	bigOnce sync.Once
 	big     chan struct{} // slots for bodies over bigBody
 	copyMu  sync.Mutex    // one copy at a time: in the order they came, one tmux at a time
@@ -224,15 +241,46 @@ func (c *Control) logf(format string, args ...any) {
 	}
 }
 
-// Serve answers requests on l until l is closed.
+// Serve answers requests on l until l is closed, at most maxConns at once.
+// Any other error of Accept (out of file descriptors) is waited out, as
+// net/http does: it does not stop the socket for good.
 func (c *Control) Serve(l net.Listener) {
+	c.connsOnce.Do(func() { c.conns = make(chan struct{}, maxConns) })
+	var delay time.Duration
 	for {
 		conn, err := l.Accept()
 		if err != nil {
-			return
+			if errors.Is(err, net.ErrClosed) {
+				return
+			}
+			delay = min(max(2*delay, 5*time.Millisecond), time.Second)
+			c.logf("fail  accept on the control socket (retrying in %s): %v", delay, err)
+			time.Sleep(delay)
+			continue
 		}
-		go c.handle(conn)
+		delay = 0
+		select {
+		case c.conns <- struct{}{}:
+			go func() {
+				defer func() { <-c.conns }()
+				c.handle(conn)
+			}()
+		default:
+			c.busy(conn)
+		}
 	}
+}
+
+// busy refuses conn, one connection too many, without reading from it, and
+// closes it. The write cannot hold Serve: it goes to a fresh connection's
+// empty buffer, and has a deadline anyway.
+func (c *Control) busy(conn net.Conn) {
+	defer conn.Close()
+	c.logf("deny  atl request: %d connections at once already", maxConns)
+	conn.SetWriteDeadline(time.Now().Add(time.Second))
+	out := &replyWriter{enc: json.NewEncoder(conn)}
+	fmt.Fprintf(stderrWriter{out}, "atelier gate: %d requests are being answered already: try again once one has finished\n", maxConns)
+	out.exit(exitRefused, "")
 }
 
 // validControlRepo reports whether name may be passed on as a repo name: a
@@ -439,11 +487,19 @@ func (c *Control) handle(conn net.Conn) {
 		refuse(req.Op + " is not served by this gate")
 		return
 	}
+	c.remoteOnce.Do(func() { c.remoteSlots = make(chan struct{}, maxRemoteRunning) })
+	select {
+	case c.remoteSlots <- struct{}{}:
+	default:
+		refuse(fmt.Sprintf("%d pushes or fetches of this task are running already: try again once one has finished", maxRemoteRunning))
+		return
+	}
 	out.bound(conn, c.writeTimeout())
 	args := c.argv(req)
 	logArgs := strings.Join(args, " ")
 	c.logf("run   atl %s", logArgs)
 	code := c.run(in, args, nil, out, out)
+	<-c.remoteSlots // the process is done: its slot is free, whatever the client does now
 	c.logf("done  atl %s: exit %d", logArgs, code)
 	out.exit(code, req.Op)
 }
@@ -670,14 +726,6 @@ func controlEnv() []string {
 	return env
 }
 
-// ControlClient sends req to the gate's control socket and copies the
-// command's output to out. It returns the command's exit status; an error
-// means the gate could not be asked or did not answer to the end.
-func ControlClient(socket string, req ControlRequest, out io.Writer) (int, error) {
-	code, _, err := Ask(socket, req, nil, out, out, 0)
-	return code, err
-}
-
 // ErrGate wraps the errors of Ask that mean the gate could not be asked or
 // did not answer to the end.
 var ErrGate = errors.New("the task's gate")
@@ -704,19 +752,21 @@ func Ask(socket string, req ControlRequest, body []byte, stdout, stderr io.Write
 	if timeout > 0 {
 		conn.SetDeadline(time.Now().Add(timeout))
 	}
-	if _, err := conn.Write(append(line, '\n')); err != nil {
-		return 0, false, fmt.Errorf("cannot reach %w: %v", ErrGate, err)
-	}
+	// A gate that refuses the request line stops reading, and one answering
+	// too many connections already may close this one before the line is
+	// even written: a failed write is kept, and the answer still read.
+	_, lineErr := conn.Write(append(line, '\n'))
 	var writeErr error
-	if len(body) > 0 {
-		// A gate that refuses the request line stops reading: its answer
-		// still comes.
+	if lineErr == nil && len(body) > 0 {
 		_, writeErr = conn.Write(body)
 	}
 	dec := json.NewDecoder(conn)
 	for {
 		var r controlReply
 		if err := dec.Decode(&r); err != nil {
+			if lineErr != nil {
+				return 0, false, fmt.Errorf("cannot reach %w: %v", ErrGate, lineErr)
+			}
 			if writeErr != nil {
 				return 0, false, fmt.Errorf("%w did not take the request: %v", ErrGate, writeErr)
 			}

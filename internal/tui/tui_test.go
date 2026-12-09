@@ -38,7 +38,8 @@ type fakeBackend struct {
 	calls    []call
 	doneErr  error // returned by Done/Cancel when force is false
 	forceErr error // returned by Done/Cancel when force is true
-	getErr   error // returned by Get
+	getErr   error // returned by Get and Peek
+	listErr  error // returned by List
 	projects []string
 	newTask  *model.Task
 	// repos is AvailableRepos' result; projRepos ProjectRepos' per project.
@@ -46,11 +47,14 @@ type fakeBackend struct {
 	projRepos map[string][]app.RepoArg
 	addErr    map[string]error    // AddRepos error per repo name
 	addOut    func(r app.RepoArg) // called by AddRepos per repo (to write App.Out)
+	// out, if set, is called by NewTask, NewSession, Resume, SetStatus,
+	// Done, Cancel, PR and Rename with the method name (to write App.Out).
+	out func(op string)
 	// addBusy, if set, is what runs in the task: AddRepos without force
 	// refuses with an *app.BusyError while it returns something.
 	addBusy    func() []string
 	addRestart int               // AddRepos' Restarted when it adds
-	notesText  map[string]string // notes per slug (Get, GetNotes, SetNotes)
+	notesText  map[string]string // notes per slug (Get, Peek, GetNotes, SetNotes)
 	notesErr   error             // GetNotes' error
 	setErr     error             // SetNotes' error (other than a conflict)
 	renameErr  error
@@ -94,6 +98,13 @@ type fakeBackend struct {
 
 func (f *fakeBackend) rec(name string, args ...any) { f.calls = append(f.calls, call{name, args}) }
 
+// write calls f.out, if set, for method op.
+func (f *fakeBackend) write(op string) {
+	if f.out != nil {
+		f.out(op)
+	}
+}
+
 func (f *fakeBackend) count(name string) int {
 	n := 0
 	for _, c := range f.calls {
@@ -115,6 +126,9 @@ func (f *fakeBackend) last(name string) *call {
 
 func (f *fakeBackend) List(ctx context.Context) ([]app.TaskView, error) {
 	f.rec("List")
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
 	out := make([]app.TaskView, len(f.tasks))
 	copy(out, f.tasks)
 	return out, nil
@@ -145,8 +159,28 @@ func (f *fakeBackend) Get(ctx context.Context, ref string) (*app.TaskView, error
 	return nil, fmt.Errorf("task %s not found", ref)
 }
 
+// Peek is Get without the repos' state (no Dirty or Err).
+func (f *fakeBackend) Peek(ctx context.Context, ref string) (*app.TaskView, error) {
+	f.rec("Peek", ref)
+	if f.getErr != nil {
+		return nil, f.getErr
+	}
+	for _, t := range f.tasks {
+		if t.Task.Slug == ref {
+			v := t
+			for _, r := range t.Task.Repos {
+				v.RepoStatus = append(v.RepoStatus, app.RepoStatus{Name: r.Name, Mode: r.Mode, BaseBranch: r.BaseBranch})
+			}
+			v.Notes = f.notesText[ref]
+			return &v, nil
+		}
+	}
+	return nil, fmt.Errorf("task %s not found", ref)
+}
+
 func (f *fakeBackend) NewTask(ctx context.Context, o app.NewTaskOpts) (*model.Task, error) {
 	f.rec("NewTask", o)
+	f.write("NewTask")
 	if f.newTask != nil {
 		return f.newTask, nil
 	}
@@ -196,6 +230,7 @@ func (f *fakeBackend) Assistant(ctx context.Context, slug string) (*exec.Cmd, st
 
 func (f *fakeBackend) NewSession(ctx context.Context, ref, harness string) (*model.Session, error) {
 	f.rec("NewSession", ref, harness)
+	f.write("NewSession")
 	if err := chosen(f.sessErr, harness); err != nil {
 		return nil, err
 	}
@@ -217,11 +252,13 @@ func chosen(err error, h string) error {
 
 func (f *fakeBackend) Resume(ctx context.Context, ref string) (int, error) {
 	f.rec("Resume", ref)
+	f.write("Resume")
 	return 1, nil
 }
 
 func (f *fakeBackend) SetStatus(ctx context.Context, ref string, st model.Status) error {
 	f.rec("SetStatus", ref, st)
+	f.write("SetStatus")
 	for i := range f.tasks {
 		if f.tasks[i].Task.Slug == ref {
 			f.tasks[i].Task.Status = st
@@ -232,6 +269,7 @@ func (f *fakeBackend) SetStatus(ctx context.Context, ref string, st model.Status
 
 func (f *fakeBackend) Done(ctx context.Context, ref string, force bool) (*model.Task, error) {
 	f.rec("Done", ref, force)
+	f.write("Done")
 	if !force && f.doneErr != nil {
 		return nil, f.doneErr
 	}
@@ -243,6 +281,7 @@ func (f *fakeBackend) Done(ctx context.Context, ref string, force bool) (*model.
 
 func (f *fakeBackend) Cancel(ctx context.Context, ref string, force bool) (*model.Task, error) {
 	f.rec("Cancel", ref, force)
+	f.write("Cancel")
 	if !force && f.doneErr != nil {
 		return nil, f.doneErr
 	}
@@ -254,6 +293,7 @@ func (f *fakeBackend) Cancel(ctx context.Context, ref string, force bool) (*mode
 
 func (f *fakeBackend) PR(ctx context.Context, ref string) ([]app.PRResult, error) {
 	f.rec("PR", ref)
+	f.write("PR")
 	return []app.PRResult{{Repo: "api", URL: "https://example.com/pr/1"}, {Repo: "web", Skipped: true, Reason: "no commits"}}, nil
 }
 
@@ -431,6 +471,7 @@ func (f *fakeBackend) SetNotes(ctx context.Context, ref, text, base string) (str
 
 func (f *fakeBackend) Rename(ctx context.Context, ref, title string) (*model.Task, error) {
 	f.rec("Rename", ref, title)
+	f.write("Rename")
 	if f.renameErr != nil {
 		return nil, f.renameErr
 	}
@@ -460,12 +501,22 @@ func tv(id int64, slug string, st model.Status, sessions ...model.Session) app.T
 // newTest returns a model over fb with ticks disabled and the list loaded.
 func newTest(t *testing.T, fb *fakeBackend) (*Model, *[]tea.Msg) {
 	t.Helper()
+	return newTestWith(t, fb, nil)
+}
+
+// newTestWith is newTest with setup, if not nil, run on the model before
+// it is sized and Init's commands (the list load, the update check) run.
+func newTestWith(t *testing.T, fb *fakeBackend, setup func(*Model)) (*Model, *[]tea.Msg) {
+	t.Helper()
 	m := New(context.Background(), fb)
 	m.now = func() time.Time { return t0.Add(time.Hour) }
 	var scheduled []tea.Msg
 	m.after = func(d time.Duration, msg tea.Msg) tea.Cmd {
 		scheduled = append(scheduled, msg)
 		return nil
+	}
+	if setup != nil {
+		setup(m)
 	}
 	m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
 	drain(m, m.Init())
@@ -475,27 +526,9 @@ func newTest(t *testing.T, fb *fakeBackend) (*Model, *[]tea.Msg) {
 // drain runs cmd and feeds the resulting messages back into m until none
 // are left. Exec messages (unexported) are dropped.
 func drain(m *Model, cmd tea.Cmd) {
-	queue := []tea.Cmd{cmd}
-	for n := 0; len(queue) > 0 && n < 1000; n++ {
-		c := queue[0]
-		queue = queue[1:]
-		if c == nil {
-			continue
-		}
-		msg := c()
-		switch msg := msg.(type) {
-		case nil:
-		case tea.BatchMsg:
-			queue = append(queue, msg...)
-		case tea.QuitMsg:
-		default:
-			if strings.Contains(fmt.Sprintf("%T", msg), "execMsg") {
-				continue
-			}
-			_, next := m.Update(msg)
-			queue = append(queue, next)
-		}
-	}
+	pump(m, cmd, func(msg tea.Msg) bool {
+		return strings.Contains(fmt.Sprintf("%T", msg), "execMsg")
+	})
 }
 
 func key(m *Model, k string) {
@@ -675,9 +708,14 @@ func TestSelectionSkipsHeadersAndSurvivesReload(t *testing.T) {
 		t.Fatal("expected empty list")
 	}
 	key(m, "j")
-	key(m, "d")
-	if m.mode != modeNormal {
-		t.Fatal("d without selection changed mode")
+	// every task key says so, and does nothing else
+	for _, k := range []string{"enter", "s", "S", "r", "d", "c", "p", "a", "m", "t", "D", "1", "2", "3", "4", "5"} {
+		m.setStatus("")
+		n := len(fb.calls)
+		key(m, k)
+		if m.mode != modeNormal || m.status != "no task selected" || len(fb.calls) != n || len(m.busy) != 0 {
+			t.Errorf("%s without selection: mode %d status %q calls %+v busy %v", k, m.mode, m.status, fb.calls[n:], m.busy)
+		}
 	}
 }
 
@@ -727,7 +765,7 @@ func TestWaitingMarkerAndHighlight(t *testing.T) {
 	key(m, "j")
 	key(m, "j") // gamma
 	v = plainView(m)
-	if !strings.Contains(v, "claude-7") || !strings.Contains(v, "waiting") || !strings.Contains(v, "2m") {
+	if !strings.Contains(v, "claude-7") {
 		t.Fatalf("session line missing:\n%s", v)
 	}
 	raw := m.View().Content
@@ -744,8 +782,12 @@ func TestWaitingMarkerAndHighlight(t *testing.T) {
 	if waitStyle.Render("x") != "x" && right == ansi.Strip(right) {
 		t.Fatalf("waiting session not styled: %q", line)
 	}
-	if !strings.Contains(ansi.Strip(line), "needs you") {
-		t.Fatalf("waiting session not highlighted: %q", ansi.Strip(line))
+	// state and age on the session line itself: "waiting" and "2m" are
+	// also in the top bar, the legend and the list
+	for _, s := range []string{"waiting", "2m", "needs you"} {
+		if !strings.Contains(ansi.Strip(line), s) {
+			t.Fatalf("session line lacks %q: %q", s, ansi.Strip(line))
+		}
 	}
 	// details pane
 	for _, s := range []string{"slug", "atl/gamma", "+300", "/tasks/gamma", "rw  api   ← dev", "ro  docs"} {
@@ -759,9 +801,106 @@ func TestDirtyRepoShown(t *testing.T) {
 	fb := &fakeBackend{tasks: []app.TaskView{tv(1, "alpha", model.StatusActive)}}
 	fb.tasks[0].Task.Repos[0].Name = "dirtyrepo"
 	m, _ := newTest(t, fb)
-	drain(m, m.detailCmd(1, "alpha"))
+	drain(m, m.detailCmd(1, "alpha", false))
 	if !strings.Contains(plainView(m), "rw  dirtyrepo *") {
 		t.Fatalf("dirty marker missing:\n%s", plainView(m))
+	}
+}
+
+// TestDetailRefreshPeeks: the periodic detail read peeks (notes, sessions:
+// no git) and keeps the repos' state the last Get found; each finished
+// dirty check reads the selected open task's repos again (Get), as do a
+// new selection and reload.
+func TestDetailRefreshPeeks(t *testing.T) {
+	fb := &fakeBackend{tasks: []app.TaskView{tv(1, "alpha", model.StatusActive), tv(2, "omega", model.StatusDone),
+		tv(3, "rofs", model.StatusActive)}, notesText: map[string]string{}}
+	fb.tasks[0].Task.Repos[0].Name = "dirtyrepo"
+	fb.tasks[1].Task.Repos[0].Name = "gonerepo"
+	fb.tasks[2].Task.Repos = fb.tasks[2].Task.Repos[1:] // ro only
+	m, sched := newTest(t, fb)
+	selectSlug(t, m, "alpha")
+	drain(m, m.selectionChanged())
+	for _, msg := range *sched {
+		if msg, ok := msg.(selTickMsg); ok {
+			drain(m, func() tea.Msg { return msg })
+		}
+	}
+	if fb.count("Get") != 1 || m.selPending || m.detailRepos || !strings.Contains(plainView(m), "rw  dirtyrepo *") {
+		t.Fatalf("selection: %d gets, pending %v:\n%s", fb.count("Get"), m.selPending, plainView(m))
+	}
+	clock := m.now()
+	tick := func(d time.Duration) {
+		t.Helper()
+		clock = clock.Add(d)
+		m.now = func() time.Time { return clock }
+		_, cmd := m.Update(listTickMsg{})
+		drain(m, cmd)
+	}
+	// ticks past detailEvery peek: fresh notes, the dirty mark kept
+	fb.notesText["alpha"] = "a fresh note"
+	tick(detailEvery + time.Second)
+	tick(detailEvery + time.Second)
+	if fb.count("Get") != 1 || fb.count("Peek") != 2 {
+		t.Fatalf("ticks: %d gets, %d peeks", fb.count("Get"), fb.count("Peek"))
+	}
+	if v := plainView(m); !strings.Contains(v, "rw  dirtyrepo *") || !strings.Contains(v, "a fresh note") {
+		t.Fatalf("after peeks:\n%s", v)
+	}
+	// a repo the last Get did not see shows without state until the next
+	fb.tasks[0].Task.Repos = append(fb.tasks[0].Task.Repos, model.TaskRepo{Name: "gonerepo", Mode: model.ModeRW})
+	tick(detailEvery + time.Second)
+	if v := plainView(m); !strings.Contains(v, "rw  dirtyrepo *") || !strings.Contains(v, "rw  gonerepo") ||
+		strings.Contains(v, "missing") {
+		t.Fatalf("new repo after a peek:\n%s", v)
+	}
+	// a finished dirty check reads the repos again, once
+	drain(m, func() tea.Msg { return dirtyMsg{dirty: map[int64]bool{1: true}} })
+	if c := fb.last("Get"); fb.count("Get") != 2 || c.args[0] != "alpha" || m.detailRepos {
+		t.Fatalf("dirty check: %d gets", fb.count("Get"))
+	}
+	if v := plainView(m); !strings.Contains(v, "missing") {
+		t.Fatalf("after the dirty check's Get:\n%s", v)
+	}
+	tick(time.Second)
+	if fb.count("Get") != 2 || fb.count("Peek") != 3 {
+		t.Fatalf("tick after the dirty check: %d gets, %d peeks", fb.count("Get"), fb.count("Peek"))
+	}
+	// a failed dirty check does not
+	drain(m, func() tea.Msg { return dirtyMsg{err: errors.New("boom")} })
+	if fb.count("Get") != 2 {
+		t.Fatalf("failed dirty check: %d gets", fb.count("Get"))
+	}
+	// one finishing while a read is in flight: the next tick, even within
+	// detailEvery, reads the repos
+	inflight := m.detailCmd(1, "alpha", true)
+	drain(m, func() tea.Msg { return dirtyMsg{} })
+	if fb.count("Get") != 2 || !m.detailRepos {
+		t.Fatalf("dirty check over a read in flight: %d gets, detailRepos %v", fb.count("Get"), m.detailRepos)
+	}
+	drain(m, inflight)
+	tick(time.Millisecond)
+	if fb.count("Get") != 3 || m.detailRepos {
+		t.Fatalf("tick after it: %d gets, detailRepos %v", fb.count("Get"), m.detailRepos)
+	}
+	// reload reads the repos
+	drain(m, m.reload())
+	if fb.count("Get") != 4 {
+		t.Fatalf("reload: %d gets", fb.count("Get"))
+	}
+	// closed, or without a rw repo: the dirty check reads nothing
+	for _, slug := range []string{"omega", "rofs"} {
+		selectSlug(t, m, slug)
+		*sched = nil
+		drain(m, m.selectionChanged())
+		drain(m, func() tea.Msg { return (*sched)[0] })
+		gets := fb.count("Get")
+		if c := fb.last("Get"); c.args[0] != slug {
+			t.Fatalf("selection of %s: %+v", slug, c)
+		}
+		drain(m, func() tea.Msg { return dirtyMsg{} })
+		if fb.count("Get") != gets || m.detailRepos {
+			t.Fatalf("dirty check with %s: %d → %d gets", slug, gets, fb.count("Get"))
+		}
 	}
 }
 
@@ -769,19 +908,42 @@ func TestStatusKeys(t *testing.T) {
 	fb := &fakeBackend{tasks: sampleTasks()}
 	m, _ := newTest(t, fb)
 	key(m, "j") // alpha (active)
+	if m.selected().Task.Slug != "alpha" || model.AllStatuses[1] != model.StatusActive {
+		t.Fatalf("selected %s; key 2 is %s", m.selected().Task.Slug, model.AllStatuses[1])
+	}
+	// the status the task has already: nothing to do
+	m.setStatus("")
+	key(m, "2")
+	if fb.count("SetStatus") != 0 || m.status != "" || len(m.busy) != 0 {
+		t.Fatalf("same status: %d calls, status %q, busy %v", fb.count("SetStatus"), m.status, m.busy)
+	}
 	for i, st := range model.AllStatuses {
 		if st == model.StatusActive {
 			continue
 		}
+		n := fb.count("SetStatus")
 		key(m, fmt.Sprint(i+1))
 		c := fb.last("SetStatus")
-		if c == nil || c.args[0] != "alpha" || c.args[1] != st {
-			t.Fatalf("key %d: %+v", i+1, c)
+		if fb.count("SetStatus") != n+1 || c.args[0] != "alpha" || c.args[1] != st {
+			t.Fatalf("key %d: %d calls, last %+v", i+1, fb.count("SetStatus")-n, c)
+		}
+		if want := "alpha → " + string(st); m.status != want || m.statusErr {
+			t.Fatalf("key %d: status %q, want %q", i+1, m.status, want)
 		}
 		key(m, "2") // back to active
 	}
 	if m.selected().Task.Slug != "alpha" {
 		t.Fatal("selection lost")
+	}
+	// a busy task refuses every status key
+	m.busy[1] = "pr alpha"
+	n := fb.count("SetStatus")
+	for i := range model.AllStatuses {
+		m.setStatus("")
+		key(m, fmt.Sprint(i+1))
+		if fb.count("SetStatus") != n || m.status != "busy: pr alpha…" || m.busy[1] != "pr alpha" {
+			t.Fatalf("key %d while busy: %d calls, status %q, busy %v", i+1, fb.count("SetStatus")-n, m.status, m.busy)
+		}
 	}
 }
 
@@ -1294,10 +1456,14 @@ func TestPicker(t *testing.T) {
 		t.Fatalf("locked row:\n%s", view)
 	}
 	upd(" ")
-	view = ansi.Strip(strings.Join(p.lines(60, 10), "\n"))
+	raw := strings.Join(p.lines(60, 10), "\n")
+	view = ansi.Strip(raw)
 	if p.modeOf("api") != "" || !p.rm["api"] || !strings.Contains(view, "▌ [rw] api  remove") ||
 		!strings.Contains(view, "remove: api(rw)") {
 		t.Fatalf("api not marked for removal: %v %v\n%s", p.sel, p.rm, view)
+	}
+	if !strings.Contains(raw, errStyle.Render("remove: api(rw)")) {
+		t.Fatalf("removal not in the error style:\n%q", raw)
 	}
 	upd(" ")
 	if len(p.rm) != 0 || p.modeOf("api") != "" {
@@ -1377,7 +1543,7 @@ func TestAddRepoFlow(t *testing.T) {
 	fb := &fakeBackend{tasks: sampleTasks(), repos: []string{"api", "docs", "lib", "web"},
 		addErr: map[string]error{"web": errors.New("repo web: boom")}}
 	m, _ := newTest(t, fb) // beta (backlog) selected; it has api rw, docs ro
-	if !strings.Contains(plainView(m), "a add repo") {
+	if !strings.Contains(plainView(m), "a repos") {
 		t.Fatal("help line lacks a")
 	}
 	key(m, "a")
@@ -1481,6 +1647,32 @@ func TestAddRepoClosedTask(t *testing.T) {
 	}
 }
 
+// TestClosedTaskRefusals: d/c on a done or cancelled task say it is
+// already closed, and S that it has no container; none checks the task,
+// opens a dialog or marks it busy.
+func TestClosedTaskRefusals(t *testing.T) {
+	fb := &fakeBackend{tasks: []app.TaskView{tv(1, "old", model.StatusDone), tv(2, "gone", model.StatusCancelled)}}
+	m, _ := newTest(t, fb)
+	for _, tc := range []struct{ slug, key, want string }{
+		{"old", "d", "done: task old is already done"},
+		{"old", "c", "cancel: task old is already done"},
+		{"old", "S", "restart: task old is done; only open tasks have a container"},
+		{"gone", "d", "done: task gone is already cancelled"},
+		{"gone", "c", "cancel: task gone is already cancelled"},
+		{"gone", "S", "restart: task gone is cancelled; only open tasks have a container"},
+	} {
+		selectSlug(t, m, tc.slug)
+		n := len(fb.calls)
+		key(m, tc.key)
+		if m.mode != modeNormal || !m.statusErr || m.status != tc.want {
+			t.Errorf("%s on %s: mode %d err %v status %q, want %q", tc.key, tc.slug, m.mode, m.statusErr, m.status, tc.want)
+		}
+		if len(fb.calls) != n || m.confirm != nil || m.ask != nil || len(m.busy) != 0 {
+			t.Errorf("%s on %s: calls %+v, confirm %v, ask %v, busy %v", tc.key, tc.slug, fb.calls[n:], m.confirm, m.ask, m.busy)
+		}
+	}
+}
+
 func TestTicks(t *testing.T) {
 	fb := &fakeBackend{tasks: sampleTasks()}
 	m, sched := newTest(t, fb)
@@ -1513,7 +1705,8 @@ func TestTicks(t *testing.T) {
 	if fb.count("Get") != 1 || m.selPending {
 		t.Fatalf("debounced fetch: %d gets, pending %v", fb.count("Get"), m.selPending)
 	}
-	// detail: not fetched again within 3s
+	// detail: not read again within 3s, then peeked (the dirty check
+	// reads the repos' state: TestDetailRefreshPeeks)
 	gets := fb.count("Get")
 	m.Update(listTickMsg{})
 	if fb.count("Get") != gets {
@@ -1521,15 +1714,15 @@ func TestTicks(t *testing.T) {
 	}
 	_, cmd = m.Update(listTickMsg{})
 	drain(m, cmd)
-	if fb.count("Get") != gets {
-		t.Fatalf("Get within 3s: %d → %d", gets, fb.count("Get"))
+	if fb.count("Get") != gets || fb.count("Peek") != 0 {
+		t.Fatalf("read within 3s: %d → %d gets, %d peeks", gets, fb.count("Get"), fb.count("Peek"))
 	}
 	now := m.now()
 	m.now = func() time.Time { return now.Add(4 * time.Second) }
 	_, cmd = m.Update(listTickMsg{})
 	drain(m, cmd)
-	if fb.count("Get") != gets+1 {
-		t.Fatalf("Get after 3s: %d → %d", gets, fb.count("Get"))
+	if fb.count("Get") != gets || fb.count("Peek") != 1 {
+		t.Fatalf("read after 3s: %d → %d gets, %d peeks", gets, fb.count("Get"), fb.count("Peek"))
 	}
 	// recover
 	r := fb.count("Recover")
@@ -1586,20 +1779,19 @@ func TestSmallSizes(t *testing.T) {
 		fb.tasks = append(fb.tasks, tv(int64(10+i), fmt.Sprintf("task-with-a-rather-long-slug-%d", i), model.StatusActive,
 			model.Session{ID: int64(i), State: model.StateWaiting, LastEventAt: t0}))
 	}
+	// enter opens the session picker on any task
+	fb.choices = map[string][]app.SessionChoice{}
+	for _, task := range fb.tasks {
+		fb.choices[task.Task.Slug] = []app.SessionChoice{
+			choice(7, model.StateWaiting, true, "Fix the login redirect on a rather long title", "now add a test", 2*time.Minute),
+			choice(5, model.StateEnded, false, "Refactor the session store", "run the tests again", 3*time.Hour),
+		}
+	}
 	m, _ := newTest(t, fb)
 	sizes := [][2]int{{0, 0}, {1, 1}, {10, 5}, {30, 10}, {39, 12}, {40, 3}, {80, 24}, {200, 60}}
 	check := func(w, h int) {
 		t.Helper()
-		v := m.View().Content
-		lines := strings.Split(v, "\n")
-		if h > 0 && len(lines) > h {
-			t.Errorf("%dx%d: %d lines", w, h, len(lines))
-		}
-		for _, l := range lines {
-			if ansi.StringWidth(l) > w {
-				t.Errorf("%dx%d: line too wide (%d): %q", w, h, ansi.StringWidth(l), ansi.Strip(l))
-			}
-		}
+		fits(t, m.View().Content, w, h, fmt.Sprintf("%dx%d", w, h))
 	}
 	for _, s := range sizes {
 		m.Update(tea.WindowSizeMsg{Width: s[0], Height: s[1]})
@@ -1622,6 +1814,18 @@ func TestSmallSizes(t *testing.T) {
 		key(m, "d")
 		check(s[0], s[1])
 		key(m, "enter") // unticked: the hint
+		check(s[0], s[1])
+		key(m, "esc")
+		key(m, "t") // rename
+		if m.mode != modeRename {
+			t.Fatalf("%dx%d: t opened mode %d", s[0], s[1], m.mode)
+		}
+		check(s[0], s[1])
+		key(m, "esc")
+		runOpen(t, m, press(m, "enter")) // the session picker
+		if m.mode != modeSessions {
+			t.Fatalf("%dx%d: enter opened mode %d", s[0], s[1], m.mode)
+		}
 		check(s[0], s[1])
 		key(m, "esc")
 	}
@@ -1886,7 +2090,50 @@ func TestTrackedBackendTracksEveryCall(t *testing.T) {
 			if err, _ := out[len(out)-1].Interface().(error); !errors.Is(err, errStopped) {
 				t.Errorf("%s after close: %v", name, err)
 			}
+			for j, v := range out[:len(out)-1] {
+				if !v.IsZero() {
+					t.Errorf("%s after close: result %d = %v, want zero", name, j, v)
+				}
+			}
 		}()
+	}
+}
+
+func TestTrackedBackendCall(t *testing.T) {
+	tr := &tracker{}
+	b := &trackedBackend{tr: tr}
+	boom := errors.New("boom")
+
+	// open: f runs as a tracked call and its results come back as they are
+	ran := false
+	waited := make(chan struct{})
+	n, err := tracked(b, func() (int, error) {
+		ran = true
+		go func() { tr.wg.Wait(); close(waited) }()
+		select {
+		case <-waited:
+			t.Error("call not tracked while it runs")
+		case <-time.After(20 * time.Millisecond):
+		}
+		return 7, boom
+	})
+	<-waited // the call ended
+	if !ran || n != 7 || !errors.Is(err, boom) {
+		t.Fatalf("tracked = %d, %v (ran %v), want 7, boom", n, err, ran)
+	}
+	if err := b.call(func() error { return boom }); !errors.Is(err, boom) {
+		t.Fatalf("call = %v, want boom", err)
+	}
+	tr.wg.Wait() // every call ended
+
+	// stopped: f does not run; the zero value and errStopped
+	tr.close()
+	n, err = tracked(b, func() (int, error) {
+		t.Error("f ran after close")
+		return 7, nil
+	})
+	if n != 0 || !errors.Is(err, errStopped) {
+		t.Fatalf("tracked after close = %d, %v", n, err)
 	}
 }
 
@@ -1920,36 +2167,12 @@ func TestOrderedSend(t *testing.T) {
 		t.Fatalf("out of order or lost: %v", got)
 	}
 	mu.Unlock()
-
-	// a consumer that never returns: send must not block after stop
-	block := make(chan struct{})
-	defer close(block)
-	var fallback bytes.Buffer
-	send, _, stop = orderedSend(func(string) { <-block }, &fallback)
-	for i := 0; i < 10; i++ {
-		send("x")
-	}
-	stop()
-	done := make(chan struct{})
-	go func() {
-		for i := 0; i < 200; i++ {
-			send("late")
-		}
-		close(done)
-	}()
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("send blocked after stop")
-	}
-	if !strings.Contains(fallback.String(), "late\n") {
-		t.Fatalf("fallback %q", fallback.String())
-	}
 }
 
 // TestOrderedSendStopKeepsQueued: lines still queued when stop is called
 // are not delivered (the program is gone) but written to the fallback, in
-// order, before the lines sent after stop.
+// order, before the lines sent after stop; while the consumer is stuck,
+// send does not block after stop.
 func TestOrderedSendStopKeepsQueued(t *testing.T) {
 	started, release := make(chan struct{}), make(chan struct{})
 	var mu sync.Mutex
@@ -1973,9 +2196,28 @@ func TestOrderedSendStopKeepsQueued(t *testing.T) {
 	}
 	<-started // "0" is being delivered, the others are queued
 	stop()
+	// The consumer is still stuck: send must not block after stop, even for
+	// more lines than the queue holds (maxQueued).
+	want := "1\n2\n3\n4\n5\n6\n7\n8\n9\n"
+	done := make(chan struct{})
+	go func() {
+		for i := 0; i < 200; i++ {
+			send(fmt.Sprint("stuck", i))
+		}
+		close(done)
+	}()
+	for i := 0; i < 200; i++ {
+		want += fmt.Sprint("stuck", i) + "\n"
+	}
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		close(release)
+		t.Fatal("send blocked after stop")
+	}
 	close(release)
 	send("late")
-	want := "1\n2\n3\n4\n5\n6\n7\n8\n9\nlate\n"
+	want += "late\n"
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		mu.Lock()
@@ -2093,14 +2335,14 @@ func TestDetailStaleDropped(t *testing.T) {
 	fb := &fakeBackend{tasks: sampleTasks()}
 	m, _ := newTest(t, fb) // beta (id 2) selected
 	// a reply for another task is dropped
-	alpha := m.detailCmd(1, "alpha")
+	alpha := m.detailCmd(1, "alpha", false)
 	m.Update(alpha())
 	if m.detail != nil {
 		t.Fatalf("detail for unselected task applied: %+v", m.detail.Task.Slug)
 	}
 	// per-request in-flight tracking and ordering
-	c1 := m.detailCmd(2, "beta")
-	c2 := m.detailCmd(2, "beta")
+	c1 := m.detailCmd(2, "beta", false)
+	c2 := m.detailCmd(2, "beta", false)
 	r1, r2 := c1(), c2()
 	m.Update(r1)
 	if m.detailInflight == 0 {
@@ -2145,12 +2387,12 @@ func TestRemovedRepoOfClosedTask(t *testing.T) {
 	active.Task.Repos[0].Name = "gonerepo"
 	fb := &fakeBackend{tasks: []app.TaskView{done, active}}
 	m, _ := newTest(t, fb) // live (active) first
-	drain(m, m.detailCmd(2, "live"))
+	drain(m, m.detailCmd(2, "live", false))
 	if !strings.Contains(plainView(m), "gonerepo  missing") {
 		t.Fatalf("active task: no missing marker:\n%s", plainView(m))
 	}
 	key(m, "j")
-	drain(m, m.detailCmd(1, "old"))
+	drain(m, m.detailCmd(1, "old", false))
 	v := plainView(m)
 	if strings.Contains(v, "missing") || !strings.Contains(v, "gonerepo  removed") {
 		t.Fatalf("done task repo:\n%s", v)
@@ -2180,7 +2422,7 @@ func TestFilterRestoresSelection(t *testing.T) {
 	if s := m.selected().Task.Slug; s != "gamma" {
 		t.Fatalf("after esc in normal mode: %s", s)
 	}
-	// an explicit move while filtered wins
+	// reopening and clearing an applied filter keeps the memory
 	key(m, "/")
 	typeText(m, "a") // alpha, beta, gamma, delta all match "a"… narrow it
 	typeText(m, "l") // alpha
@@ -2197,6 +2439,21 @@ func TestFilterRestoresSelection(t *testing.T) {
 	key(m, "esc")
 	if s := m.selected().Task.Slug; s != "gamma" {
 		t.Fatalf("after no-op move: %s", s)
+	}
+	// an explicit move while filtered wins
+	key(m, "/")
+	typeText(m, "ta") // beta, delta; gamma is hidden
+	key(m, "enter")
+	if s := m.selected().Task.Slug; s != "delta" {
+		t.Fatalf("filtered selection: %s", s)
+	}
+	key(m, "k") // beta
+	if s := m.selected().Task.Slug; s != "beta" {
+		t.Fatalf("move while filtered: %s", s)
+	}
+	key(m, "esc")
+	if s := m.selected().Task.Slug; s != "beta" {
+		t.Fatalf("after an explicit move: %s, want beta", s)
 	}
 }
 
@@ -2300,6 +2557,91 @@ func TestAddSummaryAfterOutput(t *testing.T) {
 	m.Update(warnMsg("fetching docs..."))
 	if m.status != "fetching docs..." {
 		t.Fatalf("a line did not replace a line: %q", m.status)
+	}
+}
+
+// The output lines of every task operation travel through the ordered
+// queue: its result's success status must land after them, not be
+// replaced by a line the queue delivers late.
+func TestOpStatusAfterOutput(t *testing.T) {
+	newTask := func(m *Model) tea.Cmd {
+		key(m, "n")
+		typeText(m, "T")
+		key(m, "down")
+		typeText(m, "shop") // its repos are picked
+		for i := fieldProject; i < fieldBacklog; i++ {
+			key(m, "down")
+		}
+		return press(m, "enter")
+	}
+	closeTask := func(k string) func(m *Model) tea.Cmd {
+		return func(m *Model) tea.Cmd {
+			key(m, k)   // the dialog, once the check is back
+			key(m, " ") // tick the box
+			return press(m, "enter")
+		}
+	}
+	rename := func(m *Model) tea.Cmd {
+		key(m, "t")
+		m.renameInput.SetValue("New title")
+		return press(m, "enter")
+	}
+	for _, tc := range []struct {
+		name string
+		run  func(m *Model) tea.Cmd
+		want string
+	}{
+		{"done", closeTask("d"), "beta done"},
+		{"cancel", closeTask("c"), "beta cancelled"},
+		{"new task", newTask, "created t (/tasks/t)"},
+		{"session", func(m *Model) tea.Cmd { return press(m, "s") }, "started claude-1 in beta"},
+		{"resume", func(m *Model) tea.Cmd { return press(m, "r") }, "resumed 1 session(s) in beta"},
+		{"pr", func(m *Model) tea.Cmd { return press(m, "p") }, prSummary("beta", []app.PRResult{{Repo: "api", URL: "https://example.com/pr/1"}, {Repo: "web", Skipped: true, Reason: "no commits"}})},
+		{"status", func(m *Model) tea.Cmd { return press(m, "2") }, "beta → " + string(model.AllStatuses[1])},
+		{"rename", rename, "renamed beta to New title"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fb := &fakeBackend{tasks: sampleTasks(), repos: []string{"api"}, projects: []string{"shop"},
+				projRepos: map[string][]app.RepoArg{"shop": {{Name: "api", Mode: model.ModeRW}}}}
+			m, _ := newTest(t, fb)
+			if s := m.selected().Task.Slug; s != "beta" {
+				t.Fatalf("selected %s", s)
+			}
+			var mu sync.Mutex
+			var delivered []tea.Msg
+			send, flush, stop := orderedSend(func(s string) {
+				time.Sleep(20 * time.Millisecond) // a slow program: lines lag behind
+				mu.Lock()
+				delivered = append(delivered, warnMsg(s))
+				mu.Unlock()
+			}, io.Discard)
+			defer stop()
+			m.flushOut = flush
+			fb.out = func(op string) { send(op + ": progress...") }
+			// as in TestAddSummaryAfterOutput: the result is handled after
+			// what the queue delivered while the call ran, later lines after it
+			feed := func() {
+				mu.Lock()
+				msgs := delivered
+				delivered = nil
+				mu.Unlock()
+				for _, x := range msgs {
+					m.Update(x)
+				}
+			}
+			cmd := tc.run(m)
+			if cmd == nil {
+				t.Fatalf("no command; status %q", m.status)
+			}
+			msg := cmd()
+			feed()
+			m.Update(msg)
+			flush()
+			feed()
+			if m.status != tc.want || m.statusErr || !m.statusOK {
+				t.Fatalf("status %q (err %v, ok %v), want %q", m.status, m.statusErr, m.statusOK, tc.want)
+			}
+		})
 	}
 }
 
@@ -2485,7 +2827,7 @@ func selectTask(t *testing.T, m *Model, slug string) {
 	if sel == nil || sel.Task.Slug != slug {
 		t.Fatalf("cannot select %s (rows %v)", slug, rowSlugs(m))
 	}
-	drain(m, m.detailCmd(sel.Task.ID, slug))
+	drain(m, m.detailCmd(sel.Task.ID, slug, false))
 }
 
 func TestAssistantKey(t *testing.T) {
@@ -2882,10 +3224,8 @@ func TestDotsSmallSizes(t *testing.T) {
 			m.Update(tea.WindowSizeMsg{Width: w, Height: h})
 			for _, slug := range []string{"a-very-long-slug-that-will-not-fit", "b", "d"} {
 				selectSlug(t, m, slug)
-				for _, l := range strings.Split(m.View().Content, "\n") {
-					if ansi.StringWidth(l) > w {
-						t.Fatalf("%dx%d: line too wide: %q", w, h, ansi.Strip(l))
-					}
+				if !fits(t, m.View().Content, w, h, fmt.Sprintf("%dx%d %s", w, h, slug)) {
+					t.FailNow()
 				}
 			}
 		}
@@ -3159,9 +3499,11 @@ func TestChoiceRowSnippetFits(t *testing.T) {
 	p := newSessionPicker(1, "x", []app.SessionChoice{c})
 	for w := 0; w < 12; w++ {
 		for h := 0; h < 8; h++ {
-			if got := p.lines(w, h, now); h > 0 && w > 0 && len(got) != h {
+			got := p.lines(w, h, now)
+			if h > 0 && w > 0 && len(got) != h {
 				t.Fatalf("lines(%d,%d) = %d lines", w, h, len(got))
 			}
+			fits(t, strings.Join(got, "\n"), w, 0, fmt.Sprintf("lines(%d,%d)", w, h))
 		}
 	}
 }
@@ -3408,15 +3750,7 @@ func TestAddRestartWaits(t *testing.T) {
 	}
 	tick := func() {
 		t.Helper()
-		var last tea.Msg
-		for _, x := range *sched {
-			if _, ok := x.(restartTickMsg); ok {
-				last = x
-			}
-		}
-		if last == nil {
-			t.Fatal("no check scheduled")
-		}
+		last := lastOf[restartTickMsg](t, *sched)
 		*sched = nil
 		_, cmd := m.Update(last)
 		drain(m, cmd)
@@ -3565,15 +3899,7 @@ func TestTaskRestart(t *testing.T) {
 	// Waits, then restarts once idle.
 	*sched = nil
 	restart()
-	var tick tea.Msg
-	for _, x := range *sched {
-		if _, ok := x.(restartTickMsg); ok {
-			tick = x
-		}
-	}
-	if tick == nil {
-		t.Fatal("no check scheduled")
-	}
+	tick := lastOf[restartTickMsg](t, *sched)
 	running = nil
 	_, cmd := m.Update(tick)
 	drain(m, cmd)
@@ -3638,16 +3964,8 @@ func TestAddRestartCheckInFlight(t *testing.T) {
 	m, sched := newTest(t, fb)
 	lastTick := func() tea.Msg {
 		t.Helper()
-		var last tea.Msg
-		for _, x := range *sched {
-			if _, ok := x.(restartTickMsg); ok {
-				last = x
-			}
-		}
+		last := lastOf[restartTickMsg](t, *sched)
 		*sched = nil
-		if last == nil {
-			t.Fatal("no check scheduled")
-		}
 		return last
 	}
 	key(m, "a")
@@ -4006,4 +4324,81 @@ func (f *fakeBackend) SetHarnessSettings(ctx context.Context, n harness.Name, s 
 	}
 	f.settings[n] = s
 	return nil
+}
+
+// TestRefreshErrorsShownOnce: a list or detail read error that persists is
+// shown once, not again on every list tick over what the user was told
+// since; a different error, or the same one after a success, is shown.
+func TestRefreshErrorsShownOnce(t *testing.T) {
+	fb := &fakeBackend{tasks: sampleTasks()}
+	m, sched := newTest(t, fb)
+	// run the selection's debounced detail read, so ticks read it again
+	for _, msg := range *sched {
+		if msg, ok := msg.(selTickMsg); ok {
+			drain(m, func() tea.Msg { return msg })
+		}
+	}
+	if m.selPending || m.detail == nil {
+		t.Fatalf("detail not loaded: pending %v", m.selPending)
+	}
+	clock := m.now()
+	tick := func() {
+		t.Helper()
+		// past detailEvery, so every tick reads the detail again
+		clock = clock.Add(detailEvery + time.Second)
+		m.now = func() time.Time { return clock }
+		_, cmd := m.Update(listTickMsg{})
+		drain(m, cmd)
+	}
+	wantStatus := func(what, s string, isErr bool) {
+		t.Helper()
+		if m.status != s || m.statusErr != isErr {
+			t.Fatalf("%s: status %q (err %v), want %q (err %v)", what, m.status, m.statusErr, s, isErr)
+		}
+	}
+
+	// detail
+	fb.getErr = errors.New("database is locked")
+	tick()
+	wantStatus("detail error", "detail: database is locked", true)
+	m.setOK("task beta renamed")
+	peeks := fb.count("Peek")
+	tick()
+	if fb.count("Peek") != peeks+1 {
+		t.Fatalf("detail not read again: %d → %d", peeks, fb.count("Peek"))
+	}
+	wantStatus("same detail error", "task beta renamed", false)
+	fb.getErr = errors.New("disk I/O error")
+	tick()
+	wantStatus("other detail error", "detail: disk I/O error", true)
+	fb.getErr = nil
+	tick()
+	m.setOK("")
+	fb.getErr = errors.New("disk I/O error")
+	tick()
+	wantStatus("detail error after success", "detail: disk I/O error", true)
+	fb.getErr = nil
+	tick()
+	m.setOK("")
+
+	// list
+	fb.listErr = errors.New("database is locked")
+	tick()
+	wantStatus("list error", "list: database is locked", true)
+	m.setOK("task beta renamed")
+	lists := fb.count("List")
+	tick()
+	if fb.count("List") != lists+1 {
+		t.Fatalf("list not read again: %d → %d", lists, fb.count("List"))
+	}
+	wantStatus("same list error", "task beta renamed", false)
+	fb.listErr = errors.New("disk I/O error")
+	tick()
+	wantStatus("other list error", "list: disk I/O error", true)
+	fb.listErr = nil
+	tick()
+	m.setOK("")
+	fb.listErr = errors.New("disk I/O error")
+	tick()
+	wantStatus("list error after success", "list: disk I/O error", true)
 }

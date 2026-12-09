@@ -44,8 +44,9 @@ type Harness interface {
 	// ReservedArgs are the options Settings.Args may not have (CheckSettings),
 	// without their dashes: those that pick or fork the conversation, or
 	// keep it from being saved (atl resumes a session's own), that run a
-	// prompt and exit (a session is interactive), and the model's
-	// (Settings.Model sets it). A fresh slice each call.
+	// prompt and exit (a session is interactive), that would turn off
+	// atl's hooks (hookArgs), and the model's (Settings.Model sets it). A
+	// fresh slice each call.
 	ReservedArgs() []string
 	// InstructionsFile is the file in the task dir the harness reads its
 	// instructions from ("CLAUDE.md", "AGENTS.md").
@@ -163,8 +164,9 @@ func (claude) BuildArg() string                { return "INSTALL_CLAUDE" }
 func (claude) VersionArgv() []string           { return []string{"claude", "--version"} }
 func (claude) ContainerEnv() map[string]string { return nil }
 
-// AuthEnv is a token from `claude setup-token` (what `atl token` stores
-// is passed as the first), or an API key. Either logs it in (LoginEnv).
+// AuthEnv is a token from `claude setup-token` (what `atl harness login
+// claude` stores is passed as the first), or an API key. Either logs it in
+// (LoginEnv).
 func (claude) AuthEnv() []string  { return []string{"CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"} }
 func (claude) LoginEnv() []string { return claude{}.AuthEnv() }
 
@@ -189,10 +191,12 @@ func (claude) Argv(s Settings, roPaths []string, resumeID string) []string {
 // ReservedArgs: --resume, --continue (-r, -c), --session-id, --from-pr
 // and --teleport pick the conversation, --fork-session forks it,
 // --no-session-persistence keeps it from being saved, --print (-p) runs a
-// prompt and exits; --model is Settings.Model's.
+// prompt and exits; --settings (its disableAllHooks) and --setting-sources
+// (without project) would turn off atl's hooks in the task's
+// .claude/settings.json (hookArgs); --model is Settings.Model's.
 func (claude) ReservedArgs() []string {
 	return []string{"resume", "r", "continue", "c", "session-id", "from-pr", "teleport", "fork-session",
-		"no-session-persistence", "print", "p", "model"}
+		"no-session-persistence", "print", "p", "settings", "setting-sources", "model"}
 }
 
 // antigravity is Google's Antigravity CLI (agy).
@@ -211,7 +215,7 @@ func (antigravity) VersionArgv() []string    { return []string{"agy", "--version
 // from a file, its path (the file itself must be in a [sandbox] mount).
 // Those that go with ADC are passed whatever is set, but authenticate
 // nothing without $AGY_ADC_AUTH: only the key and AGY_ADC_AUTH are
-// LoginEnv. With neither, agy uses the login `atl token --agent
+// LoginEnv. With neither, agy uses the login `atl harness login
 // antigravity` stored, else asks for a Google login in its window.
 func (antigravity) AuthEnv() []string {
 	return []string{"GEMINI_API_KEY", "AGY_ADC_AUTH", "GOOGLE_CLOUD_QUOTA_PROJECT", "GOOGLE_CLOUD_LOCATION",

@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"errors"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -107,17 +106,6 @@ func (s SetupStatus) Item(id string) *SetupItem {
 	return nil
 }
 
-// Pending are the items that are not OK, in order.
-func (s SetupStatus) Pending() []SetupItem {
-	var out []SetupItem
-	for _, it := range s.Items {
-		if !it.OK() {
-			out = append(out, it)
-		}
-	}
-	return out
-}
-
 // BuildHarnesses are the agents to build the task image with when the
 // user has not said: those it has (Installed), those the workspace
 // enables (Enabled) and the preferred one, else Claude Code.
@@ -130,20 +118,6 @@ func (s SetupStatus) BuildHarnesses() []harness.Name {
 		out = []harness.Name{harness.Claude}
 	}
 	return out
-}
-
-// ImageName names the task image for a sentence: its tag, and for the
-// shared one, the legacy one, the workspace's own or a [sandbox] image.
-func (s SetupStatus) ImageName() string {
-	switch {
-	case s.Legacy:
-		return "the shared task image " + s.Image + " (this workspace has no own image yet)"
-	case s.SharedImage:
-		return "the task image " + s.Image + " (shared: no workspace)"
-	case s.Managed:
-		return "the workspace's task image " + s.Image
-	}
-	return "the task image " + s.Image + " ([sandbox] image)"
 }
 
 // UnionAgents is the agents of a and b, each once, in harness.All's
@@ -542,59 +516,47 @@ func (a *App) setupTokenItem(preferred harness.Name, atl string) SetupItem {
 	if !item.Required {
 		need = "only Claude Code sessions, the assistant and atl learn need it"
 	}
-	auth, err := a.claudeAuth()
+	l := a.harnessLogin(harness.Claude)
 	switch {
-	case errors.Is(err, errNoClaudeAuth):
+	case len(l.env) > 0:
+		item.State, item.Text = SetupOK, "from the environment: "+l.envList()
+	case l.err != nil:
+		item.State, item.Text = SetupMissing, shortLine(l.err.Error(), 120)
+	case !l.stored:
 		item.State, item.Text = SetupMissing, "not set: "+need
 		if !item.Required {
 			item.State = SetupWarn
 		}
-		return item
-	case err != nil:
-		item.State, item.Text = SetupMissing, shortLine(err.Error(), 120)
-		return item
-	}
-	if !auth.stored {
-		var names []string
-		for _, k := range claudeAuthVars {
-			if _, ok := auth.vars[k]; ok {
-				names = append(names, "$"+k)
-			}
-		}
-		item.State, item.Text = SetupOK, "from the environment: "+strings.Join(names, ", ")
-		return item
-	}
-	on := auth.storedAt.Local().Format(time.DateOnly)
-	age := max(a.now().Sub(auth.storedAt), 0)
-	switch {
-	case age >= tokenLifetime:
-		item.State, item.Text = SetupMissing, "the token stored on "+on+" has expired (they last a year)"
-	case age >= tokenLifetime-tokenWarnBefore:
-		item.State, item.Text = SetupWarn, "the token stored on "+on+" expires by "+
-			auth.storedAt.Add(tokenLifetime).Local().Format(time.DateOnly)
+	case l.expired:
+		item.State, item.Text = SetupWarn, "the token stored on "+l.storedOn()+" is over a year old and has probably expired"
+	case l.expiring:
+		item.State, item.Text = SetupWarn, "the token stored on "+l.storedOn()+" expires by "+
+			l.storedAt.Add(tokenLifetime).Local().Format(time.DateOnly)
 	default:
-		item.State, item.Text = SetupOK, "stored by atl token on "+on
+		item.State, item.Text = SetupOK, "stored by atl harness login claude on "+l.storedOn()
 	}
 	return item
 }
 
-// setupAgyAuthItem says how Antigravity sessions log in: a key in the
-// environment, or the login `atl harness login antigravity` stored. Without
-// either it is missing (agy would ask for a Google login in each task's
-// window): required when the workspace prefers Antigravity, or prefers
-// none and Claude Code is not installed (s.Claude), else a warning.
+// setupAgyAuthItem says how Antigravity sessions log in (harnessLogin): a
+// key in the environment, or the login `atl harness login antigravity`
+// stored. Without either it is missing (agy would ask for a Google login
+// in each task's window): required when the workspace prefers
+// Antigravity, or prefers none and Claude Code is not installed
+// (s.Claude), else a warning.
 func (a *App) setupAgyAuthItem(s SetupStatus) SetupItem {
 	item := SetupItem{ID: SetupAgyAuth, Name: "Antigravity login",
 		Required: s.Preferred == harness.Antigravity || (s.Preferred == "" && !s.Claude)}
-	switch {
-	case os.Getenv("GEMINI_API_KEY") != "":
-		item.State, item.Text = SetupOK, "$GEMINI_API_KEY set (passed to Antigravity sessions by name)"
-	case os.Getenv("AGY_ADC_AUTH") != "":
-		item.State, item.Text = SetupOK, "$AGY_ADC_AUTH set (Application Default Credentials; atl doctor checks them)"
-	case a.agyAuthToken() != "":
-		item.State, item.Text = SetupOK, "stored by atl token (mounted read-only into task containers)"
-		if fi, err := os.Stat(a.Paths.AgyAuthToken()); err == nil {
-			item.Text = "stored by atl token on " + fi.ModTime().Local().Format(time.DateOnly) + " (mounted read-only into task containers)"
+	switch l := a.harnessLogin(harness.Antigravity); {
+	case len(l.env) > 0:
+		item.State, item.Text = SetupOK, "from the environment: "+l.envList()+" (passed to Antigravity sessions by name)"
+		if slices.Contains(l.env, "$AGY_ADC_AUTH") {
+			item.Text += "; Application Default Credentials: atl doctor checks them"
+		}
+	case l.stored:
+		item.State, item.Text = SetupOK, "stored by atl harness login antigravity (mounted read-only into task containers)"
+		if on := l.storedOn(); on != "" {
+			item.Text = "stored by atl harness login antigravity on " + on + " (mounted read-only into task containers)"
 		}
 	default:
 		item.State, item.Text = SetupMissing, "not logged in — press H"

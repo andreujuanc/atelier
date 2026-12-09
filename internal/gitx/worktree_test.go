@@ -65,10 +65,12 @@ func must(t *testing.T, err error) {
 }
 
 // TestWorktreeOddPaths: a path is git's output as it is, whitespace and
-// newlines at its end included (the clone's own path too).
+// newlines at its end included (the clone's own path too). A clone path
+// that a plain alternates line cannot hold (newline, quote, backslash) is
+// still read through the C-quoted line alternatesLine writes.
 func TestWorktreeOddPaths(t *testing.T) {
 	ctx := context.Background()
-	for _, name := range []string{"trailing space ", "trailing newline\n", " leading space", "new\nline"} {
+	for _, name := range []string{"trailing space ", "trailing newline\n", " leading space", "new\nline", `quote"and\backslash`} {
 		f := newFixture(t)
 		repo := filepath.Join(f.root, "clone "+name)
 		git(t, f.root, "clone", "-q", f.origin, repo)
@@ -81,14 +83,34 @@ func TestWorktreeOddPaths(t *testing.T) {
 		if err := AddWorktree(ctx, repo, wt, "atl/x", base, to(f.origin)); err != nil {
 			t.Fatalf("%q: %v", name, err)
 		}
-		if !IsRepo(repo) || !IsRepo(wt) {
-			t.Errorf("%q: IsRepo(clone) = %v, IsRepo(worktree) = %v", name, IsRepo(repo), IsRepo(wt))
+		if !IsRepo(t.Context(), repo) || !IsRepo(t.Context(), wt) {
+			t.Errorf("%q: IsRepo(clone) = %v, IsRepo(worktree) = %v", name, IsRepo(t.Context(), repo), IsRepo(t.Context(), wt))
 		}
 		if err := CheckWorktree(ctx, wt, repo); err != nil {
 			t.Errorf("%q: %v", name, err)
 		}
 		if err := RemoveWorktree(ctx, repo, wt, false); err != nil {
 			t.Errorf("%q: %v", name, err)
+		}
+	}
+}
+
+// TestAlternatesLine: a path goes into objects/info/alternates as it is
+// unless a plain line cannot hold it (git reads a leading quote as
+// C-quoting, a leading # as a comment, a newline as the line's end): then
+// it is C-quoted as git unquotes it, quote and backslash escaped and
+// control characters in octal.
+func TestAlternatesLine(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{"/repos/api/.git/objects", "/repos/api/.git/objects"},
+		{"/a b/#c/objects", "/a b/#c/objects"},
+		{"#objects", `"#objects"`},
+		{`/a"b\c/objects`, `"/a\"b\\c/objects"`},
+		{"\"/a/objects\"", `"\"/a/objects\""`},
+		{"/a\nb\rc\td\x7fe/objects", `"/a\012b\015c\011d\177e/objects"`},
+	} {
+		if got := alternatesLine(tc.in); got != tc.want {
+			t.Errorf("alternatesLine(%q) = %s, want %s", tc.in, got, tc.want)
 		}
 	}
 }

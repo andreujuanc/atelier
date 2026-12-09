@@ -12,7 +12,7 @@ inter-package interfaces and CLI surface so milestones can be built independentl
   - `github.com/BurntSushi/toml`
   - `github.com/charmbracelet/bubbletea` (v1), `github.com/charmbracelet/lipgloss`, `github.com/charmbracelet/bubbles`
 - External tools are invoked with `os/exec` (never via a shell, except project setup/teardown scripts which run with `sh -c`).
-- Tests use real `git` and real `tmux` on an isolated socket (`ATL_TMUX_SOCKET`); `claude` and `gh` are stub scripts on `PATH`. Tests that need tmux skip if it is not installed.
+- Tests use real `git` and real `tmux` on an isolated socket (`ATL_TMUX_SOCKET`); `claude`, `gh` and `agy` are stub scripts on `PATH`. Tests that need tmux skip if it is not installed.
 - All timestamps stored as INTEGER unix milliseconds (UTC); Go side uses `time.Time`.
 - `go build ./... && go test ./...` must pass after every milestone.
 
@@ -33,7 +33,7 @@ internal/project         project TOML load (M5), script runner + env (M7)
 internal/learn           learning: config, static extract (prompts typed, notes blame), input hash (L1)
 internal/cli             cobra commands                                         (M5)
 internal/tui             Bubble Tea UI                                          (M6)
-test/e2e.sh              end-to-end script (+ test/stubs/claude, test/stubs/gh) (M8)
+test/e2e.sh              end-to-end script (+ test/stubs/claude, gh, antigravity/agy) (M8)
 ```
 
 Dependency direction (no cycles): `model ← config ← store`; `gitx`, `tmux` depend on nothing internal;
@@ -131,6 +131,8 @@ CREATE INDEX sessions_task ON sessions(task_id);
 -- migration v5: ALTER TABLE tasks ADD COLUMN notes TEXT NOT NULL DEFAULT '' (one notes text per task; see §7)
 -- migration v7: notes_line_authors(task_id FK ON DELETE CASCADE, line_hash BLOB, copy, author, at, PK (task_id, line_hash, copy)): who first wrote each notes line (see §7)
 -- migration v8: session_transcripts(session_id FK ON DELETE CASCADE, path, first_seen, PK (session_id, path)): every transcript file a session had (triggers on sessions.transcript_path + AddSessionTranscript; max 100 per session)
+-- migration v14: instance(id = 1, token): a random token naming the database; session windows are tagged @atl_session = <token>:<sessions.id> (Store.InstanceToken)
+-- migration v16: CREATE INDEX sessions_live ON sessions(id) WHERE state IN ('running', 'waiting', 'idle') (partial: live sessions only; queries spell the WHERE as store.liveState) and CREATE INDEX tasks_status ON tasks(status), for Recover's and task creation's lookups
 CREATE INDEX sessions_claude ON sessions(claude_session_id);
 ```
 
@@ -177,12 +179,11 @@ func (s *Store) GetTaskBySlug(ctx, slug string) (*model.Task, error)
 func (s *Store) GetTaskBrief(ctx, id int64) / GetTaskBriefBySlug(ctx, slug) (*model.Task, error) // one query, Repos nil (statusline)
 func (s *Store) ResolveTask(ctx, ref string) (*model.Task, error) // exact slug, else numeric id, else unique slug prefix
 func (s *Store) ListTasks(ctx, statuses ...model.Status) ([]model.Task, error) // none = all; order: status order, updated_at desc
-func (s *Store) CreateTaskAutoPort(ctx, t *model.Task) error   // one tx: unique slug + free port + insert (used by NewTask)
+func (s *Store) CreateTaskAutoPort(ctx, t *model.Task) error   // one tx: unique slug (base, base-2, base-3 ...) + free port + insert (used by NewTask)
 func (s *Store) DeleteTask(ctx, id int64) error
 func (s *Store) AddTaskRepo(ctx, taskID int64, r model.TaskRepo) error // position = max+1; ErrDuplicate; ErrTaskClosed if task closed
 func (s *Store) SetTaskStatus(ctx, id int64, st model.Status) error // bumps updated_at
 func (s *Store) UpdateTaskTitle(ctx, id int64, title string) error  // title only (must be NormalizeTitle's output); bumps updated_at
-func (s *Store) UniqueSlug(ctx, base string) (string, error)   // base, base-2, base-3 ...
 func (s *Store) NextPortOffset(ctx) (int, error)               // lowest multiple of 100 not used by an Open() task
 // sessions
 func (s *Store) CreateSession(ctx, sess *model.Session) error  // sets ID, timestamps
@@ -202,7 +203,6 @@ func (s *Store) SetClaudeSessionID(ctx, id int64, cid string, at time.Time) erro
 func (s *Store) SetStateIf(ctx, id int64, from, to model.SessionState, at time.Time) (bool, error)
 func (s *Store) TouchSession(ctx, id int64, at time.Time) error
 func OpenWithTimeout(path string, busy time.Duration) (*Store, error)        // hook uses 500ms; Open = 3s
-func (s *Store) TouchTask(ctx, id int64) error                 // updated_at = now
 ```
 
 ### `internal/gitx` (all take a context; errors include git's stderr)
@@ -210,7 +210,6 @@ func (s *Store) TouchTask(ctx, id int64) error                 // updated_at = n
 ```go
 func IsRepo(path string) bool
 func CurrentBranch(ctx, repo string) (string, error)   // "" if detached
-func HeadCommit(ctx, repo string) (string, error)
 func Fetch(ctx, repo string) error                     // git -C repo fetch origin
 func DefaultBranch(ctx, repo string) (string, error)   // origin's default: refs/remotes/origin/HEAD, else origin/main, else origin/master; error if no origin
 func RevParse(ctx, repo, rev string) (string, error)   // full sha
@@ -246,8 +245,9 @@ func (c *Client) AttachCmd(name string) *exec.Cmd               // $TMUX set →
 func (c *Client) SelectWindow(ctx, window string) error         // select-window -t @N (open a chosen session's window)
 ```
 
-Windows are identified by tag `@atl_session=<sessions.id>` (window ids are reused after a server restart, so
-liveness checks use the tag, never the id alone).
+Windows are identified by tag `@atl_session=<instance token>:<sessions.id>` (window ids are reused after a server restart, so
+liveness checks use the tag, never the id alone; the token, random per database, keeps workspaces that share a tmux server
+apart; a bare `<sessions.id>` from an older atl counts only on the workspace's own default server).
 
 ### `internal/gen`
 
@@ -273,7 +273,9 @@ settings.json (atlBin quoted for shell):
   "Stop":             [{"hooks":[{"type":"command","command":"<atl> hook Stop"}]}],
   "SessionEnd":       [{"hooks":[{"type":"command","command":"<atl> hook SessionEnd"}]}],
   "PreToolUse":  [{"matcher":"Edit|Write|MultiEdit|NotebookEdit","hooks":[{"type":"command","command":"<atl> hook PreToolUse"}]}],
-  "PostToolUse": [{"hooks":[{"type":"command","command":"<atl> hook PostToolUse"}]}]
+  "PostToolUse": [{"hooks":[{"type":"command","command":"<atl> hook PostToolUse"}]}],
+  "PostToolUseFailure": [{"hooks":[{"type":"command","command":"<atl> hook PostToolUseFailure"}]}],
+  "PermissionRequest":  [{"hooks":[{"type":"command","command":"<atl> hook PermissionRequest"}]}]
 },
   "statusLine": {"type":"command","command":"<atl> statusline"}
 }
@@ -302,6 +304,7 @@ type Input struct {
     Message       string          `json:"message"`           // Notification
     NotificationType string       `json:"notification_type"` // Notification: permission_prompt | idle_prompt | ...
     ToolName      string          `json:"tool_name"`
+    AgentID       string          `json:"agent_id"`    // tool events: the subagent making the call ("" for the main agent)
     ToolInput     json.RawMessage `json:"tool_input"`  // file_path / notebook_path
 }
 func Main(args []string) int  // args = events after "hook"; reads os.Stdin, os.Getenv; returns exit code
@@ -309,7 +312,7 @@ func Handle(ctx, event string, in Input, env func(string) string, st *store.Stor
 ```
 
 Session resolution order: `ATL_SESSION` env (sessions.id, set by atelier on the tmux window) → row by
-`claude_session_id` → task from `ATL_TASK` env or from `cwd` under `Paths.Tasks/<slug>` (create a new row) →
+`claude_session_id` → task from `ATL_TASK` env or from `cwd` under `Paths.Tasks/<slug>` (SessionStart with a session id creates a new row; through a sandboxed task's gate only the task's latest 16 such rows stay live, older ones are ended) →
 otherwise no-op.
 
 State machine:
@@ -319,10 +322,21 @@ State machine:
 | SessionStart | attach/create row, set `claude_session_id` (overwrite: `/clear` and resume may change it), state=idle |
 | UserPromptSubmit | running |
 | Notification | waiting **only for permission prompts**: `notification_type == "permission_prompt"`, or (type empty) message contains "permission" (case-insensitive). Idle notifications (`idle_prompt`, "waiting for your input") and others leave state unchanged (still bump `last_event_at`) |
-| PostToolUse | running **only if** current state is waiting (clears waiting after a permission prompt is answered) |
+| PermissionRequest | records a prompt open for the asking agent (`agent_id`, "" for the main agent; table `session_prompts`) and sets waiting; prints nothing, so the prompt shows as usual |
+| PostToolUse, PostToolUseFailure | the agent's prompt, if any, is answered; running **only if** current state is waiting and no agent has a prompt open (subagents run in parallel: another agent's tool leaves waiting). A waiting set by a Notification alone (no prompt recorded) clears on any tool |
 | Stop | idle |
 | SessionEnd | ended |
 | PreToolUse | ro guard only; no state change |
+
+UserPromptSubmit, Stop, SessionEnd and a SessionStart other than compact also forget the session's open prompts (one
+denied with no later tool call of its agent).
+
+Only SessionStart makes a stopped or ended session live again. Every other event changes the state only of a
+live session at the launch its Claude was started for (`ATL_LAUNCH`: `launch_seq <= ATL_LAUNCH + 1`; any launch
+without one), and its open prompts only at that launch: a session atl stopped or ended itself, or launched again
+since (a resume claim), keeps its state, as the event is its old Claude's, late (`store.SetLiveState`, `EndLive`).
+Except a row the hooks made (no name, no window, `launch_seq` 0): Recover ends it once stale, and the next event
+of its Claude, still running, sets it live again (a SessionEnd leaves it ended).
 
 Every event updates `last_event_at`. Unknown events: no-op, exit 0.
 
@@ -428,21 +442,21 @@ func (a *App) Resume(ctx, ref string) (int, error)  // Recover, then relaunch ev
 func (a *App) Open(ctx, ref, harness string) (*exec.Cmd, error) // ensure tmux session (resume stopped, else NewSession with harness; ignored with a warning otherwise), return AttachCmd (plain `atl open`)
 // open.go: choosing a session (TUI enter, `atl open --session/--new`)
 type SessionChoice struct { Session model.Session; Live bool; Window string; Title, LastPrompt string }
-func (a *App) OpenChoices(ctx, ref string) ([]SessionChoice, error) // Recover; "openable" sessions: live = a live (not dead) tagged window, whatever the DB state (an ended row keeps one across /clear); then (open tasks only) resumable = ended/stopped, no live window, a claude id, and `claude --resume` in the task dir can find it: recorded transcript exists and sits directly in ${CLAUDE_CONFIG_DIR:-~/.claude}/projects/<task dir, non-[A-Za-z0-9] → '-'> (no path recorded: only if atl launched it, i.e. name set); each group last_event_at desc
-func (a *App) OpenOrChoose(ctx, ref, harness string) (*exec.Cmd, []SessionChoice, error) // choices if any (nothing launched), else OpenNew's attach cmd
-func (a *App) OpenSession(ctx, ref string, sessionID int64) (*exec.Cmd, error) // live tagged window (any DB state) → select it, never resume over it; past → refuse unless resumable (as OpenChoices), else ClaimFrom + claude --resume (failed launch restores the state); then AttachCmd. resumeClaimed (also Resume) adopts a still-live tagged window instead of launching
+// sessionChoices(ctx, t) ([]SessionChoice, error): "openable" sessions: live = a live (not dead) tagged window, whatever the DB state (an ended row keeps one across /clear); then (open tasks only) resumable = ended/stopped, no live window, a claude id, and `claude --resume` in the task dir can find it: recorded transcript exists and sits directly in ${CLAUDE_CONFIG_DIR:-~/.claude}/projects/<task dir, non-[A-Za-z0-9] → '-'> (no path recorded: only if atl launched it, i.e. name set); each group last_event_at desc
+func (a *App) OpenOrChoose(ctx, ref, harness string) (*exec.Cmd, []SessionChoice, error) // Recover; sessionChoices if any (nothing launched), else OpenNew's attach cmd
+func (a *App) OpenSession(ctx, ref string, sessionID int64) (*exec.Cmd, error) // live tagged window (any DB state) → select it, never resume over it; past → refuse unless resumable (as sessionChoices), else ClaimFrom + claude --resume (failed launch restores the state); then AttachCmd. resumeClaimed (also Resume) adopts a still-live tagged window instead of launching
 func (a *App) OpenNew(ctx, ref, harness string) (*exec.Cmd, error)             // NewSession, select its window, AttachCmd
 // M5 task.go
 func (a *App) NewTask(ctx, o NewTaskOpts) (*model.Task, error)
 func (a *App) List(ctx, statuses ...model.Status) ([]TaskView, error) // RepoStatus filled (dirty check) only by Get
 func (a *App) Get(ctx, ref string) (*TaskView, error)
 func (a *App) SetStatus(ctx, ref string, st model.Status) error  // plain status change, no side effects
-func (a *App) Rename(ctx, ref, title string) (*model.Task, error) // any status; NormalizeTitle + UpdateTaskTitle; slug/branch/tmux/dirs never change; open task: rewrites CLAUDE.md if present (under lockTask; failure = warning) with gen.RewriteClaudeMD, which never creates the task dir (finishTask removes it without the lock): task dir gone → error → warning
+func (a *App) Rename(ctx, ref, title string) (*model.Task, error) // any status; NormalizeTitle + UpdateTaskTitle; slug/branch/tmux/dirs never change; open task: rewrites CLAUDE.md if present (under lockTask; failure = warning) with gen.RewriteInstructions, which never creates the task dir (finishTask removes it without the lock): task dir gone → error → warning
 func (a *App) Done(ctx, ref string, force bool) (*model.Task, error)
 func (a *App) Cancel(ctx, ref string, force bool) (*model.Task, error)
 func (a *App) RepoPathFor(t *model.Task, repo model.TaskRepo) string // worktree (rw) or canonical (ro)
 func (a *App) AvailableRepos(ctx) ([]string, error) // git repos directly under Paths.Repos (symlinks followed)
-func (a *App) AddRepo(ctx, ref string, r RepoArg, noFetch bool) (*model.Task, error) // open tasks; per-task flock; rw = fetch + worktree on task branch from origin default; regenerates CLAUDE.md; setup for that repo only
+func (a *App) AddRepos(ctx, ref string, repos []RepoArg, o AddOpts) (*AddResult, error) // open tasks; per-task flock; each repo (addRepoLocked): rw = fetch + worktree on task branch from origin default; rewrites CLAUDE.md (and AGENTS.md if atl wrote it) if present, as rm (writeRepoFiles: never creates them, nor for ro the task dir); setup for that repo only
 func (a *App) Doctor(ctx) []Check  // type Check struct{ Name string; OK, Warn bool; Detail string }
 // M7
 func (a *App) Diff(ctx, ref string, w io.Writer, color bool) error
@@ -458,7 +472,7 @@ the harness's hooks file is re-written (`gen.WriteSettings`, `gen.WriteAgyHooks`
 instructions file (`CLAUDE.md`, `AGENTS.md`) is written only if missing.
 
 NewTask flow: validate title (collapse whitespace; non-empty; ≤ model.MaxTitleLen runes, same cap as rename); load project (if given) and merge repos (`--repo` overrides mode of a project repo or adds
-one); ≥1 repo required; every repo must be `gitx.IsRepo(Paths.RepoPath(name))`; slug = `UniqueSlug(Slugify(title))`
+one); ≥1 repo required; every repo must be `gitx.IsRepo(Paths.RepoPath(name))`; slug = `Slugify(title)`, else `-2`, `-3` ... until free
 (also must not exist on disk); port = `NextPortOffset`; mkdir task dir; for each rw repo: `gitx.Fetch` (skipped with
 `--no-fetch`), `base_branch` from the task's base ("" auto = gitx.IntegrationBranch: origin/dev → develop → default; ":default" = DefaultBranch; else explicit branch), `base_commit = RevParse("refs/remotes/origin/"+base_branch)`,
 `AddWorktree(repo, wt, "atl/<slug>", base_commit)` → on any failure roll back created worktrees + dir; write CLAUDE.md + settings.json; `CreateTask`
@@ -468,7 +482,7 @@ task stays. Worktrees are created even for backlog tasks.
 Done/Cancel flow: resolve task; if !force and any rw worktree dirty → error listing dirty repos; kill tmux session;
 mark live/stopped sessions ended; (M7) run teardown per rw worktree (failure aborts unless force); RemoveWorktree
 (force passes `--force`); remove generated `CLAUDE.md` and `.claude/`; remove task dir only if empty (else warn);
-status done/cancelled. Branches: after its worktree is removed, `atl/<slug>` is deleted iff gitx.UniqueCommits == 0 (no commits unique to it vs other local branches/remote-tracking refs), else kept and reported.
+status done/cancelled. Branches: after its worktree is removed, `atl/<slug>` is deleted iff gitx.UniqueCommitsAt == 0 (no commits unique to it vs other local branches/remote-tracking refs), else kept and reported.
 
 Diff: for each rw repo, header `==> <repo> (<branch> vs <base_commit[:8]>)` then `git diff <base_commit>`; CLI pipes
 through `$PAGER` when stdout is a TTY.
@@ -478,7 +492,7 @@ PR: atelier never pushes. For each rw repo: no commits (`CommitsAhead(base_commi
 `gh pr create --head atl/<slug> --base <base_branch> --title <title> --body <description + "Created by atelier">`;
 capture URL from stdout. If ≥1 PR created → status review.
 
-Recover only considers rows with a non-empty tmux_target (rows created by hooks for claude processes atl didn't launch are never stopped). Writes from Recover/launch/hooks use targeted or conditional updates, never read-modify-write of a whole row. atelier assumes one tmux server (`ATL_TMUX_SOCKET` for non-default sockets).
+Recover only stops rows with a non-empty tmux_target or a launch under way (rows created by hooks for claude processes atl didn't launch are never stopped; they are ended once they had no event for 24h, or at once without a claude session id, and the next prompt of a claude still running sets them live again). Writes from Recover/launch/hooks use targeted or conditional updates, never read-modify-write of a whole row. atelier assumes one tmux server (`ATL_TMUX_SOCKET` for non-default sockets).
 
 Recover runs at the start of every `atl` invocation except `hook` and `statusline`, and every 5s inside the TUI.
 
@@ -507,8 +521,8 @@ Task reference `<task>` = slug, numeric id, or unique slug prefix. Exit codes: 0
 | `atl` | TUI |
 | `atl new <title...> [--project P] [--repo name:rw\|ro ...] [--backlog] [--no-fetch] [-m/--description D]` | create task; prints slug + task dir |
 | `atl ls [--status S[,S...]\|all] [--json]` | default: open statuses. Text columns: `ID SLUG STATUS PROJECT SESSIONS TITLE` (sessions like `2 (1 waiting)`) |
-| `atl add <task> <name>[:rw\|ro]... [--no-fetch] [--force-restart]` | add repos to an open task (`App.AddRepos`); `:rw` on a repo the task has as ro upgrades it (worktree, same row via `Store.UpgradeTaskRepo`); any other repeat is refused; prints `slug\trepo\tmode\tpath` per repo added. Live sessions that would not see a repo (sandboxed, or ro) are restarted around the adds; refused (`BusyError`, nothing changed) while things run unless `--force-restart`; `App.AddRepo` alone refuses under such sessions (`ErrRestartNeeded`) |
-| `atl rm <task> <name>... [--force] [--force-restart]` | remove repos from an open task (`App.RemoveRepos`, `App.RemoveRepo` alone refuses under live sessions with `ErrRestartNeeded`): ro leaves the task; rw gets done's worktree checks (`closeWorktrees` scoped to the repo) plus a refusal, even forced, of task-branch commits no other ref has, then its teardown, worktree removal and `cleanupBranch`. `CLAUDE.md`/`AGENTS.md`/`.atl-ro` rewritten, then the row deleted (`Store.RemoveTaskRepo`), so a rerun finishes a killed one. Never the last repo. Prints `slug\trepo\tmode` per repo removed; restarts live sessions as `atl add` |
+| `atl add <task> <name>[:rw\|ro]... [--no-fetch] [--force-restart]` | add repos to an open task (`App.AddRepos`); `:rw` on a repo the task has as ro upgrades it (worktree, same row via `Store.UpgradeTaskRepo`); any other repeat is refused; prints `slug\trepo\tmode\tpath` per repo added. Live sessions that would not see a repo (sandboxed, or ro) are restarted around the adds; refused (`BusyError`, nothing changed) while things run unless `--force-restart`; `addRepoLocked` itself refuses under such sessions (`errRestartNeeded`), a guard should that ever fail |
+| `atl rm <task> <name>... [--force] [--force-restart]` | remove repos from an open task (`App.RemoveRepos`; `removeRepoLocked` refuses under live sessions with `errRestartNeeded`, as `addRepoLocked`): ro leaves the task; rw gets done's worktree checks (`closeWorktrees` scoped to the repo) plus a refusal, even forced, of task-branch commits no other ref has, then its teardown, worktree removal and `cleanupBranch`. `CLAUDE.md`/`AGENTS.md`/`.atl-ro` rewritten, then the row deleted (`Store.RemoveTaskRepo`), so a rerun finishes a killed one. Never the last repo. Prints `slug\trepo\tmode` per repo removed; restarts live sessions as `atl add` |
 | `atl restart [<task>...] [--stale] [--force-restart]` | `App.RestartTask` per task (`--stale`: `App.StaleTasks`, open tasks whose container image ID differs from its image name's now): close live sessions, remove the container, resume them in a new one (`restartTask`, shared with add/rm). Never waits: busy tasks (`BusyError`) are listed with the command to rerun, unless `--force-restart`; prints `slug\tcount` per task restarted; bad refs and failures do not stop the rest (exit 1); refs deduped by task ID |
 | `atl repos` | list repos available under `$ATL_REPOS` |
 | `atl open <task> [--session ID \| --new] [--harness NAME]` | `App.Open` (no flags), `App.OpenSession` (`--session`) or `App.OpenNew` (`--new`), then run attach cmd with stdio attached. `--session` excludes `--new` and `--harness` (the harness of a new session) (usage error) |
@@ -580,12 +594,12 @@ Task reference `<task>` = slug, numeric id, or unique slug prefix. Exit codes: 0
   esc cancels; empty/too long → error shown, input stays open; CharLimit = model.MaxTitleLen; submitted as prefilled (the
   input's value right after SetValue, i.e. a legacy over-long title as cut by CharLimit) or normalising to the current
   title → nothing saved),
-  `/` filter (substring on slug/title), `j/k`/arrows move, `q`/ctrl-c quit.
-- Session picker (`enter` on a task with openable sessions: live, or resumable as `App.OpenChoices` defines; closed tasks offer
-  no past sessions): row 0 "New session" (`App.OpenNew`), then `App.OpenChoices` order; the cursor starts on the newest `LastEventAt` (live or
+  `/` filter (substring on slug/title), `j/k`/arrows (ctrl+p/n, pgup/pgdown, home/end) move, `q`/ctrl-c quit.
+- Session picker (`enter` on a task with openable sessions: live, or resumable as `App.OpenOrChoose` offers them; closed tasks offer
+  no past sessions): row 0 "New session" (`App.OpenNew`), then `App.OpenOrChoose` order; the cursor starts on the newest `LastEventAt` (live or
   past; first in list order on a tie); row =
   state, age, title (transcript: newest `custom-title`, else newest `ai-title`/`summary`, else first user prompt, else window
-  name; head+tail 1 MiB of a large transcript), window name and last prompt if they fit. ↑/↓ (ctrl+p/n, j/k, pgup/pgdown,
+  name; head+tail 1 MiB of a large transcript), window name and last prompt if they fit. ↑/↓ (ctrl+p/n, j/k, shift+tab/tab, pgup/pgdown,
   home/end) move, enter → `App.OpenSession` / `App.OpenNew` then ExecProcess, esc cancels. Same look as the repo picker.
 - Harness picker (`App.AskHarness`: a new session with two or more ready harnesses is a `*harness.ChoiceError`): the
   ready ones, the default preselected, those not ready greyed out (a default not ready: shown there, nothing preselected,
@@ -595,7 +609,8 @@ Task reference `<task>` = slug, numeric id, or unique slug prefix. Exit codes: 0
   `a`/`x`/`l`/`u` run `atl harness add/rm/login/update`, `b` `atl image build` on the terminal (`a`/`x`/`u`/`b` refused
   first by `App.CheckManagedImage`), `c` a settings form (model, args and env lines, `App.SetHarnessSettings`), `d` sets/unsets the default,
   `S` restarts the stale tasks (one: `S`'s dialog; several: `atl restart --stale`). docs/harness.md.
-- Ticks: reload from DB every 1s (`App.List`; dirty status via `App.Get` for selected task only, at most every 3s);
+- Ticks: reload from DB every 1s (`App.List`; the selected task's details via `App.Peek`, store only, at most every 3s;
+  its repos' dirty/missing state via `App.Get` on selection, reload and after each `App.DirtyTasks` check, every 5s);
   `App.Recover` every 5s. Errors shown in a status line, never crash.
 - Model logic (update/selection/grouping/filter) unit-tested without a terminal.
 - Look (charm v2: bubbletea, bubbles, lipgloss): `theme.go` holds every style, light and dark variants picked from

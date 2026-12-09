@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -270,32 +271,45 @@ func TestEnableHarness(t *testing.T) {
 // TestDisableHarness: the table goes with its keys and own comments, by
 // any alias; comments before the next table stay, and so does the rest of
 // the file; none there is no change; a harness that is no header line of
-// its own (an inline table) is left to edit by hand.
+// its own (an inline table) is left to edit by hand. The default goes
+// with it when it names it (by any alias), with or without its table;
+// when either is refused, neither goes.
 func TestDisableHarness(t *testing.T) {
 	cases := []struct {
-		name, in, want string
-		removed        bool
+		name, in, want   string
+		removed, cleared bool
 	}{
-		{"only table", "[harnesses.antigravity]\n", "", true},
+		{"only table", "[harnesses.antigravity]\n", "", true, false},
 		{"last table, blank lines before it go",
 			"repos = \"r\"\n\n[harnesses.claude]\n\n[harnesses.agy] # it\nmodel = \"m\"\n",
-			"repos = \"r\"\n\n[harnesses.claude]\n", true},
+			"repos = \"r\"\n\n[harnesses.claude]\n", true, false},
 		{"between tables, the next one's comment stays",
 			"# top\n[harnesses.antigravity]\nx = 1\n\n# about sandbox\n[sandbox]\nimage = \"i\"\n",
-			"# top\n# about sandbox\n[sandbox]\nimage = \"i\"\n", true},
+			"# top\n# about sandbox\n[sandbox]\nimage = \"i\"\n", true, false},
 		{"its own comment above it goes, a blank line before keeps the rest",
 			"# top\n\nrepos = \"r\"\n\n# Antigravity,\n# for reviews.\n[harnesses.antigravity]\n\n[sandbox]\n",
-			"# top\n\nrepos = \"r\"\n\n[sandbox]\n", true},
+			"# top\n\nrepos = \"r\"\n\n[sandbox]\n", true, false},
 		{"a comment right after other content stays (the table before's)",
-			"[harnesses.claude]\nmodel = \"m\"\n# model = \"old\"\n[harnesses.agy]\n", "[harnesses.claude]\nmodel = \"m\"\n# model = \"old\"\n", true},
+			"[harnesses.claude]\nmodel = \"m\"\n# model = \"old\"\n[harnesses.agy]\n", "[harnesses.claude]\nmodel = \"m\"\n# model = \"old\"\n", true, false},
 		{"its own comment after the file's header comment and a blank line goes",
-			"# top\n\n# agy\n[harnesses.antigravity]\n\n[sandbox]\n", "# top\n\n[sandbox]\n", true},
+			"# top\n\n# agy\n[harnesses.antigravity]\n\n[sandbox]\n", "# top\n\n[sandbox]\n", true, false},
 		{"a header in a multi-line string is no header",
 			"[harnesses.antigravity]\nnote = \"\"\"\n[sandbox]\n\"\"\"\n[harnesses.claude]\n",
-			"[harnesses.claude]\n", true},
-		{"quoted", "[harnesses.claude]\n[ harnesses . 'antigravity' ]\n", "[harnesses.claude]\n", true},
-		{"CRLF", "[harnesses.claude]\r\n\r\n[harnesses.antigravity]\r\n\r\n[learn]\r\n", "[harnesses.claude]\r\n\r\n[learn]\r\n", true},
-		{"none", "[harnesses.claude]\n", "[harnesses.claude]\n", false},
+			"[harnesses.claude]\n", true, false},
+		{"quoted", "[harnesses.claude]\n[ harnesses . 'antigravity' ]\n", "[harnesses.claude]\n", true, false},
+		{"CRLF", "[harnesses.claude]\r\n\r\n[harnesses.antigravity]\r\n\r\n[learn]\r\n", "[harnesses.claude]\r\n\r\n[learn]\r\n", true, false},
+		{"none", "[harnesses.claude]\n", "[harnesses.claude]\n", false, false},
+		{"the default (an alias) goes with it, the comment above it stays",
+			"# top\n# mine\nharness = \"agy\" # it\nrepos = \"r\"\n\n[harnesses.claude]\n\n# agy\n[harnesses.antigravity]\n",
+			"# top\n# mine\nrepos = \"r\"\n\n[harnesses.claude]\n", true, true},
+		{"the default right above it",
+			"'harness' = 'antigravity'\n[harnesses.antigravity]\n[harnesses.claude]\n", "[harnesses.claude]\n", true, true},
+		{"another default stays",
+			"harness = \"claude\"\n\n[harnesses.claude]\n\n[harnesses.antigravity]\n",
+			"harness = \"claude\"\n\n[harnesses.claude]\n", true, false},
+		{"the default without its table goes",
+			"harness = \"antigravity\"\n\n[harnesses.claude]\n", "\n[harnesses.claude]\n", false, true},
+		{"CRLF default", "harness = \"agy\"\r\n\r\n[harnesses.antigravity]\r\n", "", true, true},
 	}
 	for _, c := range cases {
 		dir := t.TempDir()
@@ -303,9 +317,9 @@ func TestDisableHarness(t *testing.T) {
 		if err := os.WriteFile(path, []byte(c.in), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		removed, err := DisableHarness(dir, "antigravity")
-		if err != nil || removed != c.removed {
-			t.Fatalf("%s: %v %v", c.name, removed, err)
+		removed, cleared, err := DisableHarness(dir, "antigravity")
+		if err != nil || removed != c.removed || cleared != c.cleared {
+			t.Fatalf("%s: %v %v %v", c.name, removed, cleared, err)
 		}
 		got, _ := os.ReadFile(path)
 		if string(got) != c.want {
@@ -317,7 +331,7 @@ func TestDisableHarness(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, File), []byte(in), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := DisableHarness(dir, "agy"); err == nil || !strings.Contains(err.Error(), "edit it by hand") {
+	if _, _, err := DisableHarness(dir, "agy"); err == nil || !strings.Contains(err.Error(), "edit it by hand") {
 		t.Errorf("inline table: %v", err)
 	}
 	if got, _ := os.ReadFile(filepath.Join(dir, File)); string(got) != in {
@@ -328,11 +342,26 @@ func TestDisableHarness(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, File), []byte(in), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := DisableHarness(dir, "antigravity"); err == nil || !strings.Contains(err.Error(), "2 tables for antigravity") {
+	if _, _, err := DisableHarness(dir, "antigravity"); err == nil || !strings.Contains(err.Error(), "2 tables for antigravity") {
 		t.Errorf("two tables: %v", err)
 	}
 	if got, _ := os.ReadFile(filepath.Join(dir, File)); string(got) != in {
 		t.Errorf("two tables changed: %q", got)
+	}
+	// The default or the table refused: neither goes (one rewrite).
+	for _, in := range []string{
+		"harness = \"\"\"\nagy\"\"\"\n\n[harnesses.claude]\n\n[harnesses.antigravity]\n",
+		"harness = \"agy\"\n\n[harnesses.agy]\n\n[harnesses.antigravity]\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, File), []byte(in), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if removed, cleared, err := DisableHarness(dir, "antigravity"); err == nil || removed || cleared {
+			t.Errorf("%q: %v %v %v", in, removed, cleared, err)
+		}
+		if got, _ := os.ReadFile(filepath.Join(dir, File)); string(got) != in {
+			t.Errorf("%q changed: %q", in, got)
+		}
 	}
 }
 
@@ -492,5 +521,59 @@ func TestSettingsError(t *testing.T) {
 	c, err := ReadConfig(dir)
 	if want := (harness.Settings{Model: "opus", Env: map[string]string{"X": "1"}}); err != nil || !c.Settings(harness.Claude).Equal(want) {
 		t.Fatalf("%+v %v", c.Harnesses, err)
+	}
+}
+
+// TestRewriteTOMLConcurrent: edits of one atelier.toml at the same time
+// (the TUI's and atl harness config's) are serialized: none is lost.
+func TestRewriteTOMLConcurrent(t *testing.T) {
+	for range 50 {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, File), []byte("[harnesses.claude]\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		var wg sync.WaitGroup
+		errs := make([]error, 2)
+		wg.Go(func() { errs[0] = SetKey(dir, "context", "x") })
+		wg.Go(func() { errs[1] = SetHarnessSettings(dir, "claude", harness.Settings{Model: "opus"}) })
+		wg.Wait()
+		if err := errors.Join(errs...); err != nil {
+			t.Fatal(err)
+		}
+		c, err := ReadConfig(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.Context != "x" || c.Harnesses["claude"].Model != "opus" {
+			got, _ := os.ReadFile(filepath.Join(dir, File))
+			t.Fatalf("an edit was lost: %q", got)
+		}
+	}
+}
+
+// TestRewriteTOMLLocked: an edit waits for the lock on the file's
+// directory and, past tomlLockWait, fails without touching the file.
+func TestRewriteTOMLLocked(t *testing.T) {
+	old := tomlLockWait
+	tomlLockWait = 50 * time.Millisecond
+	t.Cleanup(func() { tomlLockWait = old })
+	dir := t.TempDir()
+	path := filepath.Join(dir, File)
+	if err := os.WriteFile(path, []byte("repos = \"r\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	unlock, err := lockDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := SetKey(dir, "context", "x"); err == nil || !strings.Contains(err.Error(), "being edited by another atl") {
+		t.Errorf("locked: %v", err)
+	}
+	if got, _ := os.ReadFile(path); string(got) != "repos = \"r\"\n" {
+		t.Errorf("changed while locked: %q", got)
+	}
+	unlock()
+	if err := SetKey(dir, "context", "x"); err != nil {
+		t.Errorf("unlocked: %v", err)
 	}
 }

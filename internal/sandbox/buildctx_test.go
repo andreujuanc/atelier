@@ -72,6 +72,8 @@ func TestGateBuildRefusesHostFetches(t *testing.T) {
 		{"ADD https", "/build", df("FROM scratch\nadd https://169.254.169.254/latest/meta-data/ /m\n")},
 		{"ADD other scheme", "/build", df("FROM scratch\nADD ftp://127.0.0.1/x /x\n")},
 		{"ADD flags", "/build", df("FROM scratch\nADD --chown=1:1 --checksum=sha256:00 http://127.0.0.1/x /x\n")},
+		{"ADD quoted flag", "/build", df("FROM scratch\nADD --chown=\"a b\" http://127.0.0.1/x /x\n")},
+		{"ADD escaped flag", "/build", df("# escape=`\nFROM scratch\nADD --chown=a` b http://127.0.0.1/x /x\n")},
 		{"ADD several", "/build", df("FROM scratch\nADD a.txt http://127.0.0.1/x /dir/\n")},
 		{"continued", "/build", df("FROM scratch\nADD \\\n  http://127.0.0.1/x \\\n  /x\n")},
 		{"continued keyword", "/build", df("FROM scratch\nAD\\\nD http://127.0.0.1/x /x\n")},
@@ -117,6 +119,7 @@ func TestGateBuildRefusesHostFetches(t *testing.T) {
 		{"not a tar", "/build", "FROM scratch\nADD http://127.0.0.1/x /x\n"},
 		{"xz", "/build", "\xfd7zXZ\x00rest"},
 		{"too much to read", "/build", df(strings.Repeat("ADD a \\\n", 100000))},
+		{"long line", "/build", df("FROM scratch\nADD a" + strings.Repeat(" ", 70000) + "/x\n")},
 	}
 	c := newGate(t)
 	for _, tc := range refused {
@@ -187,5 +190,68 @@ CMD ["node", "http://not-fetched"]
 		if got := c.d.body("POST /build"); got != tc.body {
 			t.Errorf("%s: the daemon got a context of %d bytes, want the %d sent", tc.name, len(got), len(tc.body))
 		}
+	}
+}
+
+// TestCheckDockerfile: checkDockerfile joins lines with the reader
+// readDockerfile uses (join), with each escape token, from every line, so
+// it refuses what the parser would read as an ADD from a URL or ONBUILD,
+// and a line the parser cannot read, as readDockerfile does.
+func TestCheckDockerfile(t *testing.T) {
+	cases := []struct{ name, df, want string }{
+		{"plain", "FROM scratch\nADD a /a\nRUN echo http://x \\\n  && true\n", ""},
+		{"continued", "FROM scratch\nADD a \\ \t\n  http://127.0.0.1/x /x\n", "from a URL"},
+		{"backtick", "FROM scratch\nADD a `\n  http://127.0.0.1/x /x\n", "from a URL"},
+		{"comment in continuation", "ADD a \\\n# c\n\n  http://127.0.0.1/x /x\n", "from a URL"},
+		{"in a continuation", "RUN true \\\n ONBUILD RUN true\n", "ONBUILD"},
+		{"flags", "ADD --chown=\"a b\" --chmod=a\\ b http://127.0.0.1/x /x\n", "from a URL"},
+		{"BOM", "\ufeffonbuild RUN true\n", "ONBUILD"},
+		{"long line", "FROM scratch\nRUN " + strings.Repeat("x", 70000) + "\n", "too long"},
+		{"too much to read", strings.Repeat("ADD a \\\n", 100000), "too large"},
+	}
+	for _, tc := range cases {
+		err := checkDockerfile([]byte(tc.df))
+		if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+			t.Errorf("%s: %v, want %q", tc.name, err, tc.want)
+		}
+	}
+}
+
+// TestGateBuildContextLimit: the gate keeps a build context in a file of
+// its own until the daemon gets it, so it refuses one over maxBuildContext,
+// and one that is over it once uncompressed when it writes it again to pin
+// its base images (a small gzip of zeros is a large file).
+func TestGateBuildContextLimit(t *testing.T) {
+	old := maxBuildContext
+	maxBuildContext = 1 << 20
+	t.Cleanup(func() { maxBuildContext = old })
+	zeros := strings.Repeat("\x00", 4<<20)
+	ctx := func(df string) string {
+		return contextTar(t, tarEntry{name: "Dockerfile", body: df}, tarEntry{name: "zeros", body: zeros})
+	}
+	c := newBuildGate(t)
+	refused := []struct{ name, body, why string }{
+		{"as sent", ctx("FROM scratch\n"), "the build context is over 1 MiB"},
+		{"uncompressed to pin", gzipped(t, ctx("FROM alpine:3\n")), "the build context, uncompressed to pin its base images, is over 1 MiB"},
+	}
+	for _, tc := range refused {
+		before := len(c.d.requests)
+		if status, out := c.do("POST", "/build", tc.body); status != http.StatusForbidden || !strings.Contains(out, tc.why) {
+			t.Errorf("%s (%d bytes): status %d (%s), want it refused (%s)", tc.name, len(tc.body), status, out, tc.why)
+		}
+		for _, r := range c.d.requests[before:] {
+			if strings.HasPrefix(r, "POST /build") {
+				t.Errorf("%s: the build reached the daemon", tc.name)
+			}
+		}
+	}
+
+	// Nothing to pin: the gzip goes to the daemon as it is.
+	body := gzipped(t, ctx("FROM scratch\n"))
+	if len(body) >= 1<<20 {
+		t.Fatalf("the gzipped context is %d bytes", len(body))
+	}
+	if status, out := c.do("POST", "/build", body); status >= 400 || c.d.body("POST /build") != body {
+		t.Errorf("gzip, nothing to pin: status %d (%s); the daemon got another context", status, out)
 	}
 }

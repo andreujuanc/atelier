@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -10,9 +9,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
 
+	"github.com/andreujuanc/atelier/internal/atomicfile"
 	"github.com/andreujuanc/atelier/internal/sandbox"
 )
 
@@ -86,6 +85,13 @@ func (e *missingImageError) Error() string {
 // conversations lost). Errors carry what docker printed on one line,
 // without control characters (the probe's container prints part of it).
 func (a *App) imageHasAgy(ctx context.Context, image, path string) (bool, error) {
+	_, has, err := a.imageAgy(ctx, image, path)
+	return has, err
+}
+
+// imageAgy is imageHasAgy that also returns the image's ID (imageID, after
+// a pull if it took one), "" when docker could not tell it.
+func (a *App) imageAgy(ctx context.Context, image, path string) (id string, has bool, err error) {
 	refKey := ""
 	if image != "" && !strings.ContainsAny(image, " \t\n|") {
 		refKey = agyImageKey("ref:"+image, path)
@@ -96,19 +102,19 @@ func (a *App) imageHasAgy(ctx context.Context, image, path string) (bool, error)
 		}
 		return a.knownAgyImage(refKey)
 	}
-	fallback := func(err error) (bool, error) {
+	fallback := func(err error) (string, bool, error) {
 		if v, ok := known(); ok {
-			return v, nil
+			return id, v, nil
 		}
-		return false, fmt.Errorf("ask whether task image %s has agy: %s", image, cleanLine(err.Error()))
+		return id, false, fmt.Errorf("ask whether task image %s has agy: %s", image, cleanLine(err.Error()))
 	}
-	missing := func(pull error) (bool, error) {
+	missing := func(pull error) (string, bool, error) {
 		if v, ok := known(); ok {
-			return v, nil
+			return "", v, nil
 		}
-		return false, &missingImageError{image: image, pull: pull}
+		return "", false, &missingImageError{image: image, pull: pull}
 	}
-	id, err := a.imageID(ctx, image)
+	id, err = a.imageID(ctx, image)
 	if sandbox.IsNoSuch(err) {
 		if sandbox.AtlImage(image) {
 			return missing(nil)
@@ -130,7 +136,7 @@ func (a *App) imageHasAgy(ctx context.Context, image, path string) (bool, error)
 				a.rememberAgyImage(map[string]bool{refKey: v})
 			}
 		}
-		return v, nil
+		return id, v, nil
 	}
 	pctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
@@ -138,7 +144,6 @@ func (a *App) imageHasAgy(ctx context.Context, image, path string) (bool, error)
 	if err != nil {
 		return fallback(err)
 	}
-	var has bool
 	switch v := strings.TrimSpace(out); v {
 	case "yes":
 		has = true
@@ -151,7 +156,7 @@ func (a *App) imageHasAgy(ctx context.Context, image, path string) (bool, error)
 		answers[refKey] = has
 	}
 	a.rememberAgyImage(answers)
-	return has, nil
+	return id, has, nil
 }
 
 // imageID returns the ID of the image named image (docker image inspect).
@@ -237,41 +242,8 @@ func (a *App) rememberAgyImage(answers map[string]bool) {
 	if len(lines) > maxAgyImages {
 		lines = lines[len(lines)-maxAgyImages:]
 	}
-	if err := os.MkdirAll(a.Paths.StateDir, 0o700); err != nil {
+	if err := a.Paths.EnsureStateDir(); err != nil {
 		return
 	}
-	_ = writeFileAtomic(path, []byte(strings.Join(lines, "\n")+"\n"), 0o600)
+	_ = atomicfile.Write(path, []byte(strings.Join(lines, "\n")+"\n"), 0o600)
 }
-
-// writeFileAtomic replaces path with a file holding data, mode perm: a
-// temporary file in path's dir, written, synced and renamed over it.
-func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
-	var rnd [6]byte
-	if _, err := rand.Read(rnd[:]); err != nil {
-		return err
-	}
-	tmp := filepath.Join(filepath.Dir(path), "."+filepath.Base(path)+".tmp"+hex.EncodeToString(rnd[:]))
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, perm)
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp) // a no-op after the rename
-	werr := func() error {
-		if _, err := f.Write(data); err != nil {
-			return err
-		}
-		if err := f.Chmod(perm); err != nil { // past the umask
-			return err
-		}
-		return f.Sync()
-	}()
-	if cerr := f.Close(); werr == nil {
-		werr = cerr
-	}
-	if werr != nil {
-		return werr
-	}
-	return os.Rename(tmp, path)
-}
-
-// addTrusted adds dir to settings' trustedWorkspaces (a list of exact

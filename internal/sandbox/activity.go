@@ -104,23 +104,7 @@ func ParseActivity(out string) (procs []Proc, roots map[int64]bool) {
 		}
 		return strings.TrimPrefix(path.Base(a), "-") // a login shell's argv[0] starts with -
 	}
-	ours := func(p *proc) bool {
-		// atl's hooks and status line, which Claude runs (in a shell) for a
-		// moment on its events: not something a restart would cut off.
-		// They name it shell-quoted (gen.HookCommand) or not.
-		for _, bin := range []string{InBin, "'" + InBin + "'"} {
-			if strings.Contains(p.args, bin+" hook ") || strings.Contains(p.args, bin+" statusline") {
-				return true
-			}
-		}
-		for _, w := range strings.Fields(p.args) {
-			switch w {
-			case activityMarker, "atl-kill-session", "atl-end-session":
-				return true
-			}
-		}
-		return false
-	}
+	ours := func(p *proc) bool { return atlCommand(p.ppid, p.args) }
 	command := func(p *proc) string {
 		if c := children[p.pid]; len(c) > 0 {
 			if k := all[c[0]]; k != nil && k.args != "" {
@@ -162,4 +146,66 @@ func ParseActivity(out string) (procs []Proc, roots map[int64]bool) {
 		}
 	}
 	return procs, roots
+}
+
+// flatArgs is the command line argv as ParseActivity reads it from the
+// probe: its words joined by spaces, newlines as spaces, trimmed.
+func flatArgs(argv ...string) string {
+	return strings.TrimSpace(strings.ReplaceAll(strings.Join(argv, " "), "\n", " "))
+}
+
+// The command lines of atl's own docker execs: this probe, and the session
+// clean-ups (KillSessionArgs, EndSessionCmd) up to their session argument.
+var (
+	probeArgs         = flatArgs(ActivityArgs("")[2:]...)
+	killSessionPrefix = flatArgs(sessionCmd("kill", 0)[:5]...) + " "
+	endSessionPrefix  = flatArgs(sessionCmd("end", 0)[:5]...) + " "
+)
+
+// atlCommand reports whether the process with parent PID ppid and command
+// line args (as the probe prints it) is one of atl's own, which
+// ParseActivity leaves out: this probe or a session clean-up, as docker
+// exec starts them (parent PID 0), or atl's hook or status line (atlHook).
+// Only their exact command lines are: a process that merely names them
+// (a grep for atl-end-session) is not atl's.
+func atlCommand(ppid int, args string) bool {
+	if ppid == 0 {
+		if args == probeArgs {
+			return true
+		}
+		for _, prefix := range []string{killSessionPrefix, endSessionPrefix} {
+			if id, ok := strings.CutPrefix(args, prefix); ok {
+				if _, err := strconv.ParseInt(id, 10, 64); err == nil {
+					return true
+				}
+			}
+		}
+	}
+	return atlHook(args)
+}
+
+// atlHook reports whether args is the command line of atl's hook or status
+// line, which Claude (or agy) runs for a moment on its events, not
+// something a restart would cut off: "<shell> -c <command>" with the
+// command gen.HookCommand, gen.AgyHookCommand or gen.StatusLineCommand
+// writes (InBin shell-quoted, or not), or atl itself once that shell has
+// exec'd it.
+func atlHook(args string) bool {
+	cmd, bins := args, []string{InBin}
+	if sh, c, ok := strings.Cut(args, " -c "); ok && !strings.Contains(sh, " ") && shells[path.Base(sh)] {
+		cmd, bins = c, []string{InBin, "'" + InBin + "'"}
+	}
+	for _, bin := range bins {
+		if cmd == bin+" statusline" {
+			return true
+		}
+		if rest, ok := strings.CutPrefix(cmd, bin+" hook "); ok {
+			// <event>, or --harness <name> <event>.
+			w := strings.Split(rest, " ")
+			if (len(w) == 1 || len(w) == 3 && w[0] == "--harness") && !slices.Contains(w, "") {
+				return true
+			}
+		}
+	}
+	return false
 }

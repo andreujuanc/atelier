@@ -32,6 +32,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -265,6 +266,18 @@ func revParsePath(ctx context.Context, dir string, opts ...string) (string, erro
 	return strings.TrimSuffix(out, "\n"), err
 }
 
+// revParsePaths returns the n paths `git rev-parse <opts>` prints in dir, a
+// line each. ok is false when it fails, or when its output has another
+// newline (a path with a newline in it): the caller then asks for each
+// path alone (revParsePath), so that a failure's error is that call's.
+func revParsePaths(ctx context.Context, dir string, n int, opts ...string) (paths []string, ok bool) {
+	out, err := output(ctx, dir, "", append([]string{"rev-parse"}, opts...)...)
+	if err != nil || strings.Count(out, "\n") != n || !strings.HasSuffix(out, "\n") {
+		return nil, false
+	}
+	return strings.Split(strings.TrimSuffix(out, "\n"), "\n"), true
+}
+
 // ConfigValue returns the value git uses for config key in dir (a repo, or
 // any directory for the user's global value): "" if it is unset or cannot be
 // read.
@@ -274,6 +287,30 @@ func ConfigValue(ctx context.Context, dir, key string) string {
 		return ""
 	}
 	return out
+}
+
+// configValues returns what ConfigValue returns in dir for each of keys
+// (or none for a key), from one git config instead of one per key. keys
+// are named as git lists them: section and variable name in lower case, a
+// subsection as written.
+func configValues(ctx context.Context, dir string, keys ...string) map[string]string {
+	quoted := make([]string, len(keys))
+	for i, k := range keys {
+		quoted[i] = regexp.QuoteMeta(k)
+	}
+	vals := map[string]string{}
+	// -z: "<key>\n<value>" or, with no value, "<key>", each ended by a NUL;
+	// in the order git reads them, so the last of a key is the one it uses.
+	out, err := output(ctx, dir, "", "config", "-z", "--get-regexp", "^("+strings.Join(quoted, "|")+")$")
+	if err != nil {
+		return vals
+	}
+	for _, entry := range strings.Split(out, "\x00") {
+		if k, v, _ := strings.Cut(entry, "\n"); slices.Contains(keys, k) {
+			vals[k] = strings.TrimSpace(v)
+		}
+	}
+	return vals
 }
 
 func samePath(a, b string) bool {
@@ -295,13 +332,13 @@ func samePath(a, b string) bool {
 // and missing paths return false. A repo that git refuses to use because of
 // "dubious ownership" (owned by another user and not listed in
 // safe.directory) also returns false; RevParse/CurrentBranch on it return an
-// error carrying git's stderr, which explains the reason.
-func IsRepo(path string) bool {
+// error carrying git's stderr, which explains the reason. If ctx is done
+// before git answers, git is stopped and IsRepo returns false.
+func IsRepo(ctx context.Context, path string) bool {
 	fi, err := os.Stat(path)
 	if err != nil || !fi.IsDir() {
 		return false
 	}
-	ctx := context.Background()
 	bare, err := run(ctx, path, "rev-parse", "--is-bare-repository")
 	if err != nil {
 		return false
@@ -362,10 +399,8 @@ func CheckWorktree(ctx context.Context, path, repo string) error {
 // alone (one path per call), as is either path when the joint call fails,
 // so its error is the one that call gives.
 func commonDirAndTop(ctx context.Context, dir string) (common, top string, err error) {
-	out, err := output(ctx, dir, "", "rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel")
-	if err == nil && strings.Count(out, "\n") == 2 && strings.HasSuffix(out, "\n") {
-		common, top, _ = strings.Cut(strings.TrimSuffix(out, "\n"), "\n")
-		return common, top, nil
+	if paths, ok := revParsePaths(ctx, dir, 2, "--path-format=absolute", "--git-common-dir", "--show-toplevel"); ok {
+		return paths[0], paths[1], nil
 	}
 	if common, err = revParsePath(ctx, dir, "--path-format=absolute", "--git-common-dir"); err != nil {
 		return "", "", err
@@ -376,10 +411,12 @@ func commonDirAndTop(ctx context.Context, dir string) (common, top string, err e
 	return common, top, nil
 }
 
-// CurrentBranch returns the checked-out branch name, or "" if HEAD is detached.
+// CurrentBranch returns the checked-out branch name, or "" if HEAD is detached
+// or points outside refs/heads/. It strips refs/heads/ from the full ref itself:
+// `symbolic-ref --short` prints "heads/<b>" when refs/tags/<b> or refs/<b>
+// also exists.
 func CurrentBranch(ctx context.Context, repo string) (string, error) {
-	args := []string{"symbolic-ref", "--quiet", "--short", "HEAD"}
-	out, err := run(ctx, repo, args...)
+	out, err := run(ctx, repo, "symbolic-ref", "--quiet", "HEAD")
 	if err != nil {
 		var ge *Error
 		// exit 1 with --quiet: HEAD is not a symbolic ref (detached).
@@ -388,12 +425,11 @@ func CurrentBranch(ctx context.Context, repo string) (string, error) {
 		}
 		return "", err
 	}
-	return out, nil
-}
-
-// HeadCommit returns the full sha of HEAD.
-func HeadCommit(ctx context.Context, repo string) (string, error) {
-	return RevParse(ctx, repo, "HEAD")
+	b, ok := strings.CutPrefix(out, "refs/heads/")
+	if !ok {
+		return "", nil
+	}
+	return b, nil
 }
 
 func hasOrigin(ctx context.Context, repo string) (bool, error) {
@@ -409,11 +445,6 @@ func hasOrigin(ctx context.Context, repo string) (bool, error) {
 	return false, nil
 }
 
-func refExists(ctx context.Context, repo, ref string) bool {
-	_, err := run(ctx, repo, "show-ref", "--verify", "--quiet", ref)
-	return err == nil
-}
-
 // DefaultBranch returns origin's default branch name (e.g. "main"), from
 // refs/remotes/origin/HEAD, else origin/main, else origin/master.
 func DefaultBranch(ctx context.Context, repo string) (string, error) {
@@ -424,15 +455,30 @@ func DefaultBranch(ctx context.Context, repo string) (string, error) {
 	if !ok {
 		return "", fmt.Errorf("repo %s has no origin remote", repo)
 	}
+	return defaultBranch(ctx, repo)
+}
+
+// defaultBranch is DefaultBranch in repo, which has an origin remote.
+func defaultBranch(ctx context.Context, repo string) (string, error) {
 	// Full ref names avoid --short ambiguity (e.g. a local branch named
 	// "origin/main"); a dangling origin/HEAD (target pruned) falls through.
 	const prefix = "refs/remotes/origin/"
 	if target, err := run(ctx, repo, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"); err == nil &&
-		strings.HasPrefix(target, prefix) && len(target) > len(prefix) && refExists(ctx, repo, target) {
-		return strings.TrimPrefix(target, prefix), nil
+		strings.HasPrefix(target, prefix) && len(target) > len(prefix) {
+		ok, err := RefExists(ctx, repo, target)
+		if err != nil {
+			return "", err
+		}
+		if ok {
+			return strings.TrimPrefix(target, prefix), nil
+		}
 	}
 	for _, b := range []string{"main", "master"} {
-		if refExists(ctx, repo, prefix+b) {
+		ok, err := RefExists(ctx, repo, prefix+b)
+		if err != nil {
+			return "", err
+		}
+		if ok {
 			return b, nil
 		}
 	}
@@ -452,11 +498,15 @@ func IntegrationBranch(ctx context.Context, repo string) (string, error) {
 		return "", fmt.Errorf("repo %s has no origin remote", repo)
 	}
 	for _, b := range []string{"dev", "develop"} {
-		if refExists(ctx, repo, "refs/remotes/origin/"+b) {
+		ok, err := RefExists(ctx, repo, "refs/remotes/origin/"+b)
+		if err != nil {
+			return "", err
+		}
+		if ok {
 			return b, nil
 		}
 	}
-	return DefaultBranch(ctx, repo)
+	return defaultBranch(ctx, repo)
 }
 
 // RevParse resolves rev to a full commit sha.
@@ -590,11 +640,7 @@ func addWorktree(ctx context.Context, repo, path, branch string, origin Origin, 
 		return err
 	}
 	ref := "refs/heads/" + branch
-	commit, err := branchCommit(ctx, repo, ref)
-	if err != nil {
-		return err
-	}
-	reftable, err := usesReftable(ctx, repo)
+	commit, reftable, err := branchCommit(ctx, repo, ref)
 	if err != nil {
 		return err
 	}
@@ -655,7 +701,8 @@ func emptyDir(dir string) {
 }
 
 // checkoutKeys are the settings of the repo's config that shape how files
-// are written, which checkout copies (none runs a program).
+// are written, which checkout copies (none runs a program), named as git
+// lists them (configValues).
 var checkoutKeys = []string{"core.autocrlf", "core.eol", "core.safecrlf", "core.symlinks", "core.ignorecase",
 	"core.precomposeunicode", "core.filemode", "core.checkroundtripencoding"}
 
@@ -693,12 +740,13 @@ func checkout(ctx context.Context, repo, wt, commit string, origin Origin, cfg [
 		return err
 	}
 	kv := [][2]string{{"core.bare", "false"}, {"core.splitIndex", "false"}}
+	vals := configValues(ctx, repo, append([]string{"filter.lfs.process", "filter.lfs.smudge"}, checkoutKeys...)...)
 	for _, k := range checkoutKeys {
-		if v := ConfigValue(ctx, repo, k); v != "" {
+		if v := vals[k]; v != "" {
 			kv = append(kv, [2]string{k, v})
 		}
 	}
-	if ConfigValue(ctx, repo, "filter.lfs.process") != "" || ConfigValue(ctx, repo, "filter.lfs.smudge") != "" {
+	if vals["filter.lfs.process"] != "" || vals["filter.lfs.smudge"] != "" {
 		kv = append(kv, [2]string{"filter.lfs.clean", lfsDefaults["filter.lfs.clean"][0]},
 			[2]string{"filter.lfs.smudge", lfsDefaults["filter.lfs.smudge"][0]},
 			[2]string{"filter.lfs.process", lfsDefaults["filter.lfs.process"][0]},
@@ -1129,23 +1177,12 @@ func DeleteBranchIfAt(ctx context.Context, repo, branch, oid string) error {
 	return nil
 }
 
-// UniqueCommits returns the number of commits reachable from the local
-// branch that are not reachable from any other local branch or any
-// remote-tracking ref, i.e. the commits that deleting the branch would lose.
-// It only looks at local refs (no fetch). A missing branch is an error.
-func UniqueCommits(ctx context.Context, repo, branch string) (int, error) {
-	tip, err := RevParse(ctx, repo, "refs/heads/"+branch)
-	if err != nil {
-		return 0, err
-	}
-	return UniqueCommitsAt(ctx, repo, branch, tip)
-}
-
-// UniqueCommitsAt is UniqueCommits counted from the commit tip (the
-// branch's tip as read earlier by the caller) instead of the branch's
-// current tip. Neither the branch itself nor any symbolic ref that resolves
-// to it (e.g. refs/heads/alias -> refs/heads/<branch>) counts as another
-// ref.
+// UniqueCommitsAt returns the number of commits reachable from tip (the
+// local branch's tip, as read earlier by the caller) that are not reachable
+// from any other local branch or any remote-tracking ref, i.e. the commits
+// that deleting the branch would lose. It only looks at local refs (no
+// fetch). Neither the branch itself nor any symbolic ref that resolves to it
+// (e.g. refs/heads/alias -> refs/heads/<branch>) counts as another ref.
 func UniqueCommitsAt(ctx context.Context, repo, branch, tip string) (int, error) {
 	self := "refs/heads/" + branch
 	out, err := run(ctx, repo, "for-each-ref", "--format=%(refname)%00%(symref)%00%(objectname)",
@@ -1390,6 +1427,24 @@ func RefOrBelowExists(ctx context.Context, repo, ref string) (bool, error) {
 		return false, err
 	}
 	return out != "", nil
+}
+
+// RefNames returns the names of the refs of repo, symbolic ones included,
+// that match patterns as for-each-ref matches them: a pattern without glob
+// characters matches the ref itself and every ref below it, and one ending
+// in "/" every ref below it. It never touches the network.
+func RefNames(ctx context.Context, repo string, patterns ...string) ([]string, error) {
+	out, err := run(ctx, repo, append([]string{"for-each-ref", "--format=%(refname)", "--"}, patterns...)...)
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, line := range strings.Split(out, "\n") {
+		if line != "" {
+			names = append(names, line)
+		}
+	}
+	return names, nil
 }
 
 // RefExists reports whether the fully qualified ref (e.g.

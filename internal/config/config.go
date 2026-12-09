@@ -200,6 +200,12 @@ func (p Paths) ClaudeToken() string {
 	return filepath.Join(p.runRoot(), "claude-token.json")
 }
 
+// EnsureStateDir creates StateDir, and the directories above it that are
+// missing, 0700: it holds atl's logs (hook.log, refused.log, the gates'),
+// locks and notes history, which are the user's alone. An existing
+// StateDir keeps its mode.
+func (p Paths) EnsureStateDir() error { return os.MkdirAll(p.StateDir, 0o700) }
+
 // HookLog returns StateDir/hook.log.
 func (p Paths) HookLog() string { return filepath.Join(p.StateDir, "hook.log") }
 

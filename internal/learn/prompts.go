@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/andreujuanc/atelier/internal/textutil"
 )
 
 // Prompt kinds.
@@ -30,8 +32,7 @@ type Prompt struct {
 	// "" if there was none since the previous prompt.
 	ReplyBefore string `json:"reply_before"`
 
-	uuid          string // the transcript entry's (Collector de-duplicates by it)
-	claudeSession string // the transcript entry's sessionId
+	uuid string // the transcript entry's (Collector de-duplicates by it)
 }
 
 // entry is the part of a Claude Code transcript JSONL line used.
@@ -74,15 +75,6 @@ type block struct {
 // maxTranscriptLine): a longer one is read past and skipped.
 var maxLine = 32 << 20
 
-// ParsePrompts returns every prompt in a transcript (see Collector.Parse),
-// in file order, with no cap on their number. Tests use it; atl learn uses
-// a Collector.
-func ParsePrompts(r io.Reader, cfg Config) ([]Prompt, error) {
-	var out []Prompt
-	err := parse(r, cfg, nil, func(p Prompt) { out = append(out, p) })
-	return out, err
-}
-
 // parse reads a Claude Code transcript (JSONL) and calls emit with each
 // thing the user typed in it, in file order, with the end of the reply
 // before it (Session left 0). A user entry was typed only if nothing marks
@@ -120,7 +112,7 @@ func parse(r io.Reader, cfg Config, pastes *Pastes, emit func(Prompt)) error {
 	reply := tail{max: cfg.ReplySnippet}
 	var buf []byte
 	for {
-		line, tooLong, err := readLine(br, buf[:0], maxLine)
+		line, tooLong, err := textutil.ReadLine(br, buf[:0], maxLine)
 		buf = line
 		if !tooLong && len(bytes.TrimSpace(line)) > 0 {
 			var e entry
@@ -135,7 +127,7 @@ func parse(r io.Reader, cfg Config, pastes *Pastes, emit func(Prompt)) error {
 				case "user":
 					if kind, text, ok := typed(&e, pastes); ok {
 						p := Prompt{Kind: kind, Text: capBytes(text, cfg.PromptCap), ReplyBefore: reply.String(),
-							uuid: e.UUID, claudeSession: e.SessionID}
+							uuid: e.UUID}
 						if ts, err := time.Parse(time.RFC3339Nano, e.Timestamp); err == nil {
 							p.At = ts.UTC()
 						}
@@ -431,23 +423,4 @@ func lastRunes(s string, n int) string {
 		i -= size
 	}
 	return s[i:]
-}
-
-// readLine reads the next line from br into buf, its newline included (the
-// last line may have none, with io.EOF). A line longer than max is read to
-// its end but not kept: tooLong, and line empty. (As app's readLine.)
-func readLine(br *bufio.Reader, buf []byte, max int) (line []byte, tooLong bool, err error) {
-	for {
-		chunk, err := br.ReadSlice('\n')
-		if !tooLong {
-			if len(buf)+len(chunk) > max {
-				tooLong, buf = true, buf[:0]
-			} else {
-				buf = append(buf, chunk...)
-			}
-		}
-		if err != bufio.ErrBufferFull {
-			return buf, tooLong, err
-		}
-	}
 }

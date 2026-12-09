@@ -450,6 +450,19 @@ func TestLearnExec(t *testing.T) {
 	}
 }
 
+// TestLearnExecNilStderr: a learnExec without a tail (as the selector's
+// build had) takes a command that writes to stderr without panicking.
+func TestLearnExecNilStderr(t *testing.T) {
+	var term bytes.Buffer
+	x := &learnExec{cmd: exec.Command("sh", "-c", "echo boom >&2; exit 1"), what: "atl image build"}
+	x.SetStdin(strings.NewReader("\n"))
+	x.SetStdout(&term)
+	x.SetStderr(&term)
+	if err := x.Run(); err == nil || !strings.Contains(term.String(), "boom") || !strings.Contains(term.String(), "atl image build failed") {
+		t.Errorf("run: %v %q", err, term.String())
+	}
+}
+
 // TestLearningsHint: the top bar says how many learnings wait for review,
 // refreshed with the list.
 func TestLearningsHint(t *testing.T) {

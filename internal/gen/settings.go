@@ -13,6 +13,7 @@ import (
 
 	"github.com/andreujuanc/atelier/internal/config"
 	"github.com/andreujuanc/atelier/internal/nofollow"
+	"github.com/andreujuanc/atelier/internal/textutil"
 )
 
 // hookEvents lists the Claude Code hook events atelier installs, in order.
@@ -27,23 +28,20 @@ var hookEvents = []struct {
 	{"SessionEnd", ""},
 	{"PreToolUse", "Edit|Write|MultiEdit|NotebookEdit"},
 	{"PostToolUse", ""},
-}
-
-// ShellQuote quotes s as a single POSIX shell word using single quotes.
-func ShellQuote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+	{"PostToolUseFailure", ""},
+	{"PermissionRequest", ""},
 }
 
 // HookCommand returns the hook command for event: the shell-quoted atlBin
 // followed by " hook <event>".
 func HookCommand(atlBin, event string) string {
-	return ShellQuote(atlBin) + " hook " + event
+	return textutil.ShellQuote(atlBin) + " hook " + event
 }
 
 // StatusLineCommand returns atelier's Claude Code status line command: the
 // shell-quoted atlBin followed by " statusline".
 func StatusLineCommand(atlBin string) string {
-	return ShellQuote(atlBin) + " statusline"
+	return textutil.ShellQuote(atlBin) + " statusline"
 }
 
 // WriteSettings writes <taskDir>/.claude/settings.json with atelier's hooks
@@ -189,23 +187,32 @@ func loadSettings(d *nofollow.Dir) (map[string]any, error) {
 	if err := d.MkdirAll(".claude", 0o755); err != nil {
 		return nil, fmt.Errorf("gen: create .claude: %w", err)
 	}
-	root := map[string]any{}
-	data, err := d.ReadFile(settingsRel, maxSettings)
+	return readJSONObjectFile(d, settingsRel, settingsBakRel, "settings", parseSettings)
+}
+
+// readJSONObjectFile returns d's file rel decoded by parse, or {} if the
+// file is missing or empty. A file parse rejects is backed up to bak and
+// treated as empty; one that is a symlink, not a regular file, or larger
+// than maxSettings is not read and treated as missing. what names the file
+// in errors.
+func readJSONObjectFile(d *nofollow.Dir, rel, bak, what string, parse func([]byte) (map[string]any, error)) (map[string]any, error) {
+	data, err := d.ReadFile(rel, maxSettings)
 	switch {
 	case errors.Is(err, os.ErrNotExist) || errors.Is(err, nofollow.ErrSymlink) ||
 		errors.Is(err, nofollow.ErrNotRegular) || errors.Is(err, nofollow.ErrTooLarge):
 	case err != nil:
-		return nil, fmt.Errorf("gen: read settings: %w", err)
+		return nil, fmt.Errorf("gen: read %s: %w", what, err)
 	case len(bytes.TrimSpace(data)) == 0:
 	default:
-		if root, err = parseSettings(data); err != nil {
-			if err := d.WriteFile(settingsBakRel, data, 0o644); err != nil {
-				return nil, fmt.Errorf("gen: back up invalid settings: %w", err)
-			}
-			root = map[string]any{}
+		root, err := parse(data)
+		if err == nil {
+			return root, nil
+		}
+		if err := d.WriteFile(bak, data, 0o644); err != nil {
+			return nil, fmt.Errorf("gen: back up invalid %s: %w", what, err)
 		}
 	}
-	return root, nil
+	return map[string]any{}, nil
 }
 
 // saveSettings writes root as indented JSON to d's .claude/settings.json
@@ -297,7 +304,7 @@ func isAtlInvocation(cmd, atlBin string, args ...string) bool {
 	if raw == "" || !slices.Equal(strings.Fields(cmd[len(raw):]), args) {
 		return false
 	}
-	return raw == ShellQuote(atlBin) || word == atlBin || isAtlName(filepath.Base(word))
+	return raw == textutil.ShellQuote(atlBin) || word == atlBin || isAtlName(filepath.Base(word))
 }
 
 // isAtlName reports whether a binary basename looks like atelier's CLI:
@@ -356,31 +363,4 @@ loop:
 		i = len(s)
 	}
 	return s[:i], b.String()
-}
-
-// WriteAtomic writes data to path via a temp file in the same directory,
-// synced to disk before the rename so a crash never leaves an empty file.
-func WriteAtomic(path string, data []byte) error {
-	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp*")
-	if err != nil {
-		return err
-	}
-	tmp := f.Name()
-	defer os.Remove(tmp) // no-op after a successful rename
-	if _, err := f.Write(data); err != nil {
-		f.Close()
-		return err
-	}
-	if err := f.Chmod(0o644); err != nil {
-		f.Close()
-		return err
-	}
-	if err := f.Sync(); err != nil {
-		f.Close()
-		return err
-	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
 }

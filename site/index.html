@@ -801,7 +801,7 @@ svg.dw{overflow:visible;font-family:var(--mono)}
       <tr><td>06</td><td class="c">Crash recovery</td><td>Relaunches stopped sessions after a crash or reboot.</td><td class="r"><kbd>r</kbd><code>atl resume</code></td></tr>
       <tr><td>07</td><td class="c">The assistant</td><td>An atelier-aware Claude in its own container per workspace.</td><td class="r"><kbd>A</kbd><code>atl assistant</code></td></tr>
       <tr><td>08</td><td class="c">Learnings</td><td>Reads what you told your agents across tasks, groups it into proposed learnings and scores them. You accept or reject; accepted ones are injected into future tasks' context.</td><td class="r"><kbd>L</kbd><code>atl learn</code></td></tr>
-      <tr><td>09</td><td class="c">Signed releases</td><td>Every merge to <code>main</code> is a release (<code>v0.1.&lt;n&gt;</code>). Installed only if <code>SHA256SUMS.sig</code> verifies against the release key and the checksum matches.</td><td class="r"><kbd>U</kbd><code>atl update</code></td></tr>
+      <tr><td>09</td><td class="c">Signed releases</td><td>Every merge to <code>main</code> that changes atl is a release (<code>v0.1.&lt;n&gt;</code>). Installed only if <code>SHA256SUMS.sig</code> verifies against the release key and the checksum matches.</td><td class="r"><kbd>U</kbd><code>atl update</code></td></tr>
       <tr><td>10</td><td class="c">Scriptable</td><td>Every TUI action also exists as a CLI command.</td><td class="r"><code>atl ls --status active,review</code></td></tr>
       <tr><td>11</td><td class="c">Docker in a task</td><td>Through the gate: bind mounts only from the task dir, names prefixed per task, no privileged mode.</td><td class="r"><code>${ATL_PORT_OFFSET}</code></td></tr>
       <tr><td>12</td><td class="c">Build</td><td>Single static Go binary, no cgo. No Go needed to build it (builds in Docker).</td><td class="r"><code>docker build --target build</code></td></tr>
@@ -928,7 +928,7 @@ svg.dw{overflow:visible;font-family:var(--mono)}
       <li class="step rv"><div class="sn">4<small>AUTH</small></div><div>
         <h3>Log the agent in</h3>
         <p>Once per workspace.</p>
-        <div class="cmd"><code>atl token</code><button class="cp" type="button" aria-label="Copy command">COPY</button></div>
+        <div class="cmd"><code>atl harness login claude</code><button class="cp" type="button" aria-label="Copy command">COPY</button></div>
       </div></li>
       <li class="step rv"><div class="sn">5<small>QA</small></div><div>
         <h3>Inspect</h3>
@@ -1398,7 +1398,7 @@ document.querySelectorAll('[data-cloud]').forEach(p=>{
     {g:'backlog',slug:'dark-mode',title:'Dark mode',proj:'shop',repos:[['web','rw','atl/dark-mode','','']],sess:[],note:'later'},
     {g:'backlog',slug:'docs-pass',title:'Docs pass',proj:'',repos:[['docs','rw','atl/docs-pass','','']],sess:[],note:''}
   ];
-  const KEYS={n:['new task','atl new'],Enter:['open — attach to the task\'s tmux session','atl open'],s:['new session','atl session'],r:['resume stopped sessions','atl resume'],a:['add or remove repos','atl add / atl rm'],m:['notes','atl notes'],t:['rename','atl rename'],d:['done — worktrees, Docker objects, pushed branches','atl done'],c:['cancel','atl cancel'],p:['open PRs','atl pr'],D:['diff','atl diff'],A:['the assistant','atl assistant'],L:['review learnings','atl learnings'],l:['run atl learn','atl learn'],'/':['filter',''],w:['switch workspace',''],U:['update — verified signed release','atl update'],g:['get started',''],I:['build image','atl image build'],T:['token','atl token'],'?':['help',''],q:['quit','']};
+  const KEYS={n:['new task','atl new'],Enter:['open — attach to the task\'s tmux session','atl open'],s:['new session','atl session'],r:['resume stopped sessions','atl resume'],a:['add or remove repos','atl add / atl rm'],m:['notes','atl notes'],t:['rename','atl rename'],d:['done — worktrees, Docker objects, pushed branches','atl done'],c:['cancel','atl cancel'],p:['open PRs','atl pr'],D:['diff','atl diff'],A:['the assistant','atl assistant'],L:['review learnings','atl learnings'],l:['run atl learn','atl learn'],'/':['filter',''],w:['switch workspace',''],U:['update — verified signed release','atl update'],g:['get started',''],I:['build image','atl image build'],T:['token','atl harness login claude'],'?':['help',''],q:['quit','']};
   for(let k=1;k<=5;k++)KEYS[String(k)]=['set status','atl status'];
   const HINT=[['n','new'],['enter','open'],['s','session'],['r','resume'],['D','diff'],['p','PRs'],['d','done'],['A','assistant'],['L','learnings'],['/','filter'],['?','help'],['q','quit']];
   const list=document.getElementById('tlist'),det=document.getElementById('tdet'),msg=document.getElementById('tmsg'),kb=document.getElementById('tkb'),term=document.getElementById('term');
@@ -1438,7 +1438,7 @@ document.querySelectorAll('[data-cloud]').forEach(p=>{
     const m=KEYS[k];if(!m)return;
     e.preventDefault();
     const slug=DATA[sel].slug;
-    const cli=m[1]?(m[1]+(['atl new','atl learn','atl learnings','atl update','atl image build','atl token'].includes(m[1])?'':' '+slug)+(m[1]==='atl status'?' '+['backlog','active','review','done','cancelled'][+k-1]:'')):'';
+    const cli=m[1]?(m[1]+(['atl new','atl learn','atl learnings','atl update','atl image build','atl harness login claude'].includes(m[1])?'':' '+slug)+(m[1]==='atl status'?' '+['backlog','active','review','done','cancelled'][+k-1]:'')):'';
     msg.innerHTML=`› <b style="color:var(--wh)">${k==='Enter'?'enter':k}</b>  ${m[0]}${cli?`   <em>≡</em> <span style="color:var(--wh)">${cli}</span>`:''}`;
     kb.querySelectorAll('span').forEach(s=>s.classList.toggle('fl',s.dataset.k===(k==='Enter'?'enter':k)));
     clearTimeout(ft);ft=setTimeout(()=>kb.querySelectorAll('.fl').forEach(s=>s.classList.remove('fl')),900);

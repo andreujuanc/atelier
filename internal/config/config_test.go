@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 )
 
@@ -231,5 +232,32 @@ func TestClaudeConfigDir(t *testing.T) {
 	t.Setenv("CLAUDE_CONFIG_DIR", "/cc")
 	if got := ClaudeUserSettings(); got != "/cc/settings.json" {
 		t.Errorf("ClaudeUserSettings = %q", got)
+	}
+}
+
+// TestEnsureStateDir: StateDir, and its missing parents, are created 0700
+// whatever the umask lets through; an existing one keeps its mode.
+func TestEnsureStateDir(t *testing.T) {
+	old := syscall.Umask(0o022)
+	t.Cleanup(func() { syscall.Umask(old) })
+	root := t.TempDir()
+	p := Paths{StateDir: filepath.Join(root, "state", "atelier")}
+	if err := p.EnsureStateDir(); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{filepath.Dir(p.StateDir), p.StateDir} {
+		if fi, err := os.Stat(d); err != nil || fi.Mode().Perm() != 0o700 {
+			t.Errorf("%s: %v %v, want 0700", d, fi.Mode(), err)
+		}
+	}
+	shared := Paths{StateDir: filepath.Join(root, "shared")}
+	if err := os.Mkdir(shared.StateDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := shared.EnsureStateDir(); err != nil {
+		t.Fatal(err)
+	}
+	if fi, err := os.Stat(shared.StateDir); err != nil || fi.Mode().Perm() != 0o755 {
+		t.Errorf("existing %s: %v %v, want it kept 0755", shared.StateDir, fi.Mode(), err)
 	}
 }

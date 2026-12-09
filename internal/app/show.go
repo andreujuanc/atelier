@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/andreujuanc/atelier/internal/atomicfile"
 	"github.com/andreujuanc/atelier/internal/gitx"
 	"github.com/andreujuanc/atelier/internal/model"
 )
@@ -235,20 +236,32 @@ func (a *App) NotesHistory(slug string) string {
 // appended, under a dated heading, to NotesHistory, and are then replaced
 // only if they are still those (a compare-and-set, retried a few times), so
 // the user's text is never lost, whatever the assistant's container asked
-// for. If they cannot be kept, nothing changes. The write is the
+// for. If they cannot be kept, nothing changes. Notes that text would leave
+// as they are (or would refuse: too large), or that the try before already
+// kept (the same version again after a lost compare-and-set), are not kept
+// (again); a try that loses the compare-and-set may still have kept a version
+// that another writer, not the assistant, replaced. The write is the
 // assistant's.
 func (a *App) ReplaceNotesKept(ctx context.Context, ref, text string) (string, error) {
 	t, err := a.Store.ResolveTask(ctx, ref)
 	if err != nil {
 		return "", err
 	}
+	want := model.SanitizeNotes(text) // the notes as SetNotes stores them
+	if len(want) > model.MaxNotesLen {
+		return "", model.NotesTooLarge(len(want))
+	}
+	kept := ""
 	for i := 0; ; i++ {
 		prev, err := a.Store.GetNotes(ctx, t.ID)
 		if err != nil {
 			return "", err
 		}
-		if err := a.keepNotes(t.Slug, prev); err != nil {
-			return "", fmt.Errorf("task %s: keep its notes before they are replaced: %w", t.Slug, err)
+		if prev != want && prev != kept {
+			if err := a.keepNotes(t.Slug, prev); err != nil {
+				return "", fmt.Errorf("task %s: keep its notes before they are replaced: %w", t.Slug, err)
+			}
+			kept = prev
 		}
 		out, err := a.Store.SetNotes(ctx, t.ID, model.AuthorAssistant, text, prev)
 		if errors.Is(err, model.ErrNotesConflict) && i < 3 {
@@ -265,38 +278,54 @@ const maxNotesHistory = 1 << 20
 var notesEntry = regexp.MustCompile(`(?m)^## \d{4}-\d\d-\d\dT\S+ — before the assistant replaced or cleared them$`)
 
 // keepNotes appends notes ("" is nothing to keep) to slug's NotesHistory,
-// under the file's lock, dropping the oldest entries when the file would
-// be over maxNotesHistory.
+// dropping the oldest entries when the file would be over maxNotesHistory.
+// The new history is written to a temp file renamed over the old one, so a
+// crash or a failed write leaves the old history whole; writers take turns
+// under a lock file beside it (<slug>.md.lock: not the history itself, whose
+// inode each rename replaces).
 func (a *App) keepNotes(slug, notes string) error {
 	if notes == "" {
 		return nil
 	}
 	path := a.NotesHistory(slug)
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW|syscall.O_CLOEXEC|syscall.O_NONBLOCK, 0o600)
+	lock, err := os.OpenFile(path+".lock", os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW|syscall.O_CLOEXEC|syscall.O_NONBLOCK, 0o600)
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-	fi, err := f.Stat()
-	if err != nil {
+	defer lock.Close()
+	if fi, err := lock.Stat(); err != nil || !fi.Mode().IsRegular() {
+		return fmt.Errorf("%s.lock is not a regular file", path)
+	}
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
 		return err
 	}
-	if !fi.Mode().IsRegular() {
-		return fmt.Errorf("%s is not a regular file", path)
-	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+	var old []byte
+	var start int64 // where old starts in the file
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC|syscall.O_NONBLOCK, 0)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+	case err != nil:
 		return err
-	}
-	if fi, err = f.Stat(); err != nil {
-		return err
-	}
-	start := max(0, fi.Size()-maxNotesHistory)
-	old := make([]byte, fi.Size()-start)
-	if _, err := f.ReadAt(old, start); err != nil && !errors.Is(err, io.EOF) {
-		return err
+	default:
+		defer f.Close()
+		fi, err := f.Stat()
+		if err != nil {
+			return err
+		}
+		if !fi.Mode().IsRegular() {
+			return fmt.Errorf("%s is not a regular file", path)
+		}
+		start = max(0, fi.Size()-maxNotesHistory)
+		old = make([]byte, fi.Size()-start)
+		n, err := f.ReadAt(old, start)
+		if err != nil && !errors.Is(err, io.EOF) {
+			return err
+		}
+		old = old[:n]
 	}
 	entry := "## " + a.now().Format(time.RFC3339) + " — before the assistant replaced or cleared them\n\n" + strings.TrimRight(notes, "\n") + "\n\n"
 	data := string(old) + entry
@@ -311,11 +340,13 @@ func (a *App) keepNotes(slug, notes string) error {
 		}
 		data = data[cut:]
 	}
-	if err := f.Truncate(0); err != nil {
+	if err := atomicfile.Write(path, []byte(data), 0o600); err != nil {
 		return err
 	}
-	if _, err := f.WriteAt([]byte(data), 0); err != nil {
+	d, err := os.Open(dir)
+	if err != nil {
 		return err
 	}
-	return f.Sync()
+	defer d.Close()
+	return d.Sync()
 }

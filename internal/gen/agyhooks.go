@@ -1,12 +1,12 @@
 package gen
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"os"
 
 	"github.com/andreujuanc/atelier/internal/nofollow"
+	"github.com/andreujuanc/atelier/internal/textutil"
 )
 
 // Antigravity (agy) reads a workspace's hooks from <taskdir>/.agents/hooks.json:
@@ -47,7 +47,7 @@ var agyHookEvents = []struct {
 // AgyHookCommand returns Antigravity's hook command for event: the
 // shell-quoted atlBin followed by " hook --harness antigravity <event>".
 func AgyHookCommand(atlBin, event string) string {
-	return ShellQuote(atlBin) + " hook --harness antigravity " + event
+	return textutil.ShellQuote(atlBin) + " hook --harness antigravity " + event
 }
 
 // AgyHooks returns atelier's hook definition (hooks.json's AgyHooksName
@@ -86,21 +86,9 @@ func WriteAgyHooks(taskDir, atlBin string) error {
 	if err := d.MkdirAll(agyHooksDir, 0o755); err != nil {
 		return fmt.Errorf("gen: create %s: %w", agyHooksDir, err)
 	}
-	root := map[string]any{}
-	data, err := d.ReadFile(AgyHooksRel, maxSettings)
-	switch {
-	case errors.Is(err, os.ErrNotExist) || errors.Is(err, nofollow.ErrSymlink) ||
-		errors.Is(err, nofollow.ErrNotRegular) || errors.Is(err, nofollow.ErrTooLarge):
-	case err != nil:
-		return fmt.Errorf("gen: read %s: %w", AgyHooksRel, err)
-	case len(bytes.TrimSpace(data)) == 0:
-	default:
-		if root, err = ParseJSONObject(data); err != nil {
-			if err := d.WriteFile(agyHooksBak, data, 0o644); err != nil {
-				return fmt.Errorf("gen: back up invalid %s: %w", AgyHooksRel, err)
-			}
-			root = map[string]any{}
-		}
+	root, err := readJSONObjectFile(d, AgyHooksRel, agyHooksBak, AgyHooksRel, ParseJSONObject)
+	if err != nil {
+		return err
 	}
 	root[AgyHooksName] = AgyHooks(atlBin)
 	return writeAgyHooksFile(d, root)

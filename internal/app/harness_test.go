@@ -56,6 +56,10 @@ func TestHarnessProbeScript(t *testing.T) {
 	if got := harnessProbeArgs("c1", "/opt/p/bin"); !reflect.DeepEqual(got[:4], []string{"exec", "-e", "PATH=/opt/p/bin", "c1"}) || !reflect.DeepEqual(got[4:], args[2:]) {
 		t.Fatalf("with a project PATH: %q", got)
 	}
+	// An image's probe runs the same script.
+	if img := imageHarnessProbeArgs("i1", ""); args[4] != harnessProbeScript || !slices.Contains(img, harnessProbeScript) {
+		t.Fatalf("scripts differ: %q, %q", args, img)
+	}
 	bin := t.TempDir()
 	if err := os.WriteFile(filepath.Join(bin, "agy"), []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
@@ -278,9 +282,11 @@ func TestResumeUsesRecordedHarness(t *testing.T) {
 	}
 
 	// agy is gone altogether: the session is not resumed in claude; the
-	// window fails, and the session stays stopped (resumable).
+	// window fails, and the session stays stopped (resumable). The window's
+	// agy fails as "command not found" does rather than being removed, so an
+	// agy on the PATH of the machine the tests run on is not run instead.
 	e.crash(t)
-	if err := os.Remove(filepath.Join(winBin, "agy")); err != nil {
+	if err := os.WriteFile(filepath.Join(winBin, "agy"), []byte("#!/bin/sh\nexit 127\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	n, err := e.app.Resume(ctx, "t")
@@ -299,6 +305,22 @@ func TestHarnessOnProjectPath(t *testing.T) {
 	ctx := context.Background()
 	t.Setenv(harness.EnvVar, "")
 	projBin := t.TempDir()
+	task := projectPathTask(t, e, projBin, projBin+":"+os.Getenv("PATH"))
+	got, err := e.app.availableHarnesses(ctx, task, "")
+	if err != nil || !reflect.DeepEqual(got, []harness.Name{harness.Claude, harness.Antigravity}) {
+		t.Fatalf("available %v, %v", got, err)
+	}
+	s, err := e.app.NewSession(ctx, "shopt", "agy")
+	if err != nil || s.Harness != "antigravity" {
+		t.Fatalf("NewSession = %+v, %v", s, err)
+	}
+	e.argv(t, s.ID) // the project's agy ran
+}
+
+// projectPathTask creates task shopt of project shop, whose [env] sets
+// PATH to path, with a stub agy (the claude stub) in projBin.
+func projectPathTask(t *testing.T, e *env, projBin, path string) *model.Task {
+	t.Helper()
 	stub, err := os.ReadFile(filepath.Join(filepath.Dir(e.out), "bin", "claude"))
 	if err != nil {
 		t.Fatal(err)
@@ -310,26 +332,40 @@ func TestHarnessOnProjectPath(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(pf), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	path := projBin + ":" + os.Getenv("PATH")
 	if err := os.WriteFile(pf, []byte("[env]\nPATH = \""+path+"\"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	task := &model.Task{Slug: "shopt", Title: "shopt", Status: model.StatusActive, Branch: "atl/shopt", Project: "shop"}
-	if err := e.app.Store.CreateTask(ctx, task); err != nil {
+	if err := e.app.Store.CreateTask(context.Background(), task); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.MkdirAll(e.app.Paths.TaskDir("shopt"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	return task
+}
+
+// TestHarnessNotOnProjectPath: with the sandbox off and a project that
+// sets PATH, a harness only on atl's PATH is not available, as the window
+// looks it up on the project's PATH only: choosing it is refused, saying
+// where atl looked, before a window is started that could not run it.
+func TestHarnessNotOnProjectPath(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	t.Setenv(harness.EnvVar, "")
+	projBin := t.TempDir()
+	task := projectPathTask(t, e, projBin, projBin) // claude is on atl's PATH only
 	got, err := e.app.availableHarnesses(ctx, task, "")
-	if err != nil || !reflect.DeepEqual(got, []harness.Name{harness.Claude, harness.Antigravity}) {
-		t.Fatalf("available %v, %v", got, err)
+	if err != nil || !reflect.DeepEqual(got, []harness.Name{harness.Antigravity}) {
+		t.Fatalf("available %v, %v; want only antigravity", got, err)
 	}
-	s, err := e.app.NewSession(ctx, "shopt", "agy")
-	if err != nil || s.Harness != "antigravity" {
-		t.Fatalf("NewSession = %+v, %v", s, err)
+	_, err = e.app.NewSession(ctx, "shopt", "claude")
+	if !errors.Is(err, harness.ErrNotAvailable) || !strings.Contains(err.Error(), "looked on the PATH project shop sets") {
+		t.Fatalf("NewSession claude = %v, want ErrNotAvailable on the project's PATH", err)
 	}
-	e.argv(t, s.ID) // the project's agy ran
+	if ss, err := e.app.Store.ListSessions(ctx, task.ID); err != nil || len(ss) != 0 {
+		t.Fatalf("sessions %+v, %v; want none", ss, err)
+	}
 }
 
 // TestSelectHarnessValidates: an unknown choice or preference is refused
@@ -612,20 +648,27 @@ func TestNewSessionReadiness(t *testing.T) {
 
 // TestExpiredTokenReady: a stored Claude Code token over a year old has
 // probably expired, but only Anthropic knows: it still counts as logged in
-// (ready: a new session takes it), and atl harness ls and the session
-// start warn instead.
+// (ready: a new session takes it), and atl harness ls, the session start,
+// the setup checklist and doctor all warn instead.
 func TestExpiredTokenReady(t *testing.T) {
 	e, fd := sandboxEnv(t)
 	ctx := context.Background()
 	t.Setenv(harness.EnvVar, "")
 	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "")
+	t.Setenv("ANTHROPIC_API_KEY", "")
 	e.task(t, "boxed", model.StatusActive, true)
 	fd.harnesses = "claude\n"
 	now := time.Now()
 	for _, c := range []struct {
-		age  time.Duration
-		warn bool
-	}{{10 * 24 * time.Hour, false}, {400 * 24 * time.Hour, true}} {
+		age   time.Duration
+		warn  bool       // the session start and atl harness ls warn
+		setup SetupState // the setup checklist's token item
+		level string     // doctor's claude token check
+	}{
+		{10 * 24 * time.Hour, false, SetupOK, "ok"},
+		{340 * 24 * time.Hour, false, SetupWarn, "warn"},
+		{400 * 24 * time.Hour, true, SetupWarn, "warn"},
+	} {
 		e.app.Now = func() time.Time { return now.Add(-c.age) }
 		if err := e.app.StoreToken(storedTestToken); err != nil {
 			t.Fatal(err)
@@ -640,6 +683,13 @@ func TestExpiredTokenReady(t *testing.T) {
 		}
 		if w := e.app.claudeTokenWarning(); (w != "") != c.warn || (c.warn && !strings.Contains(w, "harness login claude")) {
 			t.Errorf("age %v: warning %q", c.age, w)
+		}
+		// Every surface agrees: none says missing or fails while it is ready.
+		if item := e.app.setupTokenItem("", "atl"); item.State != c.setup {
+			t.Errorf("age %v: setup %+v", c.age, item)
+		}
+		if chk := e.app.checkClaudeToken(); chk.Level() != c.level {
+			t.Errorf("age %v: doctor %s %q", c.age, chk.Level(), chk.Detail)
 		}
 	}
 	var out strings.Builder

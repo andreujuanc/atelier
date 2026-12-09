@@ -17,6 +17,9 @@ with a letter or digit; at most 32 characters.
   tmux.conf     optional: your settings for the workspace's tmux server
 ```
 
+atl creates `data/`, `config/`, `state/` and `run/` readable by you only (0700), and the
+database and logs in them 0600. It does not change the mode of ones that already exist.
+
 ## Which workspace
 
 First match wins:
@@ -33,8 +36,9 @@ the workspaces. `atl workspace …` needs no workspace.
 
 atl exports each `atelier.toml` setting as its environment variable (`repos` → `ATL_REPOS`,
 `git_config` → `GIT_CONFIG_GLOBAL`, `context` → `ATL_CONTEXT`, `tmux_socket` →
-`ATL_TMUX_SOCKET`, `[sandbox]` → `ATL_SANDBOX_IMAGE`, `ATL_SANDBOX_MOUNTS`, `ATL_SANDBOX_REGISTRIES`,
-`ATL_SANDBOX_CONTEXT`), so everything it starts inherits them.
+`ATL_TMUX_SOCKET`, `harness` → `ATL_HARNESS`, `[sandbox]` → `ATL_SANDBOX_IMAGE`,
+`ATL_SANDBOX_MOUNTS`, `ATL_SANDBOX_REGISTRIES`, `ATL_SANDBOX_CONTEXT`), so everything it starts
+inherits them.
 
 - A variable you set wins over the file.
 - A variable atl set itself (recorded in `ATL_WORKSPACE_VARS`) does not: `atl -w other` run
@@ -89,6 +93,15 @@ tmux reads config only at server start; the server restarts after its last sessi
 
 `tmux_socket = "default"` uses your default tmux server and your config. Sessions on another
 server are invisible to atl, which then marks them stopped and ends them.
+
+Workspaces can share a tmux server (the same `tmux_socket`, or an `ATL_TMUX_SOCKET` you
+export). Each session's window carries `@atl_session = <token>:<session id>`, the token being
+random per workspace database, so a workspace never takes, resumes over or kills another's
+windows. Windows that an atl from before this tag (bare `@atl_session = <session id>`) started
+count only on the workspace's own default server (`tmux_socket` not set, nor
+`ATL_TMUX_SOCKET`); on a shared server atl treats them as gone, marks their sessions stopped and
+resumes those in new windows while the old ones keep running: after upgrading atl, close such
+windows (or restart the sessions) yourself.
 
 ## Between workspaces
 

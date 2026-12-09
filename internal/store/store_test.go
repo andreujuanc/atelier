@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -159,18 +160,6 @@ func TestTaskCRUD(t *testing.T) {
 	}
 	if err := s.SetTaskStatus(ctx, 9999, model.StatusActive); !errors.Is(err, ErrNotFound) {
 		t.Errorf("SetTaskStatus(9999) err = %v", err)
-	}
-
-	time.Sleep(5 * time.Millisecond)
-	if err := s.TouchTask(ctx, task.ID); err != nil {
-		t.Fatal(err)
-	}
-	g2, _ := s.GetTask(ctx, task.ID)
-	if !g2.UpdatedAt.After(g.UpdatedAt) {
-		t.Errorf("TouchTask did not bump updated_at")
-	}
-	if err := s.TouchTask(ctx, 9999); !errors.Is(err, ErrNotFound) {
-		t.Errorf("TouchTask(9999) err = %v", err)
 	}
 }
 
@@ -333,9 +322,9 @@ func TestUniqueSlug(t *testing.T) {
 	ctx := context.Background()
 	check := func(base, want string) {
 		t.Helper()
-		got, err := s.UniqueSlug(ctx, base)
+		got, err := uniqueSlug(ctx, s.db, base, nil)
 		if err != nil || got != want {
-			t.Errorf("UniqueSlug(%q) = %q, %v; want %q", base, got, err, want)
+			t.Errorf("uniqueSlug(%q) = %q, %v; want %q", base, got, err, want)
 		}
 	}
 	check("fix", "fix")
@@ -471,6 +460,37 @@ func TestSessions(t *testing.T) {
 	}
 	if _, err := s.GetSessionByClaudeID(ctx, "nope"); !errors.Is(err, ErrNotFound) {
 		t.Errorf(`GetSessionByClaudeID("nope") err = %v`, err)
+	}
+
+	// The InTask and InOtherTask lookups: s2 (task) and s4 (other) share
+	// cid-A; a task's own rows never count as another's.
+	if g, err := s.GetSessionByClaudeIDInTask(ctx, "cid-A", task.ID); err != nil || g.ID != s2.ID {
+		t.Errorf("GetSessionByClaudeIDInTask(cid-A, task) = %+v, %v; want id %d", g, err, s2.ID)
+	}
+	if g, err := s.GetSessionByClaudeIDInTask(ctx, "cid-A", third.ID); !errors.Is(err, ErrNotFound) {
+		t.Errorf("GetSessionByClaudeIDInTask(cid-A, third) = %+v, %v; want ErrNotFound", g, err)
+	}
+	if _, err := s.GetSessionByClaudeIDInTask(ctx, "", task.ID); !errors.Is(err, ErrNotFound) {
+		t.Errorf(`GetSessionByClaudeIDInTask("") err = %v`, err)
+	}
+	for _, tc := range []struct {
+		cid  string
+		task int64
+		want bool
+	}{
+		{"cid-A", task.ID, true}, {"cid-A", other.ID, true}, {"cid-A", third.ID, true},
+		{"nope", third.ID, false}, {"", third.ID, false},
+	} {
+		if got, err := s.ClaudeIDInOtherTask(ctx, tc.cid, tc.task); err != nil || got != tc.want {
+			t.Errorf("ClaudeIDInOtherTask(%q, %d) = %v, %v; want %v", tc.cid, tc.task, got, err, tc.want)
+		}
+	}
+	s4.ClaudeSessionID = "cid-B"
+	if err := s.UpdateSession(ctx, s4); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.ClaudeIDInOtherTask(ctx, "cid-B", other.ID); err != nil || got {
+		t.Errorf("ClaudeIDInOtherTask(cid-B, its own task) = %v, %v; want false", got, err)
 	}
 
 	// SetSessionState.
@@ -740,6 +760,63 @@ func TestHookSessionUpdates(t *testing.T) {
 	}
 	if _, err := s.SetStateIf(ctx, 1, "bogus", model.StateRunning, at); err == nil {
 		t.Error("SetStateIf with invalid state: want error")
+	}
+
+	// SetLiveState: only a live session (a stopped or ended one stays as atl
+	// left it), and only one still at the event's launch (launch_seq at most
+	// launch+1; a negative launch: any).
+	for _, st := range model.AllSessionStates {
+		for _, launch := range []int64{-1, 0} { // launch_seq 0, or 1 once the launch's window is recorded
+			before := mk(st)
+			ok, err := s.SetLiveState(ctx, before.ID, launch, model.StateWaiting, "", at)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if ok != st.Live() {
+				t.Errorf("SetLiveState(launch %d) from %s = %v", launch, st, ok)
+			}
+			want := before
+			if st.Live() {
+				want.State, want.LastEventAt = model.StateWaiting, at
+			}
+			if g := get(before.ID); g != want {
+				t.Errorf("SetLiveState(launch %d) from %s: %+v, want %+v", launch, st, g, want)
+			}
+		}
+	}
+	// Claimed for a resume since: launch_seq 3, past the old launch 0 + 1.
+	resumed := mk(model.StateStopped)
+	for _, step := range []func() error{
+		func() error { return s.SetSessionLaunch(ctx, resumed.ID, "@7", "n") },
+		func() error { _, err := s.ClaimFrom(ctx, resumed.ID, model.StateStopped, at); return err },
+		func() error { return s.SetSessionLaunch(ctx, resumed.ID, "@8", "n") },
+	} {
+		if err := step(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if ok, err := s.SetLiveState(ctx, resumed.ID, 0, model.StateRunning, "", at); ok || err != nil {
+		t.Errorf("SetLiveState of the old launch = %v, %v", ok, err)
+	}
+	if ok, err := s.SetLiveState(ctx, resumed.ID, 2, model.StateRunning, "", at); !ok || err != nil {
+		t.Errorf("SetLiveState of the resumed launch = %v, %v", ok, err)
+	}
+	// Except a row the hooks made (no name, no window, never launched):
+	// Recover ends it while its Claude may still run.
+	hookRow := &model.Session{TaskID: task.ID, ClaudeSessionID: "stray", State: model.StateEnded}
+	if err := s.CreateSession(ctx, hookRow); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := s.SetLiveState(ctx, hookRow.ID, -1, model.StateRunning, "", at); !ok || err != nil || get(hookRow.ID).State != model.StateRunning {
+		t.Errorf("SetLiveState of an ended hook-made row = %v, %v: %s", ok, err, get(hookRow.ID).State)
+	}
+	if ok, err := s.SetLiveState(ctx, 9999, -1, model.StateRunning, "", at); ok || err != nil {
+		t.Errorf("SetLiveState(9999) = %v, %v", ok, err)
+	}
+	for _, st := range []model.SessionState{model.StateStopped, model.StateEnded, "bogus"} {
+		if _, err := s.SetLiveState(ctx, resumed.ID, -1, st, "", at); err == nil {
+			t.Errorf("SetLiveState to %q: want error", st)
+		}
 	}
 
 	// TouchSession: last_event_at only.
@@ -1214,5 +1291,79 @@ func TestConnHandleGuard(t *testing.T) {
 		if connLayout(typ) {
 			t.Errorf("layout %v accepted", typ)
 		}
+	}
+}
+
+// TestOpenPrivate: a new database is the user's alone, umask 022 or not:
+// its dir 0700, the file and SQLite's -wal and -shm next to it 0600. An
+// existing database keeps its mode.
+func TestOpenPrivate(t *testing.T) {
+	old := syscall.Umask(0o022)
+	t.Cleanup(func() { syscall.Umask(old) })
+	s, path := openTest(t)
+	mkTask(t, s, "private", model.StatusActive, 0) // a write: the WAL is in use
+	for _, f := range []string{filepath.Dir(path), path, path + "-wal", path + "-shm"} {
+		fi, err := os.Stat(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fi.Mode().Perm()&0o077 != 0 {
+			t.Errorf("%s: mode %v, want no group or other bits", f, fi.Mode())
+		}
+	}
+	s.Close()
+
+	shared := filepath.Join(t.TempDir(), "shared.db")
+	if err := os.WriteFile(shared, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s2, err := Open(shared)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s2.Close()
+	if fi, err := os.Stat(shared); err != nil || fi.Mode().Perm() != 0o644 {
+		t.Errorf("existing %s: %v %v, want it kept 0644", shared, fi.Mode(), err)
+	}
+}
+
+// TestInstanceToken: every database gets its own random token (by
+// migration v14, an existing database too), which never changes.
+func TestInstanceToken(t *testing.T) {
+	ctx := context.Background()
+	s1, path := openTest(t)
+	tok, err := s1.InstanceToken(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tok) != 12 || strings.Trim(tok, "0123456789abcdef") != "" {
+		t.Fatalf("token %q, want 12 lowercase hex digits", tok)
+	}
+	if err := s1.Close(); err != nil {
+		t.Fatal(err)
+	}
+	again, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := again.InstanceToken(ctx); err != nil || got != tok {
+		t.Errorf("reopened: token %q (%v), want %q", got, err, tok)
+	}
+	again.Close()
+	s2, _ := openTest(t)
+	if other, err := s2.InstanceToken(ctx); err != nil || other == tok {
+		t.Errorf("another database: token %q (%v), want one other than %q", other, err, tok)
+	}
+
+	// A database from before v14 gets one when migrated.
+	old := filepath.Join(t.TempDir(), "atelier.db")
+	makeAtVersion(t, old, 13)
+	s3, err := Open(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s3.Close()
+	if got, err := s3.InstanceToken(ctx); err != nil || len(got) != 12 || got == tok {
+		t.Errorf("migrated from v13: token %q (%v)", got, err)
 	}
 }

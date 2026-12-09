@@ -11,7 +11,8 @@ import (
 // (symlinks to directories included) that are git repositories (IsRepo)
 // and whose names keep accepts (nil: every name). With first it stops at
 // the first one, in name order, and returns at most that one. An error
-// reading dir is returned as it is.
+// reading dir is returned as it is; if ctx is done before the answer is
+// known, the git it runs is stopped and ctx's error is returned.
 func ReposIn(ctx context.Context, dir string, keep func(name string) bool, first bool) ([]string, error) {
 	entries, err := os.ReadDir(dir) // sorted by name
 	if err != nil {
@@ -31,11 +32,12 @@ func ReposIn(ctx context.Context, dir string, keep func(name string) bool, first
 	names := []string{}
 	if first {
 		for _, name := range cands {
+			if IsRepo(ctx, filepath.Join(dir, name)) {
+				return append(names, name), nil
+			}
+			// Not a repo, or git was stopped: say which.
 			if err := ctx.Err(); err != nil {
 				return nil, err
-			}
-			if IsRepo(filepath.Join(dir, name)) {
-				return append(names, name), nil
 			}
 		}
 		return names, nil
@@ -52,7 +54,7 @@ func ReposIn(ctx context.Context, dir string, keep func(name string) bool, first
 		sem <- struct{}{}
 		go func(i int, path string) {
 			defer func() { <-sem; wg.Done() }()
-			ok[i] = IsRepo(path) // follows symlinks (os.Stat)
+			ok[i] = IsRepo(ctx, path) // follows symlinks (os.Stat)
 		}(i, filepath.Join(dir, name))
 	}
 	wg.Wait()

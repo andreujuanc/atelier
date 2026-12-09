@@ -18,7 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -29,6 +29,8 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+
+	"github.com/andreujuanc/atelier/internal/atomicfile"
 )
 
 // DefaultImage is atelier's shared task image, which `atl image build`
@@ -178,6 +180,11 @@ type Spec struct {
 	Workdir   string
 	Mounts    []Mount
 	Env       map[string]string
+	// Labels are put on the container, and are part of the hash: what the
+	// container must be replaced for when it changes though nothing else
+	// of its command line does (a file mounted at the same place replaced
+	// on the host by a rename, which a running container never sees).
+	Labels map[string]string
 	// NoPull: docker run never pulls the image (--pull=never); it must be
 	// on the daemon already, built or pulled by the user.
 	NoPull bool
@@ -186,6 +193,10 @@ type Spec struct {
 	// by one is stale for its image alone (Ensure: busy(true)). Not part of
 	// the hash.
 	PriorImages []string
+	// ImageID is the ID Image has now (ImageID), if the caller knows it
+	// already: Ensure then does not ask docker for it again. Not part of
+	// the hash.
+	ImageID string
 }
 
 // Hash identifies the spec; it is stored on the container (label
@@ -204,6 +215,9 @@ func (s Spec) runArgs(hash string) []string {
 	}
 	if hash != "" {
 		args = append(args, "--label", labelSpec+"="+hash)
+	}
+	for _, k := range slices.Sorted(maps.Keys(s.Labels)) {
+		args = append(args, "--label", k+"="+s.Labels[k])
 	}
 	if s.User != "" {
 		args = append(args, "--user", s.User)
@@ -447,22 +461,22 @@ exit $st`
 
 // ScriptArgs are the docker arguments that run a project's setup or
 // teardown script in the task container (by the full ID Ensure returned) as
-// user ("uid:gid"), in workdir, with env as its only variables besides the
-// container's own (whose DOCKER_HOST is the task's gate): nothing of the
-// docker client's environment goes in. run marks the script's processes
-// (ScriptVar) for KillScriptArgs; what the script leaves running ends when
-// it exits (scriptWrapper). No terminal, no stdin.
-func ScriptArgs(container, user, workdir string, env map[string]string, run, script string) []string {
+// user ("uid:gid"), in workdir, with the variables named in envKeys as its
+// only ones besides the container's own (whose DOCKER_HOST is the task's
+// gate): nothing else of the docker client's environment goes in. They are
+// passed on from that environment by name, so their values are on no
+// command line; an entry NAME=VALUE sets NAME to VALUE. run marks the
+// script's processes (ScriptVar, which envKeys cannot set) for
+// KillScriptArgs; what the script leaves running ends when it exits
+// (scriptWrapper). No terminal, no stdin.
+func ScriptArgs(container, user, workdir string, envKeys []string, run, script string) []string {
 	args := []string{"exec", "-u", user, "-w", workdir}
-	keys := make([]string, 0, len(env))
-	for k := range env {
-		if k != ScriptVar {
-			keys = append(keys, k)
-		}
-	}
+	keys := slices.DeleteFunc(slices.Clone(envKeys), func(k string) bool {
+		return k == ScriptVar || strings.HasPrefix(k, ScriptVar+"=")
+	})
 	sort.Strings(keys)
-	for _, k := range keys {
-		args = append(args, "-e", k+"="+env[k])
+	for _, k := range slices.Compact(keys) {
+		args = append(args, "-e", k)
 	}
 	return append(args, container, "sh", "-c", scriptWrapper, "atl-script", sessionScript, run, script)
 }
@@ -496,8 +510,14 @@ func Docker(ctx context.Context, args ...string) (string, error) {
 	return strings.TrimSpace(string(out)), nil
 }
 
+// noSuchObject is docker's (and the gate's) answer for an object that is
+// not there: "No such image: x", "No such container: x", "No such object:
+// x". It names the kind so that a failure to reach the daemon ("dial unix
+// ...: no such file or directory", "lookup ...: no such host") is no match.
+var noSuchObject = regexp.MustCompile(`(?i)\bno such (container|image|object|volume|network|exec)\b`)
+
 func noSuch(err error) bool {
-	return err != nil && strings.Contains(strings.ToLower(err.Error()), "no such")
+	return err != nil && noSuchObject.MatchString(err.Error())
 }
 
 // AgentContainer is the task container of a sandbox as Docker has it.
@@ -530,6 +550,15 @@ func (c AgentContainer) OlderThan(current string) bool {
 	return c.Image != "" && current != "" && current != c.Image
 }
 
+// onOldImage is OnOldImage for spec's image, by the ID spec has for it
+// (Spec.ImageID) if any.
+func (c AgentContainer) onOldImage(ctx context.Context, run Runner, spec Spec) bool {
+	if spec.ImageID != "" {
+		return c.OlderThan(spec.ImageID)
+	}
+	return c.OnOldImage(ctx, run, spec.Image)
+}
+
 // ImageID returns the ID of the image named image (docker image inspect),
 // docker's "No such" error (IsNoSuch) when it is not on the daemon.
 func ImageID(ctx context.Context, run Runner, image string) (string, error) {
@@ -551,12 +580,22 @@ var ErrNotAgent = errors.New("not atl's")
 // (IsNoSuch).
 func Agent(ctx context.Context, run Runner, id string) (AgentContainer, error) {
 	name := ContainerName(id)
-	out, err := run(ctx, "inspect", "--type", "container", "--format",
-		`{{.Id}} {{.State.Running}} {{.Image}} {{json .Config.Labels}}`, name)
+	out, err := run(ctx, "inspect", "--type", "container", "--format", agentFormat, name)
 	if err != nil {
 		return AgentContainer{}, err
 	}
-	fields := strings.SplitN(out, " ", 4)
+	return parseAgent(out, name, id)
+}
+
+// agentFormat is the docker inspect format of Agent and Agents: one line
+// per container, which parseAgent reads.
+const agentFormat = `{{.Id}} {{.State.Running}} {{.Image}} {{json .Config.Labels}}`
+
+// parseAgent reads line, docker inspect's answer (agentFormat) for the
+// container named name, and checks that it is the task container of
+// sandbox id (see Agent).
+func parseAgent(line, name, id string) (AgentContainer, error) {
+	fields := strings.SplitN(line, " ", 4)
 	var labels map[string]string
 	if len(fields) != 4 || json.Unmarshal([]byte(fields[3]), &labels) != nil || !fullID(fields[0]) {
 		return AgentContainer{}, fmt.Errorf("docker inspect %s: unexpected answer", name)
@@ -568,6 +607,83 @@ func Agent(ctx context.Context, run Runner, id string) (AgentContainer, error) {
 	return AgentContainer{ID: fields[0], Running: fields[1] == "true", Image: fields[2], Hash: labels[labelSpec]}, nil
 }
 
+// Agents is Agent for the sandboxes ids at once, in two docker calls
+// however many there are: docker ps lists the containers that carry the
+// atelier.agent label, and one docker inspect reads those named after one
+// of ids. A container removed in between is skipped: then each is
+// inspected alone, as docker's failure drops what it told of the others.
+// found has the task containers that pass Agent's check, by sandbox ID;
+// bad the error of each one that does not (wrapping ErrNotAgent) or whose
+// answer cannot be read. An id with no container is in neither; nor is
+// one whose container lacks the atelier.agent label altogether, which
+// Agent refuses (ErrNotAgent) and atl never uses. err is docker's
+// failure, with nothing else told.
+func Agents(ctx context.Context, run Runner, ids []string) (found map[string]AgentContainer, bad map[string]error, err error) {
+	found, bad = map[string]AgentContainer{}, map[string]error{}
+	if len(ids) == 0 {
+		return found, bad, nil
+	}
+	want := make(map[string]string, len(ids)) // container name → sandbox ID
+	for _, id := range ids {
+		want[ContainerName(id)] = id
+	}
+	out, err := run(ctx, "ps", "-a", "--no-trunc", "--filter", "label="+LabelAgent, "--format", "{{.ID}} {{.Names}}")
+	if err != nil {
+		return nil, nil, err
+	}
+	of := map[string]string{} // container ID → sandbox ID
+	var cids []string
+	for _, line := range strings.Split(out, "\n") {
+		cid, names, _ := strings.Cut(strings.TrimSpace(line), " ")
+		for _, n := range strings.Split(names, ",") {
+			if id, ok := want[n]; ok && of[cid] == "" {
+				of[cid] = id
+				cids = append(cids, cid)
+			}
+		}
+	}
+	if len(cids) == 0 {
+		return found, bad, nil
+	}
+	inspect := func(cids ...string) (string, error) {
+		return run(ctx, append([]string{"inspect", "--type", "container", "--format", agentFormat}, cids...)...)
+	}
+	out, err = inspect(cids...)
+	if IsNoSuch(err) {
+		var outs []string
+		for _, cid := range cids {
+			o, err := inspect(cid)
+			if IsNoSuch(err) {
+				continue
+			}
+			if err != nil {
+				return nil, nil, err
+			}
+			outs = append(outs, o)
+		}
+		out, err = strings.Join(outs, "\n"), nil
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, line := range strings.Split(out, "\n") {
+		if line == "" {
+			continue
+		}
+		cid, _, _ := strings.Cut(line, " ")
+		id, ok := of[cid]
+		if !ok {
+			return nil, nil, errors.New("docker inspect: unexpected answer")
+		}
+		if c, err := parseAgent(line, ContainerName(id), id); err != nil {
+			bad[id] = err
+		} else {
+			found[id] = c
+		}
+	}
+	return found, bad, nil
+}
+
 // fullID reports whether s is a full Docker object ID: 64 hex digits.
 func fullID(s string) bool {
 	if len(s) != 64 {
@@ -577,8 +693,10 @@ func fullID(s string) bool {
 	return err == nil
 }
 
-// IsNoSuch reports whether err is docker's "No such ..." (container, image,
-// object).
+// IsNoSuch reports whether err is docker's "No such <kind>" (container,
+// image, object, ...) error: the object is not there. An error reaching the
+// daemon is not one, even when it says "no such file or directory" or "no
+// such host".
 func IsNoSuch(err error) bool { return noSuch(err) }
 
 // Ensure makes the task container exist and run, and returns its full ID.
@@ -669,7 +787,7 @@ func Ensure(ctx context.Context, run Runner, spec Spec, busy func(imageOnly bool
 			specStale = false // only the image's name changed: OnOldImage below
 		}
 	}
-	if specStale || c.OnOldImage(ctx, run, spec.Image) {
+	if specStale || c.onOldImage(ctx, run, spec) {
 		if c.Running && busy != nil && busy(!specStale) {
 			if !specStale {
 				if err := spec.makeHomeOnce(ctx, run, c.ID); err != nil {
@@ -865,24 +983,10 @@ func installBin(src, runDir string) error {
 		return err
 	}
 	defer in.Close()
-	tmp, err := os.CreateTemp(filepath.Dir(dst), ".atl.tmp*")
-	if err != nil {
+	if err := atomicfile.WriteFrom(dst, in, 0o755); err != nil {
 		return err
 	}
-	defer os.Remove(tmp.Name()) // no-op after the rename
-	if _, err := io.Copy(tmp, in); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Chmod(0o755); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Chtimes(tmp.Name(), sfi.ModTime(), sfi.ModTime()); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), dst)
+	// src's times, set after the rename: a crash in between only costs the
+	// next launch another copy.
+	return os.Chtimes(dst, sfi.ModTime(), sfi.ModTime())
 }

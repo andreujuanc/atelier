@@ -10,7 +10,7 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/andreujuanc/atelier/internal/gen"
+	"github.com/andreujuanc/atelier/internal/atomicfile"
 	"github.com/andreujuanc/atelier/internal/gitx"
 	"github.com/andreujuanc/atelier/internal/model"
 )
@@ -113,10 +113,10 @@ func (a *App) writePin(name string, p originPin) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	if err := gen.WriteAtomic(path, append(data, '\n')); err != nil {
+	if err := atomicfile.Write(path, append(data, '\n'), 0o644); err != nil {
 		return fmt.Errorf("pin origin: %w", err)
 	}
 	return nil
@@ -146,12 +146,15 @@ func (a *App) RepinOrigin(ctx context.Context, name string) (old gitx.Origin, ha
 	old = pin.Origin
 	now, ok, err := gitx.CurrentOrigin(ctx, dir)
 	if err != nil {
-		return old, had, now, err
+		return old, had, now, fmt.Errorf("repo %s: %w", name, err)
 	}
 	if !ok {
 		return old, had, now, fmt.Errorf("repo %s has no origin URL (remote.origin.url)", name)
 	}
-	return old, had, now, a.writePin(name, originPin{Origin: now})
+	if err := a.writePin(name, originPin{Origin: now}); err != nil {
+		return old, had, now, fmt.Errorf("repo %s: %w", name, err)
+	}
+	return old, had, now, nil
 }
 
 // noOriginError is the error of a push, fetch or other operation (what) that
@@ -201,7 +204,13 @@ func (a *App) remoteOrigin(ctx context.Context, name, dir, what string, out io.W
 func (a *App) pinOrigins(ctx context.Context, t *model.Task) error {
 	for _, r := range t.Repos {
 		dir := a.Paths.RepoPath(r.Name)
-		if fileExists(a.Paths.OriginPin(r.Name)) || !gitx.IsRepo(dir) {
+		if fileExists(a.Paths.OriginPin(r.Name)) {
+			continue
+		}
+		if !gitx.IsRepo(ctx, dir) {
+			if err := ctx.Err(); err != nil { // git was stopped: dir may be a repo
+				return fmt.Errorf("repo %s: %w", r.Name, err)
+			}
 			continue
 		}
 		if _, _, err := a.pinOrigin(ctx, r.Name, dir, r.Mode == model.ModeRW); err != nil {
@@ -254,9 +263,9 @@ func (a *App) noteRefusal(repo, what string, err error) error {
 	}
 	log := a.Paths.RefusalLog()
 	a.warnf("repo %s: atl did not run %s: %s; `atl doctor` lists such settings (logged in %s)", repo, what, re.Hazard, log)
-	line := fmt.Sprintf("%s repo %s: refused %s in %s: %s\n", time.Now().UTC().Format(time.RFC3339), repo, what, re.Dir, re.Hazard)
-	if err := os.MkdirAll(filepath.Dir(log), 0o755); err == nil {
-		if f, err := os.OpenFile(log, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o644); err == nil {
+	line := fmt.Sprintf("%s repo %s: refused %s in %s: %s\n", a.now().UTC().Format(time.RFC3339), repo, what, re.Dir, re.Hazard)
+	if err := a.Paths.EnsureStateDir(); err == nil {
+		if f, err := os.OpenFile(log, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600); err == nil {
 			_, _ = f.WriteString(line)
 			_ = f.Close()
 		}

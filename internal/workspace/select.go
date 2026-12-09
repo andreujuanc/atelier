@@ -3,6 +3,7 @@ package workspace
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -87,13 +88,45 @@ func EnvDir() (string, error) {
 
 // Paths is config.Resolve with $ATL_WORKSPACE read as the CLI reads it
 // (EnvDir): for commands that run without selecting a workspace (the
-// hooks, the status line), whose $ATL_WORKSPACE may be a name.
+// hooks, the status line: see HookPaths), whose $ATL_WORKSPACE may be a
+// name.
 func Paths() (config.Paths, error) {
 	dir, err := EnvDir()
 	if err != nil {
 		return config.Paths{}, err
 	}
 	return config.ResolveIn(dir)
+}
+
+// HookPaths is Paths for the hooks and the status line, which skip the
+// CLI's setup: with $ATL_WORKSPACE unset, the workspace the current
+// directory is in (as Select picks it) is first loaded and applied to the
+// environment, as the CLI does (Open, Apply). So a Claude started in a
+// task directory from a shell atl did not set up works on that workspace's
+// database, hook.log, tasks and repos, not on the XDG ones. A current
+// directory in no workspace, or in a directory under the root without
+// atelier.toml, applies nothing: the paths are Paths'. The returned
+// Applied, nil when nothing was applied, undoes it (Undo).
+func HookPaths() (config.Paths, *Applied, error) {
+	var a *Applied
+	if os.Getenv(Var) == "" {
+		ws, by, err := Open("")
+		var none *NoneError
+		var notWs *NotWorkspaceError
+		switch {
+		case errors.As(err, &none), errors.As(err, &notWs):
+			// In no workspace: the XDG paths.
+		case err != nil:
+			return config.Paths{}, nil, err
+		default:
+			if a, err = Apply(ws, by); err != nil {
+				a.Undo()
+				return config.Paths{}, nil, err
+			}
+		}
+	}
+	p, err := Paths()
+	return p, a, err
 }
 
 // byNameOrPath resolves v, a workspace name or a path (anything with a '/'
@@ -173,7 +206,7 @@ func Open(flag string) (*Workspace, string, error) {
 		if err != nil {
 			return nil, "", err
 		}
-		return nil, "", &NoneError{Root: root, Names: Names(root)}
+		return nil, "", &NoneError{Root: root, Names: names(root)}
 	}
 	ws, err := Load(sel.Dir)
 	if err != nil {

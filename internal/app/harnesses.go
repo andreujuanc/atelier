@@ -4,9 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -207,42 +205,39 @@ func (a *App) HarnessReport(ctx context.Context, versions bool) (HarnessReport, 
 }
 
 // HarnessLogin says how harness n logs in for sandboxed sessions, and
-// whether it does: a login variable (Harness.LoginEnv) set where atl
-// runs, else what `atl harness login` stored. With the sandbox off,
-// sessions use the user's own login. A login variable in atelier.toml
-// would not count: atl never takes secrets from there.
+// whether it does (harnessLogin): a login variable (Harness.LoginEnv) set
+// where atl runs, else what `atl harness login` stored. With the sandbox
+// off, sessions use the user's own login.
 func (a *App) HarnessLogin(n harness.Name) (string, bool) {
 	if a.Sandbox == nil {
 		return "your own (sandbox off)", true
 	}
-	for _, k := range harness.MustGet(n).LoginEnv() {
-		if os.Getenv(k) != "" {
-			return "$" + k, true
-		}
+	l := a.harnessLogin(n)
+	what := "stored login"
+	if n == harness.Claude {
+		what = "stored token"
 	}
-	switch n {
-	case harness.Claude:
-		st, ok, err := a.loadToken()
-		switch {
-		case err != nil:
-			return "stored token unreadable", false
-		case !ok:
-			return "", false
-		case a.now().Sub(st.StoredAt) >= tokenLifetime:
-			// Over a year old: probably expired, but only Anthropic knows,
-			// so a warning (HarnessInfo.Warning, sandboxAuth), not a block.
-			return "stored token (" + st.StoredAt.Local().Format(time.DateOnly) + ", expired?)", true
-		}
-		return "stored token (" + st.StoredAt.Local().Format(time.DateOnly) + ")", true
-	case harness.Antigravity:
-		if tok := a.agyAuthToken(); tok != "" {
-			if fi, err := os.Stat(tok); err == nil {
-				return "stored login (" + fi.ModTime().Local().Format(time.DateOnly) + ")", true
-			}
-			return "stored login", true
-		}
+	switch {
+	case len(l.env) > 0:
+		return l.env[0], true
+	case l.err != nil:
+		return what + " unreadable", false
+	case !l.stored:
+		return "", false
 	}
-	return "", false
+	var notes []string
+	if on := l.storedOn(); on != "" {
+		notes = append(notes, on)
+	}
+	if l.expired {
+		// Over a year old: probably expired, but only Anthropic knows,
+		// so a warning (HarnessInfo.Warning, sandboxAuth), not a block.
+		notes = append(notes, "expired?")
+	}
+	if len(notes) > 0 {
+		what += " (" + strings.Join(notes, ", ") + ")"
+	}
+	return what, true
 }
 
 // harnessLoginErr is nil when harness n is logged in for new sessions
@@ -319,7 +314,9 @@ func (a *App) EnableHarness(n harness.Name) (bool, error) {
 
 // DisableHarness removes [harnesses.<n>] from the workspace's atelier.toml
 // (false when there was none) and, when n is the default there, the
-// default (clearedDefault). Removing the last enabled harness is refused.
+// default (clearedDefault), in one rewrite (workspace.DisableHarness): when
+// either cannot be removed, neither is. Removing the last enabled harness
+// is refused.
 func (a *App) DisableHarness(n harness.Name) (removed, clearedDefault bool, err error) {
 	if err := a.CheckManagedImage(); err != nil {
 		return false, false, err
@@ -331,20 +328,7 @@ func (a *App) DisableHarness(n harness.Name) (removed, clearedDefault bool, err 
 	if err := a.CheckRemovable(n, enabled); err != nil {
 		return false, false, err
 	}
-	if removed, err = workspace.DisableHarness(a.Workspace.Dir, string(n)); err != nil {
-		return false, false, err
-	}
-	c, err := workspace.ReadConfig(a.Workspace.Dir)
-	if err != nil {
-		return removed, false, err
-	}
-	if h, err := harness.Get(c.Harness); err == nil && h.Name() == n {
-		if err := workspace.UnsetHarness(a.Workspace.Dir); err != nil {
-			return removed, false, err
-		}
-		clearedDefault = true
-	}
-	return removed, clearedDefault, nil
+	return workspace.DisableHarness(a.Workspace.Dir, string(n))
 }
 
 // CheckRemovable refuses to disable n when it is the only harness of
@@ -420,7 +404,7 @@ func (a *App) HarnessSessions(ctx context.Context, n harness.Name) (live, stoppe
 	if err != nil {
 		return nil, nil, err
 	}
-	tags, err := a.Tmux.TaggedWindows(ctx)
+	wins, err := a.sessionWindows(ctx)
 	if err != nil {
 		return nil, nil, fmt.Errorf("find the running sessions: %w", err)
 	}
@@ -430,7 +414,7 @@ func (a *App) HarnessSessions(ctx context.Context, n harness.Name) (live, stoppe
 				continue
 			}
 			hs := HarnessSession{Task: t.Slug, Session: sessionName(s)}
-			if _, ok := tags[strconv.FormatInt(s.ID, 10)]; ok {
+			if _, ok := wins.window(s.ID); ok {
 				live = append(live, hs)
 			} else if s.State == model.StateStopped && s.ClaudeSessionID != "" {
 				stopped = append(stopped, hs)

@@ -45,7 +45,7 @@ var ErrLearningStatus = errors.New("not allowed from its status")
 
 const learningCols = `id, text, status, edited, created_at, updated_at, decided_at`
 
-func scanLearning(sc interface{ Scan(...any) error }) (Learning, error) {
+func scanLearning(sc scanner) (Learning, error) {
 	var l Learning
 	var created, updated, decided int64
 	if err := sc.Scan(&l.ID, &l.Text, &l.Status, &l.Edited, &created, &updated, &decided); err != nil {
@@ -56,6 +56,26 @@ func scanLearning(sc interface{ Scan(...any) error }) (Learning, error) {
 		l.DecidedAt = msTime(decided)
 	}
 	return l, nil
+}
+
+// occurrenceCols are the learning_occurrences columns scanOccurrence
+// reads, in its order, with the table aliased o.
+const occurrenceCols = `o.key, o.learning_id, o.task_id, o.item_id, o.session, o.at, o.strength, o.polarity, o.quote, o.text`
+
+// scanOccurrence scans a row of occurrenceCols, followed by the task's
+// slug if withSlug.
+func scanOccurrence(sc scanner, withSlug bool) (LearningOccurrence, error) {
+	var o LearningOccurrence
+	var at int64
+	dest := []any{&o.Key, &o.LearningID, &o.TaskID, &o.ItemID, &o.Session, &at, &o.Strength, &o.Polarity, &o.Quote, &o.Text}
+	if withSlug {
+		dest = append(dest, &o.TaskSlug)
+	}
+	if err := sc.Scan(dest...); err != nil {
+		return LearningOccurrence{}, err
+	}
+	o.At = msTime(at)
+	return o, nil
 }
 
 // ListLearnings returns every learning, by id.
@@ -97,7 +117,7 @@ func (s *Store) GetLearning(ctx context.Context, id int64) (Learning, error) {
 // every learning when id is 0, with their task's slug, oldest first (by
 // at, then key).
 func (s *Store) ListLearningOccurrences(ctx context.Context, id int64) ([]LearningOccurrence, error) {
-	q := `SELECT o.key, o.learning_id, o.task_id, t.slug, o.item_id, o.session, o.at, o.strength, o.polarity, o.quote, o.text
+	q := `SELECT ` + occurrenceCols + `, t.slug
 		FROM learning_occurrences o JOIN tasks t ON t.id = o.task_id`
 	var args []any
 	if id != 0 {
@@ -111,12 +131,10 @@ func (s *Store) ListLearningOccurrences(ctx context.Context, id int64) ([]Learni
 	defer rows.Close()
 	var out []LearningOccurrence
 	for rows.Next() {
-		var o LearningOccurrence
-		var at int64
-		if err := rows.Scan(&o.Key, &o.LearningID, &o.TaskID, &o.TaskSlug, &o.ItemID, &o.Session, &at, &o.Strength, &o.Polarity, &o.Quote, &o.Text); err != nil {
+		o, err := scanOccurrence(rows, true)
+		if err != nil {
 			return nil, err
 		}
-		o.At = msTime(at)
 		out = append(out, o)
 	}
 	return out, rows.Err()
@@ -261,19 +279,17 @@ func writeInjection(ctx context.Context, tx *sql.Tx, render InjectionRenderer) e
 	}
 	var occs []LearningOccurrence
 	if len(accepted) > 0 {
-		rows, err := tx.QueryContext(ctx, `SELECT key, learning_id, task_id, item_id, session, at, strength, polarity, quote, text
-			FROM learning_occurrences WHERE learning_id IN (SELECT id FROM learnings WHERE status = 'accepted') ORDER BY at, key`)
+		rows, err := tx.QueryContext(ctx, `SELECT `+occurrenceCols+`
+			FROM learning_occurrences o WHERE o.learning_id IN (SELECT id FROM learnings WHERE status = 'accepted') ORDER BY o.at, o.key`)
 		if err != nil {
 			return err
 		}
 		for rows.Next() {
-			var o LearningOccurrence
-			var at int64
-			if err := rows.Scan(&o.Key, &o.LearningID, &o.TaskID, &o.ItemID, &o.Session, &at, &o.Strength, &o.Polarity, &o.Quote, &o.Text); err != nil {
+			o, err := scanOccurrence(rows, false)
+			if err != nil {
 				rows.Close()
 				return err
 			}
-			o.At = msTime(at)
 			occs = append(occs, o)
 		}
 		rows.Close()
@@ -319,8 +335,11 @@ func (s *Store) SetLearningStatus(ctx context.Context, id int64, from []string, 
 }
 
 // setStatus moves learning id to status to in tx if its status is one of
-// from, and reports whether it did.
+// from, and reports whether it did. No status is in an empty from.
 func setStatus(ctx context.Context, tx *sql.Tx, id int64, from []string, to string, decide bool) (bool, error) {
+	if len(from) == 0 {
+		return false, nil
+	}
 	t := toMS(now())
 	q := `UPDATE learnings SET status = ?, updated_at = ?`
 	args := []any{to, t}

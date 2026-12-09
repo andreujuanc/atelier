@@ -103,17 +103,22 @@ exec sleep 300
 		out:  out,
 		sock: sock,
 	}
-	// Harness binaries are looked for in the test's bin only (a test adds
-	// bin/agy), never in the PATH of the machine the tests run on.
-	e.app.LookPath = func(file string) (string, error) {
+	e.app.LookPath = binLookPath(bin)
+	e.startServer(t)
+	return e
+}
+
+// binLookPath is an App.LookPath that looks for harness binaries in the
+// test's bin only (a test adds bin/agy), never in the PATH of the machine the
+// tests run on (which may have a real claude or agy).
+func binLookPath(bin string) func(string) (string, error) {
+	return func(file string) (string, error) {
 		p := filepath.Join(bin, file)
 		if fi, err := os.Stat(p); err == nil && !fi.IsDir() {
 			return p, nil
 		}
 		return "", exec.ErrNotFound
 	}
-	e.startServer(t)
-	return e
 }
 
 // startServer starts the test tmux server with -f /dev/null (neither
@@ -173,6 +178,22 @@ func (e *env) session(t *testing.T, id int64) *model.Session {
 		t.Fatal(err)
 	}
 	return s
+}
+
+// tag is the @atl_session tag of session id's windows (App.windowTag).
+func (e *env) tag(t *testing.T, id int64) string {
+	t.Helper()
+	return windowTagOf(t, e.app, id)
+}
+
+// windowTagOf is a.windowTag(id), failing t on an error.
+func windowTagOf(t *testing.T, a *App, id int64) string {
+	t.Helper()
+	tag, err := a.windowTag(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tag
 }
 
 // argv waits for the stub's argv record of session id.
@@ -244,7 +265,7 @@ func TestNewSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if tags[strconv.FormatInt(s.ID, 10)] != got.TmuxTarget {
+	if tags[e.tag(t, s.ID)] != got.TmuxTarget {
 		t.Fatalf("tags = %v, want %d → %s", tags, s.ID, got.TmuxTarget)
 	}
 	if name := e.tmux(t, "display-message", "-p", "-t", got.TmuxTarget, "#{session_name}:#{window_name}"); name != "atl-fix-login:"+got.Name {
@@ -348,17 +369,20 @@ func TestRecover(t *testing.T) {
 		t.Fatal(err)
 	}
 	old := time.Now().Add(-time.Hour)
-	mk := func(st model.SessionState, target string, created time.Time) *model.Session {
-		s := &model.Session{TaskID: task.ID, State: st, TmuxTarget: target, CreatedAt: created, LastEventAt: created}
+	mk := func(st model.SessionState, target, cid string, created time.Time) *model.Session {
+		s := &model.Session{TaskID: task.ID, State: st, TmuxTarget: target, ClaudeSessionID: cid, CreatedAt: created, LastEventAt: created}
 		if err := e.app.Store.CreateSession(ctx, s); err != nil {
 			t.Fatal(err)
 		}
 		return s
 	}
-	ended := mk(model.StateEnded, "@99", old)
-	waiting := mk(model.StateWaiting, "@98", old)    // window long gone
-	launching := mk(model.StateIdle, "", time.Now()) // NewSession mid-launch
-	foreign := mk(model.StateRunning, "", old)       // hook row: claude not launched by atl
+	ended := mk(model.StateEnded, "@99", "", old)
+	waiting := mk(model.StateWaiting, "@98", "", old) // window long gone
+	// Hook rows (a Claude atl did not launch): no window tells about them.
+	idleForeign := mk(model.StateIdle, "", "by-hand", time.Now())
+	foreign := mk(model.StateRunning, "", "nested", old)
+	stale := mk(model.StateWaiting, "", "gone", time.Now().Add(-staleHookSession-time.Minute)) // ended
+	noID := mk(model.StateIdle, "", "", time.Now())                                            // ended: no event finds it
 
 	e.argv(t, s1.ID)
 	e.tmux(t, "kill-window", "-t", e.session(t, s1.ID).TmuxTarget)
@@ -378,8 +402,10 @@ func TestRecover(t *testing.T) {
 		{s2.ID, model.StateIdle},
 		{ended.ID, model.StateEnded},
 		{waiting.ID, model.StateStopped},
-		{launching.ID, model.StateIdle},
+		{idleForeign.ID, model.StateIdle},
 		{foreign.ID, model.StateRunning},
+		{stale.ID, model.StateEnded},
+		{noID.ID, model.StateEnded},
 	} {
 		if got := e.session(t, c.id); got.State != c.want {
 			t.Errorf("session %d: state %s, want %s", c.id, got.State, c.want)
@@ -400,7 +426,7 @@ func TestRecover(t *testing.T) {
 	if got := e.session(t, s2.ID); got.State != model.StateStopped {
 		t.Errorf("s2 state %s", got.State)
 	}
-	for _, id := range []int64{launching.ID, foreign.ID} {
+	for _, id := range []int64{idleForeign.ID, foreign.ID} {
 		if got := e.session(t, id); !got.State.Live() {
 			t.Errorf("session %d without tmux target touched by Recover: %s", id, got.State)
 		}
@@ -482,7 +508,7 @@ func TestResume(t *testing.T) {
 		t.Fatalf("resumed session = %+v (old target %s)", got, oldTarget)
 	}
 	tags, _ := e.app.Tmux.TaggedWindows(ctx)
-	if tags[strconv.FormatInt(s1.ID, 10)] != got.TmuxTarget || len(tags) != 1 {
+	if tags[e.tag(t, s1.ID)] != got.TmuxTarget || len(tags) != 1 {
 		t.Errorf("tags = %v", tags)
 	}
 	want := []string{"--resume=cid-1", "--add-dir=" + e.app.Paths.RepoPath("docs")}
@@ -668,7 +694,7 @@ func TestUserTmuxOptions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]string{strconv.FormatInt(s1.ID, 10): got.TmuxTarget, strconv.FormatInt(s2.ID, 10): s2.TmuxTarget}
+	want := map[string]string{e.tag(t, s1.ID): got.TmuxTarget, e.tag(t, s2.ID): s2.TmuxTarget}
 	if !reflect.DeepEqual(tags, want) {
 		t.Errorf("tags = %v, want %v", tags, want)
 	}
@@ -780,8 +806,66 @@ func TestOpenDeadWindow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := map[string]string{strconv.FormatInt(live[0].ID, 10): live[0].TmuxTarget}; !reflect.DeepEqual(tags, want) {
+	if want := map[string]string{e.tag(t, live[0].ID): live[0].TmuxTarget}; !reflect.DeepEqual(tags, want) {
 		t.Errorf("live tags = %v, want %v", tags, want)
+	}
+}
+
+// TestOpenResumeRecoversOnce checks that an Open resuming a crashed session
+// runs Recover once, not again inside the resume: with another task live,
+// every Recover lists tmux's panes, so Open lists them only for its Recover,
+// the resume's live-window check and its own final live-window check.
+func TestOpenResumeRecoversOnce(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	e.task(t, "t", model.StatusActive, true)
+	e.task(t, "u", model.StatusActive, true)
+	s, err := e.app.NewSession(ctx, "t", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.argv(t, s.ID)
+	s.ClaudeSessionID = "cid-1"
+	if err := e.app.Store.UpdateSession(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	u, err := e.app.NewSession(ctx, "u", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.argv(t, u.ID)
+	// t's agent and tmux session go; u's stay live.
+	e.tmux(t, "kill-session", "-t", "=atl-t")
+	os.Remove(filepath.Join(e.out, fmt.Sprintf("argv-%d", s.ID)))
+
+	// A tmux that logs its subcommands.
+	real, err := exec.LookPath("tmux")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	log := filepath.Join(t.TempDir(), "tmux.log")
+	wrapper := fmt.Sprintf("#!/bin/sh\necho \"$*\" >>%q\nexec %q \"$@\"\n", log, real)
+	if err := os.WriteFile(filepath.Join(bin, "tmux"), []byte(wrapper), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	if _, err := e.app.Open(ctx, "t", ""); err != nil {
+		t.Fatal(err)
+	}
+	if argv := e.argv(t, s.ID); !reflect.DeepEqual(argv, []string{"--resume=cid-1"}) {
+		t.Errorf("argv after Open = %q, want a resume", argv)
+	}
+	if got := e.session(t, s.ID); got.State != model.StateIdle {
+		t.Errorf("session after Open = %+v, want idle", got)
+	}
+	data, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(string(data), "list-panes -a"); n != 3 {
+		t.Errorf("Open listed tmux panes %d times, want 3:\n%s", n, data)
 	}
 }
 
@@ -883,7 +967,7 @@ func TestResumeConcurrent(t *testing.T) {
 	tags, _ := e.app.Tmux.TaggedWindows(ctx)
 	for _, id := range ids {
 		got := e.session(t, id)
-		if got.State != model.StateIdle || tags[strconv.FormatInt(id, 10)] != got.TmuxTarget {
+		if got.State != model.StateIdle || tags[e.tag(t, id)] != got.TmuxTarget {
 			t.Errorf("session %d = %+v, tags %v", id, got, tags)
 		}
 	}
@@ -1063,67 +1147,49 @@ func TestSlowLaunchBlocksOnlyClose(t *testing.T) {
 // Adding a repo waits for a launch under way: the launch has read the
 // task's repos, so a repo added under it would not be seen by its session
 // (no --add-dir, no mount) and no restart would be asked for.
-func TestAddRepoWaitsForLaunch(t *testing.T) {
-	adds := map[string]func(e *env, ctx context.Context) error{
-		"AddRepo": func(e *env, ctx context.Context) error {
-			_, err := e.app.AddRepo(ctx, "t", RepoArg{Name: "docs", Mode: model.ModeRO}, true)
-			return err
-		},
-		"AddRepos": func(e *env, ctx context.Context) error {
-			_, err := e.app.AddRepos(ctx, "t", []RepoArg{{Name: "docs", Mode: model.ModeRO}}, AddOpts{NoFetch: true})
-			return err
-		},
+func TestAddReposWaitsForLaunch(t *testing.T) {
+	e, _ := sandboxEnv(t)
+	ctx := context.Background()
+	task := e.task(t, "t", model.StatusActive, true)
+	gitInit(t, e.app.Paths.RepoPath("docs"))
+	entered, release := make(chan struct{}), make(chan struct{})
+	e.app.StartGate = func(string, string, int64, string, string, []string) error {
+		select {
+		case <-entered:
+		default:
+			close(entered)
+			<-release
+		}
+		return nil
 	}
-	for name, add := range adds {
-		t.Run(name, func(t *testing.T) {
-			e, _ := sandboxEnv(t)
-			ctx := context.Background()
-			task := e.task(t, "t", model.StatusActive, true)
-			gitInit(t, e.app.Paths.RepoPath("docs"))
-			entered, release := make(chan struct{}), make(chan struct{})
-			e.app.StartGate = func(string, string, int64, string, string, []string) error {
-				select {
-				case <-entered:
-				default:
-					close(entered)
-					<-release
-				}
-				return nil
-			}
-			launched := make(chan struct{})
-			go func() {
-				_, err := e.app.NewSession(ctx, task.Slug, "")
-				if err != nil {
-					t.Error(err)
-				}
-				close(launched)
-			}()
-			<-entered
-			added := make(chan error, 1)
-			go func() { added <- add(e, ctx) }()
-			select {
-			case err := <-added:
-				close(release)
-				<-launched
-				t.Fatalf("%s did not wait for the launch: %v", name, err)
-			case <-time.After(300 * time.Millisecond):
-			}
-			close(release)
-			<-launched
-			err := <-added
-			if name == "AddRepo" {
-				if !errors.Is(err, ErrRestartNeeded) {
-					t.Fatalf("AddRepo after the launch: %v", err)
-				}
-				return
-			}
-			// AddRepos restarts the session that started meanwhile, or says it is busy.
-			if err != nil {
-				var busy *BusyError
-				if !errors.As(err, &busy) {
-					t.Fatal(err)
-				}
-			}
-		})
+	launched := make(chan struct{})
+	go func() {
+		_, err := e.app.NewSession(ctx, task.Slug, "")
+		if err != nil {
+			t.Error(err)
+		}
+		close(launched)
+	}()
+	<-entered
+	added := make(chan error, 1)
+	go func() {
+		_, err := e.app.AddRepos(ctx, "t", []RepoArg{{Name: "docs", Mode: model.ModeRO}}, AddOpts{NoFetch: true})
+		added <- err
+	}()
+	select {
+	case err := <-added:
+		close(release)
+		<-launched
+		t.Fatalf("AddRepos did not wait for the launch: %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	close(release)
+	<-launched
+	// AddRepos restarts the session that started meanwhile, or says it is busy.
+	if err := <-added; err != nil {
+		var busy *BusyError
+		if !errors.As(err, &busy) {
+			t.Fatal(err)
+		}
 	}
 }

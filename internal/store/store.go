@@ -209,6 +209,31 @@ CREATE INDEX learning_skips_task ON learning_skips(task_id);`,
 	// (the repo has no origin; model.TaskRepo.BaseLocal). Every base from
 	// before is origin's.
 	`ALTER TABLE task_repos ADD COLUMN base_local INTEGER NOT NULL DEFAULT 0;`,
+	// v14: a random token naming this database (one row, never changed):
+	// the tmux windows of its sessions are tagged <token>:<sessions.id>
+	// (see InstanceToken), so that workspaces sharing a tmux server, whose
+	// session ids repeat, tell their windows apart.
+	`CREATE TABLE instance (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  token TEXT NOT NULL
+);
+INSERT INTO instance (id, token) VALUES (1, lower(hex(randomblob(6))));`,
+	// v15: the agents of a Claude Code session with a permission prompt
+	// open (agent_id: a subagent's id, "" for the main agent; see
+	// Store.OpenPrompt): the session stays waiting until each of them
+	// runs a tool again.
+	`CREATE TABLE session_prompts (
+  session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  agent_id TEXT NOT NULL,
+  PRIMARY KEY (session_id, agent_id)
+);`,
+	// v16: indexes for what Recover (every atl command, every few seconds
+	// in the TUI) and task creation look up, so they do not scan every
+	// session or task ever made: the live sessions (a partial index, only
+	// as large as they are; SQLite uses it for a query whose WHERE has the
+	// very same term, see liveState) and the tasks by status.
+	`CREATE INDEX sessions_live ON sessions(id) WHERE state IN ('running', 'waiting', 'idle');
+CREATE INDEX tasks_status ON tasks(status);`,
 }
 
 // maxSessionTranscripts caps the session_transcripts rows of one session
@@ -222,13 +247,13 @@ var migrationSteps = map[int]func(context.Context, *sql.Tx) error{
 	6: backfillNoteLinesV1, // v7
 }
 
-// DefaultBusyTimeout is how long Open waits on a locked database.
-const DefaultBusyTimeout = 3 * time.Second
+// defaultBusyTimeout is how long Open waits on a locked database.
+const defaultBusyTimeout = 3 * time.Second
 
 // Open opens (creating if needed) the database at path, creating its parent
 // directory, and applies pending migrations. It is
-// OpenWithTimeout(path, DefaultBusyTimeout).
-func Open(path string) (*Store, error) { return OpenWithTimeout(path, DefaultBusyTimeout) }
+// OpenWithTimeout(path, defaultBusyTimeout).
+func Open(path string) (*Store, error) { return OpenWithTimeout(path, defaultBusyTimeout) }
 
 // OpenWithTimeout is Open with an explicit busy timeout: how long a
 // statement waits for a lock held by another connection before failing
@@ -253,8 +278,18 @@ func OpenWithTimeout(path string, busy time.Duration) (*Store, error) {
 	if strings.ContainsRune(path, '?') {
 		return nil, fmt.Errorf("store: database path %q must not contain '?'", path)
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, fmt.Errorf("store: create db dir: %w", err)
+	}
+	// SQLite would create a missing database 0644; created here first it is
+	// 0600, and SQLite gives its -wal and -shm the database file's mode. With
+	// O_EXCL an existing path, a symlink included, is left as it is.
+	if f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600); err == nil {
+		if err := f.Close(); err != nil {
+			return nil, fmt.Errorf("store: create %s: %w", path, err)
+		}
+	} else if !errors.Is(err, os.ErrExist) {
+		return nil, fmt.Errorf("store: create %s: %w", path, err)
 	}
 	q := url.Values{}
 	q.Add("_pragma", fmt.Sprintf("busy_timeout(%d)", busy.Milliseconds()))
@@ -440,6 +475,17 @@ func (s *Store) migrate(ctx context.Context) error {
 	return tx.Commit()
 }
 
+// InstanceToken returns the random token naming this database (made by
+// migration v14 and never changed; 12 lowercase hex digits): what tells
+// its sessions' tmux windows from another workspace's on the same server.
+func (s *Store) InstanceToken(ctx context.Context) (string, error) {
+	var tok string
+	if err := s.db.QueryRowContext(ctx, "SELECT token FROM instance WHERE id = 1").Scan(&tok); err != nil {
+		return "", fmt.Errorf("store: instance token: %w", err)
+	}
+	return tok, nil
+}
+
 // userVersion reads PRAGMA user_version, failing if the schema is newer
 // than this binary supports.
 func userVersion(ctx context.Context, q interface {
@@ -478,6 +524,22 @@ type scanner interface {
 // placeholders returns "?,?,...,?" with n entries.
 func placeholders(n int) string {
 	return strings.TrimSuffix(strings.Repeat("?,", n), ",")
+}
+
+// inSet returns the condition "col IN ('a', 'b', ...)" over the values of
+// all (in their order) that keep accepts, e.g. the open statuses of
+// model.AllStatuses: a set the model defines (model.Status.Open,
+// model.SessionState.Live) is spelled out from it, not in a literal of its
+// own that could drift. The values are the model's constants, so quoting
+// them inline is safe.
+func inSet[T ~string](col string, all []T, keep func(T) bool) string {
+	var q []string
+	for _, v := range all {
+		if keep(v) {
+			q = append(q, "'"+string(v)+"'")
+		}
+	}
+	return col + " IN (" + strings.Join(q, ", ") + ")"
 }
 
 // execOne runs a statement on the row what id (an UPDATE or DELETE by id),

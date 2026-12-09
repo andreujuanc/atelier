@@ -16,6 +16,7 @@ import (
 	"github.com/andreujuanc/atelier/internal/learn"
 	"github.com/andreujuanc/atelier/internal/model"
 	"github.com/andreujuanc/atelier/internal/palette"
+	"github.com/andreujuanc/atelier/internal/textutil"
 )
 
 // dotFor returns the glyph (one cell) and style of a task row's state dot.
@@ -566,7 +567,7 @@ func (m *Model) infoLines(t *app.TaskView, w int) []string {
 	if p := clean(task.Project); p != "" {
 		kv("project", lipgloss.NewStyle().Foreground(purple).Render(p))
 	}
-	kv("branch", orDash(clean(task.Branch)))
+	kv("branch", textutil.OrDash(clean(task.Branch)))
 	kv("ports", "+"+strconv.Itoa(task.PortOffset))
 	kv("dir", clean(m.be.TaskDir(task.Slug)))
 	if d := clean(firstLine(task.Description)); d != "" {
@@ -703,13 +704,6 @@ func taskTitle(t model.Task) string {
 	return clean(t.Slug)
 }
 
-func orDash(s string) string {
-	if s == "" {
-		return "-"
-	}
-	return s
-}
-
 // statusLines is the status line; an error too long for it is shown whole
 // instead, wrapped to at most rows rows (the last cut short if it needs
 // more), under a row of what is in progress, if anything.
@@ -833,22 +827,44 @@ func (c *confirmState) lines(w, h int) []string {
 		last = append(last, wrap("Tick the box with space to confirm.", markStyle)...)
 	}
 	blocks = append(blocks, last)
-	join := func(sep bool) []string {
-		var out []string
-		for i, b := range blocks {
-			if sep && i > 0 {
-				out = append(out, "")
-			}
-			out = append(out, b...)
-		}
-		return out
-	}
-	out := join(true)
+	out := joinBlocks(blocks, true)
 	if len(out) > h {
-		out = join(false)
+		out = joinBlocks(blocks, false)
 	}
 	if len(out) > h {
 		out = out[len(out)-h:] // keep the box visible on very short terminals
+	}
+	return out
+}
+
+// joinBlocks joins a dialog's blocks of lines, the empty ones skipped,
+// with a blank line between two when sep is set (unset, to save lines on
+// a short terminal).
+func joinBlocks(blocks [][]string, sep bool) []string {
+	var out []string
+	for _, b := range blocks {
+		if len(b) == 0 {
+			continue
+		}
+		if sep && len(out) > 0 {
+			out = append(out, "")
+		}
+		out = append(out, b...)
+	}
+	return out
+}
+
+// keepTail cuts a dialog's lines out to at most h, keeping their last k
+// (its keys): the lines just above those go first, then, when even the k
+// do not fit, the top of what is left.
+func keepTail(out []string, k, h int) []string {
+	if len(out) <= h {
+		return out
+	}
+	k = min(k, len(out))
+	out = append(out[:max(h-k, 0)], out[len(out)-k:]...)
+	if len(out) > h {
+		out = out[len(out)-h:]
 	}
 	return out
 }
@@ -886,7 +902,7 @@ type helpItem struct{ key, desc string }
 
 // listHelp is the help of the task list: its keys.
 var listHelp = []helpItem{
-	{"n", "new"}, {"enter", "open"}, {"s", "session"}, {"r", "resume"}, {"a", "add repo"},
+	{"n", "new"}, {"enter", "open"}, {"s", "session"}, {"r", "resume"}, {"a", "repos"},
 	{"m", "notes"}, {"t", "rename"}, {"d", "done"}, {"c", "cancel"}, {"p", "pr"}, {"D", "diff"},
 	{"A", "assistant"}, {"1-5", "status"}, {"/", "filter"}, {"w", "workspace"}, {"q", "quit"},
 }
@@ -1107,7 +1123,6 @@ func (m *Model) overlay(w, h int) *dialog {
 type dialog struct {
 	lines []string // the box, border included
 	w     int      // its width
-	top   bool     // placed near the top rather than centred
 }
 
 // box frames content (inner width iw) as a dialog titled title in colour c.
@@ -1146,9 +1161,6 @@ func composite(lines []string, d *dialog, w int) []string {
 	}
 	x := max((w-d.w)/2, 0)
 	y := max((h-bh)/2, 0)
-	if d.top {
-		y = min(1, h-bh)
-	}
 	bd := lipgloss.NewStyle().Foreground(faint)
 	out := make([]string, h)
 	for i, l := range lines {
@@ -1201,7 +1213,7 @@ var helpSections = []helpSection{
 	{"Learning", []helpItem{{"L", "review learnings"}, {"l", "run atl learn (asks first)"}}},
 	{"Sessions", []helpItem{{"enter", "open (attach or pick)"}, {"s", "new session"}, {"r", "resume stopped sessions"},
 		{"S", "restart onto a new container (the image as it is now)"}, {"A", "the atelier assistant"}}},
-	{"Moving", []helpItem{{"↑/↓ j/k", "move"}, {"pgup/pgdn", "page"}, {"/", "filter by slug or title (esc clears)"},
+	{"Moving", []helpItem{{"↑/↓ j/k", "move"}, {"pgup/pgdn", "page"}, {"home/end", "first/last task"}, {"/", "filter by slug or title (esc clears)"},
 		{"w", "switch workspace"}, {"U", "update atl (when the top bar offers it)"},
 		{"q", "quit"}}},
 	// Last: a short screen cuts the end, and these are for the first run.

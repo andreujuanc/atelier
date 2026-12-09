@@ -24,6 +24,14 @@ var statusOrder = func() string {
 	return b.String()
 }()
 
+// openStatus and closedStatus are the conditions on tasks that a task is
+// open (model.Status.Open: backlog, active, review) or closed (done,
+// cancelled).
+var (
+	openStatus   = inSet("status", model.AllStatuses, model.Status.Open)
+	closedStatus = inSet("status", model.AllStatuses, func(st model.Status) bool { return !st.Open() })
+)
+
 func scanTask(sc scanner) (*model.Task, error) {
 	var t model.Task
 	var status string
@@ -64,14 +72,16 @@ type Avoid struct {
 	// SlugTaken, if not nil, reports whether a candidate slug is taken
 	// outside the database (its task dir or branch exists, say). It is
 	// called inside the write transaction for each candidate the database
-	// leaves free; an error aborts the insert.
+	// leaves free, so it must be fast and must not block (no subprocesses:
+	// other writers, hooks included, wait on the lock meanwhile); an error
+	// aborts the insert.
 	SlugTaken func(slug string) (bool, error)
 }
 
 // CreateTaskAutoPort inserts t and its repos like CreateTask, but first
 // allocates, inside the same BEGIN IMMEDIATE transaction, the lowest port
 // offset free of this database's open tasks and of avoid.PortOffsets (as
-// NextPortOffset) and a unique slug derived from t.Slug (as UniqueSlug,
+// NextPortOffset) and a unique slug derived from t.Slug (as uniqueSlug,
 // also skipping the slugs avoid.SlugTaken reports), so concurrent callers
 // on this database never get the same slug or offset. It sets t.ID,
 // t.Slug, t.Branch ("atl/"+slug), t.PortOffset and timestamps.
@@ -379,7 +389,7 @@ func (s *Store) ReopenTask(ctx context.Context, id int64, to model.Status, rebas
 	}
 	defer tx.Rollback()
 	res, err := tx.ExecContext(ctx, `UPDATE tasks SET status = ?, updated_at = ?
-		WHERE id = ? AND status IN ('done', 'cancelled')`, string(to), toMS(now()), id)
+		WHERE id = ? AND `+closedStatus, string(to), toMS(now()), id)
 	if err != nil {
 		return err
 	}
@@ -425,20 +435,10 @@ func (s *Store) UpdateTaskTitle(ctx context.Context, id int64, title string) err
 		title, toMS(now()), id)
 }
 
-// TouchTask sets a task's updated_at to now.
-func (s *Store) TouchTask(ctx context.Context, id int64) error {
-	return s.execOne(ctx, "task", id, `UPDATE tasks SET updated_at = ? WHERE id = ?`, toMS(now()), id)
-}
-
-// UniqueSlug returns base if no task uses it, else the first free of
-// base-2, base-3, ... Results never exceed 40 chars: base is trimmed (along
-// with any trailing "-") to make room for the suffix.
-func (s *Store) UniqueSlug(ctx context.Context, base string) (string, error) {
-	return uniqueSlug(ctx, s.db, base, nil)
-}
-
-// uniqueSlug is UniqueSlug within q; a slug for which also (if not nil)
-// returns true is taken too.
+// uniqueSlug returns base if no task in q uses it, else the first free of
+// base-2, base-3, ...; a slug for which also (if not nil) returns true is
+// taken too. Results never exceed 40 chars: base is trimmed (along with any
+// trailing "-") to make room for the suffix.
 func uniqueSlug(ctx context.Context, q querier, base string, also func(string) (bool, error)) (string, error) {
 	taken := func(slug string) (bool, error) {
 		var one int
@@ -483,15 +483,12 @@ func (s *Store) NextPortOffset(ctx context.Context, reserved ...int) (int, error
 	return nextPortOffset(ctx, s.db, reserved)
 }
 
+// openPortOffsetsQuery is nextPortOffset's query, the port offsets of the
+// open tasks.
+var openPortOffsetsQuery = `SELECT DISTINCT port_offset FROM tasks WHERE ` + openStatus
+
 func nextPortOffset(ctx context.Context, q querier, reserved []int) (int, error) {
-	var open []any
-	for _, st := range model.AllStatuses {
-		if st.Open() {
-			open = append(open, string(st))
-		}
-	}
-	rows, err := q.QueryContext(ctx,
-		`SELECT DISTINCT port_offset FROM tasks WHERE status IN (`+placeholders(len(open))+`)`, open...)
+	rows, err := q.QueryContext(ctx, openPortOffsetsQuery)
 	if err != nil {
 		return 0, err
 	}
@@ -529,7 +526,8 @@ var ErrTaskClosed = errors.New("task is closed")
 // and bumps the task's updated_at, in one transaction. It returns
 // ErrNotFound for an unknown task, ErrTaskClosed if the task is not open
 // (backlog, active or review) and ErrDuplicate if the task already has a
-// repo named r.Name.
+// repo named r.Name; ErrNotFound and ErrTaskClosed take precedence over
+// ErrDuplicate.
 func (s *Store) AddTaskRepo(ctx context.Context, taskID int64, r model.TaskRepo) error {
 	if r.Name == "" {
 		return errors.New("store: task repo name is empty")
@@ -542,15 +540,17 @@ func (s *Store) AddTaskRepo(ctx context.Context, taskID int64, r model.TaskRepo)
 		return err
 	}
 	defer tx.Rollback()
+	// The task first, as in UpgradeTaskRepo and RemoveTaskRepo; a duplicate
+	// below rolls the updated_at bump back.
+	if err := touchOpenTask(ctx, tx, taskID); err != nil {
+		return err
+	}
 	var one int
 	err = tx.QueryRowContext(ctx, `SELECT 1 FROM task_repos WHERE task_id = ? AND name = ?`, taskID, r.Name).Scan(&one)
 	if err == nil {
 		return fmt.Errorf("store: repo %q of task %d: %w", r.Name, taskID, ErrDuplicate)
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
-		return err
-	}
-	if err := touchOpenTask(ctx, tx, taskID); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO task_repos
@@ -620,7 +620,7 @@ func (s *Store) RemoveTaskRepo(ctx context.Context, taskID int64, name string) e
 // ErrTaskClosed (done/cancelled) or ErrNotFound.
 func touchOpenTask(ctx context.Context, tx *sql.Tx, taskID int64) error {
 	res, err := tx.ExecContext(ctx, `UPDATE tasks SET updated_at = ?
-		WHERE id = ? AND status IN ('backlog', 'active', 'review')`, toMS(now()), taskID)
+		WHERE id = ? AND `+openStatus, toMS(now()), taskID)
 	if err != nil {
 		return err
 	}

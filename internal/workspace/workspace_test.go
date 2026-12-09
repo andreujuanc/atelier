@@ -1,16 +1,20 @@
 package workspace
 
 import (
+	"bytes"
 	"errors"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"testing"
+
+	"github.com/BurntSushi/toml"
 
 	"github.com/andreujuanc/atelier/internal/learn"
 )
@@ -579,7 +583,7 @@ func TestCreate(t *testing.T) {
 	t.Setenv("ATL_CONTEXT", "box rules\nline 2")
 	t.Setenv(Var, "old") // in old's box: its $ATL_WORKSPACE, by name
 	c := Config{Sandbox: &SandboxConfig{Image: "img"}}
-	FillFromEnv(&c)
+	fillFromEnv(&c)
 	_, notes, err := create(root, "old", c)
 	if err != nil {
 		t.Fatal(err)
@@ -633,9 +637,9 @@ func TestCreate(t *testing.T) {
 		t.Fatal(err)
 	}
 	c = Config{}
-	FillFromEnv(&c)
+	fillFromEnv(&c)
 	if c.Repos != "" || c.Sandbox.Image != "" || c.Context == "" {
-		t.Errorf("FillFromEnv took atl's values: %+v %+v", c, c.Sandbox)
+		t.Errorf("fillFromEnv took atl's values: %+v %+v", c, c.Sandbox)
 	}
 	c.Repos = src
 	if _, notes, err := create(root, "old2", c); err != nil || len(notes) != 0 {
@@ -824,6 +828,11 @@ func create(root, name string, c Config) (string, []string, error) {
 	return p.Dir, p.Notes, nil
 }
 
+// fillFromEnv sets the settings c does not have from the user's
+// environment (see envConfig), as Prepare does with no flags and no
+// devcontainer.json.
+func fillFromEnv(c *Config) { fill(c, envConfig(), nil, nil) }
+
 // A failed write of atelier.toml (a full disk) leaves no partial file
 // behind: a retry makes the workspace rather than calling it existing.
 func TestCreateWriteFails(t *testing.T) {
@@ -969,4 +978,101 @@ func TestSetSettingConcurrent(t *testing.T) {
 		}
 	}
 	a.Undo()
+}
+
+// TestCreatePrivateDirs: a new workspace's data, config and state dirs
+// (the database, settings and logs) are the user's alone, umask 022 or
+// not; tasks, which holds the checkouts, is not.
+func TestCreatePrivateDirs(t *testing.T) {
+	old := syscall.Umask(0o022)
+	t.Cleanup(func() { syscall.Umask(old) })
+	root := env(t)
+	dir, _, err := create(root, "private", Config{Repos: srcRepos(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for d, want := range map[string]os.FileMode{"tasks": 0o755, "data": 0o700, "config": 0o700, "state": 0o700} {
+		if fi, err := os.Stat(filepath.Join(dir, d)); err != nil || fi.Mode().Perm() != want {
+			t.Errorf("%s: %v %v, want %v", d, fi.Mode(), err, want)
+		}
+	}
+}
+
+// TestSettingTables: the tables naming settings agree with settingDefs:
+// Load's Settings are in its order with its variables; getKey and setKey
+// take every key, stored under that key in atelier.toml; and envKeys,
+// envFillKeys and topKeys name settings, with their variables.
+func TestSettingTables(t *testing.T) {
+	root := env(t)
+	// A distinct value per setting (harness must name one).
+	val := func(i int, k string) string {
+		if k == "harness" {
+			return "claude"
+		}
+		return "v" + strconv.Itoa(i)
+	}
+	var c Config
+	for i, k := range settingKeys {
+		want := val(i, k)
+		setKey(&c, k, want)
+		if got := getKey(&c, k); got != want {
+			t.Errorf("getKey(%s) = %q after setKey %q", k, got, want)
+		}
+	}
+	var buf bytes.Buffer
+	if err := toml.NewEncoder(&buf).Encode(c); err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if _, err := toml.Decode(buf.String(), &m); err != nil {
+		t.Fatal(err)
+	}
+	for i, k := range settingKeys {
+		var v any = m
+		for _, part := range strings.Split(k, ".") {
+			tbl, _ := v.(map[string]any)
+			v = tbl[part]
+		}
+		if l, ok := v.([]any); ok && len(l) == 1 {
+			v = l[0]
+		}
+		if want := val(i, k); v != want {
+			t.Errorf("atelier.toml %s = %v, want %q\n%s", k, v, want, buf.String())
+		}
+	}
+
+	ws, err := Load(mk(t, root, "alpha", buf.String()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var keys, vars []string
+	for _, s := range ws.Settings {
+		keys, vars = append(keys, s.Key), append(vars, s.Var)
+	}
+	if !slices.Equal(keys, settingKeys) || !slices.Equal(vars, settingVars) {
+		t.Errorf("Settings keys %v vars %v, want %v %v", keys, vars, settingKeys, settingVars)
+	}
+	if !slices.Contains(settingVars, ReposVar) || keyVar("repos") != ReposVar || keyVar("nope") != "" {
+		t.Errorf("keyVar(repos) = %q, keyVar(nope) = %q", keyVar("repos"), keyVar("nope"))
+	}
+
+	for v, k := range envKeys {
+		if keyVar(k) != v {
+			t.Errorf("envKeys[%s] = %s, whose variable is %q", v, k, keyVar(k))
+		}
+	}
+	for _, k := range envFillKeys {
+		if keyVar(k) == "" || envKeys[keyVar(k)] != k {
+			t.Errorf("envFillKeys %s: not a setting a box's variables give", k)
+		}
+	}
+	var top []string
+	for _, k := range settingKeys {
+		if !strings.Contains(k, ".") {
+			top = append(top, k)
+		}
+	}
+	if !slices.Equal(topKeys, top) {
+		t.Errorf("topKeys = %v, want %v", topKeys, top)
+	}
 }

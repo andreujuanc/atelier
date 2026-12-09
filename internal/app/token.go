@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/andreujuanc/atelier/internal/atomicfile"
 	"github.com/andreujuanc/atelier/internal/harness"
 	"github.com/andreujuanc/atelier/internal/sandbox"
 	"github.com/andreujuanc/atelier/internal/tmux"
@@ -38,12 +39,24 @@ var claudeAuthVars = harness.MustGet(harness.Claude).AuthEnv()
 var errNoClaudeAuth = fmt.Errorf("task sessions run in the task's own container and need a Claude Code token there (Claude Code is %w): run `atl harness login claude` "+
 	"(or set CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY where atl runs)", harness.ErrNotLoggedIn)
 
-// A token from `claude setup-token` lasts a year; doctor warns a month
-// before that.
+// A token from `claude setup-token` lasts a year; doctor and setup warn a
+// month before that (storedTokenAge).
 const (
 	tokenLifetime   = 365 * 24 * time.Hour
 	tokenWarnBefore = 30 * 24 * time.Hour
 )
+
+// storedTokenAge is how old a token stored at storedAt is (not negative if
+// the clock was set back), and whether it is tokenLifetime old or more
+// (expired) or within tokenWarnBefore of that (expiring). An expired token
+// has probably expired, but only Anthropic knows: every surface (setup,
+// doctor, atl harness ls, a session start) still counts it as logged in,
+// with a warning, and none blocks on it.
+func (a *App) storedTokenAge(storedAt time.Time) (age time.Duration, expired, expiring bool) {
+	age = max(a.now().Sub(storedAt), 0)
+	expired = age >= tokenLifetime
+	return age, expired, !expired && age >= tokenLifetime-tokenWarnBefore
+}
 
 // tokenRE is the shape of a token from `claude setup-token`: Claude Code
 // itself tells OAuth tokens by the prefix sk-ant-oat (sk-ant-oat01- today);
@@ -93,35 +106,14 @@ func (a *App) StoreToken(tok string) error {
 		return errors.New("that is not a Claude Code token from `claude setup-token` (sk-ant-oat01-…); nothing stored")
 	}
 	path := a.Paths.ClaudeToken()
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
 	data, err := json.Marshal(storedToken{Token: tok, StoredAt: a.now().UTC().Truncate(time.Second)})
 	if err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(dir, ".claude-token.tmp*") // mode 0600
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name()) // no-op after the rename
-	if err := tmp.Chmod(0o600); err != nil {
-		tmp.Close()
-		return err
-	}
-	if _, err := tmp.Write(append(data, '\n')); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), path)
+	return atomicfile.Write(path, append(data, '\n'), 0o600)
 }
 
 // claudeAuth is what authenticates sandboxed sessions.
@@ -180,7 +172,10 @@ func (a *App) claudeTokenWarning() string {
 }
 
 func (a *App) tokenWarning(auth claudeAuth) string {
-	if !auth.stored || a.now().Sub(auth.storedAt) < tokenLifetime {
+	if !auth.stored {
+		return ""
+	}
+	if _, expired, _ := a.storedTokenAge(auth.storedAt); !expired {
 		return ""
 	}
 	return "the Claude Code token stored on " + auth.storedAt.Local().Format(time.DateOnly) +
@@ -196,8 +191,8 @@ const tokenWindow = "setup-token"
 
 // tokenScript runs in the token window: after claude, the screen stays
 // until the user presses Enter, so they can read it. The tmux server's
-// environment may hold the token of sandboxed sessions (see launch): it is
-// not for setup-token.
+// environment may hold a token (atl's own, or one an older atl put there
+// for sandboxed sessions): it is not for setup-token.
 const tokenScript = `unset CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY
 claude setup-token
 printf '\n%s ' 'Press Enter to go back to atl (it reads the token from this screen).'
@@ -237,7 +232,7 @@ func (a *App) tokenArgv(image, name string) []string {
 		return []string{"sh", "-c", tokenScript}
 	}
 	return []string{"sh", "-c", tokenContainerScript, "atl-token",
-		"docker", "run", "--rm", "-it", "--pull=never", "--name", name, "--user", fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()),
+		"docker", "run", "--rm", "-it", "--pull=never", "--name", name, "--user", sandboxUser(),
 		"-e", "TERM", "-e", "LANG", "-e", "HOME=/tmp", image, "claude", "setup-token"}
 }
 
@@ -263,11 +258,7 @@ func (a *App) checkTokenImage(ctx context.Context, h harness.Harness, maker stri
 	}
 	id, err := a.imageID(ctx, image)
 	if sandbox.IsNoSuch(err) {
-		if sandbox.AtlImage(image) {
-			return "", missingImage(image, "default")
-		}
-		return "", errors.New("task image " + image + " (from $ATL_SANDBOX_IMAGE) is not on the Docker daemon, and atl does not pull it " +
-			"(" + maker + "): build it with " + sandbox.BuildImage + ", or pull it yourself")
+		return "", unpulledImageMissing(image, "("+maker+")")
 	}
 	if err != nil {
 		return image, nil

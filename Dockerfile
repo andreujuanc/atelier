@@ -63,8 +63,9 @@ RUN arch="$(dpkg --print-architecture)" \
 ENV LANG=C.UTF-8
 
 # The atl binary, static (README "Install on the host" copies it out of this
-# stage: docker build --target build -t atl-build .).
-FROM golang:1.25-bookworm AS build
+# stage: docker build --pull --target build -t atl-build .), with the latest
+# Go and its security fixes (go.mod's go line is only the oldest it builds with).
+FROM golang:trixie AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download

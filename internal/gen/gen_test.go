@@ -149,6 +149,12 @@ func TestWriteSettingsFresh(t *testing.T) {
 		!strings.Contains(text, `"matcher": "Edit|Write|MultiEdit|NotebookEdit"`) {
 		t.Errorf("unexpected content:\n%s", text)
 	}
+	// The hooks that keep a session waiting until its prompts are answered.
+	for _, ev := range []string{"PermissionRequest", "PostToolUseFailure"} {
+		if n := atelierCount(sf, ev, HookCommand("/usr/local/bin/atl", ev)); n != 1 {
+			t.Errorf("%s: %d atelier entries, want 1:\n%s", ev, n, text)
+		}
+	}
 	if !strings.Contains(text, "\n  \"hooks\": {\n    \"") {
 		t.Errorf("not 2-space indented:\n%s", text)
 	}

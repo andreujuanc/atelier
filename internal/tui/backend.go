@@ -18,6 +18,9 @@ import (
 type Backend interface {
 	List(ctx context.Context) ([]app.TaskView, error)
 	Get(ctx context.Context, ref string) (*app.TaskView, error)
+	// Peek is Get without the repo checks (app.Peek): the store only, no
+	// git; RepoStatus has no Dirty or Err.
+	Peek(ctx context.Context, ref string) (*app.TaskView, error)
 	NewTask(ctx context.Context, o app.NewTaskOpts) (*model.Task, error)
 	// OpenOrChoose returns either the command that attaches to the task
 	// (a new session was started: nothing to choose from) or the sessions

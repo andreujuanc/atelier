@@ -8,7 +8,7 @@ import (
 	"github.com/andreujuanc/atelier/internal/model"
 )
 
-// TestSessionBackground: SetIdle records a session's background work and
+// TestSessionBackground: SetLiveState records a session's background work and
 // every other state change clears it.
 func TestSessionBackground(t *testing.T) {
 	ctx := context.Background()
@@ -33,11 +33,14 @@ func TestSessionBackground(t *testing.T) {
 	}
 	idle := func() {
 		t.Helper()
-		if err := s.SetIdle(ctx, sess.ID, bg, at); err != nil {
+		if err := s.SetSessionState(ctx, sess.ID, model.StateRunning, at); err != nil { // live again
 			t.Fatal(err)
 		}
+		if ok, err := s.SetLiveState(ctx, sess.ID, -1, model.StateIdle, bg, at); !ok || err != nil {
+			t.Fatalf("SetLiveState = %v, %v", ok, err)
+		}
 		if g := get(); g.State != model.StateIdle || g.Background != bg || !g.LastEventAt.Equal(at) {
-			t.Fatalf("SetIdle: %+v", g)
+			t.Fatalf("SetLiveState: %+v", g)
 		}
 	}
 	for name, change := range map[string]func() error{
@@ -52,6 +55,14 @@ func TestSessionBackground(t *testing.T) {
 				t.Fatalf("ListLaunchedLive = %v, %v", l, err)
 			}
 			_, err = s.MarkStoppedIfLaunch(ctx, l[0], at)
+			return err
+		},
+		"SetLiveState": func() error {
+			_, err := s.SetLiveState(ctx, sess.ID, -1, model.StateRunning, "", at)
+			return err
+		},
+		"OpenPrompt": func() error {
+			_, err := s.OpenPrompt(ctx, sess.ID, -1, "", at)
 			return err
 		},
 		"SetClaudeSession": func() error { return s.SetClaudeSession(ctx, sess.ID, "cid", at) },

@@ -15,6 +15,7 @@ import (
 
 	"github.com/andreujuanc/atelier/internal/app"
 	"github.com/andreujuanc/atelier/internal/model"
+	"github.com/andreujuanc/atelier/internal/textutil"
 )
 
 // Refresh intervals.
@@ -102,6 +103,8 @@ type (
 		id   int64
 		view *app.TaskView
 		err  error
+		// peek: view is a Peek's, without the repos' state.
+		peek bool
 	}
 	recoverMsg struct {
 		n   int
@@ -212,7 +215,7 @@ type Model struct {
 	execing *execState
 	// flushOut, if set, returns once every App.Out line written so far has
 	// been delivered to the program (as warnMsg): an op's result message
-	// sent after it is then handled after the op's output lines.
+	// sent after it is then handled after the op's output lines (afterOut).
 	flushOut func()
 
 	width, height int
@@ -233,11 +236,20 @@ type Model struct {
 	detail    *app.TaskView
 	detailAt  time.Time
 	notesWrap notesWrap // the detail's notes, wrapped (wrappedNotes)
+	// detailRepos: the next detail read checks the repos again (Get, not
+	// Peek): a dirty check finished since the last one. The periodic
+	// detail read otherwise peeks, leaving the git work to the dirty
+	// check's cadence.
+	detailRepos bool
 	// detailSeq numbers detail requests; detailInflight is the latest one
 	// still outstanding (0: none); detailApplied the latest one shown.
 	detailSeq      int
 	detailInflight int
 	detailApplied  int
+	// detailErr and listErr are the last detail and list read errors,
+	// each shown once while it persists (every list tick retries).
+	detailErr string
+	listErr   string
 
 	listing bool
 	// relist: the list in flight was asked for before a change (reload);
@@ -541,14 +553,24 @@ func (m *Model) openPicker(t *app.TaskView, title string, sel []app.RepoArg, loc
 	return m.reposCmd()
 }
 
-func (m *Model) detailCmd(id int64, slug string) tea.Cmd {
+// detailCmd reads task id's details: with Get, which checks its rw
+// worktrees, or with peek set with Peek, which reads the store only (the
+// repos' state shown stays the last Get's, see detailLoaded).
+func (m *Model) detailCmd(id int64, slug string, peek bool) tea.Cmd {
 	be, ctx := m.be, m.ctx
 	m.detailSeq++
 	seq := m.detailSeq
 	m.detailInflight = seq
+	if !peek {
+		m.detailRepos = false
+	}
 	return func() tea.Msg {
-		v, err := be.Get(ctx, slug)
-		return detailMsg{seq: seq, id: id, view: v, err: err}
+		get := be.Get
+		if peek {
+			get = be.Peek
+		}
+		v, err := get(ctx, slug)
+		return detailMsg{seq: seq, id: id, view: v, err: err, peek: peek}
 	}
 }
 
@@ -564,9 +586,24 @@ func (m *Model) reload() tea.Cmd {
 		cmds = append(cmds, m.listCmd())
 	}
 	if t := m.selected(); t != nil {
-		cmds = append(cmds, m.detailCmd(t.Task.ID, t.Task.Slug))
+		cmds = append(cmds, m.detailCmd(t.Task.ID, t.Task.Slug, false))
 	}
 	return tea.Batch(cmds...)
+}
+
+// afterOut returns fn as a Cmd whose result is handled after every App.Out
+// line written while fn ran (flushOut): a late progress line would replace
+// the status the result sets. The flush waits for the program to take the
+// lines, so it runs in the Cmd, never in Update.
+func (m *Model) afterOut(fn func() tea.Msg) tea.Cmd {
+	flush := m.flushOut
+	return func() tea.Msg {
+		msg := fn()
+		if flush != nil {
+			flush()
+		}
+		return msg
+	}
 }
 
 // startOp marks task t busy with op and runs fn asynchronously; fn returns
@@ -574,10 +611,10 @@ func (m *Model) reload() tea.Cmd {
 func (m *Model) startOp(t *app.TaskView, op string, fn func(ctx context.Context) (string, error)) tea.Cmd {
 	id, ctx := t.Task.ID, m.ctx
 	m.busy[id] = op + " " + t.Task.Slug
-	return func() tea.Msg {
+	return m.afterOut(func() tea.Msg {
 		text, err := fn(ctx)
 		return opMsg{id: id, slug: t.Task.Slug, op: op, text: text, err: err}
-	}
+	})
 }
 
 // --- selection ---
@@ -847,9 +884,14 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 		}
 		// While a debounced selection fetch is pending, leave it to the
 		// debounce: fast scrolling must not fetch every task passed.
-		if t := m.selected(); t != nil && m.detailInflight == 0 && !m.selPending &&
-			(m.detail == nil || m.detail.Task.ID != t.Task.ID || m.now().Sub(m.detailAt) >= detailEvery) {
-			cmds = append(cmds, m.detailCmd(t.Task.ID, t.Task.Slug))
+		// Shown details are refreshed with Peek (notes, sessions): the
+		// dirty check, already running git in every open task's rw
+		// worktrees, asks for their state (detailRepos).
+		if t := m.selected(); t != nil && m.detailInflight == 0 && !m.selPending {
+			shown := m.detail != nil && m.detail.Task.ID == t.Task.ID
+			if !shown || m.detailRepos || m.now().Sub(m.detailAt) >= detailEvery {
+				cmds = append(cmds, m.detailCmd(t.Task.ID, t.Task.Slug, shown && !m.detailRepos))
+			}
 		}
 		// The top bar's count of learnings to review (one query).
 		cmds = append(cmds, m.countCmd())
@@ -874,7 +916,7 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 		}
 		m.selPending = false
 		if t := m.selected(); t != nil {
-			return m.detailCmd(t.Task.ID, t.Task.Slug)
+			return m.detailCmd(t.Task.ID, t.Task.Slug, false)
 		}
 		return nil
 
@@ -1011,9 +1053,13 @@ func (m *Model) listed(msg listMsg) tea.Cmd {
 		return m.listCmd()
 	}
 	if msg.err != nil {
-		m.setErr(fmt.Errorf("list: %w", msg.err))
+		if e := msg.err.Error(); e != m.listErr {
+			m.listErr = e
+			m.setErr(fmt.Errorf("list: %w", msg.err))
+		}
 		return nil
 	}
+	m.listErr = ""
 	m.tasks, m.loaded = msg.tasks, true
 	if m.rebuild() {
 		return m.selectionChanged()
@@ -1032,11 +1078,37 @@ func (m *Model) detailLoaded(msg detailMsg) tea.Cmd {
 	}
 	m.detailApplied = msg.seq
 	if msg.err != nil {
-		m.setErr(msg.err)
+		if e := msg.err.Error(); e != m.detailErr {
+			m.detailErr = e
+			m.setErr(fmt.Errorf("detail: %w", msg.err))
+		}
 		return nil
+	}
+	m.detailErr = ""
+	if msg.peek {
+		if m.detail != nil && m.detail.Task.ID == msg.id {
+			keepRepoState(msg.view.RepoStatus, m.detail.RepoStatus)
+		} else {
+			m.detailRepos = true // no state to keep: the next read checks
+		}
 	}
 	m.detail, m.detailAt = msg.view, m.now()
 	return nil
+}
+
+// keepRepoState copies into a Peek's repos (cur) the state (dirty, error)
+// the last read found for the same repos (prev): a repo is the same when
+// its name, mode and path are. A repo new to cur stays without state
+// until the next Get.
+func keepRepoState(cur, prev []app.RepoStatus) {
+	for i := range cur {
+		for _, p := range prev {
+			if p.Name == cur[i].Name && p.Mode == cur[i].Mode && p.Path == cur[i].Path {
+				cur[i].Dirty, cur[i].Err = p.Dirty, p.Err
+				break
+			}
+		}
+	}
 }
 
 // recovered handles the result of recoverCmd.
@@ -1072,7 +1144,28 @@ func (m *Model) dirtyChecked(msg dirtyMsg) tea.Cmd {
 	}
 	m.dirtyErr = ""
 	m.dirty = msg.dirty
-	return next
+	// The selected task's repos' state shown in the details is refreshed
+	// once per dirty check (the periodic detail read only peeks): now, or
+	// at the next list tick if a read is already on its way.
+	t := m.selected()
+	if t == nil || !t.Task.Status.Open() || !hasRW(t.Task) {
+		return next
+	}
+	m.detailRepos = true
+	if m.detailInflight != 0 || m.selPending {
+		return next
+	}
+	return tea.Batch(next, m.detailCmd(t.Task.ID, t.Task.Slug, false))
+}
+
+// hasRW reports whether task t has a rw repo.
+func hasRW(t model.Task) bool {
+	for _, r := range t.Repos {
+		if r.Mode == model.ModeRW {
+			return true
+		}
+	}
+	return false
 }
 
 // projectReposLoaded applies the repos of the project named in the form.
@@ -1214,7 +1307,7 @@ func (m *Model) execDone(msg execDoneMsg) tea.Cmd {
 		prefix := strings.TrimSpace(msg.op + " " + msg.slug)
 		text := prefix + ": " + msg.err.Error()
 		if msg.stderr != nil {
-			if s := lastLine(msg.stderr.String()); s != "" {
+			if s := textutil.LastLine(msg.stderr.String()); s != "" {
 				text = prefix + ": " + s
 			}
 		}
@@ -1223,11 +1316,6 @@ func (m *Model) execDone(msg execDoneMsg) tea.Cmd {
 		m.setOK("attached " + msg.slug)
 	}
 	return m.reload()
-}
-
-func lastLine(s string) string {
-	lines := strings.Split(strings.TrimSpace(s), "\n")
-	return strings.TrimSpace(lines[len(lines)-1])
 }
 
 // isDirtyErr reports whether a done/cancel refusal is about uncommitted
@@ -1314,12 +1402,10 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 	// "/abc"). Pastes arrive as tea.PasteMsg and are ignored there.
 	replay := m.mode == modeNormal || m.mode == modeSessions || m.mode == modeLearnings || m.mode == modeHarness ||
 		m.mode == modeSetup || m.mode == modeHarnesses
-	if rs := []rune(msg.Text); replay && len(rs) > 1 && msg.Mod&(tea.ModAlt|tea.ModCtrl) == 0 {
-		var cmds []tea.Cmd
-		for _, r := range rs {
-			cmds = append(cmds, m.handleKey(runeKey(r)))
+	if replay {
+		if cmd, ok := replayRunes(msg, m.handleKey); ok {
+			return cmd
 		}
-		return tea.Batch(cmds...)
 	}
 	switch m.mode {
 	case modePicker:
@@ -1407,13 +1493,13 @@ func (m *Model) renameKey(msg tea.KeyPressMsg) tea.Cmd {
 		m.renameInput.Blur()
 		id, slug, be, ctx := m.renameID, m.renameSlug, m.be, m.ctx
 		m.busy[id] = "rename " + slug
-		return func() tea.Msg {
+		return m.afterOut(func() tea.Msg {
 			t, err := be.Rename(ctx, slug, title)
 			if err != nil {
 				return opMsg{id: id, op: "rename", err: err}
 			}
 			return opMsg{id: id, op: "rename", text: "renamed " + slug + " to " + clean(t.Title)}
-		}
+		})
 	}
 	if m.statusErr {
 		m.setStatus("") // a validation error goes away once the user edits
@@ -1476,15 +1562,15 @@ func (m *Model) sessionsKey(msg tea.KeyPressMsg) tea.Cmd {
 	m.busy[id] = "open " + slug
 	if c := p.picked(); c != nil {
 		sid := c.Session.ID
-		return func() tea.Msg {
+		return m.afterOut(func() tea.Msg {
 			cmd, err := be.OpenSession(ctx, slug, sid)
 			return openMsg{id: id, slug: slug, cmd: cmd, err: err}
-		}
+		})
 	}
-	return func() tea.Msg {
+	return m.afterOut(func() tea.Msg {
 		cmd, err := be.OpenNew(ctx, slug, "")
 		return openMsg{id: id, slug: slug, cmd: cmd, err: err, action: harnessOpenNew}
-	}
+	})
 }
 
 // pickerKey handles a key in the repo picker.
@@ -1539,10 +1625,10 @@ func (m *Model) formKey(msg tea.KeyPressMsg) tea.Cmd {
 		m.creating = true
 		m.setStatus("creating " + o.Title + "…")
 		be, ctx := m.be, m.ctx
-		return func() tea.Msg {
+		return m.afterOut(func() tea.Msg {
 			t, err := be.NewTask(ctx, o)
 			return newTaskMsg{t, err}
-		}
+		})
 	}
 	return tea.Batch(cmd, m.syncProject())
 }
@@ -1588,7 +1674,7 @@ func (m *Model) confirmKey(key string) tea.Cmd {
 	}
 	m.busy[c.id] = c.verb + " " + c.slug
 	be, ctx := m.be, m.ctx
-	return func() tea.Msg {
+	return m.afterOut(func() tea.Msg {
 		var err error
 		if c.verb == "cancel" {
 			_, err = be.Cancel(ctx, c.slug, force)
@@ -1596,7 +1682,7 @@ func (m *Model) confirmKey(key string) tea.Cmd {
 			_, err = be.Done(ctx, c.slug, force)
 		}
 		return finishMsg{id: c.id, slug: c.slug, verb: c.verb, force: force, err: err}
-	}
+	})
 }
 
 func (m *Model) normalKey(key string) tea.Cmd {
@@ -1609,6 +1695,9 @@ func (m *Model) normalKey(key string) tea.Cmd {
 			return nil
 		}
 	}
+	if d, ok := navDelta(key, len(m.rows), m.listHeight, navLetters); ok {
+		return m.move(d)
+	}
 	switch key {
 	case "q":
 		m.switching = false
@@ -1618,14 +1707,6 @@ func (m *Model) normalKey(key string) tea.Cmd {
 		// flight, as q quits.
 		m.switching = true
 		return m.requestQuit(key)
-	case "j", "down":
-		return m.move(1)
-	case "k", "up":
-		return m.move(-1)
-	case "pgdown":
-		return m.move(m.listHeight())
-	case "pgup":
-		return m.move(-m.listHeight())
 	case "/":
 		m.mode = modeFilter
 		m.filterInput.SetValue(m.filter)
@@ -1677,10 +1758,10 @@ func (m *Model) normalKey(key string) tea.Cmd {
 	case "enter":
 		m.busy[t.Task.ID] = "open " + slug
 		be, ctx, id := m.be, m.ctx, t.Task.ID
-		return func() tea.Msg {
+		return m.afterOut(func() tea.Msg {
 			c, choices, err := be.OpenOrChoose(ctx, slug, "")
 			return openMsg{id: id, slug: slug, cmd: c, choices: choices, err: err, action: harnessOpen}
-		}
+		})
 	case "s":
 		be := m.be
 		return m.startOp(t, "session", func(ctx context.Context) (string, error) {
@@ -1800,10 +1881,10 @@ func (m *Model) assistant() tea.Cmd {
 	}
 	m.assisting = true
 	be, ctx := m.be, m.ctx
-	return func() tea.Msg {
+	return m.afterOut(func() tea.Msg {
 		c, hint, err := be.Assistant(ctx, slug)
 		return assistantMsg{cmd: c, hint: hint, err: err}
-	}
+	})
 }
 
 // prSummary formats PR results for the status line.

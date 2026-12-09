@@ -284,7 +284,7 @@ var gitxCalls = []struct {
 }{
 	{"ConfigValue", func(ctx context.Context, p *poisoned) error { ConfigValue(ctx, p.wt, "user.name"); return nil }},
 	{"IsRepo", func(ctx context.Context, p *poisoned) error {
-		if !IsRepo(p.repo) || !IsRepo(p.wt) || !IsRepo(p.sub) {
+		if !IsRepo(ctx, p.repo) || !IsRepo(ctx, p.wt) || !IsRepo(ctx, p.sub) {
 			return errors.New("IsRepo = false")
 		}
 		return nil
@@ -306,7 +306,6 @@ var gitxCalls = []struct {
 	}},
 	{"CheckWorktree", func(ctx context.Context, p *poisoned) error { return CheckWorktree(ctx, p.wt, p.repo) }},
 	{"CurrentBranch", func(ctx context.Context, p *poisoned) error { return strErr(CurrentBranch(ctx, p.wt)) }},
-	{"HeadCommit", func(ctx context.Context, p *poisoned) error { return strErr(HeadCommit(ctx, p.wt)) }},
 	{"DefaultBranch", func(ctx context.Context, p *poisoned) error { return strErr(DefaultBranch(ctx, p.repo)) }},
 	{"IntegrationBranch", func(ctx context.Context, p *poisoned) error { return strErr(IntegrationBranch(ctx, p.repo)) }},
 	{"RevParse", func(ctx context.Context, p *poisoned) error { return strErr(RevParse(ctx, p.repo, "origin/main")) }},
@@ -316,7 +315,10 @@ var gitxCalls = []struct {
 	{"RefOrBelowExists", func(ctx context.Context, p *poisoned) error {
 		return boolErr(RefOrBelowExists(ctx, p.repo, "refs/remotes/origin/atl/task"))
 	}},
-	{"UniqueCommits", func(ctx context.Context, p *poisoned) error { return intErr(UniqueCommits(ctx, p.repo, "atl/task")) }},
+	{"RefNames", func(ctx context.Context, p *poisoned) error {
+		_, err := RefNames(ctx, p.repo, "refs/heads/atl/", "refs/remotes/origin/atl/")
+		return err
+	}},
 	{"UniqueCommitsAt", func(ctx context.Context, p *poisoned) error {
 		tip, err := RevParse(ctx, p.repo, "atl/task")
 		if err != nil {
@@ -420,10 +422,24 @@ var noGit = []string{"GuardedEnv", "RemoveLeftover", "ValidBranchName"}
 // package is either run against the poisoned repo or known not to run git.
 // A function added to the package fails this until it is.
 func TestPoisonedRepoCoversEveryFunction(t *testing.T) {
-	fset := token.NewFileSet()
-	pkgs, err := parser.ParseDir(fset, ".", func(fi os.FileInfo) bool { return !strings.HasSuffix(fi.Name(), "_test.go") }, 0)
+	sources, err := filepath.Glob("*.go")
 	if err != nil {
 		t.Fatal(err)
+	}
+	fset := token.NewFileSet()
+	var files []*ast.File
+	for _, name := range sources {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		f, err := parser.ParseFile(fset, name, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files = append(files, f)
+	}
+	if len(files) == 0 {
+		t.Fatal("no source file of the package found")
 	}
 	covered := map[string]bool{}
 	for _, c := range gitxCalls {
@@ -433,12 +449,10 @@ func TestPoisonedRepoCoversEveryFunction(t *testing.T) {
 		covered[n] = true
 	}
 	var missing []string
-	for _, pkg := range pkgs {
-		for _, f := range pkg.Files {
-			for _, d := range f.Decls {
-				if fd, ok := d.(*ast.FuncDecl); ok && fd.Recv == nil && fd.Name.IsExported() && !covered[fd.Name.Name] {
-					missing = append(missing, fd.Name.Name)
-				}
+	for _, f := range files {
+		for _, d := range f.Decls {
+			if fd, ok := d.(*ast.FuncDecl); ok && fd.Recv == nil && fd.Name.IsExported() && !covered[fd.Name.Name] {
+				missing = append(missing, fd.Name.Name)
 			}
 		}
 	}

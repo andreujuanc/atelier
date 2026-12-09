@@ -14,7 +14,9 @@ atl runs on a Linux host. Requirements, on `PATH`:
 - `gh` (logged in), for `atl pr`, which runs on the host
 - Docker CLI with access to the system daemon (your user in the `docker` group). Rootless
   Docker and Podman are not supported: a rootless daemon maps your UID to another one, so
-  tasks could not write their worktrees.
+  tasks could not write their worktrees. Tasks reach the daemon at `DOCKER_HOST`'s unix socket,
+  else `/var/run/docker.sock`, never through a docker context: `atl doctor` warns when the
+  Docker CLI's current context names another daemon.
 
 Not needed: Go (atl builds in Docker), and Claude Code: task sessions, the assistant and
 `atl harness login` run `claude` (Antigravity sessions `agy`) from the task image. Only
@@ -46,7 +48,7 @@ at the first failed check. Needs curl and openssl ≥ 3:
 curl -fsSL https://andreujuanc.github.io/atelier/install.sh | sh
 ```
 
-Or by hand, from the latest release (every merge to `main` is one), checked as `atl update` checks it:
+Or by hand, from the latest release (every merge to `main` that changes atl is one), checked as `atl update` checks it:
 the signature of `SHA256SUMS` against the release key in your clone, then the checksum.
 Needs curl and openssl ≥ 3.
 
@@ -70,7 +72,7 @@ Or build it without Go (the Dockerfile's `build` stage writes `/out/atl`):
 
 ```bash
 mkdir -p ~/.local/bin \
-  && docker build --target build -t atl-build . \
+  && docker build --pull --target build -t atl-build . \
   && id=$(docker create atl-build) \
   && docker cp "$id:/out/atl" ~/.local/bin/atl \
   && docker rm "$id"
@@ -161,7 +163,7 @@ an image of its own (`image = "…"` in its project file, typically `FROM atelie
 
 ### Updating
 
-Every merge to `main` is released automatically (`v0.1.<n>`, see [Releases](#releases)).
+Every merge to `main` that changes atl is released automatically (`v0.1.<n>`, see [Releases](#releases)).
 When a newer release exists, the TUI's top bar says so (`↑ atl v0.1.7 U update`): press
 **U**. atl downloads it, checks it, replaces itself and restarts the TUI once nothing
 runs. From the command line:
@@ -176,8 +178,10 @@ An update is installed only when the release's `SHA256SUMS.sig` is a valid signa
 binary's SHA-256 is the one listed. Nothing else is needed on the host: no `gh`, no login.
 Only the release workflow on `main` can sign (see [Releases](#releases)). A task can push
 branches, and a workflow on such a branch could publish a release, but it could not sign it,
-so atl refuses it. Live sessions
-and gates keep the old binary until they restart. A local build (`atl version` says `dev`)
+so atl refuses it. Without the sandbox, hooks and the status line run the new binary at
+once; the TUI and running gates keep the old one until they restart (the TUI restarts itself
+when you update from it with `U`). Sandboxed tasks get it the next time a session starts in
+them. A local build (`atl version` says `dev`)
 is replaced only with `atl update --force`. When a release changes the task image, its notes
 say so: run `atl image build` again (it builds the harnesses the workspace enables; on a local build
 of atl, `git pull` and `./build-images` first for the new base).
@@ -299,7 +303,7 @@ atl done <task> [--force]            # remove worktrees, Docker objects, fully p
 atl cancel <task> [--force]
 atl note <task> <text...> [--author user|assistant|agent]   # append a dated line to the notes
 atl notes <task> [--set < file | --clear]
-atl transcript <task> [--session ID] [--tail N]       # condensed Claude transcript
+atl transcript <task> [--session ID] [--tail N]       # condensed session transcript (Claude or Antigravity)
 atl learn [--task T] [--agent claude|antigravity] [--retry-skipped]   # pre-clean each task, group what you said into learnings, score them (cheap model of the analysis agent: --agent, else the default agent, else the one installed; own container; docs/learning.md)
 atl learn --dry-run [--task T] [--json]   # what learning reads per task: your prompts, notes; no model
 atl learnings [ls] [--all] [--json]  # proposed and accepted learnings (--all: candidates, rejected)
@@ -457,9 +461,9 @@ workspace dirs in sorted order, and the task dir must be that one.
 
 What Antigravity sessions get: state tracking (running, idle, stopped, ended: quitting agy
 ends the session, a crash leaves it stopped and resumable), the start context, the read-only
-repo guard (every tool call that writes to a path in a canonical clone is denied; reads are
-not), resume (`agy --resume <conversation id>`), conversation titles (`atl show`, the session
-picker), `atl learn` (it reads agy's conversation logs, and runs its model calls with agy when Antigravity is the analysis agent; see
+repo guard (every tool call that writes to a path in the canonical clone of one of the task's
+repos is denied; reads are not), resume (`agy --resume <conversation id>`), conversation
+titles (`atl show`, the session picker), `atl learn` (it reads agy's conversation logs, and runs its model calls with agy when Antigravity is the analysis agent; see
 [docs/learning.md](docs/learning.md)). agy asks its own approvals (file creation, commands) in
 its window, as Claude Code does. Not (yet): the `waiting` state (agy has no hook for a
 permission prompt), the status line. The assistant is Claude Code only.
@@ -559,7 +563,8 @@ Design notes: [docs/WORKSPACES.md](docs/WORKSPACES.md), [docs/PLAN.md](docs/PLAN
 
 ## Releases
 
-Every merge to `main` that changes more than docs is released automatically by
+Every merge to `main` that changes atl (not only docs, `site/`, `test/`, `build-images` or the
+pages and image workflows) is released automatically by
 `.github/workflows/release.yml`:
 
 1. `test`: `ci.yml`.
@@ -579,8 +584,8 @@ Every merge to `main` that changes more than docs is released automatically by
 4. `tag-base`: tags the base image `:<tag>` and `:latest`, once the release is out.
 
 `VERSION` holds MAJOR.MINOR (`0.1`), and each release takes the next patch number. To start
-`v0.2.0`, raise `VERSION` in a PR. Docker's actions run pinned by commit, and the QEMU and
-BuildKit images they start by digest: update them deliberately.
+`v0.2.0`, raise `VERSION` in a PR. The workflows' actions run pinned by commit, and the QEMU
+and BuildKit images they start by digest: update them deliberately.
 
 **Once, at the first release:** GHCR makes a new package private, so the first run fails at
 "Pullable anonymously". Make it public, then re-run the workflow (it reuses the pushed image):
@@ -613,7 +618,9 @@ If the key is lost or leaks, make a new one. Put both public keys in `release-ke
 old key, so they refuse releases signed with the new one: reinstall those by hand (step 1 of
 the install).
 
-Pull requests run `ci.yml` (gofmt, vet, `go test ./...` including e2e, the static build) and,
+Pull requests run `ci.yml` (gofmt, `go mod tidy -diff` and `go mod verify`, vet, staticcheck,
+govulncheck, shellcheck on every shell script, `go test -race ./...` including e2e, the static
+build; `TestCIChecks` in `test/build_test.go` keeps them there) and,
 when they change the images or the atl code that builds or runs them (`Dockerfile`,
 `build-images`, `internal/image`, `internal/sandbox`, `internal/harness`, …), `image.yml`
 (builds the base with `build-images`, then the task image on it with

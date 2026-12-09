@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strconv"
 	"strings"
 	"time"
 
@@ -13,11 +12,12 @@ import (
 	"github.com/andreujuanc/atelier/internal/tmux"
 )
 
-// ErrRestartNeeded is AddRepo's refusal while the task has sessions that
-// would not see the new repo (AddRepos adds it and restarts them), and
-// RemoveRepo's, with its own text (rmRestartNeeded), while they would go
-// on seeing the one removed (RemoveRepos restarts them).
-var ErrRestartNeeded = errors.New("its sessions would not see the repo until they are restarted; add it with atl add, which restarts them")
+// errRestartNeeded is addRepoLocked's and removeRepoLocked's refusal
+// while the task has sessions that would not see the change (see
+// addNeedsRestart). Their callers, AddRepos and RemoveRepos, restart
+// those sessions first (restartTask), so it only keeps a repo from
+// changing under them should that ever fail to hold.
+var errRestartNeeded = errors.New("they must be restarted first")
 
 // BusyError is a task restart's refusal (restartTask: RestartTask,
 // AddRepos, RemoveRepos) while things run in the task (see taskActivity).
@@ -80,28 +80,13 @@ func (a *App) RestartTask(ctx context.Context, ref string, force bool) (RestartR
 	if _, err := a.checkDocker(ctx); err != nil {
 		return res, err
 	}
-	t, err := a.Store.ResolveTask(ctx, ref)
-	if err != nil {
-		return res, err
-	}
-	unlock, err := a.lockTask(ctx, t.ID)
+	// A launch under way would use the container being removed: it ends
+	// first, and none starts until the restart is done (see lockLaunches).
+	t, unlock, err := a.lockOpenTask(ctx, ref, "only open tasks have a container to restart")
 	if err != nil {
 		return res, err
 	}
 	defer unlock()
-	// A launch under way would use the container being removed: it ends
-	// first, and none starts until the restart is done (see lockLaunches).
-	unlockLaunches, err := a.lockLaunches(ctx, t.ID)
-	if err != nil {
-		return res, err
-	}
-	defer unlockLaunches()
-	if t, err = a.Store.GetTask(ctx, t.ID); err != nil {
-		return res, err
-	}
-	if !t.Status.Open() {
-		return res, fmt.Errorf("task %s is %s; only open tasks have a container to restart", t.Slug, t.Status)
-	}
 	c, err := a.agentContainer(ctx, t)
 	if err != nil {
 		return res, fmt.Errorf("task %s: %w", t.Slug, err)
@@ -138,10 +123,12 @@ func (a *App) RestartCheck(ctx context.Context, ref string) ([]string, error) {
 // no container, or one not atl's (sandbox.Agent), is not stale; nor is
 // one whose container only predates another change of its spec (its
 // repos, mounts, environment), which the next session start, or
-// RestartTask by name, takes care of. Each project's image, and each
-// image's ID, is asked once. What docker could not answer for a task (or
-// an image) is in the error, joined, next to the tasks found stale. With
-// the sandbox off: refused, as RestartTask.
+// RestartTask by name, takes care of. The tasks' containers are asked
+// for all at once (sandbox.Agents), each project's image, and each
+// image's ID, once. What docker could not answer for a task (or an image)
+// is in the error, joined, next to the tasks found stale; when it could
+// not list or inspect the containers at all, that error alone. With the
+// sandbox off: refused, as RestartTask.
 func (a *App) StaleTasks(ctx context.Context) ([]model.Task, error) {
 	if a.Sandbox == nil {
 		return nil, ErrNoContainers
@@ -153,18 +140,25 @@ func (a *App) StaleTasks(ctx context.Context) ([]model.Task, error) {
 	if err != nil {
 		return nil, err
 	}
+	sids := make([]string, len(tasks))
+	for i := range tasks {
+		sids[i] = a.sandboxID(&tasks[i])
+	}
+	found, bad, err := sandbox.Agents(ctx, a.docker(), sids)
+	if err != nil {
+		return nil, fmt.Errorf("task containers: %s", cleanLine(err.Error()))
+	}
 	images := map[string]string{} // project → its tasks' image
 	ids := map[string]string{}    // image → its ID ("": not on the daemon, or docker failed)
 	var stale []model.Task
 	var errs []error
-	for _, t := range tasks {
-		c, err := sandbox.Agent(ctx, a.docker(), a.sandboxID(&t))
-		switch {
-		case sandbox.IsNoSuch(err), errors.Is(err, sandbox.ErrNotAgent):
+	for i, t := range tasks {
+		c, ok := found[sids[i]]
+		if !ok {
+			if err := bad[sids[i]]; err != nil && !errors.Is(err, sandbox.ErrNotAgent) {
+				errs = append(errs, fmt.Errorf("task %s: %s", t.Slug, cleanLine(err.Error())))
+			}
 			continue // none, or not atl's: nothing atl would restart
-		case err != nil:
-			errs = append(errs, fmt.Errorf("task %s: %s", t.Slug, cleanLine(err.Error())))
-			continue
 		}
 		image, ok := images[t.Project]
 		if !ok {
@@ -259,7 +253,7 @@ type AddResult struct {
 	Restarted int
 }
 
-// AddRepos adds repos to the open task ref (see AddRepo), one after the
+// AddRepos adds repos to the open task ref (see addRepoLocked), one after the
 // other, under the task's lock. A repo never reaches a session that runs
 // already when the session runs in the task's container (which cannot get
 // a new mount) nor, for ro, at all (Claude gets it with --add-dir at
@@ -268,11 +262,13 @@ type AddResult struct {
 // (which ends whatever runs in it), the repos added, and the same
 // conversations resumed, in a new container that has the repos.
 //
-// What can fail on its own comes first, while the sessions still run: each
-// repo is checked (checkAdd) and, for rw unless o.NoFetch, fetched; a repo
-// that fails is in the result's Failed and is not added, and when none is
-// left nothing is restarted. Then, unless o.Force, a task where things run
-// (busyLines) is refused with a *BusyError, before anything changes.
+// What can fail on its own comes first, while the sessions still run: for
+// each repo, what an unfinished (killed) add of it left is removed
+// (undoKilledAdd), then the repo is checked (checkAdd) and, for rw unless
+// o.NoFetch, fetched; a repo that fails is in the result's Failed and is
+// not added, and when none is left nothing is restarted. Then, unless
+// o.Force, a task where things run (busyLines) is refused with a
+// *BusyError, before the sessions or the task's repos change.
 // Once the sessions are closed, the rest runs to its end even if ctx is
 // cancelled (an interrupt must not leave them closed), and they are
 // resumed even if every add failed.
@@ -298,29 +294,17 @@ func (a *App) AddRepos(ctx context.Context, ref string, repos []RepoArg, o AddOp
 		}
 		wants = append(wants, want{name, mode})
 	}
-	t, err := a.Store.ResolveTask(ctx, ref)
-	if err != nil {
-		return nil, err
-	}
-	unlock, err := a.lockTask(ctx, t.ID)
+	// A launch under way has read the task's repos: it ends first, and
+	// none starts until the repo is in (see lockLaunches).
+	t, unlock, err := a.lockOpenTask(ctx, ref, "repos can only be added to open tasks")
 	if err != nil {
 		return nil, err
 	}
 	defer unlock()
-	// A launch under way has read the task's repos: it ends first, and
-	// none starts until the repo is in (see lockLaunches).
-	unlockLaunches, err := a.lockLaunches(ctx, t.ID)
-	if err != nil {
-		return nil, err
-	}
-	defer unlockLaunches()
-	if t, err = a.Store.GetTask(ctx, t.ID); err != nil {
-		return nil, err
-	}
-	if !t.Status.Open() {
-		return nil, fmt.Errorf("task %s is %s; repos can only be added to open tasks", t.Slug, t.Status)
-	}
 
+	// Check every repo before restarting anything. addRepoLocked checks
+	// each again (cheap git calls, no fetch): the restart may take a while,
+	// and its checks yield what the add records.
 	res := &AddResult{Task: t}
 	var ok []want
 	seen := map[string]bool{}
@@ -445,7 +429,7 @@ func (a *App) agentContainer(ctx context.Context, t *model.Task) (*sandbox.Agent
 
 // liveSessions returns the sessions of t that have a live tagged window.
 func (a *App) liveSessions(ctx context.Context, t *model.Task) ([]model.Session, error) {
-	tags, err := a.Tmux.TaggedWindows(ctx)
+	wins, err := a.sessionWindows(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -455,7 +439,7 @@ func (a *App) liveSessions(ctx context.Context, t *model.Task) ([]model.Session,
 	}
 	var live []model.Session
 	for _, s := range sessions {
-		if _, ok := tags[strconv.FormatInt(s.ID, 10)]; ok {
+		if _, ok := wins.window(s.ID); ok {
 			live = append(live, s)
 		}
 	}
@@ -569,7 +553,7 @@ func (a *App) stopSessions(ctx context.Context, t *model.Task) ([]int64, error) 
 	var errs []error
 	for _, s := range live {
 		ids = append(ids, s.ID)
-		if _, err := a.Tmux.KillTaggedWindows(bg, strconv.FormatInt(s.ID, 10), ""); err != nil {
+		if err := a.killSessionWindows(bg, s.ID, ""); err != nil {
 			errs = append(errs, fmt.Errorf("close the window of session %d: %w", s.ID, err))
 		}
 		if err := a.Store.SetSessionState(bg, s.ID, model.StateStopped, a.now()); err != nil {
@@ -587,13 +571,14 @@ func (a *App) stopSessions(ctx context.Context, t *model.Task) ([]int64, error) 
 }
 
 // resumeSessions resumes (claude --resume) the sessions ids of t that
-// stopSessions closed, as Resume does. Each is claimed first, so nothing
-// else resumes it too, from the state it has now: stopped; ended, if its
-// Claude reported its end meanwhile; or a live state a hook wrote after
-// stopSessions' stopped (it is set back to stopped first). A session that
-// has a live window again is left alone (resumeClaimed never resumes over
-// one). Sessions without a Claude id cannot be resumed: they are marked
-// ended, with a warning. It returns how many it resumed.
+// stopSessions closed, as Resume does. Each is claimed first
+// (claimForResume), so nothing else resumes it too, from the state it has
+// now: stopped; ended, if its Claude reported its end meanwhile; or a live
+// state a hook wrote after stopSessions' stopped (it is set back to
+// stopped first). A session that has a live window again is left alone
+// (resumeClaimed never resumes over one). Sessions without a Claude id
+// cannot be resumed: they are marked ended, with a warning. It returns how
+// many it resumed.
 func (a *App) resumeSessions(ctx context.Context, t *model.Task, ids []int64) (int, error) {
 	if len(ids) == 0 {
 		return 0, nil
@@ -607,39 +592,19 @@ func (a *App) resumeSessions(ctx context.Context, t *model.Task, ids []int64) (i
 	if err != nil {
 		return 0, err
 	}
-	tags, err := a.Tmux.TaggedWindows(ctx)
+	wins, err := a.sessionWindows(ctx)
 	if err != nil {
 		return 0, err
 	}
 	n := 0
 	var errs []error
 	for _, id := range ids {
-		if _, ok := tags[strconv.FormatInt(id, 10)]; ok {
+		if _, ok := wins.window(id); ok {
 			continue // running again: someone resumed it
 		}
-		s, err := a.Store.GetSession(ctx, id)
+		from, claimed, err := a.claimForResume(ctx, t, id)
 		if err != nil {
-			errs = append(errs, fmt.Errorf("session %d: %w", id, err))
-			continue
-		}
-		from := s.State
-		if from.Live() {
-			if _, err := a.Store.SetStateIf(ctx, id, from, model.StateStopped, a.now()); err != nil {
-				errs = append(errs, fmt.Errorf("session %d: %w", id, err))
-				continue
-			}
-			from = model.StateStopped
-		}
-		if s.ClaudeSessionID == "" {
-			if err := a.Store.SetSessionState(ctx, id, model.StateEnded, a.now()); err != nil {
-				errs = append(errs, err)
-			}
-			a.warnf("session %s of %s had not reported its conversation: ended, not resumed", sessionName(*s), t.Slug)
-			continue
-		}
-		claimed, err := a.Store.ClaimFrom(ctx, id, from, a.now())
-		if err != nil {
-			errs = append(errs, fmt.Errorf("claim session %d: %w", id, err))
+			errs = append(errs, err)
 			continue
 		}
 		if !claimed {
@@ -652,4 +617,49 @@ func (a *App) resumeSessions(ctx context.Context, t *model.Task, ids []int64) (i
 		n++
 	}
 	return n, errors.Join(errs...)
+}
+
+// resumeClaimTries is how many times claimForResume tries to claim a
+// session whose row keeps moving under it.
+const resumeClaimTries = 3
+
+// claimForResume claims session id of t for resumeSessions (see there),
+// returning the state it claimed it from. A session without a Claude id is
+// ended instead, with a warning, and not claimed. A hook of the session's
+// Claude may move its row between the read and the claim (a SessionEnd
+// ending it, a prompt setting it running): the claim is then tried again
+// from the state the row has now, and a row that keeps moving is an
+// error, never a session silently left closed.
+func (a *App) claimForResume(ctx context.Context, t *model.Task, id int64) (model.SessionState, bool, error) {
+	for range resumeClaimTries {
+		s, err := a.Store.GetSession(ctx, id)
+		if err != nil {
+			return "", false, fmt.Errorf("session %d: %w", id, err)
+		}
+		from := s.State
+		if from.Live() {
+			changed, err := a.Store.SetStateIf(ctx, id, from, model.StateStopped, a.now())
+			if err != nil {
+				return "", false, fmt.Errorf("session %d: %w", id, err)
+			}
+			if !changed {
+				continue // moved since the read
+			}
+			from = model.StateStopped
+		}
+		if s.ClaudeSessionID == "" {
+			err := a.Store.SetSessionState(ctx, id, model.StateEnded, a.now())
+			a.warnf("session %s of %s had not reported its conversation: ended, not resumed", sessionName(*s), t.Slug)
+			return "", false, err
+		}
+		claimed, err := a.Store.ClaimFrom(ctx, id, from, a.now())
+		if err != nil {
+			return "", false, fmt.Errorf("claim session %d: %w", id, err)
+		}
+		if claimed {
+			return from, true, nil
+		}
+		// Moved since the read, or since it was set back to stopped.
+	}
+	return "", false, fmt.Errorf("session %d: its state kept changing; not resumed", id)
 }

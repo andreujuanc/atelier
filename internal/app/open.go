@@ -33,19 +33,6 @@ type SessionChoice struct {
 	LastPrompt string
 }
 
-// OpenChoices runs Recover and returns the task's sessions that can be
-// opened (see sessionChoices).
-func (a *App) OpenChoices(ctx context.Context, ref string) ([]SessionChoice, error) {
-	t, err := a.Store.ResolveTask(ctx, ref)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := a.Recover(ctx); err != nil {
-		return nil, err
-	}
-	return a.sessionChoices(ctx, t)
-}
-
 // sessionChoices lists the task's sessions that can be opened:
 //   - live sessions: those with a live (not dead) tagged tmux window, as
 //     TaggedWindows reports, whatever their recorded state;
@@ -64,7 +51,7 @@ func (a *App) sessionChoices(ctx context.Context, t *model.Task) ([]SessionChoic
 	if len(sessions) == 0 {
 		return nil, nil
 	}
-	tags, err := a.Tmux.TaggedWindows(ctx)
+	wins, err := a.sessionWindows(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -72,7 +59,7 @@ func (a *App) sessionChoices(ctx context.Context, t *model.Task) ([]SessionChoic
 	var out []SessionChoice
 	for _, s := range sessions {
 		c := SessionChoice{Session: s}
-		if win, ok := tags[strconv.FormatInt(s.ID, 10)]; ok {
+		if win, ok := wins.window(s.ID); ok {
 			c.Live, c.Window = true, win
 		} else if s.State.Live() {
 			continue // not launched by atl, or its window is being launched
@@ -156,7 +143,7 @@ func sessionName(s model.Session) string {
 }
 
 // OpenOrChoose is the TUI's Enter: after Recover, if the task has sessions
-// that can be opened (OpenChoices) it returns them and launches nothing, so
+// that can be opened (sessionChoices) it returns them and launches nothing, so
 // the user can pick one (OpenSession) or a new session (OpenNew). Otherwise
 // it starts a new session and returns the command that attaches to
 // it (harnessName: NewSession's explicit harness choice). Exactly one of
@@ -236,11 +223,11 @@ func (a *App) OpenSession(ctx context.Context, ref string, sessionID int64) (*ex
 		return nil, fmt.Errorf("session %d belongs to task %s, not %s", s.ID, other, t.Slug)
 	}
 	attach := a.Tmux.AttachCmd(tmux.SessionName(t.Slug))
-	tags, err := a.Tmux.TaggedWindows(ctx)
+	wins, err := a.sessionWindows(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if win, ok := tags[strconv.FormatInt(s.ID, 10)]; ok {
+	if win, ok := wins.window(s.ID); ok {
 		a.selectWindow(ctx, s.ID, win)
 		return attach, nil
 	}

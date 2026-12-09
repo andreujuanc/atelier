@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-// A login of `atl token` (SetupToken, AgyLogin) holds tokenLockName in the
+// A login of `atl harness login` (SetupToken, AgyLogin) holds tokenLockName in the
 // run root while it runs: a flock (released when atl dies, however), on a
 // file that names the login's container (tokenLock.setContainer) and that
 // the login removes when it ends. An atl killed mid-login (its terminal
@@ -61,6 +61,9 @@ func openTokenLock(path string, create bool) (l *tokenLock, busy bool, err error
 			}
 			return nil, false, fmt.Errorf("lock %s: %w", path, err)
 		}
+		if beforeTokenLockCheck != nil {
+			beforeTokenLockCheck(path)
+		}
 		// Removed (by the login that held it) after it was opened: the
 		// lock is on a file nobody else looks at.
 		if now, err := os.Lstat(path); err == nil && os.SameFile(fi, now) {
@@ -73,6 +76,10 @@ func openTokenLock(path string, create bool) (l *tokenLock, busy bool, err error
 	}
 	return nil, true, nil
 }
+
+// beforeTokenLockCheck, if set (tests only), runs in openTokenLock between
+// the flock and the check that the file locked is still the one at path.
+var beforeTokenLockCheck func(path string)
 
 // lockTokenLogin takes the lock of a login, waiting a little for another
 // atl cleaning up after a dead one; another login running is an error.
@@ -96,7 +103,7 @@ func (a *App) lockTokenLogin(ctx context.Context) (*tokenLock, error) {
 			return l, nil
 		}
 		if time.Now().After(deadline) {
-			return nil, errors.New("another atl token is running (its login is in the tmux session " + TokenSession + "): finish it first")
+			return nil, errors.New("another atl harness login is running (its login is in the tmux session " + TokenSession + "): finish it first")
 		}
 		select {
 		case <-ctx.Done():
@@ -157,7 +164,7 @@ func (a *App) recoverTokenLogin(ctx context.Context) {
 		}
 		if a.Tmux != nil && a.Tmux.HasSession(ctx, TokenSession) {
 			if err := a.Tmux.KillSession(ctx, TokenSession); err != nil {
-				a.warnf("remove the session of an unfinished atl token: %v", err)
+				a.warnf("remove the session of an unfinished atl harness login: %v", err)
 			}
 		}
 	}

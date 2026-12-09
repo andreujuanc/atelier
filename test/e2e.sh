@@ -1,12 +1,19 @@
 #!/usr/bin/env bash
 # End-to-end test for atelier: builds atl, creates fake repos and a project in
-# a temp dir, and exercises new → session → hooks → crash recovery → resume →
-# diff → pr → done → notes → cancel against an isolated tmux server. `claude` and `gh`
-# are stub scripts (test/stubs). Requires bash, go, git, tmux and jq or
-# python3. Run from anywhere: test/e2e.sh. Prints "E2E OK" on success.
+# a temp dir, and exercises doctor → new → session → hooks → ro guard → status
+# line → copy relay → crash recovery → resume → open --session → diff → pr →
+# done → notes → cancel → reopen → done from the task's own session →
+# antigravity against an isolated tmux server (the copy relay is the real
+# `atl gate`, with a second tmux server as the terminal). `claude`, `gh` and
+# `agy` are stub scripts (test/stubs, test/stubs/antigravity). Requires bash,
+# go, git, tmux and jq or python3. Run from anywhere: test/e2e.sh. Prints
+# "E2E OK" on success.
+
+# `done` is an atl command here (atl done), not the end of a loop.
+# shellcheck disable=SC1010
 set -euo pipefail
 
-ROOT="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
+ROOT="$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 STUBS="$ROOT/test/stubs"
 
 fail() {
@@ -306,6 +313,8 @@ expect_eq "atl new output" "$out" "fix-login	$T"
 [[ "$(git -C "$T/api" rev-parse --abbrev-ref HEAD)" == "atl/fix-login" ]] || fail "api worktree not on atl/fix-login"
 expect_eq "api worktree base (origin dev)" "$(git -C "$T/api" rev-parse HEAD)" "$ORIGIN_DEV"
 expect_eq "api base_branch" "$(repo_base fix-login api)" "dev"
+# The backticks are the text CLAUDE.md has, not a command.
+# shellcheck disable=SC2016
 grep -qF 'branched from `origin/dev`' "$T/CLAUDE.md" || fail "CLAUDE.md does not name the base branch:
 $(cat "$T/CLAUDE.md")"
 expect_eq "canonical api branch after new" "$(git -C "$ATL_REPOS/api" rev-parse --abbrev-ref HEAD)" "local-work"

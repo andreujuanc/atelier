@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"os"
@@ -18,6 +19,8 @@ import (
 	"github.com/andreujuanc/atelier/internal/model"
 	"github.com/andreujuanc/atelier/internal/store"
 	"github.com/andreujuanc/atelier/internal/tmux"
+
+	_ "modernc.org/sqlite"
 )
 
 type taskEnv struct {
@@ -468,6 +471,102 @@ func TestNewTaskBranchExists(t *testing.T) {
 	}
 }
 
+// TestNewTaskSlugBranchesOutsideLock: NewTask lists the atl/ branches its
+// slug must avoid before it takes the database's write lock, not while it
+// holds it (other writers, hooks included, would wait on git): while git
+// lists them, another connection can begin a write. The slug still skips
+// a branch at or below atl/<slug>, local or on origin, and a task dir.
+func TestNewTaskSlugBranchesOutsideLock(t *testing.T) {
+	e := newTaskEnv(t)
+	ctx := context.Background()
+	e.addRepo(t, "api", "main")
+	api := e.canonical("api")
+	git(t, api, "branch", "atl/foo")
+	git(t, api, "branch", "atl/foo-2/x")
+	git(t, api, "update-ref", "refs/remotes/origin/atl/foo-3", "HEAD")
+	if err := os.MkdirAll(e.app.Paths.TaskDir("foo-4"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// A git that, while gate exists, stops on a look at refs/heads/atl/...
+	// until proceed exists, after saying so in started.
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "bin")
+	gate, started, proceed := filepath.Join(dir, "gate"), filepath.Join(dir, "started"), filepath.Join(dir, "proceed")
+	script := fmt.Sprintf(`#!/bin/sh
+case " $* " in
+*" refs/heads/atl/"*)
+	if [ -e '%s' ]; then
+		: > '%s'
+		while [ ! -e '%s' ]; do sleep 0.01; done
+	fi ;;
+esac
+exec '%s' "$@"
+`, gate, started, proceed, realGit)
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []struct {
+		path, data string
+		mode       os.FileMode
+	}{{filepath.Join(bin, "git"), script, 0o755}, {gate, "", 0o600}} {
+		if err := os.WriteFile(f.path, []byte(f.data), f.mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	type result struct {
+		task *model.Task
+		err  error
+	}
+	done := make(chan result, 1)
+	t.Cleanup(func() { _ = os.WriteFile(proceed, nil, 0o600) }) // never leave git waiting
+	go func() {
+		task, err := e.app.NewTask(ctx, NewTaskOpts{Title: "Foo", NoFetch: true, Repos: []RepoArg{{"api", model.ModeRW}}})
+		done <- result{task, err}
+	}()
+	for deadline := time.Now().Add(30 * time.Second); !exists(started); time.Sleep(5 * time.Millisecond) {
+		select {
+		case r := <-done:
+			t.Fatalf("NewTask = %v, %v without looking at atl/ branches", r.task, r.err)
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("git never looked at atl/ branches")
+		}
+	}
+	db, err := sql.Open("sqlite", e.app.Paths.DB+"?_pragma=busy_timeout(0)&_txlock=immediate")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	tx, lockErr := db.BeginTx(ctx, nil)
+	if lockErr == nil {
+		_ = tx.Rollback()
+	}
+	if err := os.Remove(gate); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(proceed, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := <-done
+	if lockErr != nil {
+		t.Errorf("write lock held while git looked at atl/ branches: %v", lockErr)
+	}
+	if r.err != nil {
+		t.Fatal(r.err)
+	}
+	if r.task.Slug != "foo-5" {
+		t.Fatalf("slug %s, want foo-5", r.task.Slug)
+	}
+}
+
 func TestNewTaskTitleWhitespace(t *testing.T) {
 	e := newTaskEnv(t)
 	e.addRepo(t, "api", "main")
@@ -566,6 +665,30 @@ func TestGetListSetStatus(t *testing.T) {
 	if fmt.Sprint(v.RepoStatus) != fmt.Sprint(want) || len(v.Sessions) != 1 {
 		t.Fatalf("view = %+v", v)
 	}
+	// Peek: the same view from the store alone, the repos without their
+	// state; with no git on PATH it still answers (it runs none).
+	if _, err := e.app.ReplaceNotes(ctx, "view", "peeked"); err != nil {
+		t.Fatal(err)
+	}
+	path := os.Getenv("PATH")
+	t.Setenv("PATH", "")
+	p, err := e.app.Peek(ctx, "vi")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range want {
+		want[i].Dirty, want[i].Err = false, ""
+	}
+	if fmt.Sprint(p.RepoStatus) != fmt.Sprint(want) || len(p.Sessions) != 1 || p.Notes != "peeked" || p.Task.ID != task.ID {
+		t.Fatalf("peek = %+v", p)
+	}
+	if v, err := e.app.Get(ctx, "vi"); err != nil || v.RepoStatus[0].Err == "" {
+		t.Fatalf("Get without git = %+v, %v", v, err)
+	}
+	if _, err := e.app.Peek(ctx, "nope"); err == nil {
+		t.Fatal("Peek of unknown task succeeded")
+	}
+	os.Setenv("PATH", path)
 
 	views, err := e.app.List(ctx)
 	if err != nil {
@@ -975,6 +1098,38 @@ func TestFinishBranchMovedBeforeDelete(t *testing.T) {
 	}
 }
 
+// TestFinishInterruptedAfterRemovalRunsToEnd: an interrupt (ctx cancelled)
+// once the close is removing things does not cut it short: the branch is
+// still cleaned up and the task closed, not left open without its
+// worktrees.
+func TestFinishInterruptedAfterRemovalRunsToEnd(t *testing.T) {
+	e := newTaskEnv(t)
+	e.addRepo(t, "api", "main")
+	task, err := e.app.NewTask(context.Background(), NewTaskOpts{Title: "late int", Repos: []RepoArg{{"api", model.ModeRW}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	beforeBranchDelete = func(string, string) { cancel() }
+	t.Cleanup(func() { beforeBranchDelete = nil })
+	got, err := e.app.Done(ctx, task.Slug, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != model.StatusDone {
+		t.Fatalf("status %s", got.Status)
+	}
+	st, err := e.app.Store.GetTaskBySlug(context.Background(), task.Slug)
+	if err != nil || st.Status != model.StatusDone {
+		t.Fatalf("stored task %+v, %v", st, err)
+	}
+	assertNoBranch(t, e.canonical("api"), "atl/late-int")
+	if exists(e.app.Paths.WorktreePath(task.Slug, "api")) {
+		t.Fatal("worktree not removed")
+	}
+}
+
 // --force discards a dirty worktree but still protects unpushed commits.
 func TestDoneForceKeepsUnpushedBranch(t *testing.T) {
 	e := newTaskEnv(t)
@@ -1052,11 +1207,10 @@ func TestCancelLeavesNonEmptyDir(t *testing.T) {
 
 func TestPrepareTaskDir(t *testing.T) {
 	e := newTaskEnv(t)
-	ctx := context.Background()
 	task := &model.Task{Slug: "prep", Title: "Prep", Status: model.StatusActive, Branch: "atl/prep",
 		Repos: []model.TaskRepo{{Name: "docs", Mode: model.ModeRO}}}
 	dir := e.app.Paths.TaskDir("prep")
-	if err := e.app.prepareTaskDir(ctx, task, claudeHarness(t)); err != nil {
+	if err := e.app.prepareTaskDir(task, claudeHarness(t)); err != nil {
 		t.Fatal(err)
 	}
 	md, err := os.ReadFile(filepath.Join(dir, "CLAUDE.md"))
@@ -1067,7 +1221,7 @@ func TestPrepareTaskDir(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.app.AtlBin = "/opt/atl"
-	if err := e.app.prepareTaskDir(ctx, task, claudeHarness(t)); err != nil {
+	if err := e.app.prepareTaskDir(task, claudeHarness(t)); err != nil {
 		t.Fatal(err)
 	}
 	if md, _ := os.ReadFile(filepath.Join(dir, "CLAUDE.md")); string(md) != "mine" {
@@ -1083,7 +1237,6 @@ func TestPrepareTaskDir(t *testing.T) {
 // write where atl runs, nor read a file there into the task dir.
 func TestPrepareTaskDirSymlinks(t *testing.T) {
 	e := newTaskEnv(t)
-	ctx := context.Background()
 	task := &model.Task{Slug: "prep", Title: "Prep", Status: model.StatusActive, Branch: "atl/prep",
 		Repos: []model.TaskRepo{{Name: "docs", Mode: model.ModeRO}}}
 	dir := e.app.Paths.TaskDir("prep")
@@ -1107,7 +1260,7 @@ func TestPrepareTaskDirSymlinks(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := e.app.prepareTaskDir(ctx, task, claudeHarness(t)); err != nil {
+	if err := e.app.prepareTaskDir(task, claudeHarness(t)); err != nil {
 		t.Fatal(err)
 	}
 	if b, _ := os.ReadFile(victim); string(b) != "# the user's\n" {
@@ -1121,7 +1274,7 @@ func TestPrepareTaskDirSymlinks(t *testing.T) {
 	if err := os.Symlink(outside, filepath.Join(dir, ".claude")); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.app.prepareTaskDir(ctx, task, claudeHarness(t)); err == nil {
+	if err := e.app.prepareTaskDir(task, claudeHarness(t)); err == nil {
 		t.Error("prepareTaskDir through a symlinked .claude succeeded")
 	}
 	if b, _ := os.ReadFile(secret); !strings.Contains(string(b), "SECRET-OF-THE-USER") || strings.Contains(string(b), "hook") {
@@ -1290,5 +1443,59 @@ func TestDoctorRepoConfigs(t *testing.T) {
 	}
 	if _, ok := found["repo configs"]; ok {
 		t.Fatalf("a pass besides the warnings: %+v", found)
+	}
+}
+
+// TestDoctorRepoConfigsPins: doctor warns about a repo pinned as having no
+// origin whose config now has one, and reads the origin of a repo pinned
+// to its URLs from the pin alone, without running git for it.
+func TestDoctorRepoConfigsPins(t *testing.T) {
+	e := newTaskEnv(t)
+	ctx := context.Background()
+	e.addRepo(t, "api", "main")
+	e.addRepo(t, "docs", "main")
+	api := e.canonical("api")
+	o, ok, err := gitx.CurrentOrigin(ctx, api)
+	if err != nil || !ok {
+		t.Fatalf("api's origin: %v %v", ok, err)
+	}
+	if err := e.app.writePin("api", originPin{Origin: o}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.app.writePin("docs", originPin{None: true}); err != nil {
+		t.Fatal(err)
+	}
+
+	// A git first on PATH that logs its arguments, a line per run.
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	log := filepath.Join(bin, "log")
+	script := fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' \"$*\" >> '%s'\nexec '%s' \"$@\"\n", log, realGit)
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	found := map[string]Check{}
+	for _, c := range e.app.checkRepoConfigs(ctx) {
+		found[c.Name] = c
+	}
+	if c, ok := found["repo docs"]; !ok || !c.Warn || !strings.Contains(c.Detail, "pinned it as having none") {
+		t.Errorf("repo docs: %+v (all: %+v)", c, found)
+	}
+	if c, ok := found["repo api"]; ok {
+		t.Errorf("repo api flagged: %+v", c)
+	}
+	data, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if strings.Contains(line, "-C "+api+" config --null --get-all remote.origin.") {
+			t.Errorf("git read the origin of api, pinned to its URLs: %s", line[strings.Index(line, "-C "):])
+		}
 	}
 }

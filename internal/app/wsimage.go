@@ -174,7 +174,8 @@ func unusedImages(cands []string, used map[string]bool) []string {
 }
 
 // imagesInUse returns the IDs of the images every container on the Docker
-// daemon (running or not) was made from.
+// daemon (running or not) was made from. A container removed between the
+// listing and the inspection uses no image: it is skipped.
 func (a *App) imagesInUse(ctx context.Context) (map[string]bool, error) {
 	out, err := a.docker()(ctx, "ps", "-a", "--no-trunc", "--quiet")
 	if err != nil {
@@ -185,7 +186,29 @@ func (a *App) imagesInUse(ctx context.Context) (map[string]bool, error) {
 	if len(ids) == 0 {
 		return used, nil
 	}
-	out, err = a.docker()(ctx, append([]string{"inspect", "--type", "container", "--format", "{{.Image}}"}, ids...)...)
+	inspect := func(ids ...string) (string, error) {
+		return a.docker()(ctx, append([]string{"inspect", "--type", "container", "--format", "{{.Image}}"}, ids...)...)
+	}
+	out, err = inspect(ids...)
+	if sandbox.IsNoSuch(err) {
+		// One of them is gone, and docker's failure drops what it told
+		// of the others: ask for each alone.
+		var outs []string
+		for _, id := range ids {
+			o, err := inspect(id)
+			if sandbox.IsNoSuch(err) {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			outs = append(outs, o)
+		}
+		if len(outs) == 0 {
+			return used, nil
+		}
+		out, err = strings.Join(outs, "\n"), nil
+	}
 	if err != nil {
 		return nil, err
 	}

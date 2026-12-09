@@ -17,8 +17,10 @@ import (
 	"github.com/andreujuanc/atelier/internal/config"
 	"github.com/andreujuanc/atelier/internal/gen"
 	"github.com/andreujuanc/atelier/internal/harness"
+	"github.com/andreujuanc/atelier/internal/hook"
 	"github.com/andreujuanc/atelier/internal/model"
 	"github.com/andreujuanc/atelier/internal/sandbox"
+	"github.com/andreujuanc/atelier/internal/workspace"
 )
 
 // TestSandboxAntigravityOnly: with only agy in the task image and no Claude
@@ -445,6 +447,34 @@ func TestAgyEndScript(t *testing.T) {
 	}
 }
 
+// TestAgyEndScriptWrapperPID: the window's wrapper runs agy as its child
+// (not exec'd) with ATL_AGY_WRAPPER_PID (hook.AgyWrapperEnv) set to its own
+// pid, so that agy's hooks tell the window's agy from a nested one.
+func TestAgyEndScriptWrapperPID(t *testing.T) {
+	if !strings.Contains(agyEndScript, hook.AgyWrapperEnv+"=$$") || !strings.Contains(agyEndScript, "export "+hook.AgyWrapperEnv) {
+		t.Fatalf("the script does not export %s", hook.AgyWrapperEnv)
+	}
+	// "agy": prints the variable and its parent's pid.
+	argv := agyEndArgv("/nonexistent/atl", []string{"sh", "-c", `printf '%s %s' "$ATL_AGY_WRAPPER_PID" "$PPID"; exit 3`})
+	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd.Env = []string{"PATH=/usr/bin:/bin", hook.AgyWrapperEnv + "=1"}
+	out, err := cmd.Output()
+	if ee, ok := err.(*exec.ExitError); !ok || ee.ExitCode() != 3 {
+		t.Fatalf("wrapper: %v (output %q)", err, out)
+	}
+	f := strings.Fields(string(out))
+	if len(f) != 2 || f[0] != f[1] || f[0] == "1" {
+		t.Errorf("agy saw %s=%q with parent %q; want its parent's pid", hook.AgyWrapperEnv, firstOr(f, 0), firstOr(f, 1))
+	}
+}
+
+func firstOr(f []string, i int) string {
+	if i < len(f) {
+		return f[i]
+	}
+	return ""
+}
+
 // TestAgyQuitEndsSession: an agy session whose agy exits 0 (the user quit
 // it) is ended through atl's SessionEnd, run by its window, and atl open
 // or atl resume do not start it again; one whose agy crashes (non-zero)
@@ -471,7 +501,7 @@ func TestAgyQuitEndsSession(t *testing.T) {
 	waitGone := func(id int64) {
 		t.Helper()
 		for deadline := time.Now().Add(10 * time.Second); ; {
-			if tags, _ := e.app.Tmux.TaggedWindows(ctx); tags[strconv.FormatInt(id, 10)] == "" {
+			if tags, _ := e.app.Tmux.TaggedWindows(ctx); tags[e.tag(t, id)] == "" {
 				return
 			}
 			if time.Now().After(deadline) {
@@ -541,7 +571,7 @@ func TestAgyImageMount(t *testing.T) {
 	ctx := context.Background()
 	task := e.task(t, "boxed", model.StatusActive, true)
 	gemini := filepath.Join(os.Getenv("HOME"), ".gemini")
-	claudeOnly, err := e.app.sandboxSpec(ctx, task)
+	claudeOnly, err := taskSpec(ctx, e.app, task)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -558,7 +588,7 @@ func TestAgyImageMount(t *testing.T) {
 	}
 	// Asked once per image ID: not again in this process, nor in the next
 	// (the state dir remembers).
-	if _, err := e.app.sandboxSpec(ctx, task); err != nil {
+	if _, err := taskSpec(ctx, e.app, task); err != nil {
 		t.Fatal(err)
 	}
 	fresh := &App{Paths: e.app.Paths, Docker: fd.run, Sandbox: e.app.Sandbox}
@@ -573,7 +603,7 @@ func TestAgyImageMount(t *testing.T) {
 	fd.imageAgy = true
 	os.Remove(filepath.Join(e.app.Paths.StateDir, agyImagesFile))
 	e.app.agyImages.Clear()
-	withAgy, err := e.app.sandboxSpec(ctx, task)
+	withAgy, err := taskSpec(ctx, e.app, task)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -616,7 +646,7 @@ func TestAgyImageProbeUnknown(t *testing.T) {
 	fd.imageAgy = true
 	fd.missing = map[string]bool{"task-image": true}
 	fd.pullable = map[string]bool{"task-image": true}
-	spec, err := e.app.sandboxSpec(ctx, task)
+	spec, err := taskSpec(ctx, e.app, task)
 	if err != nil || !hasMount(spec) {
 		t.Fatalf("pulled image: %v, mounts %+v", err, spec.Mounts)
 	}
@@ -673,7 +703,7 @@ func TestAgyImageProbeUnknown(t *testing.T) {
 	if n := len(fd.find("run")) + len(fd.find("probe")); n != 0 {
 		t.Errorf("%d containers or probes after an inspect error", n)
 	}
-	if _, err := e.app.sandboxSpec(ctx, task); err == nil {
+	if _, err := taskSpec(ctx, e.app, task); err == nil {
 		t.Error("a spec without knowing whether the image has agy")
 	}
 	// The probe fails: the same.
@@ -689,7 +719,7 @@ func TestAgyImageProbeUnknown(t *testing.T) {
 
 	// Asked once (has agy): the answer is remembered by ID and by name.
 	reset()
-	withAgy, err := e.app.sandboxSpec(ctx, task)
+	withAgy, err := taskSpec(ctx, e.app, task)
 	if err != nil || !hasMount(withAgy) {
 		t.Fatalf("with agy: %v, %+v", err, withAgy.Mounts)
 	}
@@ -712,7 +742,7 @@ func TestAgyImageProbeUnknown(t *testing.T) {
 	// docker cannot say: the answer remembered for the name, with no
 	// probe; the spec is the one before.
 	fd.imageErr = errors.New("docker image inspect: context deadline exceeded")
-	spec, err = (&App{Paths: e.app.Paths, Docker: fd.run, Sandbox: e.app.Sandbox}).sandboxSpecFor(ctx, task, "task-image")
+	spec, err = taskSpec(ctx, &App{Paths: e.app.Paths, Docker: fd.run, Sandbox: e.app.Sandbox}, task)
 	if err != nil || spec.Hash() != withAgy.Hash() {
 		t.Errorf("remembered by name: %v, spec changed %v", err, spec.Hash() != withAgy.Hash())
 	}
@@ -758,7 +788,7 @@ func TestAgyImageProbeArgs(t *testing.T) {
 	}
 	task := e.task(t, "boxed", model.StatusActive, true)
 	task.Project = "shop"
-	if _, err := e.app.sandboxSpec(ctx, task); err != nil {
+	if _, err := taskSpec(ctx, e.app, task); err != nil {
 		t.Fatal(err)
 	}
 	probes := fd.find("probe")
@@ -782,22 +812,30 @@ func TestDoctorAgyAuth(t *testing.T) {
 	if agyPreferred() {
 		t.Error("Antigravity preferred with nothing set")
 	}
-	if c := checkAgyAuth(nil, ""); !c.Warn || !strings.Contains(c.Detail, "not logged in: run `atl harness login antigravity`") {
+	a := &App{Paths: config.Paths{Workspace: t.TempDir()}, Sandbox: &sandbox.Config{}}
+	check := func(mounts []string) Check { return checkAgyAuth(a.harnessLogin(harness.Antigravity), mounts) }
+	if c := check(nil); !c.Warn || !strings.Contains(c.Detail, "not logged in: run `atl harness login antigravity`") {
 		t.Errorf("no credentials: %+v", c)
 	}
 	// The login atl token stored: where, never what.
-	stored := filepath.Join(t.TempDir(), "antigravity-oauth-token")
+	stored := a.Paths.AgyAuthToken()
+	if err := os.MkdirAll(filepath.Dir(stored), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(stored, []byte(`{"token":{"refresh_token":"secret-refresh"}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if c := checkAgyAuth(nil, stored); !c.OK || c.Warn || !strings.Contains(c.Detail, "from "+stored+": stored by `atl harness login antigravity` on ") ||
+	if c := check(nil); !c.OK || c.Warn || !strings.Contains(c.Detail, "from "+stored+": stored by `atl harness login antigravity` on ") ||
 		!strings.Contains(c.Detail, "read-only") || strings.Contains(c.Detail, "secret-refresh") {
 		t.Errorf("stored login: %+v", c)
+	}
+	if err := os.Remove(stored); err != nil {
+		t.Fatal(err)
 	}
 	// An ADC credentials file without $AGY_ADC_AUTH is passed, but is no
 	// credential of agy's.
 	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", "/creds/adc.json")
-	if c := checkAgyAuth(nil, ""); !c.Warn || !strings.Contains(c.Detail, "not logged in") ||
+	if c := check(nil); !c.Warn || !strings.Contains(c.Detail, "not logged in") ||
 		!strings.Contains(c.Detail, "$GOOGLE_APPLICATION_CREDENTIALS set, which without $AGY_ADC_AUTH do not authenticate agy") ||
 		strings.Contains(c.Detail, "from the environment") || strings.Contains(c.Detail, "/creds/adc.json") {
 		t.Errorf("credentials file alone: %+v", c)
@@ -807,20 +845,20 @@ func TestDoctorAgyAuth(t *testing.T) {
 	}
 	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", "")
 	t.Setenv("GEMINI_API_KEY", "secret-key")
-	if c := checkAgyAuth(nil, ""); agyPreferred() || !c.OK || c.Warn || !strings.Contains(c.Detail, "$GEMINI_API_KEY") || strings.Contains(c.Detail, "secret-key") {
+	if c := check(nil); agyPreferred() || !c.OK || c.Warn || !strings.Contains(c.Detail, "$GEMINI_API_KEY") || strings.Contains(c.Detail, "secret-key") {
 		t.Errorf("Gemini key: %+v (preferred %v)", c, agyPreferred())
 	}
 	t.Setenv("GEMINI_API_KEY", "")
 	t.Setenv("AGY_ADC_AUTH", "secret-adc")
-	if c := checkAgyAuth(nil, ""); agyPreferred() || !c.Warn || !strings.Contains(c.Detail, "ADC needs a credentials file") || !strings.Contains(c.Detail, "least-privilege service account") || strings.Contains(c.Detail, "secret-adc") {
+	if c := check(nil); agyPreferred() || !c.Warn || !strings.Contains(c.Detail, "ADC needs a credentials file") || !strings.Contains(c.Detail, "least-privilege service account") || strings.Contains(c.Detail, "secret-adc") {
 		t.Errorf("ADC: %+v", c)
 	}
 	creds := filepath.Join(t.TempDir(), "gcloud", "adc.json")
 	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", creds)
-	if c := checkAgyAuth([]string{filepath.Dir(creds)}, ""); !c.Warn || !strings.Contains(c.Detail, "[sandbox] mount") || !strings.Contains(c.Detail, "agent can read") {
+	if c := check([]string{filepath.Dir(creds)}); !c.Warn || !strings.Contains(c.Detail, "[sandbox] mount") || !strings.Contains(c.Detail, "agent can read") {
 		t.Errorf("ADC file in a mount: %+v", c)
 	}
-	if c := checkAgyAuth([]string{"/elsewhere"}, ""); !c.Warn {
+	if c := check([]string{"/elsewhere"}); !c.Warn {
 		t.Errorf("ADC file in no mount: %+v", c)
 	}
 	t.Setenv(harness.EnvVar, "claude")
@@ -871,5 +909,84 @@ func TestSeedAgyDirTrustsRORepos(t *testing.T) {
 	}
 	if !slices.Equal(settings.Trusted, want) {
 		t.Errorf("trusted after a reseed %q, want %q", settings.Trusted, want)
+	}
+}
+
+// TestSandboxLaunchAsksImageOnce: a sandboxed launch (a new session, a
+// resume) asks docker about the task image once: its name (taskImage: no
+// call for a custom image, one for the workspace's own), then its ID and
+// whether it has agy (one docker image inspect), which selectHarness,
+// ensureContainer, sandbox.Ensure (is the container on an older image?)
+// and agyMountMissing all go by.
+func TestSandboxLaunchAsksImageOnce(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		own  bool // the workspace's own image, not a custom one
+		want int  // docker image inspect calls per launch
+	}{
+		{"custom image", false, 1},
+		{"workspace's own image", true, 2},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e, fd := sandboxEnv(t)
+			ctx := context.Background()
+			t.Setenv(harness.EnvVar, "")
+			t.Setenv("GEMINI_API_KEY", "AIzaMadeUpGeminiKey0123456789abcdef")
+			if c.own {
+				ws := filepath.Dir(e.out)
+				if err := os.WriteFile(filepath.Join(ws, workspace.File), nil, 0o644); err != nil {
+					t.Fatal(err)
+				}
+				e.app.Sandbox.Image = sandbox.DefaultImage
+				e.app.Workspace = &workspace.Applied{Workspace: &workspace.Workspace{Name: "w", Dir: ws}}
+			}
+			e.task(t, "boxed", model.StatusActive, true)
+			addAgy(t, e)
+			fd.harnesses = "agy"
+			fd.imageAgy = true
+			inspects := func() int {
+				t.Helper()
+				fd.mu.Lock()
+				defer fd.mu.Unlock()
+				n := 0
+				for _, call := range fd.calls {
+					if len(call) > 1 && call[0] == "image" && call[1] == "inspect" {
+						n++
+					}
+				}
+				fd.calls = nil
+				return n
+			}
+			// The first launch makes the container; the next ones find it.
+			s, err := e.app.NewSession(ctx, "boxed", "")
+			if err != nil || s.Harness != "antigravity" {
+				t.Fatalf("NewSession = %+v, %v", s, err)
+			}
+			e.argv(t, s.ID)
+			inspects()
+			s, err = e.app.NewSession(ctx, "boxed", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			e.argv(t, s.ID)
+			if n := inspects(); n != c.want {
+				t.Errorf("new session: %d docker image inspect calls, want %d", n, c.want)
+			}
+
+			e.tmux(t, "kill-window", "-t", s.TmuxTarget)
+			if _, err := e.app.Recover(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := e.app.Store.SetClaudeSessionID(ctx, s.ID, "conv-1", time.Time{}); err != nil {
+				t.Fatal(err)
+			}
+			inspects()
+			if n, err := e.app.Resume(ctx, "boxed"); err != nil || n != 1 {
+				t.Fatalf("Resume = %d, %v", n, err)
+			}
+			if n := inspects(); n != c.want {
+				t.Errorf("resume: %d docker image inspect calls, want %d", n, c.want)
+			}
+		})
 	}
 }

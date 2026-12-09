@@ -46,7 +46,8 @@ A harness is **ready**, and can be selected for new sessions, when it is:
   - agy too: it is offered only with a stored login (`atl harness login antigravity`) or
     `$GEMINI_API_KEY`/`$AGY_ADC_AUTH`, not left to ask for a Google login in its window.
   - A stored Claude Code token over a year old (probably expired; only Anthropic knows)
-    still counts as logged in, with a warning in `atl harness ls` and at the session start.
+    still counts as logged in, with a warning in `atl harness ls`, at the session start, in the
+    setup checklist and in `atl doctor`.
 
 Settings are optional, with defaults. Every surface shows the same status per harness:
 
@@ -158,8 +159,9 @@ env = { KEY = "value" }
 - argv order: atl's own options, then `--model=<m>`, then the user's `args`. Claude's
   `--add-dir` uses the joined form `--add-dir=<path>`, so it cannot take an arg as a value.
 - Options atl's sessions own are refused in `args` (`Harness.ReservedArgs`): `--model` (use
-  `model`), those that pick, fork or don't save the conversation, and those that run a
-  prompt and exit (Claude's `print`, `p`; agy's `print`, `prompt`, `p`).
+  `model`), those that pick, fork or don't save the conversation, those that run a
+  prompt and exit (Claude's `print`, `p`; agy's `print`, `prompt`, `p`), and those that
+  would turn off atl's hooks (Claude's `settings`, `setting-sources`).
 - `ReadConfig` is strict: a refused setting written by hand stops every command that reads
   `atelier.toml`, and the error names `atl harness config <name> --unset <setting>` to repair
   it.

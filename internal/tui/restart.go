@@ -3,6 +3,7 @@ package tui
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -71,14 +72,11 @@ type restartDoneMsg struct {
 // restartRun runs RestartTask on task id (S, or its dialog).
 func (m *Model) restartRun(id int64, slug string, force bool) tea.Cmd {
 	m.busy[id] = "restart " + slug
-	be, ctx, flush := m.be, m.ctx, m.flushOut
-	return func() tea.Msg {
+	be, ctx := m.be, m.ctx
+	return m.afterOut(func() tea.Msg {
 		res, err := be.RestartTask(ctx, slug, force)
-		if flush != nil {
-			flush() // RestartTask's output lines land before this result
-		}
 		return restartDoneMsg{id: id, slug: slug, force: force, res: res, err: err}
-	}
+	})
 }
 
 // restartDone reports S's restart: waits in the restart dialog while
@@ -166,14 +164,11 @@ type restartCheckMsg struct {
 // addRun runs AddRepos for repos on task id; removal then follows it.
 func (m *Model) addRun(id int64, slug string, repos []app.RepoArg, force bool, then *rmReq) tea.Cmd {
 	m.busy[id] = "add " + summary(repos) + " to " + slug
-	be, ctx, flush := m.be, m.ctx, m.flushOut
-	return func() tea.Msg {
+	be, ctx := m.be, m.ctx
+	return m.afterOut(func() tea.Msg {
 		res, err := be.AddRepos(ctx, slug, repos, app.AddOpts{Force: force})
-		if flush != nil {
-			flush() // AddRepos' output lines land before this result
-		}
 		return addDoneMsg{id: id, slug: slug, repos: repos, force: force, then: then, res: res, err: err}
-	}
+	})
 }
 
 // dialogAdd runs dialog r's call: AddRepos, RemoveRepos for a removal,
@@ -416,18 +411,9 @@ func (r *restartState) lines(w, h int, spin string) []string {
 			last = append(last, wrap("Tick the box with space to force the restart.", markStyle)...)
 		}
 	}
+	// The list runs on from why, with no blank line between them.
 	join := func(sep bool, list []string) []string {
-		var out []string
-		for i, b := range [][]string{head, why, list, wait, last} {
-			if len(b) == 0 {
-				continue
-			}
-			if sep && i > 0 && i != 2 {
-				out = append(out, "")
-			}
-			out = append(out, b...)
-		}
-		return out
+		return joinBlocks([][]string{head, slices.Concat(why, list), wait, last}, sep)
 	}
 	n := len(items)
 	out := join(true, listOf(n))

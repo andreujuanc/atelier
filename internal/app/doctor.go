@@ -75,8 +75,9 @@ func (a *App) Doctor(ctx context.Context) []Check {
 	// Claude-only setup hears nothing of it.
 	showAgy := a.agyRelevant(checks[agy].OK && !checks[agy].Warn)
 	// With the sandbox on, the agent harnesses run in containers only
-	// (task sessions, the assistant, atl token): not needed where atl
-	// runs; which are in the task image is checked when a session starts.
+	// (task sessions, the assistant, atl harness login): not needed where
+	// atl runs; which are in the task image is checked when a session
+	// starts.
 	if sb, err := sandbox.FromEnv(); err == nil && sb != nil {
 		checks[claude] = claudeNotNeeded(checks[claude])
 		checks[agy] = agyNotNeeded(checks[agy])
@@ -143,21 +144,30 @@ func (a *App) checkSandbox(ctx context.Context) []Check {
 	if ver, err := a.checkDocker(ctx); err != nil {
 		checks = append(checks, fail("docker", err.Error()))
 	} else {
-		checks = append(checks, pass("docker", "daemon "+ver+" via "+sandbox.UpstreamSocket()))
-		tag, legacy, werr := a.WorkspaceImage(ctx)
-		switch missing, err := sandbox.ImageMissing(ctx, a.docker(), tag); {
-		case werr != nil:
-			checks = append(checks, warn("task image", werr.Error()))
-		case err != nil:
+		if host := a.dockerEndpoint(ctx); host != "" {
+			checks = append(checks, warn("docker", "daemon "+ver+" via "+host+" (docker's current context or $DOCKER_HOST), "+
+				"but tasks' Docker API goes to "+sandbox.UpstreamSocket()+" ($DOCKER_HOST's unix socket, else /var/run/docker.sock; docker contexts are not supported): "+
+				"set DOCKER_HOST=unix://<the daemon's socket>, or run `docker context use default`"))
+		} else {
+			checks = append(checks, pass("docker", "daemon "+ver+" via "+sandbox.UpstreamSocket()))
+		}
+		// When WorkspaceImage cannot tell, its error is docker's on an image
+		// inspect that ImageMissing would only repeat.
+		if tag, legacy, err := a.WorkspaceImage(ctx); err != nil {
 			checks = append(checks, warn("task image", err.Error()))
-		case missing && sandbox.AtlImage(tag):
-			checks = append(checks, fail("task image", missingImageDetail(tag, "default")))
-		case missing:
-			checks = append(checks, warn("task image", tag+" (from $ATL_SANDBOX_IMAGE) is not on the Docker daemon (docker will try to pull it); build it with "+sandbox.BuildImage+", or pull it"))
-		case legacy:
-			checks = append(checks, warn("task image", tag+": the shared legacy image; this workspace has no own image yet: rebuild to move to "+a.OwnImage()+" with `"+a.AtlCommand()+" image build`"))
-		default:
-			checks = append(checks, pass("task image", tag))
+		} else {
+			switch missing, err := sandbox.ImageMissing(ctx, a.docker(), tag); {
+			case err != nil:
+				checks = append(checks, warn("task image", err.Error()))
+			case missing && sandbox.AtlImage(tag):
+				checks = append(checks, fail("task image", missingImageDetail(tag, "default")))
+			case missing:
+				checks = append(checks, warn("task image", tag+" (from $ATL_SANDBOX_IMAGE) is not on the Docker daemon (docker will try to pull it); build it with "+sandbox.BuildImage+", or pull it"))
+			case legacy:
+				checks = append(checks, warn("task image", tag+": the shared legacy image; this workspace has no own image yet: rebuild to move to "+a.OwnImage()+" with `"+a.AtlCommand()+" image build`"))
+			default:
+				checks = append(checks, pass("task image", tag))
+			}
 		}
 	}
 	tok := a.checkClaudeToken()
@@ -167,7 +177,7 @@ func (a *App) checkSandbox(ctx context.Context) []Check {
 		tok = warn(tok.Name, tok.Detail+" (only Claude Code sessions, the assistant and atl learn need it)")
 	}
 	mounts, _ := sandbox.CheckROMounts(a.Paths)
-	checks = append(checks, tok, checkAgyAuth(mounts, a.agyAuthToken()))
+	checks = append(checks, tok, checkAgyAuth(a.harnessLogin(harness.Antigravity), mounts))
 	detail := "each task has its own, in " + filepath.Dir(a.Paths.ClaudeDir("x"))
 	if user := config.ClaudeConfigDir(); user != "" {
 		detail += "; your setup is copied from " + user
@@ -213,10 +223,10 @@ func agyPreferred() bool {
 
 // agyRelevant reports whether doctor has anything to say about
 // Antigravity: sessions are set to run it ($ATL_HARNESS), credentials for
-// agy are set or stored (atl token), agy is found where atl runs (found), or the task image is
+// agy are set or stored (atl harness login), agy is found where atl runs (found), or the task image is
 // known to have it (imageHasAgy's remembered answer: no docker call).
 func (a *App) agyRelevant(found bool) bool {
-	if found || agyPreferred() || agyLoginSet(agyAuth()) || a.agyAuthToken() != "" {
+	if found || agyPreferred() || a.harnessLogin(harness.Antigravity).loggedIn() {
 		return true
 	}
 	sb, err := sandbox.FromEnv()
@@ -239,10 +249,11 @@ func (a *App) agyRelevant(found bool) bool {
 const agyAuthCheck = "antigravity auth"
 
 // checkAgyAuth says how Antigravity sessions authenticate in task
-// containers: the agyAuthVars set where atl runs (passed by name), else the
-// login `atl harness login antigravity` stored (stored, its token file: ""
-// none), else none (a warning: agy asks for a Google login in each task's
-// window). It never shows a value.
+// containers, from login (harnessLogin's): the login variables set where
+// atl runs (passed by name, with the agyAuthVars that go with them), else
+// the login `atl harness login antigravity` stored, else none (a warning:
+// agy asks for a Google login in each task's window). It never shows a
+// value.
 // Only $GEMINI_API_KEY and $AGY_ADC_AUTH authenticate agy: the variables
 // that go with ADC (its project, location and credentials file,
 // $GOOGLE_APPLICATION_CREDENTIALS) are passed too, but count only with
@@ -251,7 +262,7 @@ const agyAuthCheck = "antigravity auth"
 // mounts every task container has), where the task's agent can read it,
 // so it should be a dedicated least-privilege service account's key, never
 // the user's own ADC (a refresh token for all their Google Cloud access).
-func checkAgyAuth(mounts []string, stored string) Check {
+func checkAgyAuth(login harnessLogin, mounts []string) Check {
 	const name = agyAuthCheck
 	vars := agyAuth()
 	var names []string
@@ -260,12 +271,12 @@ func checkAgyAuth(mounts []string, stored string) Check {
 			names = append(names, "$"+k)
 		}
 	}
-	if !agyLoginSet(vars) {
+	if len(login.env) == 0 {
 		var detail string
-		if stored != "" {
-			detail = "from " + stored + ": stored by `atl harness login antigravity`"
-			if fi, err := os.Stat(stored); err == nil {
-				detail += " on " + fi.ModTime().Local().Format(time.DateOnly)
+		if login.stored {
+			detail = "from " + login.path + ": stored by `atl harness login antigravity`"
+			if on := login.storedOn(); on != "" {
+				detail += " on " + on
 			}
 			detail += ", mounted read-only into task containers (their agent can read it and act as your Google account within its scope)"
 		} else {
@@ -275,7 +286,7 @@ func checkAgyAuth(mounts []string, stored string) Check {
 		if len(names) > 0 {
 			detail += "; " + strings.Join(names, ", ") + " set, which without $AGY_ADC_AUTH do not authenticate agy (passed by name all the same)"
 		}
-		if stored == "" {
+		if !login.stored {
 			return warn(name, detail)
 		}
 		return pass(name, detail)
@@ -301,41 +312,37 @@ func checkAgyAuth(mounts []string, stored string) Check {
 		"$GOOGLE_APPLICATION_CREDENTIALS must name a file in a [sandbox] mount; "+exposure)
 }
 
-// checkClaudeToken says where the token of sandboxed sessions comes from:
-// atl's environment, or the file `atl token` stored it in, with its age. A
-// stored token warns within tokenWarnBefore of a year old and fails after.
-// It never shows the value.
+// checkClaudeToken says where the token of sandboxed sessions comes from
+// (harnessLogin): atl's environment, or the file `atl harness login
+// claude` stored it in, with its age. A stored token warns from
+// tokenWarnBefore before a year old, and after: it still counts as logged
+// in (storedTokenAge). It never shows the value.
 func (a *App) checkClaudeToken() Check {
 	const name = "claude token"
-	auth, err := a.claudeAuth()
-	if err != nil {
-		return fail(name, err.Error())
-	}
-	if !auth.stored {
-		names := make([]string, 0, len(auth.vars))
-		for _, k := range claudeAuthVars {
-			if _, ok := auth.vars[k]; ok {
-				names = append(names, "$"+k)
-			}
-		}
-		detail := "from the environment: " + strings.Join(names, " and ") + " set (passed to task sessions by name)"
+	l := a.harnessLogin(harness.Claude)
+	switch {
+	case len(l.env) > 0:
+		detail := "from the environment: " + l.envList() + " set (passed to task sessions by name)"
 		if _, ok, _ := a.loadToken(); ok {
-			detail += "; the token stored by `atl token` is not used while it is set"
+			detail += "; the token stored by `atl harness login claude` is not used while it is set"
 		}
 		return pass(name, detail)
+	case l.err != nil:
+		return fail(name, l.err.Error())
+	case !l.stored:
+		return fail(name, errNoClaudeAuth.Error())
 	}
-	age := max(a.now().Sub(auth.storedAt), 0) // not negative if the clock was set back
-	days := int(age / (24 * time.Hour))
-	on := auth.storedAt.Local().Format(time.DateOnly)
+	days := int(l.age / (24 * time.Hour))
+	on := l.storedOn()
 	switch {
-	case age >= tokenLifetime:
-		return fail(name, fmt.Sprintf("the token stored by `atl token` on %s is %d days old and has expired (they last a year): run `atl harness login claude` again", on, days))
-	case age >= tokenLifetime-tokenWarnBefore:
-		return warn(name, fmt.Sprintf("the token stored by `atl token` on %s is %d days old and expires by %s (they last a year): run `atl harness login claude` again",
-			on, days, auth.storedAt.Add(tokenLifetime).Local().Format(time.DateOnly)))
+	case l.expired:
+		return warn(name, fmt.Sprintf("the token stored by `atl harness login claude` on %s is %d days old and has probably expired (they last a year): run `atl harness login claude` again", on, days))
+	case l.expiring:
+		return warn(name, fmt.Sprintf("the token stored by `atl harness login claude` on %s is %d days old and expires by %s (they last a year): run `atl harness login claude` again",
+			on, days, l.storedAt.Add(tokenLifetime).Local().Format(time.DateOnly)))
 	}
-	return pass(name, fmt.Sprintf("from %s: stored by `atl token` on %s, %d days old (passed to task sessions by name)",
-		a.Paths.ClaudeToken(), on, days))
+	return pass(name, fmt.Sprintf("from %s: stored by `atl harness login claude` on %s, %d days old (passed to task sessions by name)",
+		l.path, on, days))
 }
 
 // checkRepoConfigs lists, for each repo in Paths.Repos (its canonical
@@ -360,9 +367,11 @@ func (a *App) checkRepoConfigs(ctx context.Context) []Check {
 			checks = append(checks, warn("repo "+r, err.Error()))
 		} else if ok {
 			origin = &p.Origin // the zero Origin when pinned as having none
-			if now, cur, err := gitx.CurrentOrigin(ctx, dir); p.None && err == nil && cur {
-				// Every task base, fetch and push of the repo fails on it.
-				checks = append(checks, warn("repo "+r, (&originAppearedError{Name: r, Now: now}).Error()))
+			if p.None {
+				if now, has, err := gitx.CurrentOrigin(ctx, dir); err == nil && has {
+					// Every task base, fetch and push of the repo fails on it.
+					checks = append(checks, warn("repo "+r, (&originAppearedError{Name: r, Now: now}).Error()))
+				}
 			}
 		}
 		if origin == nil {
@@ -551,10 +560,10 @@ func (a *App) checkDB(ctx context.Context) Check {
 func (a *App) checkStateDir() Check {
 	const name = "hook log"
 	log := a.Paths.HookLog()
-	if err := os.MkdirAll(a.Paths.StateDir, 0o755); err != nil {
+	if err := a.Paths.EnsureStateDir(); err != nil {
 		return fail(name, err.Error())
 	}
-	f, err := os.OpenFile(log, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o644)
+	f, err := os.OpenFile(log, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
 	if err != nil {
 		return fail(name, err.Error())
 	}

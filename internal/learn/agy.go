@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/andreujuanc/atelier/internal/textutil"
 )
 
 // Antigravity (agy) keeps one transcript per conversation, a JSONL file of
@@ -82,7 +84,7 @@ func ReadAgyHistory(r io.Reader, ids map[string]bool, workspace string, into *Ag
 	br := bufio.NewReaderSize(r, 64<<10)
 	var buf []byte
 	for {
-		line, tooLong, err := readLine(br, buf[:0], maxLine)
+		line, tooLong, err := textutil.ReadLine(br, buf[:0], maxLine)
 		buf = line
 		if !tooLong && len(into.typed) < maxPastes {
 			var h struct {
@@ -106,15 +108,6 @@ func ReadAgyHistory(r io.Reader, ids map[string]bool, workspace string, into *Ag
 			return err
 		}
 	}
-}
-
-// ParseAgyPrompts returns every prompt in an agy transcript of
-// conversation (see parseAgy), in file order. Tests use it; atl learn
-// uses a Collector.
-func ParseAgyPrompts(r io.Reader, cfg Config, conversation string, hist *AgyHistory) ([]Prompt, error) {
-	var out []Prompt
-	err := parseAgy(r, cfg, conversation, hist, func(p Prompt) { out = append(out, p) })
-	return out, err
 }
 
 // ParseAgy adds what the user typed in the agy transcript of conversation
@@ -158,7 +151,7 @@ func parseAgy(r io.Reader, cfg Config, conversation string, hist *AgyHistory, em
 	denied := false
 	var buf []byte
 	for {
-		line, tooLong, err := readLine(br, buf[:0], maxLine)
+		line, tooLong, err := textutil.ReadLine(br, buf[:0], maxLine)
 		buf = line
 		if !tooLong && len(bytes.TrimSpace(line)) > 0 {
 			var s agyStep

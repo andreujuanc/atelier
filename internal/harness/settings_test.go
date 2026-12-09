@@ -7,8 +7,10 @@ import (
 )
 
 // TestCheckSettings: what atl applies passes; a model over lines, an empty
-// argument, the options that pick the conversation, print or the model
-// (one dash or two, the value joined or not), a variable atl sets itself,
+// argument, the options that pick the conversation, print or the model,
+// or that would turn off atl's hooks (Claude Code's --settings and
+// --setting-sources; agy may still use its --settings) (one dash or two,
+// the value joined or not), a variable atl sets itself,
 // a secret (any harness's login, a known credential, a name that says
 // so), the harness's own AuthEnv, or no variable name at all is refused,
 // naming the setting. Another harness's AuthEnv that is no secret, and
@@ -42,6 +44,17 @@ func TestCheckSettings(t *testing.T) {
 		{c, Settings{Args: []string{"--session-id", "u"}}, "args: --session-id"},
 		{a, Settings{Args: []string{"--conversation", "x"}}, "args: --conversation"},
 		{a, Settings{Args: []string{"-continue"}}, "args: -continue"},
+		// Claude Code's --settings (its disableAllHooks) and
+		// --setting-sources (without project) would turn off atl's hooks;
+		// agy's --settings is not reserved.
+		{c, Settings{Args: []string{"--settings", `{"disableAllHooks":true}`}},
+			"args: --settings: would turn off atl's hooks in Claude Code's sessions (task state, the ro guard)"},
+		{c, Settings{Args: []string{"--settings={}"}}, "args: --settings={}: would turn off atl's hooks"},
+		{c, Settings{Args: []string{"-settings", "x"}}, "args: -settings: would turn off atl's hooks"},
+		{c, Settings{Args: []string{"--setting-sources=user"}}, "args: --setting-sources=user: would turn off atl's hooks"},
+		{c, Settings{Args: []string{"--setting-sources", "user"}}, "args: --setting-sources: would turn off atl's hooks"},
+		{a, Settings{Args: []string{"--settings", "{}"}}, ""},
+		{c, Settings{Args: []string{"--append-system-prompt", "settings"}}, ""},
 		// A value that happens to be a reserved name is no option.
 		{c, Settings{Args: []string{"--append-system-prompt", "resume"}}, ""},
 		{c, Settings{Env: map[string]string{"ATL_TASK": "x"}}, "env.ATL_TASK: atl sets it itself"},

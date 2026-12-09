@@ -25,8 +25,9 @@ With `ATL_SANDBOX=off`, Claude on the host reads what containers could write:
   marker in `<workspace>/state/`, which no container sees). Before the assistant starts on
   the host, atl removes that container (if Docker cannot confirm it is gone, the assistant
   does not start), stops its gate, then moves everything in the dir except `CLAUDE.md` and
-  `.claude/settings.json` (only if it is what atl writes fresh) to
-  `<workspace>/state/assistant-quarantine/<time>/`, symlinks as they are, and prints one
+  `.claude/settings.json` (only if it is what atl writes fresh, for the host or for the
+  container) to
+  `<workspace>/data/assistant-quarantine/<time>/`, symlinks as they are, and prints one
   warning naming what moved: a `.git` with `core.fsmonitor` would run on any git there.
   Nothing is deleted; move back what you trust. Once per container run: your own files there
   stay on later host launches.
@@ -50,8 +51,10 @@ At the same paths as on the host:
   `~/.gemini/antigravity-cli/antigravity-oauth-token`), only while there is one;
 - the paths in `[sandbox] mounts`, read-only.
 
-It does not see: the Docker socket, your SSH agent, other repos, other tasks, your Claude
+It does not see: the Docker socket, your SSH agent, other repos, other tasks' files, your Claude
 or Antigravity config dir, atelier's database, state dir (logs) or config dir (projects).
+Other containers on Docker's default bridge, other tasks' included, are reachable on the network
+([What the sandbox does not do yet](#what-the-sandbox-does-not-do-yet)).
 
 ## Lifecycle
 
@@ -104,7 +107,9 @@ or Antigravity config dir, atelier's database, state dir (logs) or config dir (p
 
 A project's `setup` and `teardown` run in the task's container (`docker exec`), as your user,
 in each rw worktree, with the project's `[env]` and the `ATL_*` variables, not atl's
-environment; `docker` in them goes through the gate. atl starts the container first if
+environment; `docker` in them goes through the gate. Their values are not on the `docker exec`
+command line (visible to every local user in `ps`), but for `PATH`, `SHELL` and those the
+docker client reads itself (`HOME`, `DOCKER_*`, the proxy variables). atl starts the container first if
 needed: for `setup` when the task is created or reopened or a repo is added (a container that
 cannot start is a warning, as a failed setup is), for `teardown` on `atl done`/`atl cancel`
 (one that cannot start fails the close; `--force` closes without the teardown). What a script
@@ -225,8 +230,8 @@ The session's start context tells Claude all of this.
 |---|---|
 | everything the task creates gets label `atelier.task`; it sees, stops and removes only its own containers, networks, volumes | isolation between tasks |
 | bind mounts only from the task dir, or read-only from `[sandbox] mounts` | no host access |
-| a mount of `/var/run/docker.sock` becomes the gate's socket | testcontainers/localstack stay under the same rules |
-| refused: privileged, host network/PID/IPC, added capabilities, devices, security options, other runtimes, volume driver options, log drivers other than `json-file`/`local`/`none`, unknown container settings | each is a way out of the container |
+| a mount of `/var/run/docker.sock` or `/run/atl/docker.sock` (the task's `$DOCKER_HOST`) becomes the gate's socket | testcontainers/localstack stay under the same rules |
+| refused: privileged, host network/PID/IPC, added capabilities, devices, security options (also a build's), other runtimes, volume driver options, log drivers other than `json-file`/`local`/`none`, unknown container settings | each is a way out of the container |
 | images: pull and build allowed, remove refused; build from a remote URL refused; a pull (also `/distribution`) only from an [allowed registry](#registries-tasks-may-pull-from) | images are shared; the daemon fetches from the host's network, with host credentials |
 | a pull or build may not name a tag atl's own containers run from (`atelier-task`, every `atelier-task-<workspace>`, `atelier`, `atelier-base`, the workspace's and every project's image, in any spelling); a build may only tag in the task's namespace (`atl_4a2f21`, `atl_4a2f21-api`, `atl_4a2f21_x`, `atl_4a2f21/x`, with any `:tag`; no registry, no digest: compose's `<project>-<service>` names are in it), nor pull (`--pull`, `--platform`: pull the base image first); builds get the task's label; pulling all tags, tag, import, load, commit refused | a task could swap what later tasks, the assistant and `atl harness login` run, or what a host-side `docker run` or compose project runs (`shop-api`, an unpulled `postgres:16`), or another task's images |
 | BuildKit refused (`DOCKER_BUILDKIT=0` is set) | the gate cannot inspect BuildKit sessions |
@@ -236,6 +241,7 @@ The session's start context tells Claude all of this.
 | the task's container is joined to every network the task creates; the task cannot stop, remove, or impersonate (`atl-<slug>-<hash>` names) it | services answer by compose service name |
 | new network and volume names (also a volume a mount names, if it does not exist yet) must be the task's namespace `atl_<6 hex>` or start with it and `_` or `-` (a network may also be a lower-case UUID, as testcontainers names them); so must a `com.docker.compose.project` label; a container name that starts with any `atl_<6 hex>` must be in the task's; a container without that label gets it empty | tasks' compose names do not collide; a task cannot squat another's names, nor plant a network or volume that a compose project on the host would adopt; an image's labels cannot put a container in a host project |
 | form-encoded request bodies refused | Docker would read values the gate did not check |
+| JSON request bodies over 4 MiB refused; build contexts over 4 GiB refused, also a compressed one that is over 4 GiB uncompressed when the gate writes it again to pin its base images | the gate holds them on the host (in memory, in `$TMPDIR`) until the daemon gets them |
 
 The namespace is `atl_` and the hash in the task's container name. atl sets `COMPOSE_PROJECT_NAME` to
 it in the container and in sessions, over a project's `[env]` value (with a warning), so compose names
@@ -264,7 +270,8 @@ atl refuses to start when a path is not absolute, does not exist, is not a file 
 directory, contains a comma or quote, is `/`, or overlaps what the sandbox keeps from tasks:
 the workspace, its run dir, the repos dir, the tasks dir, your Claude config dir, your git
 config (`GIT_CONFIG_GLOBAL`, `~/.gitconfig`, `~/.config/git`), your Google logins (`~/.gemini`,
-`~/.config/antigravity`, `~/.config/gcloud`), the Docker socket, the SSH agent socket, `/proc`, `/sys`, `/dev`. `atl doctor` lists each path and why it is refused.
+`~/.config/antigravity`, `~/.config/gcloud`), your Docker CLI config (`~/.docker`, `DOCKER_CONFIG`:
+registry credentials), the Docker socket (also a rootless one, `$XDG_RUNTIME_DIR/docker.sock`, when it exists), the SSH agent socket, `/proc`, `/sys`, `/dev`. `atl doctor` lists each path and why it is refused.
 
 ## Registries tasks may pull from
 
@@ -289,7 +296,9 @@ reach what you list, and follow its auth realm and redirects: list only registri
 ## atl inside the container
 
 Only hooks, the status line, `atl note`, `atl notes` (own task only), `atl push` and
-`atl fetch` work; they ask the gate, which runs them on the host for this task only. Every
+`atl fetch` work; they ask the gate, which runs them on the host for this task only. At most
+2 pushes or fetches of a task run at once, and its gate answers at most 64 requests at once;
+one more is refused at once (exit 2): try again once one has finished. Every
 other command fails with one line (the assistant's container forwards an allowlist instead,
 see [assistant.md](assistant.md#its-gate)). A hook whose gate is unreachable fails open,
 error on stderr, except that an oversized PreToolUse input is still refused and the
@@ -320,9 +329,10 @@ task image (`docker run --rm -it --pull=never`, as your user, no mounts, only `T
 It is stored in `<workspace>/run/claude-token.json` (mode 0600), which no container sees.
 `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY` in atl's environment win over the stored token.
 
-- It lasts a year: `atl doctor` warns 30 days before, fails after. Run `atl harness login claude` again.
-  An old token still counts as logged in (only Anthropic knows whether it expired): `atl harness
-  ls` and each session start warn instead ([harness.md](harness.md#selection)).
+- It lasts a year: `atl doctor` and the TUI's setup checklist warn from 30 days before, and after.
+  Run `atl harness login claude` again. An old token still counts as logged in (only Anthropic
+  knows whether it expired): `atl harness ls` and each session start warn too, and nothing
+  blocks on it ([harness.md](harness.md#selection)).
 - Passed to each session by name (`docker exec -e`): never on a command line or in the
   container's config. A new token reaches the next session without a new container.
 - Token sessions can only make model requests: no claude.ai connectors, no Remote Control.
@@ -359,8 +369,14 @@ In its `.claude.json` it marks onboarding done and the task dir and its ro repos
 
 - Stripped from `settings.json`: `apiKeyHelper` and other credential-running settings, and
   `env` entries whose name contains `KEY`, `TOKEN`, `SECRET`, `PASSWORD`, `PASSWD`,
-  `CREDENTIAL` or `AUTH`, or starts with `AWS_`. Everything else copied is readable by the
-  task.
+  `CREDENTIAL`, `AUTH`, `HEADERS`, `COOKIE` or `DSN`, ends in `_PASS`, `_PWD` or
+  `_DATABASE_URL`, is `DATABASE_URL` or starts with `AWS_`, and those whose value is a URL
+  with a password in it (`http://user:pass@proxy:3128`). So `ANTHROPIC_CUSTOM_HEADERS`, OTEL
+  exporter headers or a proxy that takes a password set there do not reach the task: give
+  it those another way if it needs them. Everything else copied is readable by the task.
+- Symlinks in these are followed: what they point to (a skill kept in a dotfiles repo, say)
+  is copied and readable by the task, wherever it is, except anything else in your config
+  dir (`history.jsonl`, `ide/`, `todos/` and the like).
 - Not copied: your login, `.claude.json` (account, your MCP servers), transcripts,
   plugins, scripts your settings point to (a status line script must exist in the image).
   Put MCP servers a task needs in the repo's `.mcp.json`.
@@ -414,6 +430,16 @@ complete list of atl commands the session may run (`atl note`, `atl notes`, `atl
   Read what you paste into a shell.
 - No BuildKit.
 - Tasks can bind any free host port; no network egress policy.
+- Tasks share Docker's default bridge network: a task's container (and the containers it
+  starts with default networking) can reach any port that a container on the default bridge
+  listens on: other tasks' containers, the assistant's, and your own started without
+  `--network` (such as a dev server or database on `0.0.0.0`). A task's compose networks are
+  its own: other tasks reach their services only through ports published on the host.
+- Bind mounts keep setuid and device files: a task, as root in its container, can leave a
+  setuid-root program or a device node in its task dir, on your file system. Whoever runs such
+  a program, you included, runs it as root, and whoever can open such a node gets that device.
+  Keep the workspace closed to other users (`chmod 700`), put it on a file system mounted
+  `nosuid,nodev`, and do not run programs from a task dir you have not checked.
 - Container names outside the `atl_<6 hex>` pattern are free: a task can take the name a compose project
   on the host would give a container (`shop-db-1`), so that project's `up` fails. Denial of service
   only: compose finds its containers by label, not name.

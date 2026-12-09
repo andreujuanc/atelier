@@ -116,3 +116,65 @@ func TestUnrecordedLaunches(t *testing.T) {
 		t.Fatalf("ListUnrecordedLaunches = %+v, %v", got, err)
 	}
 }
+
+// TestAdoptLaunch checks that AdoptLaunch undoes a resume claim's bump of
+// the launch sequence, so the adopted Claude's events are at launch again,
+// and does so only once: a second call changes nothing.
+func TestAdoptLaunch(t *testing.T) {
+	s, _ := openTest(t)
+	ctx := context.Background()
+	task := mkTask(t, s, "t", model.StatusActive, 0)
+	ss := &model.Session{TaskID: task.ID, ClaudeSessionID: "cid", State: model.StateIdle}
+	if err := s.CreateSession(ctx, ss); err != nil {
+		t.Fatal(err)
+	}
+	get := func() *model.Session {
+		g, err := s.GetSession(ctx, ss.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return g
+	}
+	at := time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC)
+
+	// The live Claude was launched at sequence 0 ($ATL_LAUNCH=0).
+	if err := s.SetSessionLaunch(ctx, ss.ID, "@1", "claude-a"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetSessionState(ctx, ss.ID, model.StateStopped, at); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := s.ClaimFrom(ctx, ss.ID, model.StateStopped, at); !ok || err != nil {
+		t.Fatalf("ClaimFrom = %v, %v", ok, err)
+	}
+	if g := get(); g.LaunchSeq != 2 || g.TmuxTarget != "" {
+		t.Fatalf("after ClaimFrom: %+v", g)
+	}
+	if ok, err := s.EndLive(ctx, ss.ID, 0, at); ok || err != nil {
+		t.Fatalf("EndLive(launch before the claim) = %v, %v", ok, err)
+	}
+
+	if err := s.AdoptLaunch(ctx, ss.ID, "@5", "claude-b"); err != nil {
+		t.Fatal(err)
+	}
+	g := get()
+	if g.LaunchSeq != 1 || g.TmuxTarget != "@5" || g.Name != "claude-b" || g.State != model.StateIdle {
+		t.Errorf("after AdoptLaunch: %+v", g)
+	}
+
+	// A second adoption is refused and leaves the row as it is.
+	if err := s.AdoptLaunch(ctx, ss.ID, "@6", "claude-c"); err == nil {
+		t.Error("second AdoptLaunch succeeded")
+	}
+	if g2 := get(); *g2 != *g {
+		t.Errorf("second AdoptLaunch changed the row: %+v, want %+v", g2, g)
+	}
+	if err := s.AdoptLaunch(ctx, 9999, "@1", "x"); err == nil {
+		t.Error("AdoptLaunch(9999) succeeded")
+	}
+
+	// The adopted Claude's SessionEnd ends the session.
+	if ok, err := s.EndLive(ctx, ss.ID, 0, at); !ok || err != nil {
+		t.Errorf("EndLive(adopted launch) = %v, %v", ok, err)
+	}
+}

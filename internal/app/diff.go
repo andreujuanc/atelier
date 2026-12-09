@@ -6,16 +6,22 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
+	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/andreujuanc/atelier/internal/gitx"
 	"github.com/andreujuanc/atelier/internal/model"
+	"github.com/andreujuanc/atelier/internal/textutil"
 )
 
 // Diff writes, for each rw repo of the task in order, a header
 // `==> <repo> (<branch> vs <base_commit[:8]>)`, `git diff <base_commit>`
 // (committed and uncommitted changes to tracked files, with ANSI colour if
-// color) and the untracked files as `?? <path>` lines. A missing worktree
-// is reported under its header. Write errors (e.g. EPIPE when the pager
+// color) and the untracked files as `?? <path>` lines, the path quoted like
+// git when needed (see quotePath). A missing worktree is reported under its
+// header. Write errors (e.g. EPIPE when the pager
 // quits) are returned as is; git errors are returned after all repos have
 // been shown.
 func (a *App) Diff(ctx context.Context, ref string, w io.Writer, color bool) error {
@@ -35,7 +41,7 @@ func (a *App) Diff(ctx context.Context, ref string, w io.Writer, color bool) err
 			}
 		}
 		n++
-		if _, err := fmt.Fprintf(w, "==> %s (%s vs %s)\n", r.Name, t.Branch, shortSHA(r.BaseCommit)); err != nil {
+		if _, err := fmt.Fprintf(w, "==> %s (%s vs %s)\n", r.Name, t.Branch, textutil.ShortSHA(r.BaseCommit)); err != nil {
 			return err
 		}
 		wt, err := a.checkWorktree(ctx, t, r) // a check, not a guarantee: the task can still swap it afterwards
@@ -58,7 +64,7 @@ func (a *App) Diff(ctx context.Context, ref string, w io.Writer, color bool) err
 			continue
 		}
 		for _, p := range untracked {
-			if _, err := fmt.Fprintf(w, "?? %s\n", p); err != nil {
+			if _, err := fmt.Fprintf(w, "?? %s\n", quotePath(p)); err != nil {
 				return err
 			}
 		}
@@ -71,9 +77,16 @@ func (a *App) Diff(ctx context.Context, ref string, w io.Writer, color bool) err
 	return errors.Join(errs...)
 }
 
-func shortSHA(s string) string {
-	if len(s) > 8 {
-		return s[:8]
+// quotePath returns p double-quoted with Go escapes (like git's C-style path
+// quoting) when it holds a control character, '"', '\\', another
+// non-printable rune or invalid UTF-8, so a file name the task chose cannot
+// send escape sequences to the terminal or fake output lines. Other names,
+// spaces included, are returned as is.
+func quotePath(p string) string {
+	if strings.ContainsFunc(p, func(r rune) bool {
+		return r == '"' || r == '\\' || r == utf8.RuneError || !unicode.IsPrint(r)
+	}) {
+		return strconv.Quote(p)
 	}
-	return s
+	return p
 }

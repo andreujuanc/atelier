@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -56,7 +58,7 @@ func TestRecoverTokenLogin(t *testing.T) {
 	if !exists(scratch) || !e.app.Tmux.HasSession(ctx, TokenSession) || len(fd.find("rm")) != 0 || !exists(lockPath) {
 		t.Fatal("recovery touched a running login")
 	}
-	if _, err := e.app.lockTokenLogin(ctx); err == nil || !strings.Contains(err.Error(), "another atl token is running") {
+	if _, err := e.app.lockTokenLogin(ctx); err == nil || !strings.Contains(err.Error(), "another atl harness login is running") {
 		t.Errorf("second login: %v", err)
 	}
 
@@ -81,5 +83,99 @@ func TestRecoverTokenLogin(t *testing.T) {
 	l.release()
 	if exists(lockPath) {
 		t.Error("lock file left after the login")
+	}
+}
+
+// TestOpenTokenLock: openTokenLock takes only a regular file, never
+// through a symlink (nothing is created at its target); a lock held is
+// busy; a file replaced or removed between its open and its flock is tried
+// again, as the lock would be on a file nobody else looks at, and one that
+// keeps going is busy; a path it cannot look at again is an error.
+func TestOpenTokenLock(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, tokenLockName)
+
+	if _, _, err := openTokenLock(path, false); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("missing, not created: %v", err)
+	}
+	target := filepath.Join(dir, "target")
+	if err := os.Symlink(target, path); err != nil {
+		t.Fatal(err)
+	}
+	if l, busy, err := openTokenLock(path, true); err == nil || busy || l != nil || exists(target) {
+		t.Errorf("a symlink: %v %v %v, target made %v", l, busy, err, exists(target))
+	}
+	os.Remove(path)
+	if err := syscall.Mkfifo(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, busy, err := openTokenLock(path, true); err == nil || busy || !strings.Contains(err.Error(), "is not a regular file") {
+		t.Errorf("a FIFO: %v %v", busy, err)
+	}
+	os.Remove(path)
+
+	l, busy, err := openTokenLock(path, true)
+	if err != nil || busy {
+		t.Fatalf("free: %v %v", busy, err)
+	}
+	if l2, busy, err := openTokenLock(path, true); err != nil || !busy || l2 != nil {
+		t.Errorf("held: %v %v %v", l2, busy, err)
+	}
+	l.release()
+
+	// Replaced once after the open: the file at path now is the one locked.
+	calls := 0
+	beforeTokenLockCheck = func(p string) {
+		calls++
+		if calls == 1 {
+			if err := os.WriteFile(p+".new", nil, 0o600); err != nil {
+				t.Error(err)
+			}
+			if err := os.Rename(p+".new", p); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	t.Cleanup(func() { beforeTokenLockCheck = nil })
+	l, busy, err = openTokenLock(path, true)
+	if err != nil || busy || calls != 2 {
+		t.Fatalf("replaced once: %v %v, %d tries", busy, err, calls)
+	}
+	locked, _ := l.f.Stat()
+	if now, err := os.Lstat(path); err != nil || !os.SameFile(locked, now) {
+		t.Errorf("locked a file not at %s: %v", path, err)
+	}
+	l.release()
+
+	// Removed after every open: given up on, as busy.
+	calls = 0
+	beforeTokenLockCheck = func(p string) {
+		calls++
+		os.Remove(p)
+	}
+	if l, busy, err := openTokenLock(path, true); err != nil || !busy || l != nil || calls != 10 {
+		t.Errorf("removed each time: %v %v %v, %d tries", l, busy, err, calls)
+	}
+
+	// The path cannot be looked at again: an error, the lock let go of.
+	if os.Geteuid() == 0 {
+		return // root looks at it all the same
+	}
+	beforeTokenLockCheck = func(string) {
+		if err := os.Chmod(dir, 0o600); err != nil {
+			t.Error(err)
+		}
+	}
+	t.Cleanup(func() { os.Chmod(dir, 0o700) })
+	var pe *fs.PathError
+	if _, busy, err := openTokenLock(path, true); !errors.As(err, &pe) || pe.Op != "lstat" || !errors.Is(err, os.ErrPermission) || busy {
+		t.Errorf("Lstat refused: %v %v", busy, err)
+	}
+	beforeTokenLockCheck = nil
+	os.Chmod(dir, 0o700)
+	if l, busy, err := openTokenLock(path, true); err != nil || busy {
+		t.Errorf("lock not let go of after the error: %v %v", busy, err)
+	} else {
+		l.release()
 	}
 }

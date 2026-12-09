@@ -1,7 +1,11 @@
-# Every merge to main is a release: tests, then the base image of the
-# task image (ghcr.io/andreujuanc/atelier-base, linux/amd64 and
-# linux/arm64, with its own provenance attestation; rebuilt only when the
-# Dockerfile's base stage changes, .github/base-key.sh), static binaries
+# Every merge to main that changes atl is a release. A merge that changes
+# only what no release is built from (paths-ignore below) is not, as it
+# would publish the same binaries; the next release ships it.
+#
+# A release is: tests, then the base image of the task image
+# (ghcr.io/andreujuanc/atelier-base, linux/amd64 and linux/arm64, with
+# its own provenance attestation; rebuilt only when the Dockerfile's base
+# stage changes, .github/base-key.sh), static binaries
 # for linux/amd64 and linux/arm64 that name it by digest, SHA256SUMS, its
 # signature SHA256SUMS.sig and a build provenance attestation, published
 # as GitHub release v<VERSION>.<n> (see .github/next-version.sh); then the
@@ -16,10 +20,18 @@ name: release
 on:
   push:
     branches: [main]
+    # What no release is built from; cmd/, internal/, go.*, VERSION, the
+    # Dockerfile, .github/*.sh, ci.yml (the test job) and this file all
+    # release (test/build_test.go: TestReleaseTriggers).
     paths-ignore:
       - "**.md"
       - docs/**
       - LICENSE
+      - site/**
+      - test/**
+      - build-images
+      - .github/workflows/pages.yml
+      - .github/workflows/image.yml
 
 permissions: {}
 
@@ -51,6 +63,7 @@ jobs:
   base-image:
     needs: test
     runs-on: ubuntu-24.04
+    timeout-minutes: 60
     permissions:
       contents: read
       packages: write # push the base image to GHCR
@@ -59,7 +72,7 @@ jobs:
     outputs:
       digest: ${{ steps.result.outputs.digest }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
       - name: Content key
@@ -103,7 +116,7 @@ jobs:
           tags: ${{ env.BASE_IMAGE }}:key-${{ steps.key.outputs.key }}
           labels: dev.atelier.base-key=${{ steps.key.outputs.key }}
       - if: steps.reuse.outputs.digest == ''
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
         with:
           subject-name: ${{ env.BASE_IMAGE }}
           subject-digest: ${{ steps.build.outputs.digest }}
@@ -128,6 +141,7 @@ jobs:
   release:
     needs: [test, base-image]
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     # Holds the secret RELEASE_SIGNING_KEY. Its deployment branch rule
     # admits main only: no other branch's workflow gets the key.
     environment: release
@@ -138,13 +152,15 @@ jobs:
     outputs:
       tag: ${{ steps.version.outputs.tag }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0 # the tags, to number the release
           persist-credentials: false
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
-          go-version-file: go.mod
+          # The latest Go and its security fixes, not go.mod's go line
+          # (the oldest Go atl builds with, which go-version-file installs).
+          go-version: stable
           cache: false # a release builds from nothing cached
       - name: Version
         id: version
@@ -179,12 +195,14 @@ jobs:
             echo "no RELEASE_SIGNING_KEY in the release environment (README: Releases)"; exit 1
           fi
           key="$RUNNER_TEMP/release-key.pem"
+          # Removed however the step ends: bash -e stops it at a failed
+          # signing, before any line after it.
+          trap 'rm -f "$key"' EXIT
           (umask 077 && printf '%s\n' "$RELEASE_SIGNING_KEY" > "$key")
           .github/sign-release.sh "$key" "$TAG" dist/SHA256SUMS dist/SHA256SUMS.sig internal/update/release-key.pub
-          rm -f "$key"
       # Not what atl checks (that is the signature), but anyone can check
       # it with `gh attestation verify`.
-      - uses: actions/attest-build-provenance@v2
+      - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
         with:
           subject-path: dist/atl-linux-*
       - name: Publish
@@ -235,6 +253,7 @@ jobs:
   tag-base:
     needs: [base-image, release]
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions:
       packages: write # tag the base image on GHCR
     steps:

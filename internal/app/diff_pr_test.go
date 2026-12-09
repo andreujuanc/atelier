@@ -92,6 +92,60 @@ func TestDiff(t *testing.T) {
 	}
 }
 
+// A task-chosen untracked file name cannot put escape sequences on the
+// terminal or fake output lines: like git, atl diff quotes it.
+func TestDiffQuotesUntrackedNames(t *testing.T) {
+	e := newTaskEnv(t)
+	ctx := context.Background()
+	e.addRepo(t, "api", "main")
+	task, err := e.app.NewTask(ctx, NewTaskOpts{Title: "evil names", Repos: []RepoArg{{"api", model.ModeRW}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	api := e.app.Paths.WorktreePath(task.Slug, "api")
+	for _, name := range []string{"a\x1b]52;c;aGk=\x07b", "c\n?? fake", "plain name.txt"} {
+		if err := os.WriteFile(filepath.Join(api, name), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var buf bytes.Buffer
+	if err := e.app.Diff(ctx, task.Slug, &buf, false); err != nil {
+		t.Fatal(err)
+	}
+	out := buf.String()
+	for _, s := range []string{`?? "a\x1b]52;c;aGk=\ab"` + "\n", `?? "c\n?? fake"` + "\n", "?? plain name.txt\n"} {
+		if !strings.Contains(out, s) {
+			t.Errorf("output lacks %q:\n%s", s, out)
+		}
+	}
+	if strings.ContainsAny(out, "\x1b\x07") {
+		t.Errorf("raw control characters in output: %q", out)
+	}
+	for _, line := range strings.Split(out, "\n") {
+		if line == "?? fake" {
+			t.Errorf("file name faked an output line: %q", out)
+		}
+	}
+}
+
+func TestQuotePath(t *testing.T) {
+	for _, c := range []struct{ in, want string }{
+		{"new dir/x.txt", "new dir/x.txt"},
+		{"caf\u00e9/\u65e5\u672c.txt", "caf\u00e9/\u65e5\u672c.txt"},
+		{"tab\there", `"tab\there"`},
+		{"cr\rx", `"cr\rx"`},
+		{"del\x7f", `"del\x7f"`},
+		{"c1\u009b2J", `"c1\u009b2J"`},
+		{"raw\x9b2J", `"raw\x9b2J"`},
+		{`q"uote`, `"q\"uote"`},
+		{`back\slash`, `"back\\slash"`},
+	} {
+		if got := quotePath(c.in); got != c.want {
+			t.Errorf("quotePath(%q) = %s, want %s", c.in, got, c.want)
+		}
+	}
+}
+
 // githubOrigins points the origin of each named repo at
 // https://github.com/o/<name>.git in its config, which the user's own
 // (global) rules turn back into the local origin: a pin gh can name.
@@ -320,7 +374,7 @@ func TestPRResultString(t *testing.T) {
 			t.Errorf("%+v: %q, want %q", c.r, got, c.want)
 		}
 	}
-	if lastURL("a pull request ... already exists") != "" || lastLine("x\nhttps://u\n\n") != "https://u" {
+	if lastURL("a pull request ... already exists") != "" {
 		t.Fatal("helpers")
 	}
 }

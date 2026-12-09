@@ -166,7 +166,7 @@ func TestAdoptDevcontainer(t *testing.T) {
 		t.Errorf("settings:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 	all := strings.Join(append(p.Skipped, p.Warnings...), "\n")
-	for _, w := range []string{"CLAUDE_CODE_OAUTH_TOKEN: a secret", "`atl token`", "NPM_AUTH_KEY: a secret",
+	for _, w := range []string{"CLAUDE_CODE_OAUTH_TOKEN: a secret", "`atl harness login claude`", "NPM_AUTH_KEY: a secret",
 		"ATL_CONTEXT: ${containerEnv:RULES} is not ${localEnv:...}", "ATL_TASKS: not a workspace setting"} {
 		if !strings.Contains(all, w) {
 			t.Errorf("skipped lacks %q:\n%s", w, all)

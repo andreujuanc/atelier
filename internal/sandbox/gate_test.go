@@ -462,8 +462,8 @@ func TestGateForwardsTaskContainers(t *testing.T) {
 		t.Fatal(err)
 	}
 	body := `{"Image":"postgres","Labels":{"mine":"1","atelier.agent":"` + testID + `"},"HostConfig":{
-		"Binds":["` + work + `:/app:ro","` + c.root + `/new/dir:/n","myvol:/data","/var/run/docker.sock:/var/run/docker.sock"],
-		"Mounts":[{"Type":"bind","Source":"` + work + `","Target":"/m"},{"Type":"tmpfs","Target":"/t"}],
+		"Binds":["` + work + `:/app:ro","` + c.root + `/new/dir:/n","myvol:/data","/var/run/docker.sock:/var/run/docker.sock","` + InSocket + `:/r.sock"],
+		"Mounts":[{"Type":"bind","Source":"` + work + `","Target":"/m"},{"Type":"tmpfs","Target":"/t"},{"Type":"bind","Source":"` + InSocket + `","Target":"/var/run/docker.sock"}],
 		"NetworkMode":"mynet","Memory":9007199254740993,"MemorySwappiness":-1,"Privileged":false,"CapAdd":[],
 		"PortBindings":{"5432/tcp":[{"HostPort":"5732"}]},"RestartPolicy":{"Name":"no"},"MaskedPaths":null,
 		"VolumesFrom":["mine:ro"],"LogConfig":{"Type":"json-file","Config":{"max-size":"1m"}}},
@@ -476,6 +476,7 @@ func TestGateForwardsTaskContainers(t *testing.T) {
 		Labels     map[string]string
 		HostConfig struct {
 			Binds       []string
+			Mounts      []struct{ Source string }
 			Memory      json.Number
 			NetworkMode string
 			VolumesFrom []string
@@ -496,9 +497,14 @@ func TestGateForwardsTaskContainers(t *testing.T) {
 	if _, ok := got.Labels[LabelAgent]; ok {
 		t.Error("a task could label a container as its own container")
 	}
-	want := []string{work + ":/app:ro", c.root + "/new/dir:/n", "myvol:/data", "/host/run/docker.sock:/var/run/docker.sock"}
+	// The Docker socket and the task's $DOCKER_HOST (testcontainers mounts
+	// it into Ryuk) become the gate's.
+	want := []string{work + ":/app:ro", c.root + "/new/dir:/n", "myvol:/data", "/host/run/docker.sock:/var/run/docker.sock", "/host/run/docker.sock:/r.sock"}
 	if strings.Join(got.HostConfig.Binds, " ") != strings.Join(want, " ") {
 		t.Errorf("binds = %q, want %q (the Docker socket becomes the gate's)", got.HostConfig.Binds, want)
+	}
+	if m := got.HostConfig.Mounts; len(m) != 3 || m[0].Source != work || m[2].Source != "/host/run/docker.sock" {
+		t.Errorf("mounts = %+v, want the $DOCKER_HOST bind's source to be the gate's socket", m)
 	}
 	if got.HostConfig.Memory.String() != "9007199254740993" {
 		t.Errorf("a 64-bit number was changed on the way: %s", got.HostConfig.Memory)
@@ -1187,6 +1193,29 @@ func TestGateNullJSON(t *testing.T) {
 	}
 }
 
+// TestGateRequestBodyLimit: the gate reads a JSON request body into the
+// host's memory, so it refuses one over maxRequestBody before the daemon
+// sees it; one under it goes through.
+func TestGateRequestBodyLimit(t *testing.T) {
+	c := newGate(t)
+	for _, uri := range []string{"/containers/create", "/volumes/create"} {
+		big := `{"Labels":{"x":"` + strings.Repeat("x", maxRequestBody) + `"}}`
+		before := len(c.d.requests)
+		if status, out := c.do("POST", uri, big); status != http.StatusBadRequest || !strings.Contains(out, "over 4 MiB") {
+			t.Errorf("POST %s of %d bytes: status %d (%.200s), want it refused", uri, len(big), status, out)
+		}
+		for _, r := range c.d.requests[before:] {
+			if strings.HasPrefix(r, "POST "+uri) {
+				t.Errorf("POST %s: the request reached the daemon", uri)
+			}
+		}
+		fits := `{"Labels":{"x":"` + strings.Repeat("x", maxRequestBody-100) + `"}}`
+		if status, out := c.do("POST", uri, fits); status != http.StatusCreated {
+			t.Errorf("POST %s of %d bytes: status %d (%.200s), want it forwarded", uri, len(fits), status, out)
+		}
+	}
+}
+
 func TestGateRefusesEverythingElse(t *testing.T) {
 	c := newGate(t)
 	for _, tc := range []struct{ method, uri, body string }{
@@ -1202,6 +1231,8 @@ func TestGateRefusesEverythingElse(t *testing.T) {
 		{"POST", "/build?version=2", ""},
 		{"POST", "/build?networkmode=host", ""},
 		{"POST", "/build?cgroupparent=" + url.QueryEscape("/system.slice"), ""},
+		{"POST", "/build?securityopt=" + url.QueryEscape("seccomp=unconfined"), ""},
+		{"POST", "/build?securityopt=", ""},
 		{"POST", "/build?remote=" + url.QueryEscape("git@github.com:org/private.git"), ""},
 		{"POST", "/build?remote=" + url.QueryEscape("https://example.com/context.tar"), ""},
 		{"POST", "/containers/mine/update", "{}"},
@@ -1576,7 +1607,7 @@ func TestServeOneGatePerRunDir(t *testing.T) {
 	if !Alive(runDir) {
 		t.Fatal("the second gate took the first one's socket down")
 	}
-	if code, err := ControlClient(ControlSocketPath(runDir), ControlRequest{Op: OpFetch}, io.Discard); err != nil || code != 1 {
+	if code, _, err := Ask(ControlSocketPath(runDir), ControlRequest{Op: OpFetch}, nil, io.Discard, io.Discard, 0); err != nil || code != 1 {
 		t.Errorf("control socket of the first gate: exit %d, %v; want /bin/false's 1", code, err)
 	}
 	cancel()

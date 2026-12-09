@@ -2,8 +2,10 @@ package e2e
 
 import (
 	"encoding/json"
+	"io"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -124,6 +126,203 @@ func TestDockerfileStages(t *testing.T) {
 	if !strings.Contains(string(layer), "\nARG INSTALL_ANTIGRAVITY=0\nARG ANTIGRAVITY_VERSION=\nRUN ") {
 		t.Error("the task layer does not install agy opt-in, by version")
 	}
+}
+
+// TestLatestGo: what builds atl (the workflows' setup-go, the
+// Dockerfile's build stage) takes the latest Go, with its security fixes,
+// not go.mod's go line (the oldest Go atl builds with: setup-go's
+// go-version-file installs exactly that), and ci.yml, which release.yml
+// runs first, fails on the known vulnerabilities atl reaches.
+func TestLatestGo(t *testing.T) {
+	workflows, err := filepath.Glob(filepath.Join("..", ".github", "workflows", "*.y*ml"))
+	if err != nil || len(workflows) == 0 {
+		t.Fatalf("no workflows (%v)", err)
+	}
+	steps := 0
+	for _, w := range workflows {
+		data, err := os.ReadFile(w)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := setupGoSteps(string(data))
+		if n := len(regexp.MustCompile(`uses:\s*actions/setup-go@`).FindAllIndex(data, -1)); n != len(found) {
+			t.Errorf("%s: %d setup-go steps, %d of them read (each a \"- uses:\" step)", filepath.Base(w), n, len(found))
+		}
+		for _, step := range found {
+			steps++
+			if !regexp.MustCompile(`(?m)^\s*go-version:\s*stable\s*$`).MatchString(step) || regexp.MustCompile(`(?m)^\s*go-version-file:`).MatchString(step) {
+				t.Errorf("%s: setup-go does not install the latest Go (go-version: stable):\n%s", filepath.Base(w), step)
+			}
+		}
+	}
+	if steps == 0 {
+		t.Error("no setup-go step found in the workflows")
+	}
+	ci, err := os.ReadFile(filepath.Join("..", ".github", "workflows", "ci.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !regexp.MustCompile(`(?m)^\s*run: go run golang\.org/x/vuln/cmd/govulncheck@v[0-9.]+ \./\.\.\.$`).Match(ci) {
+		t.Error("ci.yml does not run govulncheck, at a version, on ./...")
+	}
+	df, err := os.ReadFile(filepath.Join("..", "Dockerfile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// golang:<Debian release>, no Go version: the latest.
+	if m := regexp.MustCompile(`(?m)^FROM golang\S* AS build$`).Find(df); !regexp.MustCompile(`^FROM golang:[a-z]+ AS build$`).Match(m) {
+		t.Errorf("the Dockerfile's build stage %q does not take the latest Go (golang:<Debian release>)", m)
+	}
+}
+
+// TestCIChecks: ci.yml, which every pull request and every release runs,
+// fails on a go.mod or go.sum that is not tidy or not what was downloaded,
+// on what staticcheck (at a version) finds, on a data race in the tests and
+// on what shellcheck finds in any shell script of the repo; and every job
+// of every workflow has a time limit (not GitHub's 6 hours).
+func TestCIChecks(t *testing.T) {
+	ci, err := os.ReadFile(filepath.Join("..", ".github", "workflows", "ci.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`go mod tidy -diff`,
+		`go mod verify`,
+		`go run honnef\.co/go/tools/cmd/staticcheck@v[0-9.]+ \./\.\.\.`,
+		`go test -race \./\.\.\.`,
+	} {
+		if !regexp.MustCompile(`(?m)^\s*(-\s+)?(run:\s+)?` + want + `$`).Match(ci) {
+			t.Errorf("ci.yml does not run %s", want)
+		}
+	}
+
+	m := regexp.MustCompile(`(?m)^\s*run: shellcheck (.+)$`).FindSubmatch(ci)
+	if m == nil {
+		t.Fatal("ci.yml does not run shellcheck")
+	}
+	checked := map[string]bool{}
+	for _, arg := range strings.Fields(string(m[1])) {
+		files, err := filepath.Glob(filepath.Join("..", arg))
+		if err != nil || len(files) == 0 {
+			t.Errorf("ci.yml shellchecks %s, which is no file (%v)", arg, err)
+		}
+		for _, f := range files {
+			checked[filepath.ToSlash(f)] = true
+		}
+	}
+	scripts := 0
+	err = filepath.WalkDir("..", func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() && d.Name() == ".git" {
+			return filepath.SkipDir
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		f, err := os.Open(p)
+		if err != nil {
+			return err
+		}
+		head := make([]byte, 128)
+		n, _ := io.ReadFull(f, head)
+		f.Close()
+		if !shellShebang.Match(head[:n]) {
+			return nil
+		}
+		scripts++
+		if !checked[filepath.ToSlash(p)] {
+			t.Errorf("ci.yml does not shellcheck %s", p)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if scripts == 0 {
+		t.Error("no shell script found in the repo")
+	}
+
+	workflows, err := filepath.Glob(filepath.Join("..", ".github", "workflows", "*.y*ml"))
+	if err != nil || len(workflows) == 0 {
+		t.Fatalf("no workflows (%v)", err)
+	}
+	timeout := regexp.MustCompile(`(?m)^    timeout-minutes: [1-9][0-9]*$`)
+	// A job that runs another workflow takes that workflow's jobs' limits
+	// (and may not have its own).
+	reusable := regexp.MustCompile(`(?m)^    uses: `)
+	for _, w := range workflows {
+		data, err := os.ReadFile(w)
+		if err != nil {
+			t.Fatal(err)
+		}
+		jobs := workflowJobs(string(data))
+		if len(jobs) == 0 {
+			t.Errorf("%s: no job found", filepath.Base(w))
+		}
+		for name, job := range jobs {
+			if !reusable.MatchString(job) && !timeout.MatchString(job) {
+				t.Errorf("%s: job %s has no timeout-minutes", filepath.Base(w), name)
+			}
+		}
+	}
+	// The parser itself.
+	got := workflowJobs("on: push\njobs:\n  # a\n  a:\n    runs-on: x\n\n  b:\n    uses: ./w.yml\nenv:\n  c: d\n")
+	if len(got) != 2 || got["a"] != "    runs-on: x\n\n" || got["b"] != "    uses: ./w.yml\n" {
+		t.Errorf("workflowJobs: %q", got)
+	}
+}
+
+// shellShebang matches a file that starts with a sh, bash or dash shebang.
+var shellShebang = regexp.MustCompile(`^#!\s*\S*(/|env\s+)(ba|da)?sh\b`)
+
+// workflowJobs returns the jobs of workflow by name, each the lines
+// indented under its name (a workflow's jobs are at two spaces).
+func workflowJobs(workflow string) map[string]string {
+	key := regexp.MustCompile(`^  ([A-Za-z0-9_-]+):\s*$`)
+	jobs := map[string]string{}
+	in, name := false, ""
+	for _, l := range strings.Split(workflow, "\n") {
+		switch {
+		case l == "jobs:":
+			in = true
+		case !in:
+		case l != "" && !strings.HasPrefix(l, " ") && !strings.HasPrefix(l, "#"):
+			in, name = false, "" // the next top-level key
+		case key.MatchString(l):
+			name = key.FindStringSubmatch(l)[1]
+			jobs[name] = ""
+		case name != "":
+			jobs[name] += l + "\n"
+		}
+	}
+	return jobs
+}
+
+// setupGoStep matches the first line of a step that uses actions/setup-go.
+var setupGoStep = regexp.MustCompile(`^\s*-\s+uses:\s*actions/setup-go@`)
+
+// setupGoSteps returns the steps of workflow that use actions/setup-go,
+// each with the lines indented under it.
+func setupGoSteps(workflow string) []string {
+	var steps []string
+	lines := strings.Split(workflow, "\n")
+	for i, l := range lines {
+		if !setupGoStep.MatchString(l) {
+			continue
+		}
+		indent := len(l) - len(strings.TrimLeft(l, " "))
+		step := l + "\n"
+		for _, next := range lines[i+1:] {
+			if strings.TrimSpace(next) != "" && len(next)-len(strings.TrimLeft(next, " ")) <= indent {
+				break
+			}
+			step += next + "\n"
+		}
+		steps = append(steps, step)
+	}
+	return steps
 }
 
 // downloadToShell matches curl or wget piped into sh, bash or dash.
@@ -282,6 +481,248 @@ func TestSignRelease(t *testing.T) {
 	}
 }
 
+// TestReleaseSignStep: release.yml's Sign step, run as Actions runs it
+// (bash -eo pipefail), removes the signing key it writes to $RUNNER_TEMP
+// both when signing succeeds and when it fails (a key release-key.pub
+// does not hold).
+func TestReleaseSignStep(t *testing.T) {
+	if _, err := exec.LookPath("openssl"); err != nil {
+		t.Skip("openssl not installed")
+	}
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("bash not installed")
+	}
+	workflow, err := os.ReadFile(filepath.Join("..", ".github", "workflows", "release.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := stepRun(string(workflow), "Sign")
+	if body == "" {
+		t.Fatal("release.yml has no Sign step with a run block")
+	}
+	script, err := os.ReadFile(filepath.Join("..", ".github", "sign-release.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The checkout the step runs in: the script, a release-key.pub with
+	// key.pub only, and the sums to sign.
+	dir := t.TempDir()
+	for _, d := range []string{".github", "internal/update", "dist", "keys"} {
+		if err := os.MkdirAll(filepath.Join(dir, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".github", "sign-release.sh"), script, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"key", "stranger"} {
+		pem := filepath.Join(dir, "keys", k+".pem")
+		if out, err := exec.Command("openssl", "genpkey", "-algorithm", "ed25519", "-out", pem).CombinedOutput(); err != nil {
+			t.Fatalf("openssl genpkey: %v\n%s", err, out)
+		}
+	}
+	pub := filepath.Join(dir, "internal", "update", "release-key.pub")
+	if out, err := exec.Command("openssl", "pkey", "-in", filepath.Join(dir, "keys", "key.pem"), "-pubout", "-out", pub).CombinedOutput(); err != nil {
+		t.Fatalf("openssl pkey: %v\n%s", err, out)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "dist", "SHA256SUMS"), []byte(strings.Repeat("ab", 32)+"  atl-linux-arm64\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, c := range []struct {
+		key    string
+		signed bool
+	}{{"key", true}, {"stranger", false}} {
+		t.Run(c.key, func(t *testing.T) {
+			pem, err := os.ReadFile(filepath.Join(dir, "keys", c.key+".pem"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			runnerTemp := t.TempDir()
+			cmd := exec.Command("bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", body)
+			cmd.Dir = dir
+			cmd.Env = append(os.Environ(), "RUNNER_TEMP="+runnerTemp, "TAG=v0.1.1",
+				"RELEASE_SIGNING_KEY="+strings.TrimSpace(string(pem)))
+			out, err := cmd.CombinedOutput()
+			if (err == nil) != c.signed {
+				t.Errorf("signed = %v, want %v\n%s", err == nil, c.signed, out)
+			}
+			left, _ := os.ReadDir(runnerTemp)
+			for _, e := range left {
+				t.Errorf("left %s in $RUNNER_TEMP", e.Name())
+			}
+		})
+	}
+}
+
+// stepRun returns the run block of the step of workflow named name, with
+// its indentation removed, or "" if there is none.
+func stepRun(workflow, name string) string {
+	lines := strings.Split(workflow, "\n")
+	indent := func(l string) int { return len(l) - len(strings.TrimLeft(l, " ")) }
+	for i, l := range lines {
+		if strings.TrimSpace(l) != "- name: "+name {
+			continue
+		}
+		step := indent(l)
+		for j := i + 1; j < len(lines); j++ {
+			r := lines[j]
+			if strings.TrimSpace(r) != "" && indent(r) <= step {
+				return "" // the next step: this one has no run block
+			}
+			if strings.TrimSpace(r) != "run: |" {
+				continue
+			}
+			var body strings.Builder
+			for _, b := range lines[j+1:] {
+				if strings.TrimSpace(b) != "" && indent(b) <= indent(r) {
+					break
+				}
+				if len(b) > indent(r)+2 {
+					b = b[indent(r)+2:]
+				} else {
+					b = strings.TrimLeft(b, " ")
+				}
+				body.WriteString(b + "\n")
+			}
+			return body.String()
+		}
+	}
+	return ""
+}
+
+// TestReleaseTriggers: a merge that changes only what no release is built
+// from (docs, site/, test/, build-images, the pages and image workflows;
+// v0.1.7 was such a release) publishes no release, whose binaries would be
+// the last one's and which every TUI would still offer with U; a merge that
+// changes anything atl is built or released from (cmd/, internal/ and what
+// it embeds, go.*, VERSION, the Dockerfile, .github/*.sh, ci.yml,
+// release.yml) still does.
+func TestReleaseTriggers(t *testing.T) {
+	workflow, err := os.ReadFile(filepath.Join("..", ".github", "workflows", "release.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ignores := pathsIgnore(t, string(workflow))
+	if len(ignores) == 0 {
+		t.Fatal("release.yml's push trigger has no paths-ignore")
+	}
+	released := func(path string) bool {
+		for _, re := range ignores {
+			if re.MatchString(path) {
+				return false
+			}
+		}
+		return true
+	}
+
+	// `git diff --name-only v0.1.6 v0.1.7` and the like.
+	for _, p := range []string{
+		"README.md", "SPEC.md", "docs/PROGRESS.md", "LICENSE",
+		"site/index.html", "site/install.sh", "site/.nojekyll", "site/og.png",
+		"test/build_test.go", "test/e2e.sh", "test/stubs/docker", "build-images",
+		".github/workflows/pages.yml", ".github/workflows/image.yml",
+	} {
+		if released(p) {
+			t.Errorf("a merge that changes only %s is released", p)
+		}
+	}
+
+	// What the binaries, the base image and the release are made of.
+	inputs := []string{"go.mod", "go.sum", "VERSION", "Dockerfile",
+		".github/workflows/release.yml", ".github/workflows/ci.yml"}
+	scripts, err := filepath.Glob(filepath.Join("..", ".github", "*.sh"))
+	if err != nil || len(scripts) == 0 {
+		t.Fatalf("no .github/*.sh (%v)", err)
+	}
+	for _, s := range scripts {
+		inputs = append(inputs, ".github/"+filepath.Base(s))
+	}
+	embed := regexp.MustCompile(`(?m)^//go:embed\s+(.+)$`)
+	for _, dir := range []string{"cmd", "internal"} {
+		err := filepath.WalkDir(filepath.Join("..", dir), func(p string, d os.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return err
+			}
+			rel, err := filepath.Rel("..", p)
+			if err != nil {
+				return err
+			}
+			rel = filepath.ToSlash(rel)
+			// atl embeds no Markdown (checked below): notes beside the
+			// code may change without a release.
+			if !strings.HasSuffix(rel, ".md") {
+				inputs = append(inputs, rel)
+			}
+			if !strings.HasSuffix(rel, ".go") {
+				return nil
+			}
+			src, err := os.ReadFile(p)
+			if err != nil {
+				return err
+			}
+			for _, m := range embed.FindAllStringSubmatch(string(src), -1) {
+				for _, f := range strings.Fields(m[1]) {
+					inputs = append(inputs, path.Join(path.Dir(rel), f))
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, p := range inputs {
+		if !released(p) {
+			t.Errorf("a merge that changes only %s is not released", p)
+		}
+	}
+}
+
+// pathsIgnore returns release.yml's push paths-ignore patterns as regular
+// expressions of the paths they match, as GitHub's filter patterns do: **
+// any characters, * any but /. It fails t on any other special character
+// (a ! negation, ?, [, +), which it does not implement.
+func pathsIgnore(t *testing.T, workflow string) []*regexp.Regexp {
+	t.Helper()
+	lines := strings.Split(workflow, "\n")
+	var res []*regexp.Regexp
+	for i, l := range lines {
+		if strings.TrimSpace(l) != "paths-ignore:" {
+			continue
+		}
+		for _, item := range lines[i+1:] {
+			s := strings.TrimSpace(item)
+			if !strings.HasPrefix(s, "- ") {
+				break
+			}
+			pat := strings.Trim(strings.TrimSpace(strings.TrimPrefix(s, "- ")), `"'`)
+			if strings.ContainsAny(pat, "!?[+") {
+				t.Fatalf("paths-ignore pattern %q: only * and ** are understood here", pat)
+			}
+			var re strings.Builder
+			re.WriteString("^")
+			for _, part := range strings.SplitAfter(pat, "**") {
+				globstar := strings.HasSuffix(part, "**")
+				part = strings.TrimSuffix(part, "**")
+				for j, seg := range strings.Split(part, "*") {
+					if j > 0 {
+						re.WriteString("[^/]*")
+					}
+					re.WriteString(regexp.QuoteMeta(seg))
+				}
+				if globstar {
+					re.WriteString(".*")
+				}
+			}
+			re.WriteString("$")
+			res = append(res, regexp.MustCompile(re.String()))
+		}
+	}
+	return res
+}
+
 // agyVersionPipeline matches the pipeline that reads the version of the
 // Antigravity CLI's release manifest, from its tr to its head.
 var agyVersionPipeline = regexp.MustCompile(`tr ',\{\}' .*? \| head -n 1`)
@@ -343,7 +784,7 @@ func TestAgyVersionExtraction(t *testing.T) {
 // TestSingleSources: what atl's Go code, the scripts and the workflows
 // must say alike: the Antigravity CLI's manifests (image.AgyManifests) in
 // the task layer, the base image's repository (image.Repository) in
-// release.yml; and the workflows run docker's actions pinned by commit.
+// release.yml; and every workflow runs its actions pinned by commit.
 func TestSingleSources(t *testing.T) {
 	read := func(f string) string {
 		t.Helper()
@@ -360,15 +801,54 @@ func TestSingleSources(t *testing.T) {
 	if len(m) != 1 || m[0][1] != image.Repository {
 		t.Errorf("release.yml's BASE_IMAGE %q, want one: image.Repository %s", m, image.Repository)
 	}
-	uses := regexp.MustCompile(`(?m)^\s*(?:-\s+)?uses:\s*(docker/\S+)`)
-	pinned := regexp.MustCompile(`^docker/[a-z-]+@[0-9a-f]{40}$`)
-	for _, f := range []string{"release.yml", "image.yml", "ci.yml"} {
-		for _, u := range uses.FindAllStringSubmatch(read(filepath.Join(".github", "workflows", f)), -1) {
-			if !pinned.MatchString(u[1]) {
-				t.Errorf("%s: %s is not pinned by commit", f, u[1])
-			}
+	workflows, err := filepath.Glob(filepath.Join("..", ".github", "workflows", "*.y*ml"))
+	if err != nil || len(workflows) == 0 {
+		t.Fatalf("no workflows (%v)", err)
+	}
+	actions := 0
+	for _, w := range workflows {
+		f := filepath.Base(w)
+		all, unpinned := workflowActions(read(filepath.Join(".github", "workflows", f)))
+		actions += len(all)
+		for _, u := range unpinned {
+			t.Errorf("%s: %s is not pinned by commit", f, u)
 		}
 	}
+	if actions == 0 {
+		t.Error("no action found in the workflows")
+	}
+	// The check itself: a tag, a branch or a short SHA is no pin; a
+	// workflow of this repository (./) needs none.
+	for _, c := range []struct {
+		uses   string
+		pinned bool
+	}{
+		{"      - uses: actions/checkout@v4", false},
+		{"        uses: docker/login-action@master", false},
+		{"      - uses: actions/setup-go@40f1582 # v5.6.0", false},
+		{"      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0", true},
+		{"      - uses: actions/upload-artifact/merge@11d5960a326750d5838078e36cf38b85af677262", true},
+		{"    uses: ./.github/workflows/ci.yml", true},
+	} {
+		if all, unpinned := workflowActions(c.uses + "\n"); len(all) != 1 || (len(unpinned) == 0) != c.pinned {
+			t.Errorf("%q: actions %q, unpinned %q", c.uses, all, unpinned)
+		}
+	}
+}
+
+// workflowActions returns the actions a workflow uses (its steps' and its
+// jobs' uses:) and, of those, the ones neither pinned by a full commit SHA
+// nor of this repository (./).
+func workflowActions(workflow string) (all, unpinned []string) {
+	uses := regexp.MustCompile(`(?m)^\s*(?:-\s+)?uses:\s*(\S+)`)
+	pinned := regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40}$`)
+	for _, u := range uses.FindAllStringSubmatch(workflow, -1) {
+		all = append(all, u[1])
+		if !strings.HasPrefix(u[1], "./") && !pinned.MatchString(u[1]) {
+			unpinned = append(unpinned, u[1])
+		}
+	}
+	return all, unpinned
 }
 
 // TestBaseKey: .github/base-key.sh keys the base image by what its stage

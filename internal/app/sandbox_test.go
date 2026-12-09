@@ -20,6 +20,7 @@ import (
 	"github.com/andreujuanc/atelier/internal/gitx"
 	"github.com/andreujuanc/atelier/internal/model"
 	"github.com/andreujuanc/atelier/internal/sandbox"
+	"github.com/andreujuanc/atelier/internal/workspace"
 )
 
 // TestSandboxStoredTokenFirstSession: with the token only in the file `atl
@@ -321,6 +322,9 @@ type fakeDocker struct {
 	// imageHarnesses is what the image harness probe (imageHarnessProbeArgs)
 	// prints: the harness binaries in the current image.
 	imageHarnesses string
+	// endpoint is what docker context inspect prints: the CLI's endpoint;
+	// "" → none (doctor takes it for the gate's upstream).
+	endpoint string
 }
 
 // fakeContainerID is the full ID of fakeDocker's container.
@@ -340,6 +344,8 @@ func (f *fakeDocker) run(_ context.Context, args ...string) (string, error) {
 	switch args[0] {
 	case "version":
 		return "29.0.0", nil
+	case "context":
+		return f.endpoint, nil
 	case "inspect":
 		if f.label == "" {
 			return "", errors.New("docker inspect: Error: No such container: x")
@@ -401,6 +407,11 @@ func (f *fakeDocker) run(_ context.Context, args ...string) (string, error) {
 		if f.onPs != nil {
 			f.onPs()
 		}
+		if slices.Contains(args, "label=atelier.agent") && f.label != "" && f.agent != "" {
+			// The listing of sandbox.Agents: the container, named after
+			// the sandbox its atelier.agent label names.
+			return fakeContainerID + " " + sandbox.ContainerName(f.agent), nil
+		}
 	case "rm":
 		f.label = ""
 		if f.onRm != nil {
@@ -452,6 +463,12 @@ func (f *fakeDocker) find(verb string) [][]string {
 		}
 	}
 	return out
+}
+
+// taskSpec is the spec of t's container (sandboxSpecFor) with the task
+// image of a launch of its own, as ensureContainer builds it.
+func taskSpec(ctx context.Context, a *App, t *model.Task) (sandbox.Spec, error) {
+	return a.sandboxSpecFor(ctx, t, a.newLaunchImage(t))
 }
 
 // testToken is the made-up Claude Code token of sandboxEnv.
@@ -687,7 +704,7 @@ func TestSandboxReadOnlyMounts(t *testing.T) {
 
 	hash := func(mounts ...string) string {
 		e.app.Sandbox.Mounts = mounts
-		spec, err := e.app.sandboxSpec(ctx, task)
+		spec, err := taskSpec(ctx, e.app, task)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -817,7 +834,7 @@ func TestSandboxPinsOrigins(t *testing.T) {
 		ConfigDir: filepath.Join(root, "ws", "config"),
 	}} {
 		e.app.Paths = paths
-		spec, err := e.app.sandboxSpec(ctx, task)
+		spec, err := taskSpec(ctx, e.app, task)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -855,7 +872,7 @@ func TestSandboxSpecHidesAtelierDirs(t *testing.T) {
 			}
 		}
 		e.app.Paths = paths
-		spec, err := e.app.sandboxSpec(ctx, task)
+		spec, err := taskSpec(ctx, e.app, task)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -921,13 +938,13 @@ func TestSandboxClaudeToken(t *testing.T) {
 		t.Errorf("API key approval = %+v, %v", st, err)
 	}
 
-	spec, err := e.app.sandboxSpec(ctx, task)
+	spec, err := taskSpec(ctx, e.app, task)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", testToken+"-rotated")
 	t.Setenv("ANTHROPIC_API_KEY", "")
-	spec2, err := e.app.sandboxSpec(ctx, task)
+	spec2, err := taskSpec(ctx, e.app, task)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -990,7 +1007,7 @@ func TestSandboxTaskImage(t *testing.T) {
 	if img, from, _ := e.app.taskImage(ctx, task); img != "shop-image:2" || from != "project shop" {
 		t.Errorf("project: %s from %s", img, from)
 	}
-	if spec, err := e.app.sandboxSpec(ctx, task); err != nil || spec.Image != "shop-image:2" {
+	if spec, err := taskSpec(ctx, e.app, task); err != nil || spec.Image != "shop-image:2" {
 		t.Errorf("spec image: %s, %v", spec.Image, err)
 	}
 	task.Project = ""
@@ -1074,6 +1091,41 @@ func TestDoctorTaskImage(t *testing.T) {
 	}
 }
 
+// TestDoctorTaskImageDockerFails: when docker cannot say whether the
+// workspace's own image is there (another error than "no such image"),
+// doctor warns with that error and asks docker about the image only once.
+func TestDoctorTaskImageDockerFails(t *testing.T) {
+	e, fd := sandboxEnv(t)
+	ctx := context.Background()
+	t.Setenv("ATL_SANDBOX", "docker")
+	t.Setenv("ATL_SANDBOX_IMAGE", "")
+	e.app.Sandbox.Image = sandbox.DefaultImage // as atl sets it from the environment
+	e.app.Workspace = &workspace.Applied{Workspace: &workspace.Workspace{Name: "alpha", Dir: filepath.Join(wsRoot(t), "alpha")}}
+	own := e.app.OwnImage()
+	if own == sandbox.DefaultImage {
+		t.Fatalf("own image %q is the shared one", own)
+	}
+	fd.imageErr = errors.New("docker image inspect: context deadline exceeded")
+	var c Check
+	for _, ch := range e.app.checkSandbox(ctx) {
+		if ch.Name == "task image" {
+			c = ch
+		}
+	}
+	if c.Level() != "warn" || !strings.Contains(c.Detail, own) || !strings.Contains(c.Detail, "deadline exceeded") {
+		t.Errorf("task image: %s %q", c.Level(), c.Detail)
+	}
+	var inspects [][]string
+	for _, call := range fd.find("image") {
+		if call[1] == "inspect" {
+			inspects = append(inspects, call)
+		}
+	}
+	if len(inspects) != 1 || inspects[0][len(inspects[0])-1] != own {
+		t.Errorf("image inspects %q, want one of %s", inspects, own)
+	}
+}
+
 // TestDoctorSandboxMode: doctor says which mode is on. Off, it checks
 // nothing of the sandbox and says the mode is going away; on (unset, empty
 // or docker) it checks Docker, the task image and the token; when Docker
@@ -1131,6 +1183,40 @@ func TestDoctorSandboxMode(t *testing.T) {
 	}
 	fd.down = false
 
+	// The docker CLI's endpoint (a context's) is another daemon than the
+	// gate's upstream: atl's containers and the tasks' would be split.
+	sock := filepath.Join(t.TempDir(), "docker.sock")
+	if err := os.WriteFile(sock, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "docker.sock")
+	if err := os.Symlink(sock, link); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DOCKER_HOST", "")
+	for endpoint, split := range map[string]bool{
+		"":                                  false,
+		"unix:///var/run/docker.sock":       false,
+		"unix:///run/user/1000/docker.sock": true,
+		"ssh://me@builder":                  true,
+	} {
+		fd.endpoint = endpoint
+		c := checks()["docker"]
+		switch {
+		case split && (c.Level() != "warn" || !strings.Contains(c.Detail, "via "+endpoint) || !strings.Contains(c.Detail, "goes to /var/run/docker.sock") ||
+			!strings.Contains(c.Detail, "docker contexts are not supported")):
+			t.Errorf("endpoint %q: %s %q; want a warning", endpoint, c.Level(), c.Detail)
+		case !split && (c.Level() != "ok" || !strings.Contains(c.Detail, "via /var/run/docker.sock")):
+			t.Errorf("endpoint %q: %s %q", endpoint, c.Level(), c.Detail)
+		}
+	}
+	t.Setenv("DOCKER_HOST", "unix://"+sock)
+	fd.endpoint = "unix://" + link // the same socket
+	if c := checks()["docker"]; c.Level() != "ok" || !strings.Contains(c.Detail, "via "+sock) {
+		t.Errorf("same socket: %s %q", c.Level(), c.Detail)
+	}
+	fd.endpoint = ""
+
 	t.Setenv("ATL_SANDBOX", "dokcer")
 	if c := checks()["sandbox"]; c.Level() != "FAIL" || !strings.Contains(c.Detail, `"dokcer": want docker`) {
 		t.Errorf("unknown value: %s %q", c.Level(), c.Detail)
@@ -1186,6 +1272,8 @@ func userClaudeDir(t *testing.T) string {
 		"settings.json": `{"theme":"x","apiKeyHelper":"/home/u/bin/key","statusLine":{"type":"command","command":"mine"},` +
 			`"env":{"GITHUB_TOKEN":"SECRET-GH","aws_profile":"SECRET-AWS","MY_API_KEY":"SECRET-KEY","Db_Password":"SECRET-PW",` +
 			`"PGPASSWD":"SECRET-PG","OAUTH_CLIENT":"SECRET-OAUTH","GOOGLE_APPLICATION_CREDENTIALS":"SECRET-GCP","NPM_SECRET":"SECRET-NPM",` +
+			`"ANTHROPIC_CUSTOM_HEADERS":"X-Key: SECRET-HDR","DATABASE_URL":"SECRET-DB","SENTRY_DSN":"SECRET-DSN",` +
+			`"HTTPS_PROXY":"http://u:SECRET-PROXY@p:3128","ANTHROPIC_BASE_URL":"https://gw.example",` +
 			`"EDITOR":"vim","NODE_OPTIONS":"--max-old-space-size=4096"}}`,
 		"CLAUDE.md":               "# my rules\n",
 		"keybindings.json":        `{"bindings":[]}`,
@@ -1254,7 +1342,8 @@ func TestSandboxSeedsClaudeDir(t *testing.T) {
 	}
 	// The env block keeps what does not look secret (the walk below finds
 	// no SECRET in the copies).
-	if env, _ := settings["env"].(map[string]any); len(env) != 2 || env["EDITOR"] != "vim" || env["NODE_OPTIONS"] == nil {
+	if env, _ := settings["env"].(map[string]any); len(env) != 3 || env["EDITOR"] != "vim" || env["NODE_OPTIONS"] == nil ||
+		env["ANTHROPIC_BASE_URL"] != "https://gw.example" {
 		t.Errorf("settings.json env copy: %v", settings["env"])
 	}
 	for _, never := range []string{".credentials.json", "projects", "todos", "skills/creds.md", "agents/old"} {
@@ -1402,7 +1491,7 @@ func TestSandboxClaudeDirsApart(t *testing.T) {
 			task  *model.Task
 			other string
 		}{{a, "beta"}, {b, "alpha"}} {
-			spec, err := e.app.sandboxSpec(ctx, c.task)
+			spec, err := taskSpec(ctx, e.app, c.task)
 			if err != nil {
 				t.Fatal(err)
 			}

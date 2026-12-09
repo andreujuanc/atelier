@@ -184,14 +184,36 @@ func TestNewTaskBaseMissingBranch(t *testing.T) {
 		}
 	}
 
-	for _, bad := range []string{":prod", "origin/dev", "-x", "a b", "a..b", "refs/heads/dev"} {
-		if _, err := e.app.NewTask(ctx, NewTaskOpts{Title: "bad", Base: bad,
-			Repos: []RepoArg{{"api", model.ModeRW}}}); err == nil || !strings.Contains(err.Error(), "invalid base") {
-			t.Errorf("base %q: err = %v", bad, err)
+	// Names git refuses as branch names are refused up front, also for a
+	// ro-only task whose base is otherwise stored without a lookup.
+	for _, bad := range []string{":prod", "origin/dev", "-x", "a b", "a..b", "refs/heads/dev",
+		"x.lock", ".foo", "a/.b", "a/", "a.", "a@{b", "a//b", "a\x1bb", "a\rb", "a\x7fb", "a\x00b"} {
+		for _, mode := range []model.Mode{model.ModeRW, model.ModeRO} {
+			if _, err := e.app.NewTask(ctx, NewTaskOpts{Title: "bad", Base: bad,
+				Repos: []RepoArg{{"api", mode}}}); err == nil || !strings.Contains(err.Error(), "invalid base") {
+				t.Errorf("base %q (%s): err = %v", bad, mode, err)
+			}
 		}
 	}
 	if countRows(t, e) != before {
 		t.Fatal("task row after invalid base")
+	}
+}
+
+func TestNormalizeBase(t *testing.T) {
+	for in, want := range map[string]string{
+		"": model.BaseAuto, " :default ": model.BaseDefault, "dev": "dev", " main\n": "main",
+		"feature/x-1.2": "feature/x-1.2", "release/v1.0_rc+1": "release/v1.0_rc+1", "a@b": "a@b",
+	} {
+		if got, err := NormalizeBase(in); err != nil || got != want {
+			t.Errorf("NormalizeBase(%q) = %q, %v; want %q", in, got, err, want)
+		}
+	}
+	for _, bad := range []string{":prod", "-x", "x.lock", "a/b.lock", ".foo", "a/", "a.", "a@{b", "a//b",
+		"a\x1bb", "a\rb", "a\x7fb", "refs/heads/dev", "origin/dev"} {
+		if got, err := NormalizeBase(bad); err == nil || !strings.Contains(err.Error(), "invalid base") {
+			t.Errorf("NormalizeBase(%q) = %q, %v", bad, got, err)
+		}
 	}
 }
 
@@ -210,7 +232,7 @@ func TestAddRepoUsesTaskBase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := e.app.AddRepo(ctx, prod.Slug, RepoArg{Name: "web", Mode: model.ModeRW}, false)
+	got, err := addOneRepo(ctx, e.app, prod.Slug, RepoArg{Name: "web", Mode: model.ModeRW}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -222,7 +244,7 @@ func TestAddRepoUsesTaskBase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err = e.app.AddRepo(ctx, auto.Slug, RepoArg{Name: "web", Mode: model.ModeRW}, false)
+	got, err = addOneRepo(ctx, e.app, auto.Slug, RepoArg{Name: "web", Mode: model.ModeRW}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -242,7 +264,7 @@ func TestAddRepoUsesTaskBase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.app.AddRepo(ctx, rc.Slug, RepoArg{Name: "lib", Mode: model.ModeRW}, false); err == nil ||
+	if _, err := addOneRepo(ctx, e.app, rc.Slug, RepoArg{Name: "lib", Mode: model.ModeRW}, false); err == nil ||
 		!strings.Contains(err.Error(), "repo lib") || !strings.Contains(err.Error(), `"rc"`) {
 		t.Fatalf("err = %v", err)
 	}
@@ -251,7 +273,7 @@ func TestAddRepoUsesTaskBase(t *testing.T) {
 		t.Fatalf("lib added anyway: %+v", stored.Repos)
 	}
 	// ro needs no base.
-	if _, err := e.app.AddRepo(ctx, rc.Slug, RepoArg{Name: "lib", Mode: model.ModeRO}, false); err != nil {
+	if _, err := addOneRepo(ctx, e.app, rc.Slug, RepoArg{Name: "lib", Mode: model.ModeRO}, false); err != nil {
 		t.Fatal(err)
 	}
 }

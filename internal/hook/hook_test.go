@@ -27,7 +27,7 @@ func TestMain(m *testing.M) {
 	case "1":
 		os.Exit(Main(strings.Fields(os.Getenv("ATL_HOOK_TEST_ARGS"))))
 	case "statusline":
-		os.Exit(StatusLineMain())
+		os.Exit(StatusLineMain(strings.Fields(os.Getenv("ATL_HOOK_TEST_ARGS"))))
 	case "noop": // the bare start of a re-exec (see checkLatency)
 		os.Exit(0)
 	}
@@ -170,6 +170,68 @@ func TestLateSessionEndOfOldLaunch(t *testing.T) {
 	}
 }
 
+// TestLateEventsOfOldLaunch: like its SessionEnd, the other events of a
+// resumed session's old Claude (finishing its turn while being killed)
+// leave the new launch's state alone, prompts included; the resumed
+// Claude's own events apply.
+func TestLateEventsOfOldLaunch(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	s := f.session(t, model.StateIdle, "cid")
+	if err := f.st.SetSessionLaunch(ctx, s.ID, "@3", "claude-x"); err != nil {
+		t.Fatal(err)
+	}
+	old := strconv.FormatInt(f.get(t, s.ID).LaunchSeq-1, 10) // the launch the old Claude was started for
+	if err := f.st.SetSessionState(ctx, s.ID, model.StateStopped, now); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := f.st.ClaimStopped(ctx, s.ID, now); !ok || err != nil {
+		t.Fatalf("ClaimStopped: %v, %v", ok, err)
+	}
+	resumed := strconv.FormatInt(f.get(t, s.ID).LaunchSeq, 10)
+	if err := f.st.SetSessionLaunch(ctx, s.ID, "@4", "claude-x"); err != nil {
+		t.Fatal(err)
+	}
+	send := func(launch, event string, in Input) {
+		t.Helper()
+		in.SessionID, in.Cwd = "cid", f.p.TaskDir("fix")
+		env := envOf(map[string]string{"ATL_SESSION": itoa(s.ID), "ATL_TASK": "fix", "ATL_LAUNCH": launch})
+		if exit, msg, err := Handle(ctx, event, in, env, f.st, f.p, now); exit != 0 || msg != "" || err != nil {
+			t.Fatalf("Handle(%s) = %d, %q, %v", event, exit, msg, err)
+		}
+	}
+	want := func(step string, st model.SessionState) {
+		t.Helper()
+		if g := f.get(t, s.ID).State; g != st {
+			t.Fatalf("%s: state = %s, want %s", step, g, st)
+		}
+	}
+	permission := Input{NotificationType: "permission_prompt", Message: "Claude needs your permission to use Bash"}
+
+	send(old, EventUserPromptSubmit, Input{})
+	want("the old Claude's prompt", model.StateIdle)
+	send(old, EventNotification, permission)
+	want("the old Claude's permission notification", model.StateIdle)
+	send(old, EventPermissionRequest, Input{ToolName: "Bash"})
+	want("the old Claude's permission request", model.StateIdle)
+
+	send(resumed, EventUserPromptSubmit, Input{})
+	want("the resumed Claude's prompt", model.StateRunning)
+	send(old, EventStop, Input{})
+	want("the old Claude's stop", model.StateRunning)
+	send(resumed, EventPermissionRequest, Input{ToolName: "Bash"})
+	want("the resumed Claude's permission request", model.StateWaiting)
+	send(old, EventPostToolUse, Input{ToolName: "Bash"})
+	send(old, EventStop, Input{})
+	want("the old Claude's tool and stop", model.StateWaiting)
+	send(resumed, EventPostToolUse, Input{ToolName: "Bash"})
+	want("the resumed Claude's tool", model.StateRunning)
+	send(old, EventNotification, permission)
+	want("the old Claude's permission notification, resumed", model.StateRunning)
+	send(resumed, EventStop, Input{})
+	want("the resumed Claude's stop", model.StateIdle)
+}
+
 func TestTransitions(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -197,6 +259,9 @@ func TestTransitions(t *testing.T) {
 		{"posttool leaves running", model.StateRunning, EventPostToolUse, Input{ToolName: "Bash"}, model.StateRunning, true},
 		{"posttool leaves idle", model.StateIdle, EventPostToolUse, Input{ToolName: "Bash"}, model.StateIdle, true},
 		{"posttool leaves stopped", model.StateStopped, EventPostToolUse, Input{}, model.StateStopped, true},
+		{"permission request", model.StateRunning, EventPermissionRequest, Input{ToolName: "Bash", AgentID: "a1"}, model.StateWaiting, true},
+		{"posttool failure clears waiting", model.StateWaiting, EventPostToolUseFailure, Input{ToolName: "Bash"}, model.StateRunning, true},
+		{"posttool failure leaves idle", model.StateIdle, EventPostToolUseFailure, Input{ToolName: "Bash"}, model.StateIdle, true},
 		{"stop", model.StateRunning, EventStop, Input{}, model.StateIdle, true},
 		{"session end", model.StateIdle, EventSessionEnd, Input{Source: "exit"}, model.StateEnded, true},
 		{"session end from running", model.StateRunning, EventSessionEnd, Input{}, model.StateEnded, true},
@@ -204,6 +269,17 @@ func TestTransitions(t *testing.T) {
 		// failed done put the sessions it ended back to stopped; a restart;
 		// Recover) is its Claude being killed: the session stays resumable.
 		{"late session end leaves stopped", model.StateStopped, EventSessionEnd, Input{}, model.StateStopped, true},
+		// So does any other event: a turn its Claude was finishing when atl
+		// stopped the session or closed the task. Only a SessionStart (its
+		// resume) makes it live again.
+		{"late stop leaves stopped", model.StateStopped, EventStop, Input{}, model.StateStopped, true},
+		{"late stop leaves ended", model.StateEnded, EventStop, Input{}, model.StateEnded, true},
+		{"late prompt leaves stopped", model.StateStopped, EventUserPromptSubmit, Input{}, model.StateStopped, true},
+		{"late prompt leaves ended", model.StateEnded, EventUserPromptSubmit, Input{}, model.StateEnded, true},
+		{"late permission notification leaves stopped", model.StateStopped, EventNotification, Input{NotificationType: "permission_prompt"}, model.StateStopped, true},
+		{"late permission notification leaves ended", model.StateEnded, EventNotification, Input{NotificationType: "permission_prompt"}, model.StateEnded, true},
+		{"late permission request leaves stopped", model.StateStopped, EventPermissionRequest, Input{ToolName: "Bash"}, model.StateStopped, true},
+		{"late permission request leaves ended", model.StateEnded, EventPermissionRequest, Input{ToolName: "Bash"}, model.StateEnded, true},
 		{"pretooluse no state change", model.StateRunning, EventPreToolUse, Input{ToolName: "Edit", ToolInput: json.RawMessage(`{"file_path":"x"}`)}, model.StateRunning, false},
 		{"unknown event", model.StateRunning, "SubagentStop", Input{}, model.StateRunning, false},
 	}
@@ -233,6 +309,76 @@ func TestTransitions(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestPermissionPromptsPerAgent: a permission prompt keeps its session
+// waiting while other agents (subagents running in parallel, or the main
+// agent) run tools; only a tool call of the agent that asked ends it, and
+// a session goes running once no agent has a prompt open. The end of the
+// turn or a new prompt forgets the prompts; a compaction does not.
+func TestPermissionPromptsPerAgent(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	s := f.session(t, model.StateRunning, "cid")
+	env := envOf(map[string]string{"ATL_SESSION": itoa(s.ID), "ATL_TASK": "fix"})
+	// send hands Handle the hook input as Claude Code sends it.
+	send := func(event, agent, tool, extra string) {
+		t.Helper()
+		raw := `{"session_id":"cid","hook_event_name":"` + event + `","tool_name":"` + tool + `","tool_input":{"command":"x"}` + extra
+		if agent != "" {
+			raw += `,"agent_id":"` + agent + `","agent_type":"general-purpose"`
+		}
+		var in Input
+		if err := json.Unmarshal([]byte(raw+"}"), &in); err != nil {
+			t.Fatal(err)
+		}
+		in.Cwd = f.p.TaskDir("fix")
+		if exit, msg, err := Handle(ctx, event, in, env, f.st, f.p, now); exit != 0 || msg != "" || err != nil {
+			t.Fatalf("Handle(%s) = %d, %q, %v", event, exit, msg, err)
+		}
+	}
+	want := func(step string, st model.SessionState) {
+		t.Helper()
+		if g := f.get(t, s.ID).State; g != st {
+			t.Fatalf("%s: state = %s, want %s", step, g, st)
+		}
+	}
+
+	send(EventPermissionRequest, "a1", "Bash", `,"permission_suggestions":[]`)
+	want("subagent a1 asks", model.StateWaiting)
+	send(EventPostToolUse, "a2", "Read", `,"tool_use_id":"t2","tool_response":{}`)
+	want("subagent a2 ran a tool", model.StateWaiting)
+	send(EventPostToolUse, "", "Grep", `,"tool_use_id":"t3","tool_response":{}`)
+	want("the main agent ran a tool", model.StateWaiting)
+	send(EventNotification, "", "", `,"notification_type":"permission_prompt","message":"Claude needs your permission to use Bash"`)
+	want("the prompt's notification", model.StateWaiting)
+	send(EventPermissionRequest, "", "WebFetch", "")
+	send(EventPostToolUseFailure, "a1", "Bash", `,"tool_use_id":"t1","error":"exit 1","is_interrupt":false`)
+	want("a1's prompt answered, the main agent's open", model.StateWaiting)
+	send(EventPostToolUse, "", "WebFetch", `,"tool_use_id":"t4","tool_response":{}`)
+	want("every prompt answered", model.StateRunning)
+
+	// A compaction mid-turn keeps the prompts.
+	send(EventPermissionRequest, "a1", "Bash", "")
+	send(EventSessionStart, "", "", `,"source":"compact"`)
+	send(EventPostToolUse, "a2", "Read", "")
+	want("after a compaction", model.StateWaiting)
+
+	// The end of the turn forgets them (a prompt denied: no tool call).
+	send(EventStop, "", "", "")
+	want("stop", model.StateIdle)
+	send(EventUserPromptSubmit, "", "", "")
+	send(EventNotification, "", "", `,"notification_type":"permission_prompt"`)
+	send(EventPostToolUse, "a2", "Read", "")
+	want("a prompt from before the stop", model.StateRunning)
+
+	// So does a new prompt.
+	send(EventPermissionRequest, "a1", "Bash", "")
+	send(EventUserPromptSubmit, "", "", "")
+	want("prompt", model.StateRunning)
+	send(EventNotification, "", "", `,"notification_type":"permission_prompt"`)
+	send(EventPostToolUse, "a2", "Read", "")
+	want("a prompt from before the user's prompt", model.StateRunning)
 }
 
 func itoa(i int64) string { b, _ := json.Marshal(i); return string(b) }
@@ -562,6 +708,12 @@ func TestROGuard(t *testing.T) {
 		{"bare tilde is home, allowed", "file_path", "~", taskDir, taskEnv, false, false},
 		{"tilde literal under cwd", "file_path", "~/a.md", filepath.Join(taskDir, "tilde"), taskEnv, true, false},
 		{"tilde into rw canonical blocked", "file_path", "~/repos/api/main.go", taskDir, taskEnv, true, false},
+		// On a case-insensitive file system these land in the clones.
+		{"case-variant repo name into ro", "file_path", filepath.Join(f.p.Repos, "DOCS", "a.md"), taskDir, taskEnv, true, false},
+		{"case-variant repos dir into ro", "file_path", filepath.Join(filepath.Dir(f.p.Repos), "REPOS", "docs", "a.md"), taskDir, taskEnv, true, false},
+		{"case-variant rw canonical clone blocked", "file_path", filepath.Join(f.p.Repos, "API", "main.go"), taskDir, taskEnv, true, false},
+		{"case-variant relative into ro", "file_path", "../../Repos/Docs/a.md", taskDir, taskEnv, true, false},
+		{"case-variant sibling prefix allowed", "file_path", filepath.Join(f.p.Repos, "DOCS2", "a.md"), taskDir, taskEnv, false, false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -569,7 +721,7 @@ func TestROGuard(t *testing.T) {
 			exit, msg, err := Handle(ctx, EventPreToolUse, in, c.env, f.st, f.p, now)
 			if c.block {
 				want := "is inside read-only repo docs; edit it in a rw repo instead"
-				if strings.Contains(c.path, "api") {
+				if strings.Contains(strings.ToLower(c.path), "api") {
 					want = "is inside the original clone of api; edit the task's worktree " + f.p.WorktreePath("fix", "api") + " instead"
 				}
 				if exit != 2 || !strings.Contains(msg, want) ||
@@ -728,8 +880,10 @@ func runMain(t *testing.T, args, stdin string) (exit int, stdout, stderr string,
 }
 
 // latencyLimit bounds the median wall time a re-exec'd hook or status line
-// adds to a bare start of the test binary.
-const latencyLimit = 200 * time.Millisecond
+// adds to a bare start of the test binary: SPEC's budget for `atl hook`.
+// test/hook_latency_test.go holds the built atl to the same budget, with
+// process start and every package init counted.
+const latencyLimit = 50 * time.Millisecond
 
 // checkLatency fails t if one call of measure (a re-exec of the test
 // binary as the hook or status line; it returns the wall time) takes more
@@ -840,6 +994,18 @@ func TestMainProcess(t *testing.T) {
 		}
 	})
 
+	t.Run("unset ATL_REPOS is logged, exit 0", func(t *testing.T) {
+		t.Setenv("ATL_REPOS", "")
+		in, _ := json.Marshal(Input{SessionID: "c-main", Cwd: f.p.TaskDir("fix"), HookEventName: "PreToolUse",
+			ToolName: "Edit", ToolInput: toolInput("file_path", filepath.Join(f.p.RepoPath("docs"), "README.md"))})
+		if exit, out, _, _ := runMain(t, "PreToolUse", string(in)); exit != 0 || out != "" {
+			t.Errorf("exit=%d stdout=%q", exit, out)
+		}
+		if log := readLog(t, f.p); !strings.Contains(log, "event=PreToolUse session_id=c-main error=ro guard: repos dir not set") {
+			t.Errorf("hook.log = %q", log)
+		}
+	})
+
 	t.Run("large write into ro is blocked", func(t *testing.T) {
 		b, _ := json.Marshal(map[string]string{"file_path": filepath.Join(f.p.RepoPath("docs"), "big.txt"),
 			"content": strings.Repeat("0123456789abcdef", 1<<17)}) // 2 MiB
@@ -848,6 +1014,29 @@ func TestMainProcess(t *testing.T) {
 		exit, out, errOut, _ := runMain(t, "PreToolUse", string(in))
 		if exit != 2 || out != "" || !strings.Contains(errOut, "inside read-only repo docs") {
 			t.Errorf("exit=%d stdout=%q stderr=%q", exit, out, errOut)
+		}
+	})
+
+	t.Run("ro guard latency", func(t *testing.T) {
+		if raceEnabled {
+			t.Skip("race-instrumented binaries start too slowly to measure hook latency")
+		}
+		for _, c := range []struct {
+			name, target, wantErr string
+			want                  int
+		}{
+			{"block in ro repo", filepath.Join(f.p.RepoPath("docs"), "README.md"), "inside read-only repo docs", 2},
+			{"allow in rw worktree", filepath.Join(f.p.WorktreePath("fix", "api"), "x.go"), "", 0},
+		} {
+			in, _ := json.Marshal(Input{SessionID: "c-main", Cwd: f.p.TaskDir("fix"), HookEventName: "PreToolUse",
+				ToolName: "Edit", ToolInput: toolInput("file_path", c.target)})
+			checkLatency(t, "PreToolUse hook, "+c.name, func() time.Duration {
+				exit, out, errOut, wall := runMain(t, "PreToolUse", string(in))
+				if exit != c.want || out != "" || !strings.Contains(errOut, c.wantErr) || (c.wantErr == "" && errOut != "") {
+					t.Fatalf("exit=%d stdout=%q stderr=%q", exit, out, errOut)
+				}
+				return wall
+			})
 		}
 	})
 
@@ -887,6 +1076,64 @@ func TestROGuardRepoAddedLater(t *testing.T) {
 	exit, msg, err := Handle(ctx, EventPreToolUse, in, env, f.st, f.p, now)
 	if exit != 2 || err != nil || !strings.Contains(msg, "inside read-only repo docs2") {
 		t.Fatalf("after add: %d %q %v", exit, msg, err)
+	}
+}
+
+// TestROGuardNoReposDir: without a repos dir (the hook's $ATL_REPOS unset)
+// the guard cannot find the clones: it allows the call, with an error for
+// hook.log so the guard is not off unnoticed. A task with no repos has
+// nothing to guard: allowed, nothing to log.
+func TestROGuardNoReposDir(t *testing.T) {
+	ctx := context.Background()
+	f := setup(t)
+	p := f.p
+	p.Repos = ""
+	target := filepath.Join(f.p.RepoPath("docs"), "a.md")
+	in := Input{SessionID: "s", Cwd: f.p.TaskDir("fix"), ToolName: "Edit", ToolInput: toolInput("file_path", target)}
+	exit, msg, err := Handle(ctx, EventPreToolUse, in, envOf(map[string]string{"ATL_TASK": "fix"}), f.st, p, now)
+	if exit != 0 || msg != "" || err == nil || !strings.Contains(err.Error(), "repos dir not set") {
+		t.Errorf("repos dir unset: %d %q %v", exit, msg, err)
+	}
+
+	empty := &model.Task{Slug: "bare", Title: "Bare", Status: model.StatusActive, Branch: "atl/bare", PortOffset: 200}
+	if err := f.st.CreateTask(ctx, empty); err != nil {
+		t.Fatal(err)
+	}
+	in.Cwd = f.p.TaskDir("bare")
+	env := envOf(map[string]string{"ATL_TASK": "bare"})
+	for _, q := range []config.Paths{p, f.p} {
+		if exit, msg, err := Handle(ctx, EventPreToolUse, in, env, f.st, q, now); exit != 0 || msg != "" || err != nil {
+			t.Errorf("no repos (repos dir %q): %d %q %v", q.Repos, exit, msg, err)
+		}
+	}
+}
+
+// TestWithinFold: whole components compared with case folding, including
+// folds that change the byte length.
+func TestWithinFold(t *testing.T) {
+	for _, c := range []struct {
+		root, path string
+		want       bool
+	}{
+		{"/r/docs", "/r/docs", true},
+		{"/r/docs", "/r/docs/a.md", true},
+		{"/r/docs", "/R/DOCS/a.md", true},
+		{"/r/docs", "/r/Docs", true},
+		{"/r/kit", "/r/\u212ait/a", true}, // KELVIN SIGN folds to k (3 bytes vs 1)
+		{"/r/\u212ait", "/r/KIT", true},
+		{"/r/sub", "/r/\u017fub/a", true}, // LATIN SMALL LETTER LONG S folds to s
+		{"/r/docs", "/r/docs2/a.md", false},
+		{"/r/docs", "/r/DOCS2", false},
+		{"/r/docs", "/r/doc", false},
+		{"/r/docs", "/r", false},
+		{"/r/docs", "/", false},
+		{"/r/docs", "/x/docs/a", false},
+		{"/", "/", true},
+		{"/", "/a/b", true},
+	} {
+		if got := withinFold(c.root, c.path); got != c.want {
+			t.Errorf("withinFold(%q, %q) = %v, want %v", c.root, c.path, got, c.want)
+		}
 	}
 }
 
@@ -1029,5 +1276,45 @@ func TestWronglyTypedField(t *testing.T) {
 		if g := f.get(t, s.ID); g.State != model.StateRunning {
 			t.Errorf("Stop %s: %s, want still running", stdin, g.State)
 		}
+	}
+}
+
+// TestStrayClaudeRow: a SessionStart of a Claude atl did not launch makes a
+// row for it only if it has an id (no later event could find one without);
+// once Recover ends that row as stale, the Claude's next prompt (it still
+// runs after all) sets it live again.
+func TestStrayClaudeRow(t *testing.T) {
+	ctx := context.Background()
+	f := setup(t)
+	env := envOf(map[string]string{"ATL_TASK": "fix"})
+	cwd := f.p.TaskDir("fix")
+	n := countSessions(t, f)
+	for _, sid := range []string{"", "-x"} { // none, or one that is ignored
+		if _, _, err := Handle(ctx, EventSessionStart, Input{SessionID: sid, Source: "startup", Cwd: cwd}, env, f.st, f.p, now); err != nil {
+			t.Fatal(err)
+		}
+		if got := countSessions(t, f); got != n {
+			t.Fatalf("SessionStart with id %q made a row: %d rows, was %d", sid, got, n)
+		}
+	}
+	if _, _, err := Handle(ctx, EventSessionStart, Input{SessionID: "stray", Source: "startup", Cwd: cwd}, env, f.st, f.p, now); err != nil {
+		t.Fatal(err)
+	}
+	s, err := f.st.GetSessionByClaudeID(ctx, "stray")
+	if err != nil || s.State != model.StateIdle {
+		t.Fatalf("stray row %+v, %v", s, err)
+	}
+	if n, err := f.st.EndStaleHookSessions(ctx, now.Add(time.Minute), now.Add(time.Minute)); err != nil || n != 1 {
+		t.Fatalf("EndStaleHookSessions = %d, %v", n, err)
+	}
+	if g := f.get(t, s.ID); g.State != model.StateEnded {
+		t.Fatalf("after the reaper: %+v", g)
+	}
+	later := now.Add(48 * time.Hour)
+	if _, _, err := Handle(ctx, EventUserPromptSubmit, Input{SessionID: "stray", Cwd: cwd}, env, f.st, f.p, later); err != nil {
+		t.Fatal(err)
+	}
+	if g := f.get(t, s.ID); g.State != model.StateRunning || !g.LastEventAt.Equal(later) {
+		t.Fatalf("after a prompt: %+v", g)
 	}
 }

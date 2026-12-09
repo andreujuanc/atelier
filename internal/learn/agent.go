@@ -86,14 +86,14 @@ func (c Call) reader() envelopeReader {
 	return c.read
 }
 
-// ParsePreclean reads the stdout of a pre-clean call as ParsePreclean
-// does, with the call's agent's output format.
+// ParsePreclean reads the stdout of a pre-clean call, in the call's
+// agent's output format (see parsePreclean); a zero Call reads claude's.
 func (c Call) ParsePreclean(stdout []byte) (PrecleanResult, error) {
 	return parsePreclean(c.reader(), stdout)
 }
 
-// ParseAnalyse reads the stdout of an Analyse call as ParseAnalyse does,
-// with the call's agent's output format.
+// ParseAnalyse reads the stdout of an Analyse call, in the call's agent's
+// output format (see parseAnalyse); a zero Call reads claude's.
 func (c Call) ParseAnalyse(stdout []byte) (AnalyseAnswer, float64, error) {
 	return parseAnalyse(c.reader(), stdout)
 }

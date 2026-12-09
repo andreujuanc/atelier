@@ -125,3 +125,18 @@ func TestList(t *testing.T) {
 		t.Fatalf("names = %v", names)
 	}
 }
+
+// TestLoadReservedRepoName: a repo name the task dir keeps for itself
+// (gen.CheckRepoName, any case) fails at Load, naming the project.
+func TestLoadReservedRepoName(t *testing.T) {
+	for _, n := range []string{".claude", "CLAUDE.md", "claude.md", ".agents", "AGENTS.md", "agents.md", ".atl-ro"} {
+		t.Run(n, func(t *testing.T) {
+			p := paths(t)
+			write(t, p, "x", "[[repos]]\nname = \"api\"\n[[repos]]\nname = \""+n+"\"\n")
+			_, err := Load(p, "x")
+			if err == nil || !strings.Contains(err.Error(), `project "x": repo #2`) || !strings.Contains(err.Error(), "reserved") {
+				t.Fatalf("err = %v", err)
+			}
+		})
+	}
+}

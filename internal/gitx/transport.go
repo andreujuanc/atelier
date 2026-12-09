@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/andreujuanc/atelier/internal/nofollow"
+	"github.com/andreujuanc/atelier/internal/textutil"
 )
 
 // Origin is where a repo's origin points, as its config says it: the values
@@ -148,7 +149,7 @@ func PushBranch(ctx context.Context, dir string, origin Origin, branch string, f
 		return err
 	}
 	ref := "refs/heads/" + branch
-	commit, err := branchCommit(ctx, dir, ref)
+	commit, _, err := branchCommit(ctx, dir, ref)
 	if err != nil {
 		return err
 	}
@@ -175,19 +176,26 @@ func PushBranch(ctx context.Context, dir string, origin Origin, branch string, f
 }
 
 // branchCommit returns the commit id ref (a branch, refs/heads/...) names
-// in the repo at dir, read without following a symlink (see readRef).
-func branchCommit(ctx context.Context, dir, ref string) (string, error) {
+// in the repo at dir, read without following a symlink (see readRef), and
+// whether the repo keeps its refs in reftable (usesReftable).
+func branchCommit(ctx context.Context, dir, ref string) (commit string, reftable bool, err error) {
 	common, err := revParsePath(ctx, dir, "--path-format=absolute", "--git-common-dir")
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
-	return refCommit(ctx, dir, common, ref)
+	if reftable, err = usesReftable(ctx, dir); err != nil {
+		return "", false, err
+	}
+	commit, err = refCommit(ctx, dir, common, ref, reftable)
+	return commit, reftable, err
 }
 
 // objectID matches a full object id, SHA-1 or SHA-256.
 var objectID = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
 
-func firstChars(s string, n int) string {
+// firstBytes returns the first n bytes of s, with "…" if it was cut (only for
+// %q in error messages, so a cut mid-rune is harmless).
+func firstBytes(s string, n int) string {
 	if len(s) > n {
 		return s[:n] + "…"
 	}
@@ -416,7 +424,7 @@ func userTransportKV(user configEntries) []string {
 		ssh := user.last("core.sshcommand")
 		if ssh == "" {
 			if ssh = os.Getenv("GIT_SSH"); ssh != "" {
-				ssh = shellQuote(ssh)
+				ssh = textutil.ShellQuote(ssh)
 			} else {
 				ssh = "ssh"
 			}
@@ -462,7 +470,7 @@ var localPackPrefix = func() string {
 	var b strings.Builder
 	b.WriteString("git")
 	for _, a := range slices.Concat(safetyArgs, cOptions([]string{"core.alternateRefsCommand=true", "receive.autogc=false"})) {
-		b.WriteString(" " + shellQuote(a))
+		b.WriteString(" " + textutil.ShellQuote(a))
 	}
 	return b.String() + " "
 }()
@@ -647,11 +655,6 @@ func userConfig(ctx context.Context, dir string) configEntries {
 	return out
 }
 
-// shellQuote quotes s for sh.
-func shellQuote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
-}
-
 // newTransportCommand is command for a git that talks to a remote.
 // core.gitProxy cannot be undone with -c, but $GIT_PROXY_COMMAND comes
 // before it: empty unless the user set it.
@@ -781,7 +784,7 @@ func copyReftable(ctx context.Context, dir string, common *nofollow.Dir, priv st
 	tables := strings.Fields(string(list))
 	for _, name := range tables {
 		if !reftableName.MatchString(name) {
-			return nil, fmt.Errorf("unexpected table %q in reftable/tables.list", firstChars(name, 80))
+			return nil, fmt.Errorf("unexpected table %q in reftable/tables.list", firstBytes(name, 80))
 		}
 		if err := copyOut(common, "reftable/"+name, filepath.Join(stack, name)); err != nil {
 			return nil, err

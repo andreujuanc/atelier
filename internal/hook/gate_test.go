@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -527,7 +528,7 @@ func TestGateLandings(t *testing.T) {
 		t.Fatal(err)
 	}
 	in := hookInput(Input{Cwd: f.p.TaskDir("fix"), ToolName: "Write", ToolInput: json.RawMessage(`{"file_path":"` + link + `/a.md"}`)})
-	landings := containerLandings([]byte(in))
+	landings := landingsOf([]byte(in), partialInput)
 	found := false
 	for _, l := range landings {
 		found = found || l.Path == filepath.Join(f.p.RepoPath("docs"), "a.md")
@@ -557,13 +558,45 @@ func TestGateLandings(t *testing.T) {
 	}
 }
 
-// TestLogErrorOneLine: an event name or session id from the hook input
-// (from the task, through a gate) cannot add lines to the hook log.
+// TestLogErrorOneLine: an event name, session id or error text from the
+// hook input (from the task, through a gate) cannot add lines to the hook
+// log or put terminal controls in it: they are escaped.
 func TestLogErrorOneLine(t *testing.T) {
 	f := setup(t)
-	logError(f.p, &bytes.Buffer{}, "Stop\n2026-01-01T00:00:00Z event=x", "a\nb\rc", errors.New("one\ntwo"))
+	logError(f.p, &bytes.Buffer{}, "Stop\n2026-01-01T00:00:00Z event=x", "a\nb\rc\x1b",
+		errors.New("one\ntwo\rthree\x1b[2J\tfour\a\x7f\u009b5\u202e\u00e9\u2028\xff"))
 	log := readLog(t, f.p)
-	if strings.Count(log, "\n") != 1 || !strings.Contains(log, "session_id=a?b?c") {
+	if strings.Count(log, "\n") != 1 || !strings.HasSuffix(log, "\n") {
+		t.Errorf("hook log = %q; want one line", log)
+	}
+	for _, want := range []string{
+		`event=Stop\n2026-01-01T00:00:00Z event=x `,
+		`session_id=a\nb\rc\x1b `,
+		`error=one\ntwo\rthree\x1b[2J\tfour\x07\x7f\x9b5\u202e` + "\u00e9" + `\u2028` + "\uFFFD\n",
+	} {
+		if !strings.Contains(log, want) {
+			t.Errorf("hook log = %q; want %q in it", log, want)
+		}
+	}
+	for _, c := range []string{"\r", "\x1b", "\t", "\a", "\x7f", "\u009b", "\u202e", "\u2028"} {
+		if strings.Contains(log, c) {
+			t.Errorf("hook log = %q; has %q", log, c)
+		}
+	}
+}
+
+// TestGuardLogEscaped: a tool name from the task, which the ro guard puts in
+// the error it logs, reaches the host's hook log with its controls escaped.
+func TestGuardLogEscaped(t *testing.T) {
+	f := setup(t)
+	sock := gated(t, f)
+	in := hookInput(Input{SessionID: "s", Cwd: f.p.TaskDir("fix"), ToolName: "X\x1b[31m\r", ToolInput: json.RawMessage(`{}`)})
+	if r := hookVia(t, f, sock, EventPreToolUse, in, nil); r.code != 0 {
+		t.Fatalf("PreToolUse without a path: %+v", r)
+	}
+	log := readLog(t, f.p)
+	if !strings.Contains(log, `no file_path or notebook_path in X\x1b[31m\r tool_input`) ||
+		strings.ContainsAny(log, "\x1b\r") {
 		t.Errorf("hook log = %q", log)
 	}
 }
@@ -770,7 +803,7 @@ func TestViaGateLongRequestLine(t *testing.T) {
 	odd := strings.Repeat("\x01", 16000) // \u0001 on the line: six bytes each
 	target := filepath.Join(f.p.RepoPath("docs"), odd)
 	in := hookInput(Input{SessionID: "s", Cwd: f.p.TaskDir("fix"), ToolName: "Write", ToolInput: json.RawMessage(`{"file_path":` + strconvQuote(target) + `}`)})
-	if l := containerLandings([]byte(in)); len(l) == 0 {
+	if l := landingsOf([]byte(in), partialInput); len(l) == 0 {
 		t.Fatal("no landings: the test does not make a long line")
 	}
 	r := hookVia(t, f, sock, EventPreToolUse, in, map[string]string{envContextVar: strings.Repeat("\x01", 8000), "ATL_LAUNCH": strings.Repeat("\x01", 8000)})
@@ -790,3 +823,65 @@ func TestViaGateLongRequestLine(t *testing.T) {
 }
 
 func strconvQuote(s string) string { b, _ := json.Marshal(s); return string(b) }
+
+// TestLogErrorPrivate: the hook log, and the state dir it creates, are the
+// user's alone, umask 022 or not.
+func TestLogErrorPrivate(t *testing.T) {
+	old := syscall.Umask(0o022)
+	t.Cleanup(func() { syscall.Umask(old) })
+	f := setup(t)
+	f.p.StateDir = filepath.Join(t.TempDir(), "state")
+	logError(f.p, &bytes.Buffer{}, "Stop", "s", errors.New("boom"))
+	for path, want := range map[string]os.FileMode{f.p.StateDir: 0o700, f.p.HookLog(): 0o600} {
+		if fi, err := os.Stat(path); err != nil || fi.Mode().Perm() != want {
+			t.Errorf("%s: %v %v, want %v", path, fi.Mode(), err, want)
+		}
+	}
+}
+
+// TestGateStrayClaudeCap: a sandboxed task that starts many Claudes atl did
+// not launch keeps only the latest maxHookSessions of their rows live; the
+// rows atl launched are left alone. Without the gate there is no cap.
+func TestGateStrayClaudeCap(t *testing.T) {
+	ctx := context.Background()
+	const starts = maxHookSessions + 8
+	for _, viaGate := range []bool{false, true} {
+		t.Run(fmt.Sprintf("gate=%v", viaGate), func(t *testing.T) {
+			f := setup(t)
+			sock := ""
+			if viaGate {
+				sock = gated(t, f)
+			}
+			mine := f.session(t, model.StateIdle, "mine")
+			for i := range starts {
+				in := hookInput(Input{SessionID: fmt.Sprint("stray-", i), Source: "startup", Cwd: f.p.TaskDir("fix")})
+				if r := hookVia(t, f, sock, EventSessionStart, in, map[string]string{"ATL_TASK": "fix"}); r.code != 0 {
+					t.Fatalf("start %d: %+v", i, r)
+				}
+			}
+			want := starts
+			if viaGate {
+				want = maxHookSessions
+			}
+			live := 0
+			for i := range starts {
+				s, err := f.st.GetSessionByClaudeID(ctx, fmt.Sprint("stray-", i))
+				if err != nil {
+					t.Fatalf("start %d: %v", i, err)
+				}
+				if s.State.Live() {
+					live++
+					if i < starts-want {
+						t.Errorf("start %d still live, a later one ended", i)
+					}
+				}
+			}
+			if live != want {
+				t.Errorf("%d stray rows live, want %d", live, want)
+			}
+			if g := f.get(t, mine.ID); g.State != model.StateIdle {
+				t.Errorf("atl's session: %+v", g)
+			}
+		})
+	}
+}

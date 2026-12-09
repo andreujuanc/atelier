@@ -34,17 +34,7 @@ func (f *fakeUpdater) Install(context.Context) (string, error) {
 // newUpdateTest is newTest with up as the model's Updater.
 func newUpdateTest(t *testing.T, up Updater) (*Model, *[]tea.Msg) {
 	t.Helper()
-	fb := &fakeBackend{tasks: sampleTasks()}
-	m := New(context.Background(), fb)
-	m.updater = up
-	var scheduled []tea.Msg
-	m.after = func(_ time.Duration, msg tea.Msg) tea.Cmd {
-		scheduled = append(scheduled, msg)
-		return nil
-	}
-	m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
-	drain(m, m.Init())
-	return m, &scheduled
+	return newTestWith(t, &fakeBackend{tasks: sampleTasks()}, func(m *Model) { m.updater = up })
 }
 
 func headerOf(m *Model) string {
@@ -54,6 +44,9 @@ func headerOf(m *Model) string {
 func TestUpdateOffered(t *testing.T) {
 	up := &fakeUpdater{available: "v0.2.0"}
 	m, scheduled := newUpdateTest(t, up)
+	if now := m.now(); !now.Equal(t0.Add(time.Hour)) {
+		t.Errorf("clock %v, want newTest's fixed %v", now, t0.Add(time.Hour))
+	}
 	if h := headerOf(m); !strings.Contains(h, "↑ atl v0.2.0 U update") {
 		t.Errorf("header %q does not offer the update", h)
 	}

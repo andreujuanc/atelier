@@ -21,6 +21,7 @@ import (
 	"github.com/andreujuanc/atelier/internal/nofollow"
 	"github.com/andreujuanc/atelier/internal/project"
 	"github.com/andreujuanc/atelier/internal/store"
+	"github.com/andreujuanc/atelier/internal/textutil"
 	"github.com/andreujuanc/atelier/internal/tmux"
 )
 
@@ -170,7 +171,7 @@ func validRepoArg(name string, mode model.Mode) (string, model.Mode, error) {
 
 // checkRepo explains why path is not a usable canonical clone, or returns nil.
 func checkRepo(ctx context.Context, name, path string) error {
-	if gitx.IsRepo(path) {
+	if gitx.IsRepo(ctx, path) {
 		return nil
 	}
 	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
@@ -201,13 +202,10 @@ func (a *App) NewTask(ctx context.Context, o NewTaskOpts) (*model.Task, error) {
 		return nil, err
 	}
 	// The title is one line: collapse whitespace runs (newlines included).
-	title := strings.Join(strings.Fields(o.Title), " ")
-	if title == "" {
-		return nil, errors.New("title is required")
-	}
-	// Then the checks of a rename (other control characters, UTF-8, the
-	// length cap), so `atl rename`/TUI `t` can always resave it.
-	title, err := model.NormalizeTitle(title)
+	// Then the checks of a rename (empty, other control characters, UTF-8,
+	// the length cap), so `atl rename`/TUI `t` can always resave it. A
+	// rejected title is one of the model.ErrTitle* errors.
+	title, err := model.NormalizeTitle(strings.Join(strings.Fields(o.Title), " "))
 	if err != nil {
 		return nil, err
 	}
@@ -255,7 +253,11 @@ func (a *App) NewTask(ctx context.Context, o NewTaskOpts) (*model.Task, error) {
 	for _, w := range others.Warnings {
 		a.warnf("%s", w)
 	}
-	avoid := store.Avoid{SlugTaken: a.slugTaken(ctx, repos)}
+	slugTaken, err := a.slugTaken(ctx, repos)
+	if err != nil {
+		return nil, err
+	}
+	avoid := store.Avoid{SlugTaken: slugTaken}
 	for _, ot := range others.Tasks {
 		avoid.PortOffsets = append(avoid.PortOffsets, ot.PortOffset)
 	}
@@ -272,7 +274,9 @@ func (a *App) NewTask(ctx context.Context, o NewTaskOpts) (*model.Task, error) {
 }
 
 // NormalizeBase validates a task base choice and returns it trimmed:
-// model.BaseAuto (""), model.BaseDefault (":default") or a branch name.
+// model.BaseAuto (""), model.BaseDefault (":default") or a branch name. A
+// branch name must be one git takes (gitx.ValidBranchName), not start with
+// "-", and be named as on origin (no refs/ or origin/ prefix).
 func NormalizeBase(base string) (string, error) {
 	base = strings.TrimSpace(base)
 	switch {
@@ -280,8 +284,8 @@ func NormalizeBase(base string) (string, error) {
 		return base, nil
 	case strings.HasPrefix(base, ":"):
 		return "", fmt.Errorf("invalid base %q (want %q, a branch name, or empty for auto)", base, model.BaseDefault)
-	case strings.HasPrefix(base, "-") || strings.ContainsAny(base, " \t\n~^:?*[\\") ||
-		strings.Contains(base, "..") || strings.HasPrefix(base, "refs/") || strings.HasPrefix(base, "origin/"):
+	case strings.HasPrefix(base, "-") || !gitx.ValidBranchName(base) ||
+		strings.HasPrefix(base, "refs/") || strings.HasPrefix(base, "origin/"):
 		return "", fmt.Errorf("invalid base branch %q (give the branch name as on origin, e.g. dev)", base)
 	}
 	return base, nil
@@ -330,7 +334,7 @@ func resolveBase(ctx context.Context, name, path, base string) (branch, commit s
 // originless): the branch is a local one of the canonical clone at path
 // and commit its tip (refs/heads/<branch>). BaseAuto and BaseDefault take
 // the branch the clone has checked out (an error while its HEAD is
-// detached); a named base must exist as refs/heads/<base>.
+// detached or not on a refs/heads/ branch); a named base must exist as refs/heads/<base>.
 //
 // Local branches, and the clone's HEAD, are in the git dir that the
 // containers of the tasks with the repo rw can write: unlike origin's
@@ -381,7 +385,7 @@ func (a *App) taskBase(ctx context.Context, r *model.TaskRepo, base string, fetc
 			return err
 		}
 		if warn {
-			a.warnf("repo %s has no origin remote; branching from local %s (%s)", r.Name, branch, shortSHA(commit))
+			a.warnf("repo %s has no origin remote; branching from local %s (%s)", r.Name, branch, textutil.ShortSHA(commit))
 		}
 		r.BaseBranch, r.BaseCommit, r.BaseLocal = branch, commit, true
 		return nil
@@ -685,6 +689,30 @@ func (a *App) List(ctx context.Context, statuses ...model.Status) ([]TaskView, e
 // Get returns one task with sessions, notes and repo status (dirty
 // check for rw worktrees).
 func (a *App) Get(ctx context.Context, ref string) (*TaskView, error) {
+	v, err := a.Peek(ctx, ref)
+	if err != nil {
+		return nil, err
+	}
+	for i, r := range v.Task.Repos {
+		if r.Mode != model.ModeRW {
+			continue
+		}
+		rs := &v.RepoStatus[i]
+		if _, err := a.checkWorktree(ctx, &v.Task, r); errors.Is(err, os.ErrNotExist) {
+			rs.Err = "missing"
+		} else if err != nil {
+			rs.Err = err.Error()
+		} else if rs.Dirty, err = gitx.IsDirty(ctx, rs.Path); err != nil {
+			rs.Err = err.Error()
+		}
+	}
+	return v, nil
+}
+
+// Peek is Get without the repo checks: it only reads the store and runs
+// no git. RepoStatus lists the task's repos (name, mode, path, base
+// branch) with Dirty and Err unset.
+func (a *App) Peek(ctx context.Context, ref string) (*TaskView, error) {
 	t, err := a.Store.ResolveTask(ctx, ref)
 	if err != nil {
 		return nil, err
@@ -699,17 +727,7 @@ func (a *App) Get(ctx context.Context, ref string) (*TaskView, error) {
 	}
 	v := &TaskView{Task: *t, Sessions: sessions, Notes: notes, RepoStatus: make([]RepoStatus, 0, len(t.Repos))}
 	for _, r := range t.Repos {
-		rs := RepoStatus{Name: r.Name, Mode: r.Mode, Path: a.RepoPathFor(t, r), BaseBranch: r.BaseBranch}
-		if r.Mode == model.ModeRW {
-			if _, err := a.checkWorktree(ctx, t, r); errors.Is(err, os.ErrNotExist) {
-				rs.Err = "missing"
-			} else if err != nil {
-				rs.Err = err.Error()
-			} else if rs.Dirty, err = gitx.IsDirty(ctx, rs.Path); err != nil {
-				rs.Err = err.Error()
-			}
-		}
-		v.RepoStatus = append(v.RepoStatus, rs)
+		v.RepoStatus = append(v.RepoStatus, RepoStatus{Name: r.Name, Mode: r.Mode, Path: a.RepoPathFor(t, r), BaseBranch: r.BaseBranch})
 	}
 	return v, nil
 }
@@ -756,24 +774,21 @@ func (a *App) SetStatus(ctx context.Context, ref string, st model.Status) error 
 // (buildTaskDir): on the local branch if the canonical clone still has it
 // (done/cancel keep a branch with unpushed commits); else, after a fetch,
 // on a new one from origin/<branch> if origin has it; else on a new one
-// from the task's base (as NewTask and AddRepo do, see taskBase; a repo with
+// from the task's base (as NewTask and AddRepos do, see taskBase; a repo with
 // no origin is not fetched and starts from a local branch), with a
 // warning that the task's earlier commits are not on it, and that base is
 // recorded. A worktree that is still there is kept. ro repos need their
 // canonical clone only. It also clears what is left of the task's sandbox
 // (see removeSandbox), writes CLAUDE.md and the settings and runs the
 // project's setup in each new worktree (a failure is a warning). If a step
-// fails, what this call made is undone, the task stays closed and the error
-// says what failed.
+// fails, what this call made is undone (the sandbox the setup started
+// included), the task stays closed and the error says what failed.
 func (a *App) reopen(ctx context.Context, t *model.Task, to model.Status) error {
 	if err := outsideSandbox("reopen a task"); err != nil {
 		return err
 	}
 	fail := func(err error) error {
 		return fmt.Errorf("reopen task %s: %w (it stays %s)", t.Slug, err, t.Status)
-	}
-	if t.Branch == "" {
-		t.Branch = "atl/" + t.Slug
 	}
 	for _, r := range t.Repos {
 		if err := checkRepo(ctx, r.Name, a.Paths.RepoPath(r.Name)); err != nil {
@@ -817,6 +832,12 @@ func (a *App) reopen(ctx context.Context, t *model.Task, to model.Status) error 
 		a.warnf("setup for task %s failed (task reopened): %v", t.Slug, err)
 	}
 	if err := a.Store.ReopenTask(ctx, t.ID, to, rebased); err != nil {
+		// The setup may have started the task's gate and container, with
+		// the new worktrees mounted: they go first. Not with ctx, which a
+		// Ctrl-C during the setup may have cancelled (and so this error).
+		if a.Sandbox != nil || fileExists(a.Paths.RunDir(t.Slug)) {
+			a.removeSandbox(context.WithoutCancel(ctx), t)
+		}
 		undo()
 		return fail(err)
 	}
@@ -882,7 +903,7 @@ func (a *App) reopenPlan(ctx context.Context, t *model.Task) (plan []rwCheckout,
 		}
 		if r.BaseLocal {
 			a.warnf("repo %s: branch %s is gone and the repo has no origin remote; it starts again from local %s (%s), without the task's earlier commits",
-				r.Name, t.Branch, r.BaseBranch, shortSHA(r.BaseCommit))
+				r.Name, t.Branch, r.BaseBranch, textutil.ShortSHA(r.BaseCommit))
 		} else {
 			a.warnf("repo %s: branch %s is gone, here and on origin; it starts again from origin/%s, without the task's earlier commits",
 				r.Name, t.Branch, r.BaseBranch)
@@ -926,7 +947,7 @@ func (a *App) Rename(ctx context.Context, ref, title string) (*model.Task, error
 
 // rewriteClaudeMD regenerates an open task's CLAUDE.md from the DB if the
 // file exists (it is never created here: done/cancel remove it). It holds
-// the per-task lock so it cannot interleave with AddRepo's rewrite or with
+// the per-task lock so it cannot interleave with AddRepos' rewrite or with
 // done/cancel (which close the task under the lock, so a rewrite waiting
 // for it then sees the task closed). It never creates the task dir either:
 // a task dir that is gone is an error, which Rename reports as a warning.
@@ -955,8 +976,8 @@ func (a *App) rewriteClaudeMD(ctx context.Context, id int64) error {
 	return a.rewriteOwnInstructions(t)
 }
 
-// beforeClaudeMDRewrite, if set (tests only), runs in rewriteClaudeMD
-// between its checks and the write.
+// beforeClaudeMDRewrite, if set (tests only), runs in rewriteOwnInstructions
+// (rename, add, rm) between its checks and the write of CLAUDE.md.
 var beforeClaudeMDRewrite func(dir string)
 
 // Done closes a task as done and returns it (with its new status); see
@@ -978,32 +999,21 @@ func (a *App) Cancel(ctx context.Context, ref string, force bool) (*model.Task, 
 // left stopped, resumable), runs teardown, removes its worktrees and
 // generated files, deletes each task
 // branch that has no unpushed commits (see cleanupBranch), removes the task
-// dir if it is then empty and sets the status. Worktrees
+// dir if it is then empty and sets the status. Once teardown is past, the
+// rest runs to its end even if ctx is cancelled; cancelled before that, the
+// task stays open (as when the close fails). Worktrees
 // whose dir was deleted by hand are skipped by the dirty check but still
 // removed (pruned) so their branch is no longer "used by worktree".
 func (a *App) finish(ctx context.Context, ref string, force bool, to model.Status) (*model.Task, error) {
-	t, err := a.Store.ResolveTask(ctx, ref)
-	if err != nil {
-		return nil, err
-	}
 	// Under the per-task lock (held until the status is set) a concurrent
-	// AddRepo cannot add a worktree this call would not remove; re-read
-	// the task so its repo list is current. Nothing below takes the lock
-	// again (flock is per open file: that would deadlock).
-	unlock, err := a.lockTask(ctx, t.ID)
+	// AddRepos cannot add a worktree this call would not remove, and the
+	// task re-read under it has a current repo list. And no session is
+	// launched into it from here on (see lockLaunches).
+	t, unlock, err := a.lockTaskLaunches(ctx, ref)
 	if err != nil {
 		return nil, err
 	}
 	defer unlock()
-	// And no session is launched into it from here on (see lockLaunches).
-	unlockLaunches, err := a.lockLaunches(ctx, t.ID)
-	if err != nil {
-		return nil, err
-	}
-	defer unlockLaunches()
-	if t, err = a.Store.GetTask(ctx, t.ID); err != nil {
-		return nil, err
-	}
 	if err := a.finishTask(ctx, t, force, to); err != nil {
 		return nil, err
 	}
@@ -1072,6 +1082,18 @@ func (a *App) finishTask(ctx context.Context, t *model.Task, force bool, to mode
 		}
 		a.warnf("teardown for task %s: %v", t.Slug, err)
 	}
+	if err := ctx.Err(); err != nil {
+		// Interrupted before anything is removed: the task stays open, as
+		// after a failed teardown.
+		for _, s := range ended {
+			a.killSessionProcs(ctx, t, s.ID)
+		}
+		return fmt.Errorf("task %s: %w", t.Slug, err)
+	}
+	// From here on the close runs to its end even if ctx is cancelled: an
+	// interrupt must not leave the task open with its container, worktrees
+	// or branches partly gone (cf. restartTask).
+	ctx = context.WithoutCancel(ctx)
 	// Before the worktrees go: the task's containers may hold them mounted.
 	a.removeSandbox(ctx, t)
 	removed, err := a.removeWorktrees(ctx, t, wts, force, closeScope.op)
@@ -1277,9 +1299,10 @@ func notOursHint(err error) string {
 		"(and run such containers as your user)"
 }
 
-// removeTaskDir removes task slug's generated files (CLAUDE.md; AGENTS.md
-// and .agents/hooks.json only as far as atl wrote them; the links to the
-// ro repos), then its task dir if that is empty; failures are warnings.
+// removeTaskDir removes task slug's generated files (CLAUDE.md if a file or
+// a symlink; AGENTS.md and .agents/hooks.json only as far as atl wrote them;
+// the links to the ro repos: see ownsInstructions), then its task dir if
+// that is empty; failures are warnings.
 func (a *App) removeTaskDir(slug string) {
 	dir := a.Paths.TaskDir(slug)
 	if d, err := nofollow.Open(dir); err == nil {

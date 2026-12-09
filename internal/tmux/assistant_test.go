@@ -2,6 +2,7 @@ package tmux
 
 import (
 	"context"
+	"os"
 	"testing"
 )
 
@@ -62,10 +63,15 @@ func TestNewWindowUntagged(t *testing.T) {
 }
 
 func TestWindowAlive(t *testing.T) {
-	c := testClient(t)
+	c := freshClient(t)
+	c.config = os.DevNull
 	ctx := context.Background()
 	if ok, err := c.WindowAlive(ctx, "atl_assistant", "assistant"); ok || err != nil {
 		t.Fatalf("no server: %v %v", ok, err)
+	}
+	startServer(t, c, nil)
+	if ok, err := c.WindowAlive(ctx, "atl_assistant", "assistant"); ok || err != nil {
+		t.Fatalf("no session: %v %v", ok, err)
 	}
 	if _, err := c.run(ctx, "set-option", "-g", "remain-on-exit", "on"); err != nil {
 		t.Fatal(err)

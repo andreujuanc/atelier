@@ -51,7 +51,14 @@ harness = "claude"                # ATL_HARNESS: agent CLI of new sessions (clau
 image = "atelier-task"            # ATL_SANDBOX_IMAGE
 mounts = ["~/.work.npmrc"]    # ATL_SANDBOX_MOUNTS (list instead of ':'-separated)
 context = "..."                   # ATL_SANDBOX_CONTEXT
+registries = ["localhost:5000"]   # ATL_SANDBOX_REGISTRIES (list instead of ','-separated)
 ```
+
+Two more tables are not exported as variables: `[harnesses.<name>]` (enables a harness in
+the workspace's own image; its `model`, `args` and `env` are read at each session launch:
+[harness.md](harness.md#settings), [workspaces.md](workspaces.md#how-settings-apply)) and
+`[learn]` (the learning tunables: [learning.md](learning.md#defaults-to-tune)). The current
+reference for every key is [workspaces.md](workspaces.md) and the README.
 
 No secrets go in it (the Claude token stays in `<ws>/run/claude-token.json`).
 
@@ -74,6 +81,7 @@ process before anything else reads them.**
 | sandbox.image | `ATL_SANDBOX_IMAGE` |
 | sandbox.mounts | `ATL_SANDBOX_MOUNTS` (joined with `:`) |
 | sandbox.context | `ATL_SANDBOX_CONTEXT` |
+| sandbox.registries | `ATL_SANDBOX_REGISTRIES` (joined with `,`) |
 
 Precedence: a variable already set in the environment wins over the file (so the
 devcontainer boxes keep working during the move, and for tests); doctor shows where each
@@ -122,8 +130,8 @@ cleanup.)
   `.devcontainer/devcontainer.json`, when there is one, is imported (see Decisions,
   devcontainer import). Refuses when `atelier.toml` exists. Precedence per setting: flags,
   then the devcontainer.json, then the user's environment (`ATL_REPOS`,
-  `ATL_SANDBOX_MOUNTS`, `ATL_SANDBOX_IMAGE`, `ATL_SANDBOX_CONTEXT`, `ATL_CONTEXT`, so
-  running it inside an old box writes that box's settings), then the defaults (none for
+  `ATL_SANDBOX_MOUNTS`, `ATL_SANDBOX_IMAGE`, `ATL_SANDBOX_CONTEXT`, `ATL_SANDBOX_REGISTRIES`,
+  `ATL_CONTEXT`, so running it inside an old box writes that box's settings), then the defaults (none for
   `repos`: on a terminal it is asked, else refused with `*ReposError` pointing to `--repos`). Prints
   each setting written with its source and each skipped value with the reason. A
   directory with `data/atelier.db` (a box's workspace) is adopted outside its box only
@@ -235,7 +243,17 @@ All workspaces share one Docker daemon, the host's ports and possibly canonical 
   written relative to it (since the repos dir lost its default, 2026-12-02, never omitted). The "how to adopt"
   hint names `ATL_WORKSPACES=<parent>` when the selected directory is not under the root.
 - `atl gate` also applies the workspace (so `ATL_WORKSPACE=<name>` works for it); hooks and
-  the status line keep their fast path and read the environment atl gave them.
+  the status line keep their fast path and read the environment atl gave them. With
+  `ATL_WORKSPACE` unset (a Claude started in a task dir from a shell atl did not set up)
+  they apply the workspace the current directory is in, as the CLI does
+  (`workspace.HookPaths`); outside any workspace they fall back to the XDG paths, and no
+  hook ever creates the database there (or anywhere). A `-w`/`--workspace` on a hook or
+  status line command line, before or after `hook`/`statusline` (`atl hook -w ws <event>`
+  on the fast path, `atl -w ws hook <event>` through cobra, which hands the root's flags
+  on), is taken off the arguments by `hook.workspaceArg`, from `hook.Main` and
+  `hook.StatusLineMain` on both paths, and sets `$ATL_WORKSPACE` for the run. A `-w`
+  without its value is logged and exits 0, as a bad `--harness` does (agy's PreToolUse
+  still prints its allow).
 - Doctor without a workspace: the four tool checks and a failing `workspace` check, nothing
   that needs paths. With one: a `workspace` line (name, dir, how selected) and one line
   per setting (`$VAR = value (source)`, contexts by size, unset ones as unset).
@@ -266,9 +284,10 @@ All workspaces share one Docker daemon, the host's ports and possibly canonical 
 - Reopen keeps the task's offset (it never allocated one, not even against its own
   workspace), its slug and its branch: it reuses the kept `atl/<slug>` on purpose and its
   task dir may exist. Rename changes only the title. So neither applies the new checks.
-- W2, slugs: `slugTaken` is called inside the transaction for each candidate the database
-  leaves free: `Lstat` of `$ATL_TASKS/<slug>` (anything there counts, not only a
-  directory), then `gitx.RefExists` for `refs/heads/atl/<slug>` and also
+- W2, slugs: `slugTaken`'s predicate is called inside the transaction for each candidate the
+  database leaves free (it only checks; the git work runs before the transaction,
+  see below): `Lstat` of `$ATL_TASKS/<slug>` (anything there counts, not only a
+  directory), then (originally) `gitx.RefExists` for `refs/heads/atl/<slug>` and also
   `refs/remotes/origin/atl/<slug>` (after `atl new`'s fetch) in each rw repo's canonical
   clone: two workspaces with separate clones of one origin would otherwise push to the same
   branch. ro repos do not count. `buildTaskDir` keeps its "task dir already exists" error
@@ -277,7 +296,14 @@ All workspaces share one Docker daemon, the host's ports and possibly canonical 
   -- <ref>`, whose literal pattern matches the ref and refs below it up to a slash, not
   `atl/<slug>-2`) replaces `RefExists` there, so a branch `atl/<slug>/x` (D/F conflict),
   local or under `origin/`, also takes the slug. `TestNewTaskRollback` now makes the second
-  worktree fail with an unreadable blob (`breakCheckout`).
+  worktree fail with an unreadable blob (`breakCheckout`). No git runs while the
+  write lock (`BEGIN IMMEDIATE`) is held. NewTask calls `slugTaken` before
+  `CreateTaskAutoPort` (after the fetch); it lists the atl/ refs once per rw repo with
+  `gitx.RefNames` (`for-each-ref --format=%(refname) -- refs/heads/atl/
+  refs/remotes/origin/atl/`) and builds a set of each ref name plus every prefix of it that
+  ends at a `/`. The predicate run inside the transaction is the `Lstat` plus a set lookup,
+  with the same at-or-below semantics as `RefOrBelowExists` (which `checkBranchFree` still
+  uses). `TestNewTaskSlugBranchesOutsideLock` checks the lock is free while git runs.
 - W3, the selector (`tui.WorkspacePicker`, run by `tui.RunWorkspaces`) lists what
   `workspace.List` returns, as `atl workspace list` does. It is shown by `atl` alone on a
   terminal when `applyWorkspace` fails with `*workspace.NoneError` (any other selection
@@ -347,7 +373,8 @@ All workspaces share one Docker daemon, the host's ports and possibly canonical 
   by whitespace or comments before `}`/`]` dropped) and `encoding/json`; no new
   dependency. Variables of `containerEnv` and then `remoteEnv` (which wins, as in the
   box's shells): `ATL_REPOS`, `ATL_SANDBOX_MOUNTS` (`:`-separated), `ATL_SANDBOX_IMAGE`,
-  `ATL_SANDBOX_CONTEXT`, `ATL_CONTEXT`, `ATL_TMUX_SOCKET` become their settings;
+  `ATL_SANDBOX_CONTEXT`, `ATL_SANDBOX_REGISTRIES` (`,`-separated), `ATL_CONTEXT`,
+  `ATL_TMUX_SOCKET` become their settings;
   `ATL_WORKSPACE` is ignored, with a warning when it names another directory (a name
   compared with the dir's base name, a path by path or `os.SameFile`); `ATL_SANDBOX` other
   than `docker` warns that it is not carried over; a name matching
@@ -363,7 +390,7 @@ All workspaces share one Docker daemon, the host's ports and possibly canonical 
   workspace, nothing when it is `<ws>/gitconfig` (the default; said as skipped). The other
   mounts (workspace, repos, `~/.claude`, the Docker socket, the files of
   `ATL_SANDBOX_MOUNTS`) are the box's plumbing. Precedence per key: flags, the
-  devcontainer.json, the user's environment (`FillFromEnv`'s rules: `UserEnv`), the
+  devcontainer.json, the user's environment (`envConfig`'s rules: `UserEnv`), the
   default; recorded as `--repos`/`--mount`/`--image`, `.devcontainer/devcontainer.json`,
   `$VAR`. A devcontainer.json that does not parse is a warning (nothing taken from it). The
   `AdoptDBError` check runs after all three sources; `NotWorkspaceError` names the plain
@@ -389,7 +416,7 @@ All workspaces share one Docker daemon, the host's ports and possibly canonical 
 - W4, tmux config: `tmux.ServerConfig` (the box's `/etc/tmux.conf` settings, under a
   comment saying atl rewrites the file) is written by `Client.UseConfig(path, user)` to
   `Paths.TmuxConf()` (`<StateDir>/tmux.conf`) when the file's content differs
-  (`gen.WriteAtomic`, parent dir created), and then passed with `-f` on every command of
+  (`atomicfile.Write`, parent dir created), and then passed with `-f` on every command of
   that client (the existing `config` field; tests still set it to `/dev/null`). tmux reads
   it only when a command starts the server (`new-session`, `start-server`, and
   `attach-session`, which starts one too: checked), and ignores it otherwise. Fix round: the
@@ -467,7 +494,7 @@ All workspaces share one Docker daemon, the host's ports and possibly canonical 
   binary, token (one line each, as `ensureSandbox`), `InstallBin`, the gate, then `Ensure`
   with busy = the assistant window is alive (a changed spec warns and waits for the window
   to close). The window is `sandbox.WindowArgv(true, sandboxArgv(...))` with
-  `ATL_ASSISTANT` passed by name and the token in `GlobalEnv`, as a task session.
+  `ATL_ASSISTANT` passed by name and the token in `SecretEnv`, as a task session.
   `--continue` is decided from the assistant's Claude dir with the sandbox on. atl never
   removes the container (README says `docker rm -f` it); doctor does not list it.
 - W5, the assistant's gate: `atl gate --assistant` (`assistantGate`), started by
@@ -571,8 +598,11 @@ All workspaces share one Docker daemon, the host's ports and possibly canonical 
   `rm -f`; any Docker error refuses the launch, one line), kills the `atl_assistant`
   session, `sandbox.Stop`s the gate, renames (`renameat` from `O_NOFOLLOW` dir fds)
   everything but `CLAUDE.md` (regular) and `.claude/settings.json` (regular and equal to
-  the fresh form) into `<state dir>/assistant-quarantine/<time>/`, then removes the marker;
-  a failed move refuses the launch and keeps the marker. No marker: nothing moves.
+  the fresh form for the host or for the container, whose hooks run `/run/atl/bin/atl`:
+  the merge then rewrites them, so atl's own file from a container run stays)
+  into `<data dir>/assistant-quarantine/<time>/` (first `<state dir>/...`, but a rename
+  cannot cross filesystems, and the state dir can be on another one), then removes the
+  marker; a failed move refuses the launch and keeps the marker. No marker: nothing moves.
   `foreignAssistantSettings` reads through `nofollow` (regular only, 1 MiB). (2) Task gates:
   `/build` `t=` (each) and `/images/create` (`fromImage` once, `tag` once; no tag at all =
   every tag, refused; by digest moves no tag) pass `Gate.checkTag`: not one of
@@ -614,6 +644,7 @@ All workspaces share one Docker daemon, the host's ports and possibly canonical 
   same compose names, and images tasks built before builds were labelled must stay
   rebuildable after a `docker rmi` (the refusal says so). Tasks overwriting each other's
   non-reserved tags is the old behaviour, listed in "does not do yet". (4)
-  `notes-history/<slug>.md` is capped at 1 MiB (`maxNotesHistory`): under `flock`, the
-  tail is read, the entry appended, and whole entries (found by their heading line) are
-  dropped from the front; rewritten in place.
+  `notes-history/<slug>.md` is capped at 1 MiB (`maxNotesHistory`): under a `flock` on
+  `<slug>.md.lock` beside it, the tail is read, the entry appended, and whole entries
+  (found by their heading line) are dropped from the front; the result is written to a
+  temp file renamed over the history (a crash or failed write leaves the old one whole).

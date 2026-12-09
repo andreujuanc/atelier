@@ -41,15 +41,10 @@ func WriteInstructions(taskDir, name string, t model.Task, repos []RepoInfo) err
 	return RewriteInstructions(taskDir, name, t, repos)
 }
 
-// RewriteClaudeMD replaces <taskDir>/CLAUDE.md like WriteClaudeMD but never
-// creates taskDir: if it is gone (the task was closed meanwhile) it fails
-// and nothing is written. The task dir is the task's to write: a symlink in
-// place of CLAUDE.md is replaced, not written through (see nofollow).
-func RewriteClaudeMD(taskDir string, t model.Task, repos []RepoInfo) error {
-	return RewriteInstructions(taskDir, "CLAUDE.md", t, repos)
-}
-
-// RewriteInstructions is RewriteClaudeMD for the instructions file name.
+// RewriteInstructions replaces <taskDir>/<name> like WriteInstructions but
+// never creates taskDir: if it is gone (the task was closed meanwhile) it
+// fails and nothing is written. The task dir is the task's to write: a
+// symlink in place of name is replaced, not written through (see nofollow).
 // AGENTS.md (Antigravity's) also names the links to the ro repos agy gets
 // them at (ROLinksDir).
 func RewriteInstructions(taskDir, name string, t model.Task, repos []RepoInfo) error {

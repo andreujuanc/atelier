@@ -10,6 +10,7 @@ import (
 
 	"github.com/andreujuanc/atelier/internal/app"
 	"github.com/andreujuanc/atelier/internal/harness"
+	"github.com/andreujuanc/atelier/internal/textutil"
 )
 
 // The Harnesses screen (H): every supported harness with its status in
@@ -151,22 +152,14 @@ func (m *Model) harnessesKey(key string) tea.Cmd {
 		m.mode = modeNormal
 		return nil
 	}
+	if c, ok := navKey(key, s.cursor, len(harness.All()), navLetters|navTab); ok {
+		s.cursor = c
+		return nil
+	}
 	switch key {
 	case "esc", "q", "H":
 		s.stop()
 		m.mode = s.back
-		return nil
-	case "up", "k", "ctrl+p", "shift+tab":
-		s.cursor = max(s.cursor-1, 0)
-		return nil
-	case "down", "j", "ctrl+n", "tab":
-		s.cursor = min(s.cursor+1, len(harness.All())-1)
-		return nil
-	case "home":
-		s.cursor = 0
-		return nil
-	case "end":
-		s.cursor = len(harness.All()) - 1
 		return nil
 	case "r":
 		return m.refreshHarnesses()
@@ -225,7 +218,7 @@ func (m *Model) harnessExecDone(msg execDoneMsg) tea.Cmd {
 	if msg.err != nil {
 		text := what + ": " + msg.err.Error()
 		if msg.stderr != nil {
-			if s := lastLine(msg.stderr.String()); s != "" {
+			if s := textutil.LastLine(msg.stderr.String()); s != "" {
 				text = what + ": " + strings.TrimPrefix(s, "atl: ")
 			}
 		}
@@ -259,9 +252,9 @@ func (m *Model) toggleDefault(n harness.Name) tea.Cmd {
 
 // restartStale restarts the tasks the report says are on an older image
 // (S): one goes through S's own question and dialog (it waits while
-// things run there, or forces); several, after a question, through atl
-// restart --stale on the terminal, which restarts the idle ones and
-// names the busy ones.
+// things run there, or forces; cancelled, it is back on the screen);
+// several, after a question, through atl restart --stale on the
+// terminal, which restarts the idle ones and names the busy ones.
 func (m *Model) restartStale() tea.Cmd {
 	r := m.harnesses.report
 	switch {
@@ -280,8 +273,20 @@ func (m *Model) restartStale() tea.Cmd {
 				if m.refuseBusy(t.Task.ID) {
 					return nil
 				}
-				m.mode = modeNormal
-				return m.askRestart(t.Task.ID, t.Task.Slug)
+				cmd := m.askRestart(t.Task.ID, t.Task.Slug)
+				if m.mode == modeAsk { // asked (not refused: the sandbox is off)
+					// Cancelled, back on the screen; yes closes it (its
+					// refresh with it) for the restart dialog, which
+					// opens over the task list.
+					m.ask.back = modeHarnesses
+					yes := m.ask.yes
+					m.ask.yes = func() tea.Cmd {
+						m.harnesses.stop()
+						m.mode = modeNormal
+						return yes()
+					}
+				}
+				return cmd
 			}
 		}
 	}
@@ -373,14 +378,7 @@ func (m *Model) harnessesDialog(w, h int) *dialog {
 	}
 	keys := helpRows(harnessKeys(r), iw, 2)
 	out = append(append(out, ""), keys...)
-	if hh := max(h-2, 1); len(out) > hh {
-		// Keep the keys; cut what is above them.
-		k := len(keys) + 1
-		out = append(out[:max(hh-k, 0)], out[len(out)-k:]...)
-		if len(out) > hh {
-			out = out[len(out)-hh:]
-		}
-	}
+	out = keepTail(out, len(keys)+1, max(h-2, 1)) // keep the keys; cut what is above them
 	title := "Harnesses"
 	if m.workspace != "" {
 		title += " — " + clean(m.workspace)

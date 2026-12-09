@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -132,26 +133,7 @@ func wsRow(name string, ws bool) workspace.Entry {
 // drainWS runs cmd and feeds the resulting messages back into m; it
 // reports whether one of them was tea.Quit.
 func drainWS(m *WorkspacePicker, cmd tea.Cmd) bool {
-	quit := false
-	queue := []tea.Cmd{cmd}
-	for n := 0; len(queue) > 0 && n < 100; n++ {
-		c := queue[0]
-		queue = queue[1:]
-		if c == nil {
-			continue
-		}
-		switch msg := c().(type) {
-		case nil:
-		case tea.BatchMsg:
-			queue = append(queue, msg...)
-		case tea.QuitMsg:
-			quit = true
-		default:
-			_, next := m.Update(msg)
-			queue = append(queue, next)
-		}
-	}
-	return quit
+	return pump(m, cmd, nil)
 }
 
 func newWSTest(t *testing.T, f *fakeWorkspaces, preselect string) *WorkspacePicker {
@@ -214,7 +196,7 @@ func TestWorkspacePickerView(t *testing.T) {
 	for _, adopt := range []bool{false, true} {
 		if adopt {
 			f.settings = []workspace.PlannedSetting{{Key: "repos", Value: "~/src/work", From: workspace.DevcontainerFile}}
-			f.skipped = []string{"CLAUDE_CODE_OAUTH_TOKEN: a secret, never written to atelier.toml (on the host, `atl token` stores it)"}
+			f.skipped = []string{"CLAUDE_CODE_OAUTH_TOKEN: a secret, never written to atelier.toml (on the host, `atl harness login claude` stores it)"}
 			m.Update(tea.WindowSizeMsg{Width: 100, Height: 20})
 			wsKey(m, "G")
 			wsKey(m, "enter")
@@ -225,14 +207,8 @@ func TestWorkspacePickerView(t *testing.T) {
 		for w := 0; w <= 60; w += 3 {
 			for _, h := range []int{0, 1, 2, 4, 7} {
 				m.Update(tea.WindowSizeMsg{Width: w, Height: h})
-				v := m.View().Content
-				if h > 0 && w > 0 && strings.Count(v, "\n")+1 > h {
-					t.Fatalf("%dx%d: %d lines", w, h, strings.Count(v, "\n")+1)
-				}
-				for _, l := range strings.Split(v, "\n") {
-					if ansi.StringWidth(l) > w {
-						t.Fatalf("%dx%d: line too wide: %q", w, h, ansi.Strip(l))
-					}
+				if !fits(t, m.View().Content, w, h, fmt.Sprintf("%dx%d", w, h)) {
+					t.FailNow()
 				}
 			}
 		}
@@ -733,15 +709,7 @@ func TestWorkspacePickerNewSteps(t *testing.T) {
 		typeWS(m, "fit")
 		for _, k := range []string{"enter", "enter", "3"} {
 			wsKey(m, k)
-			lines := strings.Split(m.View().Content, "\n")
-			if len(lines) > size[1] {
-				t.Errorf("%v after %s: %d lines", size, k, len(lines))
-			}
-			for _, l := range lines {
-				if ansi.StringWidth(l) > size[0] {
-					t.Errorf("%v after %s: too wide %q", size, k, ansi.Strip(l))
-				}
-			}
+			fits(t, m.View().Content, size[0], size[1], fmt.Sprintf("%v after %s", size, k))
 		}
 		wsKey(m, "esc")
 	}
@@ -825,6 +793,7 @@ func TestWorkspacePickerSharedImage(t *testing.T) {
 	wsKey(m, "enter")
 	m.reposInput.SetValue("~/src")
 	_, cmd := m.Update(keyMsg("enter"))
+	_, cmd = m.Update(cmd()) // the repos dir checked (Prepare)
 	if m.mode != wsProbe || !strings.Contains(wsView(m), "Asking the task image atelier-task") {
 		t.Fatalf("probe: %v\n%s", m.mode, wsView(m))
 	}
@@ -936,5 +905,103 @@ func TestWorkspacePickerBuildFails(t *testing.T) {
 	}
 	if !wsKey(m, "enter") || m.Chosen() != "boom" {
 		t.Errorf("enter: %q", m.Chosen())
+	}
+}
+
+// TestWorkspacePickerPrepareAsync: Prepare (a scan of the repos dir, git
+// run in each directory: slow on a network or hung file system) runs off
+// the Update loop at each step, once; while it runs keys wait, but esc,
+// which drops its answer.
+func TestWorkspacePickerPrepareAsync(t *testing.T) {
+	f := &fakeWorkspaces{rows: sampleWorkspaces()}
+	s := f.selector("old")
+	release := make(chan struct{}) // lets one Prepare through
+	prep := s.Prepare
+	s.Prepare = func(name string, cfg workspace.Config) (*workspace.Plan, error) {
+		<-release
+		return prep(name, cfg)
+	}
+	m := NewWorkspacePicker(context.Background(), s)
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 20})
+	drainWS(m, m.Init())
+	// press presses k: Update must not wait for Prepare.
+	press := func(k string) tea.Cmd {
+		t.Helper()
+		done := make(chan tea.Cmd, 1)
+		go func() { _, cmd := m.Update(keyMsg(k)); done <- cmd }()
+		select {
+		case cmd := <-done:
+			return cmd
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s: Update waits for Prepare", k)
+			return nil
+		}
+	}
+	// answer lets the Prepare of cmd through and returns its answer.
+	answer := func(cmd tea.Cmd) tea.Msg {
+		t.Helper()
+		if cmd == nil {
+			t.Fatal("no Prepare started")
+		}
+		msgs := make(chan tea.Msg, 1)
+		go func() { msgs <- cmd() }()
+		release <- struct{}{}
+		return <-msgs
+	}
+
+	// enter on a directory without atelier.toml: checking, said; other
+	// keys wait; the answer asks to adopt it, Prepare run once.
+	cmd := press("enter")
+	if m.mode != wsNormal || m.preparing == "" || !strings.Contains(wsView(m), "working… checking what adopting old writes…") {
+		t.Fatalf("enter on old: mode %v\n%s", m.mode, wsView(m))
+	}
+	if press("q") != nil || press("k") != nil || m.selName != "old" {
+		t.Fatalf("keys while checking: selected %q", m.selName)
+	}
+	m.Update(answer(cmd))
+	if m.mode != wsAdopt || m.preparing != "" || fmt.Sprint(f.prepared) != "[old]" {
+		t.Fatalf("adopt: mode %v, prepared %v", m.mode, f.prepared)
+	}
+	// esc drops the check: its late answer is ignored.
+	wsKey(m, "esc")
+	cmd = press("enter")
+	press("esc")
+	if m.mode != wsNormal || m.preparing != "" {
+		t.Fatalf("esc: mode %v, preparing %q", m.mode, m.preparing)
+	}
+	m.Update(answer(cmd))
+	if m.mode != wsNormal || m.adopt != nil {
+		t.Fatalf("late answer: mode %v", m.mode)
+	}
+
+	// The new workspace's steps: its name, its repos dir, its agents.
+	wsKey(m, "n")
+	typeWS(m, "work")
+	cmd = press("enter")
+	press("x")
+	if m.mode != wsNew || m.nameInput.Value() != "work" || !strings.Contains(wsView(m), "working… checking workspace work…") {
+		t.Fatalf("name: mode %v %q\n%s", m.mode, m.nameInput.Value(), wsView(m))
+	}
+	m.Update(answer(cmd))
+	if m.mode != wsRepos {
+		t.Fatalf("after name: mode %v", m.mode)
+	}
+	m.reposInput.SetValue("~/src")
+	cmd = press("enter")
+	if m.mode != wsRepos || !strings.Contains(wsView(m), "working… checking the repos dir ~/src…") {
+		t.Fatalf("repos: mode %v\n%s", m.mode, wsView(m))
+	}
+	m.Update(answer(cmd))
+	if m.mode != wsAgents || m.newRepos != "/home/u/src" {
+		t.Fatalf("after repos: mode %v %q", m.mode, m.newRepos)
+	}
+	cmd = press("1")
+	if m.mode != wsAgents || len(f.created) != 0 || !strings.Contains(wsView(m), "working… planning workspace work…") {
+		t.Fatalf("agents: mode %v, created %v\n%s", m.mode, f.created, wsView(m))
+	}
+	_, next := m.Update(answer(cmd))
+	drainWS(m, next)
+	if m.mode != wsNormal || fmt.Sprint(f.created) != "[work]" || fmt.Sprint(f.agents) != "[[claude]]" {
+		t.Fatalf("created %v %v, mode %v", f.created, f.agents, m.mode)
 	}
 }

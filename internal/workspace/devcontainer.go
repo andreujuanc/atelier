@@ -30,7 +30,7 @@ type devcontainerImport struct {
 // envKeys maps the variables a box set (in containerEnv or remoteEnv) to
 // the atelier.toml keys they become.
 var envKeys = map[string]string{
-	"ATL_REPOS":           "repos",
+	ReposVar:              "repos",
 	"ATL_CONTEXT":         "context",
 	"ATL_TMUX_SOCKET":     "tmux_socket",
 	"ATL_SANDBOX_IMAGE":   "sandbox.image",
@@ -107,7 +107,7 @@ func (im *devcontainerImport) warn(format string, a ...any) {
 // variable takes variable k of the box's environment, with value v.
 func (im *devcontainerImport) variable(dir, k string, v any) {
 	if secretRE.MatchString(strings.ToUpper(k)) {
-		im.skip("%s: a secret, never written to %s (on the host, `atl token` stores the Claude token in the workspace, or set it in the environment you start atl in)", k, File)
+		im.skip("%s: a secret, never written to %s (on the host, `atl harness login claude` stores the Claude token in the workspace, or set it in the environment you start atl in)", k, File)
 		return
 	}
 	key, setting := envKeys[k]

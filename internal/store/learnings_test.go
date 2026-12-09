@@ -93,6 +93,16 @@ func TestLearnings(t *testing.T) {
 	if err := s.SetLearningStatus(ctx, 999, []string{"proposed"}, "accepted", true, joinTexts); !errors.Is(err, ErrNotFound) {
 		t.Errorf("no such learning: %v", err)
 	}
+	// No status is in an empty from.
+	if err := s.SetLearningStatus(ctx, short, nil, "rejected", true, joinTexts); !errors.Is(err, ErrLearningStatus) || !strings.Contains(err.Error(), "is accepted") {
+		t.Errorf("from no status: %v", err)
+	}
+	if err := s.SetLearningStatus(ctx, 999, nil, "rejected", true, joinTexts); !errors.Is(err, ErrNotFound) {
+		t.Errorf("no such learning, from no status: %v", err)
+	}
+	if l, _ := s.GetLearning(ctx, short); l.Status != "accepted" {
+		t.Errorf("an empty from moved it: %+v", l)
+	}
 	if _, err := s.db.ExecContext(ctx, `UPDATE learnings SET status = 'bogus' WHERE id = ?`, push); err == nil {
 		t.Error("a bogus status")
 	}

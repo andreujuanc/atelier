@@ -22,6 +22,7 @@ import (
 	"github.com/andreujuanc/atelier/internal/app"
 	"github.com/andreujuanc/atelier/internal/learn"
 	"github.com/andreujuanc/atelier/internal/store"
+	"github.com/andreujuanc/atelier/internal/textutil"
 )
 
 // The learnings view (L) reviews what atl learn proposes, as `atl
@@ -311,21 +312,12 @@ func (m *Model) learningsKey(key string) tea.Cmd {
 		m.mode = modeNormal
 		return nil
 	}
+	if d, ok := navDelta(key, len(lv.items), m.learnRowsHeight, navLetters); ok {
+		return m.learnMove(d)
+	}
 	switch key {
 	case "esc", "q":
 		return m.closeLearnings()
-	case "j", "down":
-		return m.learnMove(1)
-	case "k", "up":
-		return m.learnMove(-1)
-	case "pgdown":
-		return m.learnMove(m.learnRowsHeight())
-	case "pgup":
-		return m.learnMove(-m.learnRowsHeight())
-	case "home":
-		return m.learnMove(-len(lv.items))
-	case "end":
-		return m.learnMove(len(lv.items))
 	case "r":
 		m.setStatus("")
 		return m.learnLoadCmd()
@@ -745,7 +737,7 @@ func (m *Model) learnDone(msg execDoneMsg) tea.Cmd {
 	if msg.err != nil {
 		text := "learn: " + msg.err.Error()
 		if msg.stderr != nil {
-			if s := lastLine(msg.stderr.String()); s != "" {
+			if s := textutil.LastLine(msg.stderr.String()); s != "" {
 				// atl says "atl: learn: …" itself: one "learn: ".
 				text = "learn: " + strings.TrimPrefix(strings.TrimPrefix(s, "atl: "), "learn: ")
 			}
@@ -1144,7 +1136,7 @@ func (m *Model) learnDetailLines(w, h int) []string {
 	unrelated := 0
 	for _, o := range d.occs {
 		pol := dimStyle
-		if o.Polarity == "contradict" {
+		if o.Polarity == learn.PolarityContradict {
 			pol = errStyle
 		}
 		line := day(o.At) + "  " + clean(o.TaskSlug) + "  " + dimStyle.Render(clean(o.Strength)) + "  " + pol.Render(clean(o.Polarity))

@@ -11,24 +11,44 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
-          go-version-file: go.mod
+          # The latest Go and its security fixes, not go.mod's go line
+          # (the oldest Go atl builds with, which go-version-file installs).
+          go-version: stable
       # The e2e test (test/e2e.sh) drives a real tmux; jq is on the runner.
-      - name: Install tmux
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends tmux
+      - name: Install tmux and shellcheck
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends tmux shellcheck
       - name: gofmt
         run: |
           unformatted=$(gofmt -l .)
           if [ -n "$unformatted" ]; then
             echo "not gofmt-ed:"; echo "$unformatted"; exit 1
           fi
+      # go.mod and go.sum say exactly what the code imports, and the
+      # modules downloaded are the ones go.sum names.
+      - name: go mod
+        run: |
+          go mod tidy -diff
+          go mod verify
       - run: go vet ./...
-      - run: go test ./...
+      - name: staticcheck
+        run: go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
+      # Known vulnerabilities atl reaches, in a module or in Go's library
+      # (a Go without their fixes); release.yml runs this job first.
+      - name: govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+      # Every shell script of the repo (test/build_test.go: TestCIChecks).
+      - name: shellcheck
+        run: shellcheck build-images site/install.sh test/e2e.sh test/stubs/claude test/stubs/gh test/stubs/antigravity/agy .github/*.sh
+      # With the race detector, which needs cgo (the runner's gcc); the
+      # static build below turns cgo off itself.
+      - run: go test -race ./...
       # Task containers run atl: it must stay a static binary.
       - name: Static build
         run: |

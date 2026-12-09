@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strconv"
 	"syscall"
+	"time"
 
 	"github.com/andreujuanc/atelier/internal/harness"
 	"github.com/andreujuanc/atelier/internal/sandbox"
@@ -13,15 +13,21 @@ import (
 	"github.com/andreujuanc/atelier/internal/tmux"
 )
 
+// staleHookSession is how long a live row the hooks made for a Claude atl
+// did not launch may go without an event before Recover ends it.
+const staleHookSession = 24 * time.Hour
+
 // Recover marks live sessions (running, waiting, idle) whose tagged tmux
 // window no longer exists (or only has dead panes) as stopped, and returns
 // how many were marked. If tmux cannot be queried (e.g. not installed) it
 // returns 0 and an error the caller may treat as a warning.
 //
 // Live sessions with an empty tmux target are either Claude processes atl
-// did not launch (rows created by hooks), which are skipped entirely (but
-// Antigravity rows of that kind, which only an earlier atl's hooks made,
-// are ended: Store.EndHookAgySessions), or
+// did not launch (rows created by hooks), which no window tells about:
+// they are ended once they had no event for staleHookSession (a Claude
+// that still runs sets its row live again at its next prompt:
+// Store.EndStaleHookSessions), and Antigravity rows of that kind, which
+// only an earlier atl's hooks made, at once (Store.EndHookAgySessions); or
 // sessions atl launched without recording the window yet: a launch under
 // way (NewSession, Resume), or one whose atl was killed before it recorded
 // it. Those are left alone while their task's launch lock is held (every
@@ -45,6 +51,11 @@ func (a *App) Recover(ctx context.Context) (int, error) {
 	if _, err := a.Store.EndHookAgySessions(ctx, a.now()); err != nil {
 		return 0, fmt.Errorf("recover: %w", err)
 	}
+	// Rows the hooks made for a Claude atl did not launch, which nothing
+	// ends if it died without a SessionEnd.
+	if _, err := a.Store.EndStaleHookSessions(ctx, a.now().Add(-staleHookSession), a.now()); err != nil {
+		return 0, fmt.Errorf("recover: %w", err)
+	}
 	live, err := a.Store.ListLaunchedLive(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("recover: %w", err)
@@ -56,7 +67,7 @@ func (a *App) Recover(ctx context.Context) (int, error) {
 	if len(live) == 0 && len(unrecorded) == 0 {
 		return 0, nil
 	}
-	tags, err := a.Tmux.TaggedWindows(ctx)
+	wins, err := a.sessionWindows(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("recover: %w", err)
 	}
@@ -64,7 +75,7 @@ func (a *App) Recover(ctx context.Context) (int, error) {
 	n := 0
 	var errs []error
 	for _, l := range live {
-		if _, ok := tags[strconv.FormatInt(l.ID, 10)]; ok {
+		if _, ok := wins.window(l.ID); ok {
 			continue
 		}
 		changed, err := a.Store.MarkStoppedIfLaunch(ctx, l, now)
@@ -123,14 +134,14 @@ func (a *App) recoverUnrecordedIn(ctx context.Context, id int64, us []store.Unre
 	defer unlock()
 	// Listed now, under the lock: a window made by a launch that has just
 	// ended is in it.
-	tags, err := a.Tmux.TaggedWindows(ctx)
+	wins, err := a.sessionWindows(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("recover: %w", err)
 	}
 	n := 0
 	var errs []error
 	for _, u := range us {
-		if _, ok := tags[strconv.FormatInt(u.ID, 10)]; ok {
+		if _, ok := wins.window(u.ID); ok {
 			continue
 		}
 		name := u.Name

@@ -2,10 +2,19 @@ package learn
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"testing"
 )
+
+// parseAgyPrompts returns every prompt in an agy transcript of
+// conversation (see parseAgy), in file order.
+func parseAgyPrompts(r io.Reader, cfg Config, conversation string, hist *AgyHistory) ([]Prompt, error) {
+	var out []Prompt
+	err := parseAgy(r, cfg, conversation, hist, func(p Prompt) { out = append(out, p) })
+	return out, err
+}
 
 // Fixtures in testdata/agy are agy 1.5.22's own files, sanitised (paths
 // under /work, made-up conversation ids): conversation1 has prompts, a
@@ -76,7 +85,7 @@ func TestParseAgyFixtures(t *testing.T) {
 		{"subagent", "subagent.jsonl", "33333333-3333-4333-8333-333333333333", nil, nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			ps, err := ParseAgyPrompts(agyFixture(t, c.file), Defaults(), c.id, c.hist)
+			ps, err := parseAgyPrompts(agyFixture(t, c.file), Defaults(), c.id, c.hist)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -94,7 +103,7 @@ func TestParseAgyFixtures(t *testing.T) {
 
 	// Without the input history, any typed step right after a denied
 	// tool step is a rejection.
-	ps, err := ParseAgyPrompts(agyFixture(t, "conversation1.jsonl"), Defaults(), agyConv1, nil)
+	ps, err := parseAgyPrompts(agyFixture(t, "conversation1.jsonl"), Defaults(), agyConv1, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +144,7 @@ func TestParseAgySteps(t *testing.T) {
 		{"malformed", `{"source":"USER_EXPLICIT",`, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			ps, err := ParseAgyPrompts(strings.NewReader(c.line+"\n"), Defaults(), agyConv1, nil)
+			ps, err := parseAgyPrompts(strings.NewReader(c.line+"\n"), Defaults(), agyConv1, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -164,7 +173,7 @@ func TestParseAgyBounds(t *testing.T) {
 		agyUser(1, strings.Repeat("y", 100)), // over PromptCap: cut
 		`{"source":"USER_EXPLICIT","type":"USER_INPUT","content":"no step index"}`,
 	}, "\n")
-	ps, err := ParseAgyPrompts(strings.NewReader(in), cfg, agyConv1, nil)
+	ps, err := parseAgyPrompts(strings.NewReader(in), cfg, agyConv1, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,7 +181,7 @@ func TestParseAgyBounds(t *testing.T) {
 		t.Errorf("prompts: %+v", ps)
 	}
 	// No conversation id: no entry id.
-	ps, _ = ParseAgyPrompts(strings.NewReader(agyUser(3, "hi")), cfg, "", nil)
+	ps, _ = parseAgyPrompts(strings.NewReader(agyUser(3, "hi")), cfg, "", nil)
 	if len(ps) != 1 || ps[0].uuid != "" {
 		t.Errorf("no conversation: %+v", ps)
 	}
