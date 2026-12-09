@@ -6,6 +6,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
+	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/andreujuanc/atelier/internal/gitx"
 	"github.com/andreujuanc/atelier/internal/model"
@@ -14,8 +18,9 @@ import (
 // Diff writes, for each rw repo of the task in order, a header
 // `==> <repo> (<branch> vs <base_commit[:8]>)`, `git diff <base_commit>`
 // (committed and uncommitted changes to tracked files, with ANSI colour if
-// color) and the untracked files as `?? <path>` lines. A missing worktree
-// is reported under its header. Write errors (e.g. EPIPE when the pager
+// color) and the untracked files as `?? <path>` lines, the path quoted like
+// git when needed (see quotePath). A missing worktree is reported under its
+// header. Write errors (e.g. EPIPE when the pager
 // quits) are returned as is; git errors are returned after all repos have
 // been shown.
 func (a *App) Diff(ctx context.Context, ref string, w io.Writer, color bool) error {
@@ -58,7 +63,7 @@ func (a *App) Diff(ctx context.Context, ref string, w io.Writer, color bool) err
 			continue
 		}
 		for _, p := range untracked {
-			if _, err := fmt.Fprintf(w, "?? %s\n", p); err != nil {
+			if _, err := fmt.Fprintf(w, "?? %s\n", quotePath(p)); err != nil {
 				return err
 			}
 		}
@@ -69,6 +74,20 @@ func (a *App) Diff(ctx context.Context, ref string, w io.Writer, color bool) err
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// quotePath returns p double-quoted with Go escapes (like git's C-style path
+// quoting) when it holds a control character, '"', '\\', another
+// non-printable rune or invalid UTF-8, so a file name the task chose cannot
+// send escape sequences to the terminal or fake output lines. Other names,
+// spaces included, are returned as is.
+func quotePath(p string) string {
+	if strings.ContainsFunc(p, func(r rune) bool {
+		return r == '"' || r == '\\' || r == utf8.RuneError || !unicode.IsPrint(r)
+	}) {
+		return strconv.Quote(p)
+	}
+	return p
 }
 
 func shortSHA(s string) string {
