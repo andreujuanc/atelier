@@ -432,11 +432,6 @@ func CurrentBranch(ctx context.Context, repo string) (string, error) {
 	return b, nil
 }
 
-// HeadCommit returns the full sha of HEAD.
-func HeadCommit(ctx context.Context, repo string) (string, error) {
-	return RevParse(ctx, repo, "HEAD")
-}
-
 func hasOrigin(ctx context.Context, repo string) (bool, error) {
 	out, err := run(ctx, repo, "remote")
 	if err != nil {
@@ -448,11 +443,6 @@ func hasOrigin(ctx context.Context, repo string) (bool, error) {
 		}
 	}
 	return false, nil
-}
-
-func refExists(ctx context.Context, repo, ref string) bool {
-	_, err := run(ctx, repo, "show-ref", "--verify", "--quiet", ref)
-	return err == nil
 }
 
 // DefaultBranch returns origin's default branch name (e.g. "main"), from
@@ -474,11 +464,21 @@ func defaultBranch(ctx context.Context, repo string) (string, error) {
 	// "origin/main"); a dangling origin/HEAD (target pruned) falls through.
 	const prefix = "refs/remotes/origin/"
 	if target, err := run(ctx, repo, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"); err == nil &&
-		strings.HasPrefix(target, prefix) && len(target) > len(prefix) && refExists(ctx, repo, target) {
-		return strings.TrimPrefix(target, prefix), nil
+		strings.HasPrefix(target, prefix) && len(target) > len(prefix) {
+		ok, err := RefExists(ctx, repo, target)
+		if err != nil {
+			return "", err
+		}
+		if ok {
+			return strings.TrimPrefix(target, prefix), nil
+		}
 	}
 	for _, b := range []string{"main", "master"} {
-		if refExists(ctx, repo, prefix+b) {
+		ok, err := RefExists(ctx, repo, prefix+b)
+		if err != nil {
+			return "", err
+		}
+		if ok {
 			return b, nil
 		}
 	}
@@ -498,7 +498,11 @@ func IntegrationBranch(ctx context.Context, repo string) (string, error) {
 		return "", fmt.Errorf("repo %s has no origin remote", repo)
 	}
 	for _, b := range []string{"dev", "develop"} {
-		if refExists(ctx, repo, "refs/remotes/origin/"+b) {
+		ok, err := RefExists(ctx, repo, "refs/remotes/origin/"+b)
+		if err != nil {
+			return "", err
+		}
+		if ok {
 			return b, nil
 		}
 	}
@@ -1173,23 +1177,12 @@ func DeleteBranchIfAt(ctx context.Context, repo, branch, oid string) error {
 	return nil
 }
 
-// UniqueCommits returns the number of commits reachable from the local
-// branch that are not reachable from any other local branch or any
-// remote-tracking ref, i.e. the commits that deleting the branch would lose.
-// It only looks at local refs (no fetch). A missing branch is an error.
-func UniqueCommits(ctx context.Context, repo, branch string) (int, error) {
-	tip, err := RevParse(ctx, repo, "refs/heads/"+branch)
-	if err != nil {
-		return 0, err
-	}
-	return UniqueCommitsAt(ctx, repo, branch, tip)
-}
-
-// UniqueCommitsAt is UniqueCommits counted from the commit tip (the
-// branch's tip as read earlier by the caller) instead of the branch's
-// current tip. Neither the branch itself nor any symbolic ref that resolves
-// to it (e.g. refs/heads/alias -> refs/heads/<branch>) counts as another
-// ref.
+// UniqueCommitsAt returns the number of commits reachable from tip (the
+// local branch's tip, as read earlier by the caller) that are not reachable
+// from any other local branch or any remote-tracking ref, i.e. the commits
+// that deleting the branch would lose. It only looks at local refs (no
+// fetch). Neither the branch itself nor any symbolic ref that resolves to it
+// (e.g. refs/heads/alias -> refs/heads/<branch>) counts as another ref.
 func UniqueCommitsAt(ctx context.Context, repo, branch, tip string) (int, error) {
 	self := "refs/heads/" + branch
 	out, err := run(ctx, repo, "for-each-ref", "--format=%(refname)%00%(symref)%00%(objectname)",

@@ -210,7 +210,6 @@ func OpenWithTimeout(path string, busy time.Duration) (*Store, error)        // 
 ```go
 func IsRepo(path string) bool
 func CurrentBranch(ctx, repo string) (string, error)   // "" if detached
-func HeadCommit(ctx, repo string) (string, error)
 func Fetch(ctx, repo string) error                     // git -C repo fetch origin
 func DefaultBranch(ctx, repo string) (string, error)   // origin's default: refs/remotes/origin/HEAD, else origin/main, else origin/master; error if no origin
 func RevParse(ctx, repo, rev string) (string, error)   // full sha
@@ -483,7 +482,7 @@ task stays. Worktrees are created even for backlog tasks.
 Done/Cancel flow: resolve task; if !force and any rw worktree dirty → error listing dirty repos; kill tmux session;
 mark live/stopped sessions ended; (M7) run teardown per rw worktree (failure aborts unless force); RemoveWorktree
 (force passes `--force`); remove generated `CLAUDE.md` and `.claude/`; remove task dir only if empty (else warn);
-status done/cancelled. Branches: after its worktree is removed, `atl/<slug>` is deleted iff gitx.UniqueCommits == 0 (no commits unique to it vs other local branches/remote-tracking refs), else kept and reported.
+status done/cancelled. Branches: after its worktree is removed, `atl/<slug>` is deleted iff gitx.UniqueCommitsAt == 0 (no commits unique to it vs other local branches/remote-tracking refs), else kept and reported.
 
 Diff: for each rw repo, header `==> <repo> (<branch> vs <base_commit[:8]>)` then `git diff <base_commit>`; CLI pipes
 through `$PAGER` when stdout is a TTY.

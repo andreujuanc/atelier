@@ -306,7 +306,6 @@ var gitxCalls = []struct {
 	}},
 	{"CheckWorktree", func(ctx context.Context, p *poisoned) error { return CheckWorktree(ctx, p.wt, p.repo) }},
 	{"CurrentBranch", func(ctx context.Context, p *poisoned) error { return strErr(CurrentBranch(ctx, p.wt)) }},
-	{"HeadCommit", func(ctx context.Context, p *poisoned) error { return strErr(HeadCommit(ctx, p.wt)) }},
 	{"DefaultBranch", func(ctx context.Context, p *poisoned) error { return strErr(DefaultBranch(ctx, p.repo)) }},
 	{"IntegrationBranch", func(ctx context.Context, p *poisoned) error { return strErr(IntegrationBranch(ctx, p.repo)) }},
 	{"RevParse", func(ctx context.Context, p *poisoned) error { return strErr(RevParse(ctx, p.repo, "origin/main")) }},
@@ -320,7 +319,6 @@ var gitxCalls = []struct {
 		_, err := RefNames(ctx, p.repo, "refs/heads/atl/", "refs/remotes/origin/atl/")
 		return err
 	}},
-	{"UniqueCommits", func(ctx context.Context, p *poisoned) error { return intErr(UniqueCommits(ctx, p.repo, "atl/task")) }},
 	{"UniqueCommitsAt", func(ctx context.Context, p *poisoned) error {
 		tip, err := RevParse(ctx, p.repo, "atl/task")
 		if err != nil {
