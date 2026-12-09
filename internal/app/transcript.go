@@ -142,8 +142,15 @@ type transcriptBlock struct {
 	Input json.RawMessage `json:"input"`
 }
 
-// ParseTranscript condenses a Claude Code transcript (JSONL, one object
-// per line) into user/assistant turns:
+// maxTranscriptLine bounds one line of a transcript that is parsed: far
+// above Claude Code's longest entries (a pasted image, a large tool result
+// run to several MB). A longer line is read past and skipped like a
+// malformed one. A var so tests can lower it.
+var maxTranscriptLine = 32 << 20
+
+// parseTranscript condenses a Claude Code transcript (JSONL, one object
+// per line) into user/assistant turns, keeping only the last keep turns
+// (all if keep <= 0) as it goes:
 //   - only entries with type "user" or "assistant" and a message whose
 //     content is a string or an array of blocks are used; isMeta and
 //     sidechain (subagent) entries are skipped;
@@ -166,16 +173,6 @@ type transcriptBlock struct {
 // The task writes its transcripts, so the file is read as a stream: it
 // holds one line (at most maxTranscriptLine bytes) and the turns, each
 // kept to its cap as it is collapsed. Only read errors are returned.
-func ParseTranscript(r io.Reader) ([]Turn, error) { return parseTranscript(r, 0) }
-
-// maxTranscriptLine bounds one line of a transcript that is parsed: far
-// above Claude Code's longest entries (a pasted image, a large tool result
-// run to several MB). A longer line is read past and skipped like a
-// malformed one. A var so tests can lower it.
-var maxTranscriptLine = 32 << 20
-
-// parseTranscript is ParseTranscript keeping only the last keep turns
-// (all if keep <= 0) as it goes.
 func parseTranscript(r io.Reader, keep int) ([]Turn, error) {
 	br := bufio.NewReaderSize(r, 64<<10)
 	var turns []turnText
@@ -321,7 +318,7 @@ func parseEntry(line []byte) (role, text string, at time.Time, ok bool) {
 }
 
 // injectedUserText condenses user text that Claude Code injects rather
-// than the human typing it (see ParseTranscript); other text is returned
+// than the human typing it (see parseTranscript); other text is returned
 // unchanged, and "" means drop it.
 func injectedUserText(s string) string {
 	t := strings.TrimSpace(s)

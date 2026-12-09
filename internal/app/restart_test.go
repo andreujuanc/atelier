@@ -28,9 +28,9 @@ func gitInit(t *testing.T, path string) {
 	}
 }
 
-// With the sandbox on and a live session, AddRepo refuses; AddRepos refuses
-// while things run (changing nothing), and otherwise closes the session,
-// replaces the container, adds the repo and resumes the same conversation.
+// With the sandbox on and a live session, AddRepos refuses while things
+// run (changing nothing), and otherwise closes the session, replaces the
+// container, adds the repo and resumes the same conversation.
 func TestAddReposRestartsSandboxedSessions(t *testing.T) {
 	e, fd := sandboxEnv(t)
 	ctx := context.Background()
@@ -63,10 +63,6 @@ func TestAddReposRestartsSandboxedSessions(t *testing.T) {
 			names = append(names, r.Name)
 		}
 		return names
-	}
-
-	if _, err := e.app.AddRepo(ctx, "boxed", RepoArg{"docs", model.ModeRO}, true); !errors.Is(err, ErrRestartNeeded) {
-		t.Fatalf("AddRepo with a live sandboxed session: %v", err)
 	}
 
 	sid := fmt.Sprint(s.ID)

@@ -120,7 +120,7 @@ func TestRepoChangesDoNotCreateInstructions(t *testing.T) {
 	if err := os.Remove(claude); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.app.AddRepo(ctx, task.Slug, RepoArg{Name: "docs", Mode: model.ModeRO}, true); err != nil {
+	if _, err := addOneRepo(ctx, e.app, task.Slug, RepoArg{Name: "docs", Mode: model.ModeRO}, true); err != nil {
 		t.Fatal(err)
 	}
 	if exists(claude) {
@@ -129,7 +129,7 @@ func TestRepoChangesDoNotCreateInstructions(t *testing.T) {
 	if md := readFile(t, agents); !strings.Contains(md, "**docs**") {
 		t.Errorf("atl add did not rewrite AGENTS.md:\n%s", md)
 	}
-	if _, err := e.app.RemoveRepo(ctx, task.Slug, "docs", false); err != nil {
+	if _, err := removeOneRepo(ctx, e.app, task.Slug, "docs", false); err != nil {
 		t.Fatal(err)
 	}
 	if exists(claude) {
@@ -146,7 +146,7 @@ func TestRepoChangesDoNotCreateInstructions(t *testing.T) {
 	}
 	out := e.app.Out.(*bytes.Buffer)
 	out.Reset()
-	if _, err := e.app.AddRepo(ctx, task.Slug, RepoArg{Name: "docs", Mode: model.ModeRO}, true); err != nil {
+	if _, err := addOneRepo(ctx, e.app, task.Slug, RepoArg{Name: "docs", Mode: model.ModeRO}, true); err != nil {
 		t.Fatal(err)
 	}
 	if exists(dir) {

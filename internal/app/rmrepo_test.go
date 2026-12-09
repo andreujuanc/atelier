@@ -17,6 +17,20 @@ import (
 	"github.com/andreujuanc/atelier/internal/tmux"
 )
 
+// removeOneRepo removes repo name from task ref as atl rm does
+// (RemoveRepos), with RemoveOpts.Force force: the error is the call's,
+// else the repo's own failure; the task is the one it returns.
+func removeOneRepo(ctx context.Context, a *App, ref, name string, force bool) (*model.Task, error) {
+	res, err := a.RemoveRepos(ctx, ref, []string{name}, RemoveOpts{Force: force})
+	if err != nil {
+		return nil, err
+	}
+	if len(res.Failed) > 0 {
+		return nil, res.Failed[0]
+	}
+	return res.Task, nil
+}
+
 // taskRepoNames is the names of task id's repos, as stored.
 func taskRepoNames(t *testing.T, e *taskEnv, id int64) []string {
 	t.Helper()
@@ -54,7 +68,7 @@ func TestRemoveRepoRO(t *testing.T) {
 		t.Fatal("guard does not block docs before the removal")
 	}
 	e.app.Out.(*bytes.Buffer).Reset()
-	got, err := e.app.RemoveRepo(ctx, task.Slug, "docs", false)
+	got, err := removeOneRepo(ctx, e.app, task.Slug, "docs", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,13 +92,13 @@ func TestRemoveRepoRO(t *testing.T) {
 		t.Fatal("the ro repo's clone was touched")
 	}
 	// The last ro repo goes: so does .atl-ro.
-	if _, err := e.app.RemoveRepo(ctx, task.Slug, "lib", false); err != nil {
+	if _, err := removeOneRepo(ctx, e.app, task.Slug, "lib", false); err != nil {
 		t.Fatal(err)
 	}
 	if exists(filepath.Join(dir, roLinksDir)) {
 		t.Fatal(".atl-ro left with no ro repo")
 	}
-	if _, err := e.app.AddRepo(ctx, task.Slug, RepoArg{"docs", model.ModeRO}, true); err != nil {
+	if _, err := addOneRepo(ctx, e.app, task.Slug, RepoArg{"docs", model.ModeRO}, true); err != nil {
 		t.Fatalf("add again: %v", err)
 	}
 	if !strings.Contains(readFile(t, filepath.Join(dir, "CLAUDE.md")), "(docs)") {
@@ -116,7 +130,7 @@ MARKER = "`+marker+`"
 	}
 	web, wt := e.canonical("web"), e.app.Paths.WorktreePath(task.Slug, "web")
 	e.app.Out.(*bytes.Buffer).Reset()
-	if _, err := e.app.RemoveRepo(ctx, task.Slug, "web", false); err != nil {
+	if _, err := removeOneRepo(ctx, e.app, task.Slug, "web", false); err != nil {
 		t.Fatal(err)
 	}
 	if exists(wt) || worktreeCount(t, web) != 1 {
@@ -140,7 +154,7 @@ MARKER = "`+marker+`"
 		t.Fatalf("CLAUDE.md still lists web:\n%s", md)
 	}
 
-	if _, err := e.app.AddRepo(ctx, task.Slug, RepoArg{"web", model.ModeRW}, true); err != nil {
+	if _, err := addOneRepo(ctx, e.app, task.Slug, RepoArg{"web", model.ModeRW}, true); err != nil {
 		t.Fatalf("add again: %v", err)
 	}
 	if b := git(t, wt, "symbolic-ref", "--short", "HEAD"); b != task.Branch {
@@ -167,7 +181,7 @@ func TestRemoveRepoDirty(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(wt, "wip"), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	_, err = e.app.RemoveRepo(ctx, task.Slug, "web", false)
+	_, err = removeOneRepo(ctx, e.app, task.Slug, "web", false)
 	if err == nil || !strings.Contains(err.Error(), "uncommitted changes in web") || !strings.Contains(err.Error(), "--force") {
 		t.Fatalf("dirty: err = %v", err)
 	}
@@ -206,7 +220,7 @@ func TestRemoveRepoCommits(t *testing.T) {
 	web, wt := e.canonical("web"), e.app.Paths.WorktreePath(task.Slug, "web")
 	sha := e.commitIn(t, task.Slug, "web", "f")
 	for _, force := range []bool{false, true} {
-		_, err := e.app.RemoveRepo(ctx, task.Slug, "web", force)
+		_, err := removeOneRepo(ctx, e.app, task.Slug, "web", force)
 		if err == nil || !strings.Contains(err.Error(), "branch "+task.Branch+" has 1 commit(s) that no other branch") ||
 			strings.Contains(err.Error(), "uncommitted") {
 			t.Fatalf("unpushed, force=%v: err = %v", force, err)
@@ -221,7 +235,7 @@ func TestRemoveRepoCommits(t *testing.T) {
 	e.commitIn(t, task.Slug, "web", "g")
 	git(t, web, "branch", "keep", sha) // the task branch's commit is safe now
 	for _, force := range []bool{false, true} {
-		_, err := e.app.RemoveRepo(ctx, task.Slug, "web", force)
+		_, err := removeOneRepo(ctx, e.app, task.Slug, "web", force)
 		if err == nil || !strings.Contains(err.Error(), "web: HEAD has 1 commit(s) not on any branch") {
 			t.Fatalf("detached, force=%v: err = %v", force, err)
 		}
@@ -236,7 +250,7 @@ func TestRemoveRepoCommits(t *testing.T) {
 	git(t, wt, "push", "-q", e.origin("web"), task.Branch)
 	git(t, web, "fetch", "-q", "origin")
 	e.app.Out.(*bytes.Buffer).Reset()
-	if _, err := e.app.RemoveRepo(ctx, task.Slug, "web", false); err != nil {
+	if _, err := removeOneRepo(ctx, e.app, task.Slug, "web", false); err != nil {
 		t.Fatal(err)
 	}
 	assertNoBranch(t, web, task.Branch)
@@ -275,25 +289,25 @@ func TestRemoveRepoRefusals(t *testing.T) {
 			t.Errorf("RemoveRepos %q: err = %v, want %q", tc.names, err, tc.want)
 		}
 	}
-	if _, err := e.app.RemoveRepo(ctx, task.Slug, "nope", true); err == nil || !strings.Contains(err.Error(), "has no repo nope") {
+	if _, err := removeOneRepo(ctx, e.app, task.Slug, "nope", true); err == nil || !strings.Contains(err.Error(), "has no repo nope") {
 		t.Errorf("unknown repo: %v", err)
 	}
-	if _, err := e.app.RemoveRepo(ctx, task.Slug, "docs", false); err != nil {
+	if _, err := removeOneRepo(ctx, e.app, task.Slug, "docs", false); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.app.RemoveRepo(ctx, task.Slug, "api", true); err == nil || !strings.Contains(err.Error(), "would have no repo left") ||
+	if _, err := removeOneRepo(ctx, e.app, task.Slug, "api", true); err == nil || !strings.Contains(err.Error(), "would have no repo left") ||
 		!exists(e.app.Paths.WorktreePath(task.Slug, "api")) {
 		t.Fatalf("last repo: %v", err)
 	}
 
-	if _, err := e.app.AddRepo(ctx, task.Slug, RepoArg{"docs", model.ModeRO}, true); err != nil {
+	if _, err := addOneRepo(ctx, e.app, task.Slug, RepoArg{"docs", model.ModeRO}, true); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := e.app.Done(ctx, task.Slug, false); err != nil {
 		t.Fatal(err)
 	}
 	for _, f := range []func() error{
-		func() error { _, err := e.app.RemoveRepo(ctx, task.Slug, "docs", false); return err },
+		func() error { _, err := removeOneRepo(ctx, e.app, task.Slug, "docs", false); return err },
 		func() error { _, err := e.app.RemoveRepos(ctx, task.Slug, []string{"docs"}, RemoveOpts{}); return err },
 	} {
 		if err := f(); err == nil || !strings.Contains(err.Error(), "repos can only be removed from open tasks") {
@@ -326,7 +340,7 @@ func TestRemoveRepoRecovers(t *testing.T) {
 	if err := os.RemoveAll(wt); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.app.RemoveRepo(ctx, task.Slug, "web", false); err != nil {
+	if _, err := removeOneRepo(ctx, e.app, task.Slug, "web", false); err != nil {
 		t.Fatal(err)
 	}
 	assertNoBranch(t, web, task.Branch)
@@ -349,7 +363,7 @@ func TestRemoveRepoRecovers(t *testing.T) {
 		BEGIN SELECT RAISE(ABORT, 'delete refused by test'); END`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.app.RemoveRepo(ctx, task.Slug, "lib", false); err == nil || !strings.Contains(err.Error(), "refused by test") {
+	if _, err := removeOneRepo(ctx, e.app, task.Slug, "lib", false); err == nil || !strings.Contains(err.Error(), "refused by test") {
 		t.Fatalf("delete failure: err = %v", err)
 	}
 	if !strings.Contains(md(), "**lib**") || len(taskRepoNames(t, e, task.ID)) != 2 {
@@ -358,7 +372,7 @@ func TestRemoveRepoRecovers(t *testing.T) {
 	if _, err := db.Exec(`DROP TRIGGER keep_lib`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.app.RemoveRepo(ctx, task.Slug, "lib", false); err != nil {
+	if _, err := removeOneRepo(ctx, e.app, task.Slug, "lib", false); err != nil {
 		t.Fatal(err)
 	}
 	if names := taskRepoNames(t, e, task.ID); !slices.Equal(names, []string{"api"}) || strings.Contains(md(), "**lib**") {
@@ -366,16 +380,18 @@ func TestRemoveRepoRecovers(t *testing.T) {
 	}
 	// Both can be added again.
 	for _, r := range []string{"web", "lib"} {
-		if _, err := e.app.AddRepo(ctx, task.Slug, RepoArg{r, model.ModeRW}, true); err != nil {
+		if _, err := addOneRepo(ctx, e.app, task.Slug, RepoArg{r, model.ModeRW}, true); err != nil {
 			t.Fatalf("add %s again: %v", r, err)
 		}
 	}
 }
 
 // With the sandbox on, a repo is never removed under live sessions: they
-// would go on seeing it (their container keeps its mounts). RemoveRepo
-// refuses before anything changes; without live sessions it removes.
-func TestRemoveRepoRefusesUnderLiveSessions(t *testing.T) {
+// would go on seeing it (their container keeps its mounts).
+// removeRepoLocked refuses before anything changes (RemoveRepos restarts
+// them first; this pins the guard should that ever fail); without live
+// sessions it removes.
+func TestRemoveRepoLockedRefusesUnderLiveSessions(t *testing.T) {
 	e := newEnv(t) // skipped without tmux
 	ctx := context.Background()
 	p := e.app.Paths
@@ -387,8 +403,13 @@ func TestRemoveRepoRefusesUnderLiveSessions(t *testing.T) {
 	fd := &fakeDocker{label: "spec", agent: e.app.sandboxID(task)}
 	e.app.Sandbox = &sandbox.Config{Image: "task-image"}
 	e.app.Docker = fd.run
+	rmLocked := func(name string) (err error) {
+		t.Helper()
+		withTaskLocks(t, e.app, task.ID, func() { _, err = e.app.removeRepoLocked(ctx, task.ID, name, false) })
+		return err
+	}
 
-	if _, err := e.app.RemoveRepo(ctx, "boxed", "lib", false); err != nil {
+	if err := rmLocked("lib"); err != nil {
 		t.Fatalf("no live session: %v", err)
 	}
 	s := &model.Session{TaskID: task.ID, State: model.StateIdle}
@@ -399,8 +420,7 @@ func TestRemoveRepoRefusesUnderLiveSessions(t *testing.T) {
 		Dir: e.app.Paths.TaskDir(task.Slug), Argv: []string{"sleep", "300"}, Tag: windowTagOf(t, e.app, s.ID)}); err != nil {
 		t.Fatal(err)
 	}
-	_, err := e.app.RemoveRepo(ctx, "boxed", "docs", false)
-	if !errors.Is(err, ErrRestartNeeded) || !strings.Contains(err.Error(), "atl rm") {
+	if err := rmLocked("docs"); !errors.Is(err, errRestartNeeded) || !strings.Contains(err.Error(), "repo docs") {
 		t.Fatalf("live session: %v", err)
 	}
 	if got, _ := e.app.Store.GetTask(ctx, task.ID); len(got.Repos) != 2 {

@@ -228,7 +228,20 @@ func choiceIDs(cs []SessionChoice) []int64 {
 	return out
 }
 
-func TestOpenChoices(t *testing.T) {
+// choose is OpenOrChoose on task ref where it offers choices: the test
+// fails if it launched a session instead.
+func (e *env) choose(t *testing.T, ref string) []SessionChoice {
+	t.Helper()
+	cmd, choices, err := e.app.OpenOrChoose(context.Background(), ref, "")
+	if err != nil || cmd != nil {
+		t.Fatalf("OpenOrChoose(%s) = %v, %+v, %v; want choices", ref, cmd, choices, err)
+	}
+	return choices
+}
+
+// TestOpenOrChooseChoices: the sessions OpenOrChoose offers, after
+// Recover (see sessionChoices).
+func TestOpenOrChooseChoices(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
 	task := e.task(t, "t", model.StatusActive, true)
@@ -259,10 +272,7 @@ func TestOpenChoices(t *testing.T) {
 	e.pastSession(t, task.ID, model.StateEnded, "cid-gone", filepath.Join(proj, "gone.jsonl"), base.Add(time.Minute)) // transcript gone
 	e.pastSession(t, other.ID, model.StateEnded, "cid-other", "", base.Add(40*time.Minute))                           // another task
 
-	choices, err := e.app.OpenChoices(ctx, "t")
-	if err != nil {
-		t.Fatal(err)
-	}
+	choices := e.choose(t, "t")
 	if got, want := choiceIDs(choices), []int64{live.ID, stopped.ID, ended.ID, older.ID}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("choices = %v, want %v (%+v)", got, want, choices)
 	}
@@ -283,10 +293,7 @@ func TestOpenChoices(t *testing.T) {
 	// Its window gone, the live session becomes stopped (Recover) and joins
 	// the past ones, newest first.
 	e.crash(t)
-	choices, err = e.app.OpenChoices(ctx, "t")
-	if err != nil {
-		t.Fatal(err)
-	}
+	choices = e.choose(t, "t")
 	if got, want := choiceIDs(choices), []int64{live.ID, stopped.ID, ended.ID, older.ID}; !reflect.DeepEqual(got, want) || choices[0].Live {
 		t.Fatalf("after crash choices = %v, want %v, all past (%+v)", got, want, choices)
 	}
@@ -295,7 +302,10 @@ func TestOpenChoices(t *testing.T) {
 	if err := e.app.Store.SetTaskStatus(ctx, task.ID, model.StatusDone); err != nil {
 		t.Fatal(err)
 	}
-	if choices, err := e.app.OpenChoices(ctx, "t"); err != nil || len(choices) != 0 {
+	if task, err = e.app.Store.GetTask(ctx, task.ID); err != nil {
+		t.Fatal(err)
+	}
+	if choices, err := e.app.sessionChoices(ctx, task); err != nil || len(choices) != 0 {
 		t.Fatalf("closed task choices = %+v, %v", choices, err)
 	}
 }
@@ -588,16 +598,8 @@ func TestOpenLiveWindowOfPastRow(t *testing.T) {
 		if err := e.app.Store.SetSessionState(ctx, s.ID, st, time.Time{}); err != nil {
 			t.Fatal(err)
 		}
-		choices, err := e.app.OpenChoices(ctx, "t")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(choices) != 1 || !choices[0].Live || choices[0].Window != win || choices[0].Title != "Live title" {
+		if choices := e.choose(t, "t"); len(choices) != 1 || !choices[0].Live || choices[0].Window != win || choices[0].Title != "Live title" {
 			t.Fatalf("%s row with a live window: choices = %+v", st, choices)
-		}
-		cmd, choices, err := e.app.OpenOrChoose(ctx, "t", "")
-		if err != nil || cmd != nil || len(choices) != 1 || !choices[0].Live {
-			t.Fatalf("%s: OpenOrChoose = %v, %+v, %v", st, cmd, choices, err)
 		}
 		if _, err := e.app.OpenSession(ctx, "t", s.ID); err != nil {
 			t.Fatalf("%s: OpenSession: %v", st, err)
@@ -661,10 +663,7 @@ func TestOpenResumableOnlyFromTaskDir(t *testing.T) {
 	// A transcript in the task dir's project dir: offered.
 	here := e.pastSession(t, task.ID, model.StateEnded, "cid-here", e.transcript(t, "here", "Here", "y"), now.Add(-2*time.Minute))
 
-	choices, err := e.app.OpenChoices(ctx, "t")
-	if err != nil {
-		t.Fatal(err)
-	}
+	choices := e.choose(t, "t")
 	if got, want := choiceIDs(choices), []int64{launched.ID, here.ID}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("choices = %v, want %v (%+v)", got, want, choices)
 	}

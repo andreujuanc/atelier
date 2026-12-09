@@ -25,6 +25,38 @@ import (
 	"github.com/andreujuanc/atelier/internal/tmux"
 )
 
+// addOneRepo adds r to task ref as atl add does (AddRepos), with
+// AddOpts.NoFetch noFetch: the error is the call's, else the repo's own
+// failure; the task is the one it returns.
+func addOneRepo(ctx context.Context, a *App, ref string, r RepoArg, noFetch bool) (*model.Task, error) {
+	res, err := a.AddRepos(ctx, ref, []RepoArg{r}, AddOpts{NoFetch: noFetch})
+	if err != nil {
+		return nil, err
+	}
+	if len(res.Failed) > 0 {
+		return nil, res.Failed[0]
+	}
+	return res.Task, nil
+}
+
+// withTaskLocks runs f under task id's lock and launch lock, as AddRepos
+// and RemoveRepos run addRepoLocked and removeRepoLocked.
+func withTaskLocks(t *testing.T, a *App, id int64, f func()) {
+	t.Helper()
+	ctx := context.Background()
+	unlock, err := a.lockTask(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	unlockLaunches, err := a.lockLaunches(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlockLaunches()
+	f()
+}
+
 func TestAvailableRepos(t *testing.T) {
 	e := newTaskEnv(t)
 	ctx := context.Background()
@@ -117,7 +149,7 @@ MARKER = "`+filepath.Join(e.root, "marker")+`"
 	old := git(t, e.canonical("lib"), "rev-parse", "refs/remotes/origin/trunk")
 	tip := e.pushOrigin(t, "lib", "newer")
 	e.app.Out.(interface{ Reset() }).Reset()
-	got, err := e.app.AddRepo(ctx, task.Slug, RepoArg{Name: "lib", Mode: model.ModeRW}, true)
+	got, err := addOneRepo(ctx, e.app, task.Slug, RepoArg{Name: "lib", Mode: model.ModeRW}, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,7 +187,7 @@ MARKER = "`+filepath.Join(e.root, "marker")+`"
 		t.Fatal(err)
 	}
 	e.app.Out.(interface{ Reset() }).Reset()
-	if _, err := e.app.AddRepo(ctx, t2.Slug, RepoArg{Name: "lib"}, false); err != nil {
+	if _, err := addOneRepo(ctx, e.app, t2.Slug, RepoArg{Name: "lib"}, false); err != nil {
 		t.Fatal(err)
 	}
 	if h := git(t, e.app.Paths.WorktreePath(t2.Slug, "lib"), "rev-parse", "HEAD"); h != tip {
@@ -180,7 +212,7 @@ func TestAddRepoRO(t *testing.T) {
 		t.Fatal("guard blocks before docs is added")
 	}
 	before := worktreeCount(t, e.canonical("docs"))
-	got, err := e.app.AddRepo(ctx, task.Slug, RepoArg{Name: "docs", Mode: model.ModeRO}, false)
+	got, err := addOneRepo(ctx, e.app, task.Slug, RepoArg{Name: "docs", Mode: model.ModeRO}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -222,7 +254,7 @@ func TestAddRepoUpgradeROToRW(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.app.Out.(interface{ Reset() }).Reset()
-	got, err := e.app.AddRepo(ctx, task.Slug, RepoArg{"docs", model.ModeRW}, true)
+	got, err := addOneRepo(ctx, e.app, task.Slug, RepoArg{"docs", model.ModeRW}, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -256,7 +288,7 @@ func TestAddRepoUpgradeROToRW(t *testing.T) {
 
 	// Only ro → rw: rw → ro, rw → rw and ro → ro are refused.
 	for _, r := range []RepoArg{{"docs", model.ModeRO}, {"docs", model.ModeRW}, {"lib", model.ModeRO}} {
-		if _, err := e.app.AddRepo(ctx, task.Slug, r, true); err == nil || !strings.Contains(err.Error(), "already has repo "+r.Name) {
+		if _, err := addOneRepo(ctx, e.app, task.Slug, r, true); err == nil || !strings.Contains(err.Error(), "already has repo "+r.Name) {
 			t.Errorf("%s:%s: err = %v", r.Name, r.Mode, err)
 		}
 	}
@@ -300,7 +332,7 @@ func TestAddRepoRefusals(t *testing.T) {
 		{"bad mode", task.Slug, RepoArg{"web", "rx"}, "invalid mode"},
 	}
 	for _, c := range cases {
-		if _, err := e.app.AddRepo(ctx, c.ref, c.r, true); err == nil || !strings.Contains(err.Error(), c.want) {
+		if _, err := addOneRepo(ctx, e.app, c.ref, c.r, true); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: err = %v, want %q", c.name, err, c.want)
 		}
 	}
@@ -334,7 +366,10 @@ func TestAddRepoRefusesBranchOnOrigin(t *testing.T) {
 		repo string
 		add  func() error
 	}{
-		{"web", func() error { _, err := e.app.AddRepo(ctx, task.Slug, RepoArg{"web", model.ModeRW}, false); return err }},
+		{"web", func() error {
+			_, err := addOneRepo(ctx, e.app, task.Slug, RepoArg{"web", model.ModeRW}, false)
+			return err
+		}},
 		{"lib", func() error { // an upgrade from ro
 			res, err := e.app.AddRepos(ctx, task.Slug, []RepoArg{{"lib", model.ModeRW}}, AddOpts{})
 			if err == nil {
@@ -388,8 +423,8 @@ func TestAddRepoRollback(t *testing.T) {
 
 	// A failed checkout: git creates the branch, then fails.
 	restore := breakCheckout(t, web, "origin/main:README")
-	if _, err := e.app.AddRepo(ctx, task.Slug, RepoArg{"web", model.ModeRW}, true); err == nil {
-		t.Fatal("AddRepo succeeded despite the failed checkout")
+	if _, err := addOneRepo(ctx, e.app, task.Slug, RepoArg{"web", model.ModeRW}, true); err == nil {
+		t.Fatal("AddRepos succeeded despite the failed checkout")
 	}
 	check("checkout")
 	noBranch(t, web, task.Branch)
@@ -397,7 +432,7 @@ func TestAddRepoRollback(t *testing.T) {
 
 	// The branch already exists: AddWorktree fails, the branch is kept.
 	git(t, web, "branch", task.Branch)
-	if _, err := e.app.AddRepo(ctx, task.Slug, RepoArg{"web", model.ModeRW}, true); err == nil || !strings.Contains(err.Error(), "web") {
+	if _, err := addOneRepo(ctx, e.app, task.Slug, RepoArg{"web", model.ModeRW}, true); err == nil || !strings.Contains(err.Error(), "web") {
 		t.Fatalf("existing branch: err = %v", err)
 	}
 	check("existing branch")
@@ -414,7 +449,7 @@ func TestAddRepoRollback(t *testing.T) {
 		BEGIN SELECT RAISE(ABORT, 'insert refused by test'); END`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.app.AddRepo(ctx, task.Slug, RepoArg{"web", model.ModeRW}, true); err == nil || !strings.Contains(err.Error(), "refused by test") {
+	if _, err := addOneRepo(ctx, e.app, task.Slug, RepoArg{"web", model.ModeRW}, true); err == nil || !strings.Contains(err.Error(), "refused by test") {
 		t.Fatalf("insert failure: err = %v", err)
 	}
 	check("insert failure")
@@ -424,7 +459,7 @@ func TestAddRepoRollback(t *testing.T) {
 	}
 
 	// Everything clean: it works now.
-	if _, err := e.app.AddRepo(ctx, task.Slug, RepoArg{"web", model.ModeRW}, true); err != nil {
+	if _, err := addOneRepo(ctx, e.app, task.Slug, RepoArg{"web", model.ModeRW}, true); err != nil {
 		t.Fatal(err)
 	}
 	if b := git(t, wt, "symbolic-ref", "--short", "HEAD"); b != task.Branch {
@@ -457,7 +492,7 @@ func TestNewTaskExactRepos(t *testing.T) {
 	}
 }
 
-// Concurrent AddRepo of one repo to one task, from separate App/Store
+// Concurrent AddRepos of one repo to one task, from separate App/Store
 // instances (as separate processes would): exactly one wins, and the
 // losers neither roll back its worktree nor its branch.
 func TestAddRepoConcurrent(t *testing.T) {
@@ -487,7 +522,7 @@ func TestAddRepoConcurrent(t *testing.T) {
 		go func(i int) {
 			defer wg.Done()
 			<-start
-			_, errs[i] = apps[i].AddRepo(ctx, task.Slug, RepoArg{"web", model.ModeRW}, true)
+			_, errs[i] = addOneRepo(ctx, apps[i], task.Slug, RepoArg{"web", model.ModeRW}, true)
 		}(i)
 	}
 	close(start)
@@ -502,7 +537,7 @@ func TestAddRepoConcurrent(t *testing.T) {
 		}
 	}
 	if ok != 1 {
-		t.Fatalf("%d AddRepo calls succeeded, want 1: %v", ok, errs)
+		t.Fatalf("%d AddRepos calls succeeded, want 1: %v", ok, errs)
 	}
 	web := e.canonical("web")
 	wt := e.app.Paths.WorktreePath(task.Slug, "web")
@@ -522,7 +557,7 @@ func TestAddRepoConcurrent(t *testing.T) {
 	}
 }
 
-// A lock held elsewhere makes AddRepo wait; a cancelled context gives up.
+// A lock held elsewhere makes AddRepos wait; a cancelled context gives up.
 func TestAddRepoLockWait(t *testing.T) {
 	e := newTaskEnv(t)
 	ctx := context.Background()
@@ -537,11 +572,11 @@ func TestAddRepoLockWait(t *testing.T) {
 	}
 	cctx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
 	defer cancel()
-	if _, err := e.app.AddRepo(cctx, task.Slug, RepoArg{"api", model.ModeRW}, true); !errors.Is(err, context.DeadlineExceeded) {
+	if _, err := addOneRepo(cctx, e.app, task.Slug, RepoArg{"api", model.ModeRW}, true); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("err = %v, want deadline exceeded", err)
 	}
 	unlock()
-	if _, err := e.app.AddRepo(ctx, task.Slug, RepoArg{"api", model.ModeRO}, true); err == nil || !strings.Contains(err.Error(), "already has repo api") {
+	if _, err := addOneRepo(ctx, e.app, task.Slug, RepoArg{"api", model.ModeRO}, true); err == nil || !strings.Contains(err.Error(), "already has repo api") {
 		t.Fatalf("after unlock: %v", err)
 	}
 }
@@ -564,7 +599,7 @@ func TestAddRepoTaskClosedMeanwhile(t *testing.T) {
 		}
 	}
 	t.Cleanup(func() { afterWorktreeAdd = nil })
-	_, err = e.app.AddRepo(ctx, task.Slug, RepoArg{"web", model.ModeRW}, true)
+	_, err = addOneRepo(ctx, e.app, task.Slug, RepoArg{"web", model.ModeRW}, true)
 	if err == nil || !strings.Contains(err.Error(), "closed") {
 		t.Fatalf("err = %v, want task closed", err)
 	}
@@ -602,7 +637,7 @@ func TestDoneWaitsForAddRepo(t *testing.T) {
 		t.Fatalf("Done did not wait for the lock: %v", err)
 	case <-time.After(200 * time.Millisecond):
 	}
-	// What AddRepo does under the lock.
+	// What AddRepos does under the lock.
 	web := e.canonical("web")
 	wt := e.app.Paths.WorktreePath(task.Slug, "web")
 	git(t, web, "worktree", "add", "-q", "-b", task.Branch, wt, "main")
@@ -618,12 +653,13 @@ func TestDoneWaitsForAddRepo(t *testing.T) {
 	}
 }
 
-// TestAddRepoRefusesUnderLiveSessions: with the sandbox on, a repo added
-// (or upgraded to rw) while the task has live sessions would not be in
-// their container: AddRepo refuses, before anything changes (AddRepos is
-// the call that restarts them). Without live sessions it adds; with the
-// sandbox off it adds rw repos under live sessions too.
-func TestAddRepoRefusesUnderLiveSessions(t *testing.T) {
+// TestAddRepoLockedRefusesUnderLiveSessions: with the sandbox on, a repo
+// added (or upgraded to rw) while the task has live sessions would not be
+// in their container: addRepoLocked refuses, before anything changes
+// (AddRepos restarts them first; this pins the guard should that ever
+// fail). Without live sessions it adds; with the sandbox off it adds rw
+// repos under live sessions too.
+func TestAddRepoLockedRefusesUnderLiveSessions(t *testing.T) {
 	e := newTaskEnv(t)
 	ctx := context.Background()
 	for _, r := range []string{"api", "docs", "lib", "web"} {
@@ -636,9 +672,14 @@ func TestAddRepoRefusesUnderLiveSessions(t *testing.T) {
 	fd := &fakeDocker{label: "spec", agent: e.app.sandboxID(task)} // the task's container exists
 	e.app.Sandbox = &sandbox.Config{Image: "task-image"}
 	e.app.Docker = fd.run
+	addLocked := func(r RepoArg) (err error) {
+		t.Helper()
+		withTaskLocks(t, e.app, task.ID, func() { _, err = e.app.addRepoLocked(ctx, task.ID, r.Name, r.Mode, true) })
+		return err
+	}
 
 	// No live session: the next session gets a new container anyway.
-	if _, err := e.app.AddRepo(ctx, task.Slug, RepoArg{"docs", model.ModeRO}, true); err != nil {
+	if err := addLocked(RepoArg{"docs", model.ModeRO}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -652,7 +693,7 @@ func TestAddRepoRefusesUnderLiveSessions(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, r := range []RepoArg{{"lib", model.ModeRO}, {"web", model.ModeRW}, {"docs", model.ModeRW}} {
-		if _, err := e.app.AddRepo(ctx, task.Slug, r, true); !errors.Is(err, ErrRestartNeeded) {
+		if err := addLocked(r); !errors.Is(err, errRestartNeeded) {
 			t.Errorf("add %+v under a live session: %v", r, err)
 		}
 	}
@@ -666,16 +707,16 @@ func TestAddRepoRefusesUnderLiveSessions(t *testing.T) {
 	// The sandbox switched off while the sessions run in its container:
 	// they still would not see it.
 	e.app.Sandbox = nil
-	if _, err := e.app.AddRepo(ctx, task.Slug, RepoArg{"web", model.ModeRW}, true); !errors.Is(err, ErrRestartNeeded) {
+	if err := addLocked(RepoArg{"web", model.ModeRW}); !errors.Is(err, errRestartNeeded) {
 		t.Fatalf("rw, sandbox off, container there: %v", err)
 	}
 	// The sandbox off, no container: a rw worktree is seen at once, a ro
 	// repo is not.
 	fd.label = ""
-	if _, err := e.app.AddRepo(ctx, task.Slug, RepoArg{"web", model.ModeRW}, true); err != nil {
+	if err := addLocked(RepoArg{"web", model.ModeRW}); err != nil {
 		t.Fatalf("rw with the sandbox off: %v", err)
 	}
-	if _, err := e.app.AddRepo(ctx, task.Slug, RepoArg{"lib", model.ModeRO}, true); !errors.Is(err, ErrRestartNeeded) {
+	if err := addLocked(RepoArg{"lib", model.ModeRO}); !errors.Is(err, errRestartNeeded) {
 		t.Fatalf("ro with the sandbox off: %v", err)
 	}
 }

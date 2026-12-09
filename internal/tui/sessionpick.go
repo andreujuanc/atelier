@@ -15,7 +15,7 @@ import (
 
 // sessionPicker is the modal list Enter shows for a task that has sessions
 // to choose from: "New session" first, then the task's live sessions and
-// its resumable past ones (in the order app.OpenChoices returns them),
+// its resumable past ones (in the order app.OpenOrChoose returns them),
 // opening on the most recently active session. It
 // looks and moves like the repo picker: up/down (ctrl+p/ctrl+n, j/k),
 // pgup/pgdown, home/end move, enter picks, esc cancels.

@@ -112,7 +112,7 @@ func TestCrashHelper(t *testing.T) {
 		}
 		_, err = a.NewTask(ctx, NewTaskOpts{Title: op[1], Repos: repos, NoFetch: true})
 	case "add": // task repo
-		_, err = a.AddRepo(ctx, op[1], RepoArg{Name: op[2], Mode: model.ModeRW}, true)
+		_, err = addOneRepo(ctx, a, op[1], RepoArg{Name: op[2], Mode: model.ModeRW}, true)
 	case "done":
 		_, err = a.Done(ctx, op[1], false)
 	case "reopen":
@@ -339,10 +339,10 @@ func TestKilledNewTask(t *testing.T) {
 }
 
 // TestKilledAddRepo: atl add killed before or after it adds the worktree,
-// before it records the repo. Adding the repo again works (through AddRepo,
-// or AddRepos as atl add and the TUI do): the worktree and branch the
-// killed add left are removed first, as its rollback would have, unless
-// they hold work, which is refused and kept.
+// before it records the repo. Adding the repo again works (through AddRepos,
+// as atl add and the TUI do): the worktree and branch the killed add left
+// are removed first, as its rollback would have, unless they hold work,
+// which is refused and kept.
 func TestKilledAddRepo(t *testing.T) {
 	for i, kill := range []killPoint{
 		{Cmd: "git", Args: worktreeAddCall("web")},
@@ -362,7 +362,7 @@ func TestKilledAddRepo(t *testing.T) {
 				// Work in what the killed add left: refused, kept.
 				wt := e.app.Paths.WorktreePath("x", "web")
 				commitIn(t, wt, "w.txt", "w\n")
-				if _, err := e.app.AddRepo(ctx, "x", RepoArg{Name: "web", Mode: model.ModeRW}, true); err == nil ||
+				if _, err := addOneRepo(ctx, e.app, "x", RepoArg{Name: "web", Mode: model.ModeRW}, true); err == nil ||
 					!strings.Contains(err.Error(), "already exists") {
 					t.Fatalf("add over work: %v", err)
 				}

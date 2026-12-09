@@ -12,17 +12,6 @@ import (
 	"github.com/andreujuanc/atelier/internal/store"
 )
 
-// rmRestartNeeded is RemoveRepo's refusal (errors.Is ErrRestartNeeded)
-// while the task has sessions that would go on seeing the repo.
-type rmRestartNeeded struct{ slug, name string }
-
-func (e *rmRestartNeeded) Error() string {
-	return fmt.Sprintf("task %s has running sessions: they would go on seeing repo %s until they are restarted; "+
-		"remove it with atl rm, which restarts them", e.slug, e.name)
-}
-
-func (e *rmRestartNeeded) Is(target error) bool { return target == ErrRestartNeeded }
-
 // RemoveOpts are the options of RemoveRepos.
 type RemoveOpts struct {
 	// Force discards uncommitted changes in rw worktrees and goes on past a
@@ -47,17 +36,18 @@ func rmScope(name string) rwScope {
 	return rwScope{only: func(r model.TaskRepo) bool { return r.Name == name }, op: "remove the repo"}
 }
 
-// RemoveRepo removes repo name from the open task ref, the reverse of
-// AddRepo, under the same locks. An ro repo only leaves the task. An rw
-// repo is checked as done checks its worktrees, and more: refused, even
-// with force, when its worktree's HEAD has commits on no ref
-// (closeWorktrees) or the task branch has commits no other branch or
-// remote-tracking ref has (checkBranchPushed: removing the repo would
-// strand them, and keep the branch, which a later atl add of the repo
-// would refuse to take over); refused for uncommitted changes unless
-// force. Then the project's teardown runs in its worktree (a failure is
-// an error, or with force a warning), the worktree goes and the task
-// branch is deleted as done deletes it (cleanupBranch).
+// removeRepoLocked removes repo name from the open task with id, the
+// reverse of addRepoLocked, its caller (RemoveRepos) holding the same
+// locks. An ro repo only leaves the task. An rw repo is checked as done
+// checks its worktrees, and more: refused, even with force, when its
+// worktree's HEAD has commits on no ref (closeWorktrees) or the task
+// branch has commits no other branch or remote-tracking ref has
+// (checkBranchPushed: removing the repo would strand them, and keep the
+// branch, which a later atl add of the repo would refuse to take over);
+// refused for uncommitted changes unless force. Then the project's
+// teardown runs in its worktree (a failure is an error, or with force a
+// warning), the worktree goes and the task branch is deleted as done
+// deletes it (cleanupBranch).
 //
 // The repo's row goes last, after CLAUDE.md (and, as far as atl wrote
 // them, AGENTS.md and the links to the ro repos) were rewritten without
@@ -67,33 +57,10 @@ func rmScope(name string) rwScope {
 // atl add of the repo.
 //
 // A task keeps at least one repo (atl new makes none without): removing
-// its last one is refused; close the task instead. Like AddRepo it
-// refuses (ErrRestartNeeded), before anything changes, while the task has
+// its last one is refused; close the task instead. Like addRepoLocked it
+// refuses (errRestartNeeded), before anything changes, while the task has
 // sessions that would go on seeing the repo (addNeedsRestart: the same
-// rule); RemoveRepos restarts them around the removal.
-func (a *App) RemoveRepo(ctx context.Context, ref, name string, force bool) (*model.Task, error) {
-	if err := outsideSandbox("remove a repo"); err != nil {
-		return nil, err
-	}
-	name = strings.TrimSpace(name)
-	t, err := a.Store.ResolveTask(ctx, ref)
-	if err != nil {
-		return nil, err
-	}
-	unlock, err := a.lockTask(ctx, t.ID)
-	if err != nil {
-		return nil, err
-	}
-	defer unlock()
-	unlockLaunches, err := a.lockLaunches(ctx, t.ID)
-	if err != nil {
-		return nil, err
-	}
-	defer unlockLaunches()
-	return a.removeRepoLocked(ctx, t.ID, name, force)
-}
-
-// removeRepoLocked is RemoveRepo for the task with id, under its locks.
+// rule); RemoveRepos restarts them first.
 func (a *App) removeRepoLocked(ctx context.Context, id int64, name string, force bool) (*model.Task, error) {
 	t, err := a.Store.GetTask(ctx, id)
 	if err != nil {
@@ -109,7 +76,7 @@ func (a *App) removeRepoLocked(ctx context.Context, id int64, name string, force
 	if need, err := a.addNeedsRestart(ctx, t, []RepoArg{{Name: name, Mode: r.Mode}}); err != nil {
 		return nil, err
 	} else if need {
-		return nil, &rmRestartNeeded{slug: t.Slug, name: name}
+		return nil, fmt.Errorf("task %s has running sessions that would go on seeing repo %s: %w", t.Slug, name, errRestartNeeded)
 	}
 	if r.Mode == model.ModeRW {
 		scope := rmScope(name)
@@ -133,7 +100,7 @@ func (a *App) removeRepoLocked(ctx context.Context, id int64, name string, force
 	}
 
 	// What the task's sessions are told goes first, the row last (see
-	// RemoveRepo).
+	// above).
 	nt := *t
 	nt.Repos = slices.DeleteFunc(slices.Clone(t.Repos), func(x model.TaskRepo) bool { return x.Name == name })
 	a.writeRepoFiles(&nt, name, "removed")
@@ -232,10 +199,10 @@ func checkBranchPushed(ctx context.Context, t *model.Task, name, repo string) er
 	return nil
 }
 
-// RemoveRepos removes repos names from the open task ref (see RemoveRepo),
-// one after the other, under the task's lock, restarting the task's
-// sessions around the removals (restartTask) when they would go on seeing
-// a repo (the rule of AddRepos: addNeedsRestart). A running container
+// RemoveRepos removes repos names from the open task ref (see
+// removeRepoLocked), one after the other, under the task's lock,
+// restarting the task's sessions around the removals (restartTask) when
+// they would go on seeing a repo (the rule of AddRepos: addNeedsRestart). A running container
 // keeps its mounts, and Claude keeps the ro repos it got with --add-dir:
 // the sessions' windows are closed and the container removed (which ends
 // whatever runs in it), the repos removed, and the same conversations

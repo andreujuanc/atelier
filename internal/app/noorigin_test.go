@@ -214,11 +214,11 @@ func TestAddRepoNoOrigin(t *testing.T) {
 		t.Fatalf("%d warnings:\n%s", n, o)
 	}
 
-	// AddRepo, an ro repo upgraded to rw.
-	if _, err := e.app.AddRepo(ctx, task.Slug, RepoArg{Name: "lib", Mode: model.ModeRO}, false); err != nil {
+	// AddRepos, an ro repo upgraded to rw.
+	if _, err := addOneRepo(ctx, e.app, task.Slug, RepoArg{Name: "lib", Mode: model.ModeRO}, false); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.app.AddRepo(ctx, task.Slug, RepoArg{Name: "lib", Mode: model.ModeRW}, false); err != nil {
+	if _, err := addOneRepo(ctx, e.app, task.Slug, RepoArg{Name: "lib", Mode: model.ModeRW}, false); err != nil {
 		t.Fatal(err)
 	}
 	stored, err := e.app.Store.GetTask(ctx, task.ID)

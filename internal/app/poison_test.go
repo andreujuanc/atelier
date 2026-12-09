@@ -207,8 +207,8 @@ func testPoisonedRepoApp(t *testing.T, refusing bool) {
 		}, ""},
 		{"pinOrigins", func() error { return e.app.pinOrigins(ctx, task) }, ""},
 		{"RepinOrigin", func() error { _, _, _, err := e.app.RepinOrigin(ctx, "docs"); return err }, ""},
-		{"AddRepo (fetch, worktree add)", func() error {
-			_, err := e.app.AddRepo(ctx, task.Slug, RepoArg{"lib", model.ModeRW}, false)
+		{"AddRepos (fetch, worktree add)", func() error {
+			_, err := addOneRepo(ctx, e.app, task.Slug, RepoArg{"lib", model.ModeRW}, false)
 			return err
 		}, "filter.evil."},
 		{"NewTask (fetch, worktree add)", func() error {
@@ -245,12 +245,12 @@ func testPoisonedRepoApp(t *testing.T, refusing bool) {
 	}
 	// With refusing: Diff refuses (filter); fetches are fine (pushInsteadOf
 	// only rewrites push URLs, but -c cannot remove it: every transport
-	// refuses), so Fetch, Push, PR and the fetch of AddRepo/NewTask refuse
+	// refuses), so Fetch, Push, PR and the fetch of AddRepos/NewTask refuse
 	// with the URL rule.
 	if refusing {
 		for i := range ops {
 			switch ops[i].name {
-			case "Fetch", "Push", "AddRepo (fetch, worktree add)", "NewTask (fetch, worktree add)":
+			case "Fetch", "Push", "AddRepos (fetch, worktree add)", "NewTask (fetch, worktree add)":
 				ops[i].refuse = "url."
 			case "PR":
 				ops[i].refuse = "url."

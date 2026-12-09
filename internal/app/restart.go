@@ -12,11 +12,12 @@ import (
 	"github.com/andreujuanc/atelier/internal/tmux"
 )
 
-// ErrRestartNeeded is AddRepo's refusal while the task has sessions that
-// would not see the new repo (AddRepos adds it and restarts them), and
-// RemoveRepo's, with its own text (rmRestartNeeded), while they would go
-// on seeing the one removed (RemoveRepos restarts them).
-var ErrRestartNeeded = errors.New("its sessions would not see the repo until they are restarted; add it with atl add, which restarts them")
+// errRestartNeeded is addRepoLocked's and removeRepoLocked's refusal
+// while the task has sessions that would not see the change (see
+// addNeedsRestart). Their callers, AddRepos and RemoveRepos, restart
+// those sessions first (restartTask), so it only keeps a repo from
+// changing under them should that ever fail to hold.
+var errRestartNeeded = errors.New("they must be restarted first")
 
 // BusyError is a task restart's refusal (restartTask: RestartTask,
 // AddRepos, RemoveRepos) while things run in the task (see taskActivity).
@@ -267,7 +268,7 @@ type AddResult struct {
 	Restarted int
 }
 
-// AddRepos adds repos to the open task ref (see AddRepo), one after the
+// AddRepos adds repos to the open task ref (see addRepoLocked), one after the
 // other, under the task's lock. A repo never reaches a session that runs
 // already when the session runs in the task's container (which cannot get
 // a new mount) nor, for ro, at all (Claude gets it with --add-dir at

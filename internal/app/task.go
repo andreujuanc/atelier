@@ -773,7 +773,7 @@ func (a *App) SetStatus(ctx context.Context, ref string, st model.Status) error 
 // (buildTaskDir): on the local branch if the canonical clone still has it
 // (done/cancel keep a branch with unpushed commits); else, after a fetch,
 // on a new one from origin/<branch> if origin has it; else on a new one
-// from the task's base (as NewTask and AddRepo do, see taskBase; a repo with
+// from the task's base (as NewTask and AddRepos do, see taskBase; a repo with
 // no origin is not fetched and starts from a local branch), with a
 // warning that the task's earlier commits are not on it, and that base is
 // recorded. A worktree that is still there is kept. ro repos need their
@@ -946,7 +946,7 @@ func (a *App) Rename(ctx context.Context, ref, title string) (*model.Task, error
 
 // rewriteClaudeMD regenerates an open task's CLAUDE.md from the DB if the
 // file exists (it is never created here: done/cancel remove it). It holds
-// the per-task lock so it cannot interleave with AddRepo's rewrite or with
+// the per-task lock so it cannot interleave with AddRepos' rewrite or with
 // done/cancel (which close the task under the lock, so a rewrite waiting
 // for it then sees the task closed). It never creates the task dir either:
 // a task dir that is gone is an error, which Rename reports as a warning.
@@ -1009,7 +1009,7 @@ func (a *App) finish(ctx context.Context, ref string, force bool, to model.Statu
 		return nil, err
 	}
 	// Under the per-task lock (held until the status is set) a concurrent
-	// AddRepo cannot add a worktree this call would not remove; re-read
+	// AddRepos cannot add a worktree this call would not remove; re-read
 	// the task so its repo list is current. Nothing below takes the lock
 	// again (flock is per open file: that would deadlock).
 	unlock, err := a.lockTask(ctx, t.ID)

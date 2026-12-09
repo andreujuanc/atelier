@@ -191,7 +191,7 @@ ATL_SCRIPT = "forged"
 	}
 
 	// atl add: the new repo's setup, in a container that has it.
-	if _, err := e.app.AddRepo(ctx, task.Slug, RepoArg{Name: "lib", Mode: model.ModeRW}, true); err != nil {
+	if _, err := addOneRepo(ctx, e.app, task.Slug, RepoArg{Name: "lib", Mode: model.ModeRW}, true); err != nil {
 		t.Fatal(err)
 	}
 	lib := e.app.Paths.WorktreePath(task.Slug, "lib")

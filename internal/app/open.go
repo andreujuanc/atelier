@@ -33,19 +33,6 @@ type SessionChoice struct {
 	LastPrompt string
 }
 
-// OpenChoices runs Recover and returns the task's sessions that can be
-// opened (see sessionChoices).
-func (a *App) OpenChoices(ctx context.Context, ref string) ([]SessionChoice, error) {
-	t, err := a.Store.ResolveTask(ctx, ref)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := a.Recover(ctx); err != nil {
-		return nil, err
-	}
-	return a.sessionChoices(ctx, t)
-}
-
 // sessionChoices lists the task's sessions that can be opened:
 //   - live sessions: those with a live (not dead) tagged tmux window, as
 //     TaggedWindows reports, whatever their recorded state;
@@ -156,7 +143,7 @@ func sessionName(s model.Session) string {
 }
 
 // OpenOrChoose is the TUI's Enter: after Recover, if the task has sessions
-// that can be opened (OpenChoices) it returns them and launches nothing, so
+// that can be opened (sessionChoices) it returns them and launches nothing, so
 // the user can pick one (OpenSession) or a new session (OpenNew). Otherwise
 // it starts a new session and returns the command that attaches to
 // it (harnessName: NewSession's explicit harness choice). Exactly one of

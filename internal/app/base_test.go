@@ -232,7 +232,7 @@ func TestAddRepoUsesTaskBase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := e.app.AddRepo(ctx, prod.Slug, RepoArg{Name: "web", Mode: model.ModeRW}, false)
+	got, err := addOneRepo(ctx, e.app, prod.Slug, RepoArg{Name: "web", Mode: model.ModeRW}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -244,7 +244,7 @@ func TestAddRepoUsesTaskBase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err = e.app.AddRepo(ctx, auto.Slug, RepoArg{Name: "web", Mode: model.ModeRW}, false)
+	got, err = addOneRepo(ctx, e.app, auto.Slug, RepoArg{Name: "web", Mode: model.ModeRW}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -264,7 +264,7 @@ func TestAddRepoUsesTaskBase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.app.AddRepo(ctx, rc.Slug, RepoArg{Name: "lib", Mode: model.ModeRW}, false); err == nil ||
+	if _, err := addOneRepo(ctx, e.app, rc.Slug, RepoArg{Name: "lib", Mode: model.ModeRW}, false); err == nil ||
 		!strings.Contains(err.Error(), "repo lib") || !strings.Contains(err.Error(), `"rc"`) {
 		t.Fatalf("err = %v", err)
 	}
@@ -273,7 +273,7 @@ func TestAddRepoUsesTaskBase(t *testing.T) {
 		t.Fatalf("lib added anyway: %+v", stored.Repos)
 	}
 	// ro needs no base.
-	if _, err := e.app.AddRepo(ctx, rc.Slug, RepoArg{Name: "lib", Mode: model.ModeRO}, false); err != nil {
+	if _, err := addOneRepo(ctx, e.app, rc.Slug, RepoArg{Name: "lib", Mode: model.ModeRO}, false); err != nil {
 		t.Fatal(err)
 	}
 }

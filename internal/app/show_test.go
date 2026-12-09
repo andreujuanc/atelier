@@ -211,7 +211,7 @@ func TestParseTranscript(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer f.Close()
-	turns, err := ParseTranscript(f)
+	turns, err := parseTranscript(f, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -256,7 +256,7 @@ func TestParseTranscriptCapsTurns(t *testing.T) {
 		`{"type":"assistant","message":{"content":[{"type":"text","text":"` + strings.Repeat("a", maxTurnRunes-2) + `"}]}}` + "\n" +
 		`{"type":"assistant","message":{"content":[{"type":"text","text":"bcd"}]}}` + "\n" +
 		`{"type":"user","message":{"content":"` + strings.Repeat("x", maxTurnRunes) + `"}}` + "\n"
-	turns, err := ParseTranscript(strings.NewReader(in))
+	turns, err := parseTranscript(strings.NewReader(in), 0)
 	if err != nil || len(turns) != 3 {
 		t.Fatalf("turns = %d, %v", len(turns), err)
 	}
@@ -339,7 +339,7 @@ func TestParseTranscriptBoundsMemory(t *testing.T) {
 		strings.NewReader(`"}]}}`+"\n"+`{"type":"user","message":{"content":"after"}}`+"\n"))
 	var turns []Turn
 	var err error
-	if n := allocated(func() { turns, err = ParseTranscript(huge) }); n > 16<<20 {
+	if n := allocated(func() { turns, err = parseTranscript(huge, 0) }); n > 16<<20 {
 		t.Errorf("a 64 MiB line took %d MiB", n>>20)
 	}
 	if err != nil || len(turns) != 1 || turns[0].Text != "before\nafter" {
@@ -355,7 +355,7 @@ func TestParseTranscriptBoundsMemory(t *testing.T) {
 	many := &lineReader{n: 3000, line: func(int) []byte {
 		return []byte(`{"type":"assistant","message":{"content":[{"type":"text","text":"` + text + `"}]}}` + "\n")
 	}}
-	if n := allocated(func() { turns, err = ParseTranscript(many) }); n > 64<<20 {
+	if n := allocated(func() { turns, err = parseTranscript(many, 0) }); n > 64<<20 {
 		t.Errorf("3000 entries of one turn took %d MiB", n>>20)
 	}
 	if want := 3000*1001 - 1 - maxTurnRunes; err != nil || len(turns) != 1 || !strings.HasSuffix(turns[0].Text, fmt.Sprintf("… (%d more chars)", want)) {
@@ -364,7 +364,7 @@ func TestParseTranscriptBoundsMemory(t *testing.T) {
 }
 
 // TestParseTranscriptSameAsWhole: the streaming parse gives what parsing
-// the transcript whole gave (wholeTranscript, the former ParseTranscript),
+// the transcript whole gave (wholeTranscript, the parse before it streamed),
 // for the sample transcript and for collapsed, capped turns of several
 // byte widths; and keeping only the last turns gives the same last turns.
 func TestParseTranscriptSameAsWhole(t *testing.T) {
@@ -389,7 +389,7 @@ func TestParseTranscriptSameAsWhole(t *testing.T) {
 	b.WriteString(`{"type":"user","message":{"content":"no newline at the end"}}`)
 	in := b.String()
 	want := wholeTranscript(t, in)
-	got, err := ParseTranscript(strings.NewReader(in))
+	got, err := parseTranscript(strings.NewReader(in), 0)
 	if err != nil || len(got) != len(want) || len(want) < 10 {
 		t.Fatalf("got %d turns (%v), want %d", len(got), err, len(want))
 	}
@@ -412,7 +412,7 @@ func TestParseTranscriptSameAsWhole(t *testing.T) {
 	}
 }
 
-// wholeTranscript is ParseTranscript as it was: every line read whole,
+// wholeTranscript is parseTranscript as it was: every line read whole,
 // turns collapsed whole, then capped.
 func wholeTranscript(t *testing.T, in string) []Turn {
 	t.Helper()
