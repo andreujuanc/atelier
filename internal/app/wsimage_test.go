@@ -102,6 +102,22 @@ func TestWorkspaceImage(t *testing.T) {
 	}
 }
 
+// TestWorkspaceImageSocketGone: a docker CLI that says "no such file or
+// directory" for the daemon's missing socket is docker failing, not the
+// image missing: an error, never the own image as if it were not built.
+func TestWorkspaceImageSocketGone(t *testing.T) {
+	t.Setenv("ATL_SANDBOX_IMAGE", "")
+	run := func(_ context.Context, args ...string) (string, error) {
+		return "", errors.New("docker " + args[0] + ": failed to connect to the docker API at unix:///var/run/docker.sock; " +
+			"check if the path is correct and if the daemon is running: dial unix /var/run/docker.sock: connect: no such file or directory")
+	}
+	a := &App{Docker: run, Sandbox: &sandbox.Config{Image: sandbox.DefaultImage}}
+	a.Workspace = &workspace.Applied{Workspace: &workspace.Workspace{Name: "alpha", Dir: filepath.Join(wsRoot(t), "alpha")}}
+	if tag, legacy, err := a.WorkspaceImage(context.Background()); err == nil || legacy || tag != sandbox.DefaultImage+"-alpha" {
+		t.Errorf("WorkspaceImage = %q, %v, %v; want the own image and an error", tag, legacy, err)
+	}
+}
+
 // TestPlannedHarnessesDockerError: when docker cannot say whether the
 // workspace still runs on the shared image, nothing is migrated: an
 // error, the tables untouched.

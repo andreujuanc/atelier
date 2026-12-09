@@ -272,6 +272,37 @@ func TestDefaultImage(t *testing.T) {
 	}
 }
 
+// IsNoSuch is docker's "No such <kind>" only: a failure to reach the
+// daemon that happens to say "no such file or directory" or "no such host"
+// is not a missing object.
+func TestIsNoSuch(t *testing.T) {
+	for msg, want := range map[string]bool{
+		"docker image: Error response from daemon: No such image: x":                     true,
+		"docker inspect: Error: No such object: x":                                       true,
+		"docker inspect: Error response from daemon: No such container: atl-t-abc123":    true,
+		"docker inspect: Error response from daemon: atelier gate: No such container: x": true,
+		"docker volume: Error response from daemon: no such volume: x":                   true,
+		"docker image: failed to connect to the docker API at unix:///var/run/docker.sock; check if the path is correct and if the daemon is running: " +
+			"dial unix /var/run/docker.sock: connect: no such file or directory": false,
+		"docker image: error during connect: Get \"http://h:2375/v1.47/images/x/json\": dial tcp: lookup h on 1.2.3.4:53: no such host": false,
+		"docker image: Cannot connect to the Docker daemon at unix:///var/run/docker.sock":                                              false,
+		"docker inspect: no such containers here":                                                                                       false,
+	} {
+		if got := IsNoSuch(errors.New(msg)); got != want {
+			t.Errorf("IsNoSuch(%q) = %v, want %v", msg, got, want)
+		}
+	}
+	if IsNoSuch(nil) {
+		t.Error("IsNoSuch(nil) = true")
+	}
+	run := func(context.Context, ...string) (string, error) {
+		return "", errors.New("docker image: dial unix /var/run/docker.sock: connect: no such file or directory")
+	}
+	if missing, err := ImageMissing(context.Background(), run, "x"); missing || err == nil {
+		t.Errorf("ImageMissing with the daemon's socket gone = %v, %v", missing, err)
+	}
+}
+
 func TestIDDiffersPerWorkspace(t *testing.T) {
 	a, b := ID("fix-login", "/ws/a/tasks/fix-login"), ID("fix-login", "/ws/b/tasks/fix-login")
 	if a == b || !strings.HasPrefix(a, "fix-login-") || ContainerName(a) != "atl-"+a {

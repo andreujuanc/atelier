@@ -505,8 +505,14 @@ func Docker(ctx context.Context, args ...string) (string, error) {
 	return strings.TrimSpace(string(out)), nil
 }
 
+// noSuchObject is docker's (and the gate's) answer for an object that is
+// not there: "No such image: x", "No such container: x", "No such object:
+// x". It names the kind so that a failure to reach the daemon ("dial unix
+// ...: no such file or directory", "lookup ...: no such host") is no match.
+var noSuchObject = regexp.MustCompile(`(?i)\bno such (container|image|object|volume|network|exec)\b`)
+
 func noSuch(err error) bool {
-	return err != nil && strings.Contains(strings.ToLower(err.Error()), "no such")
+	return err != nil && noSuchObject.MatchString(err.Error())
 }
 
 // AgentContainer is the task container of a sandbox as Docker has it.
@@ -586,8 +592,10 @@ func fullID(s string) bool {
 	return err == nil
 }
 
-// IsNoSuch reports whether err is docker's "No such ..." (container, image,
-// object).
+// IsNoSuch reports whether err is docker's "No such <kind>" (container,
+// image, object, ...) error: the object is not there. An error reaching the
+// daemon is not one, even when it says "no such file or directory" or "no
+// such host".
 func IsNoSuch(err error) bool { return noSuch(err) }
 
 // Ensure makes the task container exist and run, and returns its full ID.
