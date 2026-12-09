@@ -880,8 +880,10 @@ func runMain(t *testing.T, args, stdin string) (exit int, stdout, stderr string,
 }
 
 // latencyLimit bounds the median wall time a re-exec'd hook or status line
-// adds to a bare start of the test binary.
-const latencyLimit = 200 * time.Millisecond
+// adds to a bare start of the test binary: SPEC's budget for `atl hook`.
+// test/hook_latency_test.go holds the built atl to the same budget, with
+// process start and every package init counted.
+const latencyLimit = 50 * time.Millisecond
 
 // checkLatency fails t if one call of measure (a re-exec of the test
 // binary as the hook or status line; it returns the wall time) takes more
@@ -1012,6 +1014,29 @@ func TestMainProcess(t *testing.T) {
 		exit, out, errOut, _ := runMain(t, "PreToolUse", string(in))
 		if exit != 2 || out != "" || !strings.Contains(errOut, "inside read-only repo docs") {
 			t.Errorf("exit=%d stdout=%q stderr=%q", exit, out, errOut)
+		}
+	})
+
+	t.Run("ro guard latency", func(t *testing.T) {
+		if raceEnabled {
+			t.Skip("race-instrumented binaries start too slowly to measure hook latency")
+		}
+		for _, c := range []struct {
+			name, target, wantErr string
+			want                  int
+		}{
+			{"block in ro repo", filepath.Join(f.p.RepoPath("docs"), "README.md"), "inside read-only repo docs", 2},
+			{"allow in rw worktree", filepath.Join(f.p.WorktreePath("fix", "api"), "x.go"), "", 0},
+		} {
+			in, _ := json.Marshal(Input{SessionID: "c-main", Cwd: f.p.TaskDir("fix"), HookEventName: "PreToolUse",
+				ToolName: "Edit", ToolInput: toolInput("file_path", c.target)})
+			checkLatency(t, "PreToolUse hook, "+c.name, func() time.Duration {
+				exit, out, errOut, wall := runMain(t, "PreToolUse", string(in))
+				if exit != c.want || out != "" || !strings.Contains(errOut, c.wantErr) || (c.wantErr == "" && errOut != "") {
+					t.Fatalf("exit=%d stdout=%q stderr=%q", exit, out, errOut)
+				}
+				return wall
+			})
 		}
 	})
 
