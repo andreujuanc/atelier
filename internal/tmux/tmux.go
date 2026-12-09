@@ -122,7 +122,7 @@ func (c *Client) UseConfig(path, user string) error {
 	}
 	conf := ServerConfigWith(user)
 	if b, err := os.ReadFile(path); err != nil || string(b) != conf {
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 			return fmt.Errorf("tmux: write its config: %w", err)
 		}
 		if err := gen.WriteAtomic(path, []byte(conf)); err != nil {

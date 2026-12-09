@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"sort"
 	"syscall"
 	"time"
@@ -547,7 +546,7 @@ func (a *App) changeLearning(ctx context.Context, what string, change func() err
 	if err := outsideSandbox(what); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(a.Paths.StateDir, 0o755); err != nil {
+	if err := a.Paths.EnsureStateDir(); err != nil {
 		return err
 	}
 	unlock, err := lockFile(ctx, a.learnLock(), syscall.LOCK_EX, 0, "busy")

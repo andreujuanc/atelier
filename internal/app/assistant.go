@@ -75,10 +75,10 @@ func (a *App) Assistant(ctx context.Context, taskRef string) (attach *exec.Cmd, 
 		prompt = []string{AssistantPrompt(slug)}
 	}
 	dir := a.Paths.AssistantDir()
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, "", fmt.Errorf("assistant: create %s: %w", dir, err)
 	}
-	if err := os.MkdirAll(a.Paths.StateDir, 0o755); err != nil {
+	if err := a.Paths.EnsureStateDir(); err != nil {
 		return nil, "", fmt.Errorf("assistant: %w", err)
 	}
 	unlock, err := lockFile(ctx, a.assistantLock(), syscall.LOCK_EX, assistantLockWait,

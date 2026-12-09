@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -34,9 +35,14 @@ func TestUseConfig(t *testing.T) {
 	}
 
 	c := &Client{Socket: "atl-alpha"}
-	path := filepath.Join(dir, "state", "tmux.conf") // its dir is created
+	path := filepath.Join(dir, "state", "tmux.conf") // its dir is created, the user's alone
+	old := syscall.Umask(0o022)
+	t.Cleanup(func() { syscall.Umask(old) })
 	if err := c.UseConfig(path, user); err != nil {
 		t.Fatal(err)
+	}
+	if fi, err := os.Stat(filepath.Dir(path)); err != nil || fi.Mode().Perm() != 0o700 {
+		t.Errorf("%s: %v %v, want 0700", filepath.Dir(path), fi.Mode(), err)
 	}
 	b, err := os.ReadFile(path)
 	if err != nil || string(b) != ServerConfigWith(user) || !strings.HasPrefix(string(b), ServerConfig) ||

@@ -113,7 +113,7 @@ func (a *App) writePin(name string, p originPin) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
 	if err := gen.WriteAtomic(path, append(data, '\n')); err != nil {
@@ -255,8 +255,8 @@ func (a *App) noteRefusal(repo, what string, err error) error {
 	log := a.Paths.RefusalLog()
 	a.warnf("repo %s: atl did not run %s: %s; `atl doctor` lists such settings (logged in %s)", repo, what, re.Hazard, log)
 	line := fmt.Sprintf("%s repo %s: refused %s in %s: %s\n", time.Now().UTC().Format(time.RFC3339), repo, what, re.Dir, re.Hazard)
-	if err := os.MkdirAll(filepath.Dir(log), 0o755); err == nil {
-		if f, err := os.OpenFile(log, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o644); err == nil {
+	if err := a.Paths.EnsureStateDir(); err == nil {
+		if f, err := os.OpenFile(log, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600); err == nil {
 			_, _ = f.WriteString(line)
 			_ = f.Close()
 		}

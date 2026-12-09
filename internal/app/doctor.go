@@ -551,10 +551,10 @@ func (a *App) checkDB(ctx context.Context) Check {
 func (a *App) checkStateDir() Check {
 	const name = "hook log"
 	log := a.Paths.HookLog()
-	if err := os.MkdirAll(a.Paths.StateDir, 0o755); err != nil {
+	if err := a.Paths.EnsureStateDir(); err != nil {
 		return fail(name, err.Error())
 	}
-	f, err := os.OpenFile(log, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o644)
+	f, err := os.OpenFile(log, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
 	if err != nil {
 		return fail(name, err.Error())
 	}

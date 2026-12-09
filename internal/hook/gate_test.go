@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -790,3 +791,18 @@ func TestViaGateLongRequestLine(t *testing.T) {
 }
 
 func strconvQuote(s string) string { b, _ := json.Marshal(s); return string(b) }
+
+// TestLogErrorPrivate: the hook log, and the state dir it creates, are the
+// user's alone, umask 022 or not.
+func TestLogErrorPrivate(t *testing.T) {
+	old := syscall.Umask(0o022)
+	t.Cleanup(func() { syscall.Umask(old) })
+	f := setup(t)
+	f.p.StateDir = filepath.Join(t.TempDir(), "state")
+	logError(f.p, &bytes.Buffer{}, "Stop", "s", errors.New("boom"))
+	for path, want := range map[string]os.FileMode{f.p.StateDir: 0o700, f.p.HookLog(): 0o600} {
+		if fi, err := os.Stat(path); err != nil || fi.Mode().Perm() != want {
+			t.Errorf("%s: %v %v, want %v", path, fi.Mode(), err, want)
+		}
+	}
+}

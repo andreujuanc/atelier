@@ -555,8 +555,8 @@ func logError(p config.Paths, stderr io.Writer, event, sid string, err error) {
 	line := fmt.Sprintf("%s event=%s session_id=%s error=%s\n", time.Now().Format(time.RFC3339),
 		oneLineField(orDash(event)), oneLineField(orDash(sid)), strings.ReplaceAll(err.Error(), "\n", "\\n"))
 	if p.StateDir != "" {
-		if mkErr := os.MkdirAll(p.StateDir, 0o755); mkErr == nil {
-			f, ferr := os.OpenFile(p.HookLog(), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+		if mkErr := p.EnsureStateDir(); mkErr == nil {
+			f, ferr := os.OpenFile(p.HookLog(), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 			if ferr == nil {
 				_, werr := f.WriteString(line)
 				if cerr := f.Close(); werr == nil && cerr == nil {

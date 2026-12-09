@@ -17,6 +17,9 @@ with a letter or digit; at most 32 characters.
   tmux.conf     optional: your settings for the workspace's tmux server
 ```
 
+atl creates `data/`, `config/`, `state/` and `run/` readable by you only (0700), and the
+database and logs in them 0600. It does not change the mode of ones that already exist.
+
 ## Which workspace
 
 First match wins:

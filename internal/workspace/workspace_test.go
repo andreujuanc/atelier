@@ -970,3 +970,21 @@ func TestSetSettingConcurrent(t *testing.T) {
 	}
 	a.Undo()
 }
+
+// TestCreatePrivateDirs: a new workspace's data, config and state dirs
+// (the database, settings and logs) are the user's alone, umask 022 or
+// not; tasks, which holds the checkouts, is not.
+func TestCreatePrivateDirs(t *testing.T) {
+	old := syscall.Umask(0o022)
+	t.Cleanup(func() { syscall.Umask(old) })
+	root := env(t)
+	dir, _, err := create(root, "private", Config{Repos: srcRepos(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for d, want := range map[string]os.FileMode{"tasks": 0o755, "data": 0o700, "config": 0o700, "state": 0o700} {
+		if fi, err := os.Stat(filepath.Join(dir, d)); err != nil || fi.Mode().Perm() != want {
+			t.Errorf("%s: %v %v, want %v", d, fi.Mode(), err, want)
+		}
+	}
+}

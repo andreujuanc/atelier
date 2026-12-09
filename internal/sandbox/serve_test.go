@@ -60,8 +60,11 @@ func readIdent(t *testing.T, runDir string) (string, string) {
 // TestStartReplacesStaleGate: Start keeps a gate that serves the same task
 // from the same atl binary with the same read-only mounts, and replaces one
 // that serves another task id, runs another binary or has other read-only
-// mounts.
+// mounts. The gate's log, and the dir Start creates for it, are the
+// user's alone, umask 022 or not.
 func TestStartReplacesStaleGate(t *testing.T) {
+	old := syscall.Umask(0o022)
+	t.Cleanup(func() { syscall.Umask(old) })
 	dir, err := os.MkdirTemp("", "gate") // short: socket paths
 	if err != nil {
 		t.Fatal(err)
@@ -84,11 +87,16 @@ func TestStartReplacesStaleGate(t *testing.T) {
 	if err := os.WriteFile(bin, data, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	logPath := filepath.Join(dir, "gate.log")
+	logPath := filepath.Join(dir, "state", "gate.log")
 	t.Cleanup(func() { Stop(runDir); awaitUnlocked(runDir, 15*time.Second) })
 
 	if err := Start(bin, "t1", 1, runDir, logPath, nil); err != nil {
 		t.Fatal(err)
+	}
+	for path, want := range map[string]os.FileMode{filepath.Dir(logPath): 0o700, logPath: 0o600} {
+		if fi, err := os.Stat(path); err != nil || fi.Mode().Perm() != want {
+			t.Errorf("%s: %v %v, want %v", path, fi.Mode(), err, want)
+		}
 	}
 	ident1, pid1 := readIdent(t, runDir)
 	if ident1 != Ident(1, bin, nil) || pid1 == "" {

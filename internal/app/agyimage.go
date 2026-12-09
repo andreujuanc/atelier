@@ -237,7 +237,7 @@ func (a *App) rememberAgyImage(answers map[string]bool) {
 	if len(lines) > maxAgyImages {
 		lines = lines[len(lines)-maxAgyImages:]
 	}
-	if err := os.MkdirAll(a.Paths.StateDir, 0o700); err != nil {
+	if err := a.Paths.EnsureStateDir(); err != nil {
 		return
 	}
 	_ = writeFileAtomic(path, []byte(strings.Join(lines, "\n")+"\n"), 0o600)

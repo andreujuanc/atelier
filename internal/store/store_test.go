@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -1214,5 +1215,38 @@ func TestConnHandleGuard(t *testing.T) {
 		if connLayout(typ) {
 			t.Errorf("layout %v accepted", typ)
 		}
+	}
+}
+
+// TestOpenPrivate: a new database is the user's alone, umask 022 or not:
+// its dir 0700, the file and SQLite's -wal and -shm next to it 0600. An
+// existing database keeps its mode.
+func TestOpenPrivate(t *testing.T) {
+	old := syscall.Umask(0o022)
+	t.Cleanup(func() { syscall.Umask(old) })
+	s, path := openTest(t)
+	mkTask(t, s, "private", model.StatusActive, 0) // a write: the WAL is in use
+	for _, f := range []string{filepath.Dir(path), path, path + "-wal", path + "-shm"} {
+		fi, err := os.Stat(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fi.Mode().Perm()&0o077 != 0 {
+			t.Errorf("%s: mode %v, want no group or other bits", f, fi.Mode())
+		}
+	}
+	s.Close()
+
+	shared := filepath.Join(t.TempDir(), "shared.db")
+	if err := os.WriteFile(shared, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s2, err := Open(shared)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s2.Close()
+	if fi, err := os.Stat(shared); err != nil || fi.Mode().Perm() != 0o644 {
+		t.Errorf("existing %s: %v %v, want it kept 0644", shared, fi.Mode(), err)
 	}
 }

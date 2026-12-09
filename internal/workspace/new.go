@@ -393,8 +393,14 @@ func (p *Plan) Write() error {
 		buf.Reset()
 		buf.WriteString(out)
 	}
+	// The database, config and logs are the user's alone; tasks holds the
+	// worktrees, created like any other checkout.
 	for _, d := range []string{"tasks", "data", "config", "state"} {
-		if err := os.MkdirAll(filepath.Join(p.Dir, d), 0o755); err != nil {
+		perm := os.FileMode(0o700)
+		if d == "tasks" {
+			perm = 0o755
+		}
+		if err := os.MkdirAll(filepath.Join(p.Dir, d), perm); err != nil {
 			return err
 		}
 	}

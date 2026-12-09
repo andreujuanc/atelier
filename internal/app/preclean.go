@@ -110,7 +110,7 @@ func (a *App) lockLearn(ctx context.Context) (func(), error) {
 	if err := outsideSandbox("run atl learn"); err != nil {
 		return nil, err
 	}
-	if err := os.MkdirAll(a.Paths.StateDir, 0o755); err != nil {
+	if err := a.Paths.EnsureStateDir(); err != nil {
 		return nil, err
 	}
 	return lockFile(ctx, a.learnLock(), syscall.LOCK_EX, learnLockWait, "another atl learn runs in this workspace")
