@@ -66,7 +66,7 @@ var analyseChunk = learn.AnalyseChunk
 
 // Learn is an atl learn run (docs/learning.md, "Pipeline"), serialised
 // in the workspace (state/learn.lock): the pre-clean of task ref, or of
-// every task when ref is "" (Preclean); then Analyse of the occurrences
+// every task when ref is "" (preclean); then Analyse of the occurrences
 // of the current digests that no learning has yet (by
 // learn.OccurrenceKey); then each learning's status moves as its score
 // says (learn.Transition). One learner serves the whole run, started only

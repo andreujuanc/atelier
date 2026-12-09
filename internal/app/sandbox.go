@@ -53,8 +53,9 @@ func outsideSandbox(what string) error {
 	return nil
 }
 
-// sandboxSpec describes the task's container. It sees, at the same paths as
-// here: the task dir; the git database of each rw repo's canonical clone
+// sandboxSpecFor describes the task's container, with the task image of a
+// launch (img), whose ID it passes on (sandbox.Spec.ImageID) once known.
+// It sees, at the same paths as here: the task dir; the git database of each rw repo's canonical clone
 // (a worktree keeps its objects and refs there) and each ro repo, read-only;
 // and the task's own Claude config dir (Paths.ClaudeDir, see
 // seedClaudeDir), as $CLAUDE_CONFIG_DIR; its own Antigravity config dir
@@ -71,12 +72,6 @@ func outsideSandbox(what string) error {
 // hook.TaskServer). Claude Code's token is not part of the spec: it is
 // passed to each session by name (see sandboxArgv), and the file `atl
 // token` stores it in (Paths.ClaudeToken) is in no mount.
-func (a *App) sandboxSpec(ctx context.Context, t *model.Task) (sandbox.Spec, error) {
-	return a.sandboxSpecFor(ctx, t, a.newLaunchImage(t))
-}
-
-// sandboxSpecFor is sandboxSpec with the task image of a launch (img),
-// whose ID it passes on (sandbox.Spec.ImageID) once known.
 func (a *App) sandboxSpecFor(ctx context.Context, t *model.Task, img *launchImage) (sandbox.Spec, error) {
 	image, _, err := img.image(ctx)
 	if err != nil {

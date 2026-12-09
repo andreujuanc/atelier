@@ -247,7 +247,7 @@ func TestTokenFileOutsideMounts(t *testing.T) {
 			t.Fatal(err)
 		}
 		e.app.Paths = paths
-		spec, err := e.app.sandboxSpec(ctx, task)
+		spec, err := taskSpec(ctx, e.app, task)
 		if err != nil {
 			t.Fatal(err)
 		}

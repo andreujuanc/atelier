@@ -390,7 +390,7 @@ func TestAgyTokenMount(t *testing.T) {
 	agy := e.app.Paths.AgyDir("boxed")
 	planted := filepath.Join(agy, filepath.FromSlash(agyTokenRel))
 
-	without, err := e.app.sandboxSpec(ctx, task)
+	without, err := taskSpec(ctx, e.app, task)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -409,7 +409,7 @@ func TestAgyTokenMount(t *testing.T) {
 	if err := os.WriteFile(e.app.Paths.AgyAuthToken(), []byte(agyTestToken), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	with, err := e.app.sandboxSpec(ctx, task)
+	with, err := taskSpec(ctx, e.app, task)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -423,7 +423,7 @@ func TestAgyTokenMount(t *testing.T) {
 	if with.Hash() == without.Hash() {
 		t.Error("the spec did not change with the login")
 	}
-	if again, _ := e.app.sandboxSpec(ctx, task); again.Hash() != with.Hash() {
+	if again, _ := taskSpec(ctx, e.app, task); again.Hash() != with.Hash() {
 		t.Error("the spec is not stable")
 	}
 	if fi, err := os.Lstat(planted); err != nil || !fi.Mode().IsRegular() || fi.Size() != 0 {
@@ -447,7 +447,7 @@ func TestAgyTokenMount(t *testing.T) {
 		{"antigravity-cli a symlink", func() { os.RemoveAll(cli); os.Symlink(outside, cli) }},
 	} {
 		c.plant()
-		if _, err := e.app.sandboxSpec(ctx, task); err != nil {
+		if _, err := taskSpec(ctx, e.app, task); err != nil {
 			t.Fatalf("%s: %v", c.name, err)
 		}
 		if fi, err := os.Lstat(planted); err != nil || !fi.Mode().IsRegular() || fi.Size() != 0 {
@@ -468,13 +468,13 @@ func TestAgyTokenMount(t *testing.T) {
 	if err := os.WriteFile(planted, []byte("the task's"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.app.sandboxSpec(ctx, task); err != nil || readFile(t, planted) != "the task's" {
+	if _, err := taskSpec(ctx, e.app, task); err != nil || readFile(t, planted) != "the task's" {
 		t.Errorf("regular file: %v", err)
 	}
 
 	// The login gone: no mount again, the spec as it was.
 	os.Remove(e.app.Paths.AgyAuthToken())
-	if gone, err := e.app.sandboxSpec(ctx, task); err != nil || gone.Hash() != without.Hash() {
+	if gone, err := taskSpec(ctx, e.app, task); err != nil || gone.Hash() != without.Hash() {
 		t.Errorf("without the login again: %v", err)
 	}
 }
@@ -500,7 +500,7 @@ func TestAgyReloginChangesSpec(t *testing.T) {
 		if err := e.app.storeAgyLogin(home); err != nil {
 			t.Fatal(err)
 		}
-		spec, err := e.app.sandboxSpec(ctx, task)
+		spec, err := taskSpec(ctx, e.app, task)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -46,7 +46,7 @@ type PrecleanTask struct {
 // precleanTimeout bounds one pre-clean call.
 var precleanTimeout = 5 * time.Minute
 
-// learnLockWait bounds how long Preclean waits for another atl learn of
+// learnLockWait bounds how long Learn waits for another atl learn of
 // the workspace (the learner's container is one per workspace).
 var learnLockWait = 2 * time.Second
 
@@ -56,33 +56,6 @@ const (
 	maxPrecleanOutput = 8 << 20
 	maxPrecleanStderr = 64 << 10
 )
-
-// Preclean runs the pre-clean (docs/learning.md, "1b. Pre-clean") of task
-// ref, or of every task when ref is "": each task's extract
-// (LearnExtracts) goes to one call of the analysis agent (agent, else as
-// LearnAgent chooses; learn.Learner.PrecleanCall), unless the stored
-// digest is for the same cache key (learn.Learner.CacheKey: cached) or
-// the extract has nothing to read (empty). The calls run in the learner
-// (startLearner), at most Config.Parallelism at a time, each within
-// precleanTimeout; their occurrences are checked (learn.Check) and stored
-// with the cost. A call that fails stores nothing, and the digest a task
-// had goes when its call fails or it has nothing to read any more. The
-// learner is started only when a task needs a call, and removed before
-// Preclean returns, also when ctx is cancelled. Runs in a workspace are
-// serialised (state/learn.lock).
-func (a *App) Preclean(ctx context.Context, ref, agent string) ([]PrecleanTask, error) {
-	unlock, err := a.lockLearn(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer unlock()
-	ls, err := a.newLearnerSession(ctx, agent)
-	if err != nil {
-		return nil, err
-	}
-	defer ls.close()
-	return a.preclean(ctx, ref, ls)
-}
 
 // learnLearner is the analysis agent of a run (LearnAgent, explicit from
 // atl learn --agent) with the workspace's [learn] settings for it.
@@ -149,7 +122,17 @@ func (s *learnerSession) close() {
 	}
 }
 
-// preclean is Preclean under the learn lock, with ls's learner.
+// preclean runs the pre-clean (docs/learning.md, "1b. Pre-clean") of task
+// ref, or of every task when ref is "", under the learn lock (Learn holds
+// it): each task's extract (LearnExtracts) goes to one call of ls's
+// analysis agent (learn.Learner.PrecleanCall), unless the stored digest is
+// for the same cache key (learn.Learner.CacheKey: cached) or the extract
+// has nothing to read (empty). The calls run in ls's learner
+// (startLearner), at most Config.Parallelism at a time, each within
+// precleanTimeout; their occurrences are checked (learn.Check) and stored
+// with the cost. A call that fails stores nothing, and the digest a task
+// had goes when its call fails or it has nothing to read any more. The
+// learner is started only when a task needs a call; ls.close removes it.
 func (a *App) preclean(ctx context.Context, ref string, ls *learnerSession) ([]PrecleanTask, error) {
 	exs, err := a.LearnExtracts(ctx, ref)
 	if err != nil {
@@ -285,37 +268,6 @@ func (a *App) currentDigest(ctx context.Context, ex TaskExtract, l learn.Learner
 		occ = []learn.Occurrence{}
 	}
 	return occ, true, nil
-}
-
-// LearnDigests returns, by task id, the occurrences of the current
-// pre-cleans (currentDigest) of task ref, or of every task when ref is "":
-// what Analyse reads. A task whose pre-clean is missing or stale (its
-// input, the prompt, the agent, model or effort changed since) is left
-// out; Preclean makes it current. The analysis agent is agent if not "",
-// else LearnAgent's.
-func (a *App) LearnDigests(ctx context.Context, ref, agent string) (map[int64][]learn.Occurrence, error) {
-	exs, err := a.LearnExtracts(ctx, ref)
-	if err != nil {
-		return nil, err
-	}
-	l, err := a.learnLearner(ctx, agent)
-	if err != nil {
-		return nil, err
-	}
-	out := map[int64][]learn.Occurrence{}
-	for _, ex := range exs {
-		if !learn.HasInput(ex.Extract) {
-			continue
-		}
-		occ, ok, err := a.currentDigest(ctx, ex, l)
-		if err != nil {
-			return nil, err
-		}
-		if ok {
-			out[ex.TaskID] = occ
-		}
-	}
-	return out, nil
 }
 
 // runFailure is a failed call's error with the last line of its stderr.

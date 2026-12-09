@@ -107,17 +107,6 @@ func (s SetupStatus) Item(id string) *SetupItem {
 	return nil
 }
 
-// Pending are the items that are not OK, in order.
-func (s SetupStatus) Pending() []SetupItem {
-	var out []SetupItem
-	for _, it := range s.Items {
-		if !it.OK() {
-			out = append(out, it)
-		}
-	}
-	return out
-}
-
 // BuildHarnesses are the agents to build the task image with when the
 // user has not said: those it has (Installed), those the workspace
 // enables (Enabled) and the preferred one, else Claude Code.
@@ -130,20 +119,6 @@ func (s SetupStatus) BuildHarnesses() []harness.Name {
 		out = []harness.Name{harness.Claude}
 	}
 	return out
-}
-
-// ImageName names the task image for a sentence: its tag, and for the
-// shared one, the legacy one, the workspace's own or a [sandbox] image.
-func (s SetupStatus) ImageName() string {
-	switch {
-	case s.Legacy:
-		return "the shared task image " + s.Image + " (this workspace has no own image yet)"
-	case s.SharedImage:
-		return "the task image " + s.Image + " (shared: no workspace)"
-	case s.Managed:
-		return "the workspace's task image " + s.Image
-	}
-	return "the task image " + s.Image + " ([sandbox] image)"
 }
 
 // UnionAgents is the agents of a and b, each once, in harness.All's

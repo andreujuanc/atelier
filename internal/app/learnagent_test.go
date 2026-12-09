@@ -138,7 +138,7 @@ func TestLearnAgyHost(t *testing.T) {
 	if run, err := e.app.Learn(ctx, "", "", false); err != nil || run.Tasks[0].Status != PrecleanCached || e.stubCount(t, "agy-calls") != 2 {
 		t.Errorf("default agent: %v %+v", err, run.Tasks)
 	}
-	if ds, err := e.app.LearnDigests(ctx, "", ""); err != nil || len(ds) != 1 {
+	if ds, err := learnDigests(ctx, e.app, "", ""); err != nil || len(ds) != 1 {
 		t.Errorf("digests: %v %v", ds, err)
 	}
 	// Claude Code's is another cache: pre-clean runs again, with claude.
@@ -149,7 +149,7 @@ func TestLearnAgyHost(t *testing.T) {
 	// agy's failed result is the error, with what agy said.
 	e.setStub(t, "agy-mode", "fail")
 	e.learnTask(t, "b", "write no prose either\n")
-	pts, err := e.app.Preclean(ctx, "b", "antigravity")
+	pts, err := precleanRun(ctx, e.app, "b", "antigravity")
 	if err != nil || pts[0].Status != PrecleanFailed || !strings.Contains(pts[0].Err.Error(), "agy: authentication failed or timed out") {
 		t.Errorf("failed: %v %+v", err, pts)
 	}

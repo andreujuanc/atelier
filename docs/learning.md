@@ -211,8 +211,8 @@ Cache: `learn_digests`, one row per task: the extract's `input_hash`, a `cache_k
 kept occurrences as JSON, and the cost. `input_hash` covers the extract (transcript turns
 and the notes text; notes are edited in place, so a hash, not an offset). Pre-clean runs
 again only for tasks whose key changed. A task's row goes when its call fails or it has
-nothing to read any more; Analyse reads only rows whose key is current
-(`App.LearnDigests`).
+nothing to read any more; Analyse reads only the run's pre-cleans: those it made and the
+rows whose key is current.
 
 Future work: an incremental pre-clean, sending only the items (prompts, notes lines)
 that no digest has read yet, instead of the whole extract when one item changes.

@@ -542,7 +542,7 @@ func TestAgyImageMount(t *testing.T) {
 	ctx := context.Background()
 	task := e.task(t, "boxed", model.StatusActive, true)
 	gemini := filepath.Join(os.Getenv("HOME"), ".gemini")
-	claudeOnly, err := e.app.sandboxSpec(ctx, task)
+	claudeOnly, err := taskSpec(ctx, e.app, task)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -559,7 +559,7 @@ func TestAgyImageMount(t *testing.T) {
 	}
 	// Asked once per image ID: not again in this process, nor in the next
 	// (the state dir remembers).
-	if _, err := e.app.sandboxSpec(ctx, task); err != nil {
+	if _, err := taskSpec(ctx, e.app, task); err != nil {
 		t.Fatal(err)
 	}
 	fresh := &App{Paths: e.app.Paths, Docker: fd.run, Sandbox: e.app.Sandbox}
@@ -574,7 +574,7 @@ func TestAgyImageMount(t *testing.T) {
 	fd.imageAgy = true
 	os.Remove(filepath.Join(e.app.Paths.StateDir, agyImagesFile))
 	e.app.agyImages.Clear()
-	withAgy, err := e.app.sandboxSpec(ctx, task)
+	withAgy, err := taskSpec(ctx, e.app, task)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -617,7 +617,7 @@ func TestAgyImageProbeUnknown(t *testing.T) {
 	fd.imageAgy = true
 	fd.missing = map[string]bool{"task-image": true}
 	fd.pullable = map[string]bool{"task-image": true}
-	spec, err := e.app.sandboxSpec(ctx, task)
+	spec, err := taskSpec(ctx, e.app, task)
 	if err != nil || !hasMount(spec) {
 		t.Fatalf("pulled image: %v, mounts %+v", err, spec.Mounts)
 	}
@@ -674,7 +674,7 @@ func TestAgyImageProbeUnknown(t *testing.T) {
 	if n := len(fd.find("run")) + len(fd.find("probe")); n != 0 {
 		t.Errorf("%d containers or probes after an inspect error", n)
 	}
-	if _, err := e.app.sandboxSpec(ctx, task); err == nil {
+	if _, err := taskSpec(ctx, e.app, task); err == nil {
 		t.Error("a spec without knowing whether the image has agy")
 	}
 	// The probe fails: the same.
@@ -690,7 +690,7 @@ func TestAgyImageProbeUnknown(t *testing.T) {
 
 	// Asked once (has agy): the answer is remembered by ID and by name.
 	reset()
-	withAgy, err := e.app.sandboxSpec(ctx, task)
+	withAgy, err := taskSpec(ctx, e.app, task)
 	if err != nil || !hasMount(withAgy) {
 		t.Fatalf("with agy: %v, %+v", err, withAgy.Mounts)
 	}
@@ -713,7 +713,7 @@ func TestAgyImageProbeUnknown(t *testing.T) {
 	// docker cannot say: the answer remembered for the name, with no
 	// probe; the spec is the one before.
 	fd.imageErr = errors.New("docker image inspect: context deadline exceeded")
-	spec, err = (&App{Paths: e.app.Paths, Docker: fd.run, Sandbox: e.app.Sandbox}).sandboxSpec(ctx, task)
+	spec, err = taskSpec(ctx, &App{Paths: e.app.Paths, Docker: fd.run, Sandbox: e.app.Sandbox}, task)
 	if err != nil || spec.Hash() != withAgy.Hash() {
 		t.Errorf("remembered by name: %v, spec changed %v", err, spec.Hash() != withAgy.Hash())
 	}
@@ -759,7 +759,7 @@ func TestAgyImageProbeArgs(t *testing.T) {
 	}
 	task := e.task(t, "boxed", model.StatusActive, true)
 	task.Project = "shop"
-	if _, err := e.app.sandboxSpec(ctx, task); err != nil {
+	if _, err := taskSpec(ctx, e.app, task); err != nil {
 		t.Fatal(err)
 	}
 	probes := fd.find("probe")

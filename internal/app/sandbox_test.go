@@ -465,6 +465,12 @@ func (f *fakeDocker) find(verb string) [][]string {
 	return out
 }
 
+// taskSpec is the spec of t's container (sandboxSpecFor) with the task
+// image of a launch of its own, as ensureContainer builds it.
+func taskSpec(ctx context.Context, a *App, t *model.Task) (sandbox.Spec, error) {
+	return a.sandboxSpecFor(ctx, t, a.newLaunchImage(t))
+}
+
 // testToken is the made-up Claude Code token of sandboxEnv.
 const testToken = "sk-ant-oat01-test-token-made-up-1234567890"
 
@@ -698,7 +704,7 @@ func TestSandboxReadOnlyMounts(t *testing.T) {
 
 	hash := func(mounts ...string) string {
 		e.app.Sandbox.Mounts = mounts
-		spec, err := e.app.sandboxSpec(ctx, task)
+		spec, err := taskSpec(ctx, e.app, task)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -828,7 +834,7 @@ func TestSandboxPinsOrigins(t *testing.T) {
 		ConfigDir: filepath.Join(root, "ws", "config"),
 	}} {
 		e.app.Paths = paths
-		spec, err := e.app.sandboxSpec(ctx, task)
+		spec, err := taskSpec(ctx, e.app, task)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -866,7 +872,7 @@ func TestSandboxSpecHidesAtelierDirs(t *testing.T) {
 			}
 		}
 		e.app.Paths = paths
-		spec, err := e.app.sandboxSpec(ctx, task)
+		spec, err := taskSpec(ctx, e.app, task)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -932,13 +938,13 @@ func TestSandboxClaudeToken(t *testing.T) {
 		t.Errorf("API key approval = %+v, %v", st, err)
 	}
 
-	spec, err := e.app.sandboxSpec(ctx, task)
+	spec, err := taskSpec(ctx, e.app, task)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", testToken+"-rotated")
 	t.Setenv("ANTHROPIC_API_KEY", "")
-	spec2, err := e.app.sandboxSpec(ctx, task)
+	spec2, err := taskSpec(ctx, e.app, task)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1001,7 +1007,7 @@ func TestSandboxTaskImage(t *testing.T) {
 	if img, from, _ := e.app.taskImage(ctx, task); img != "shop-image:2" || from != "project shop" {
 		t.Errorf("project: %s from %s", img, from)
 	}
-	if spec, err := e.app.sandboxSpec(ctx, task); err != nil || spec.Image != "shop-image:2" {
+	if spec, err := taskSpec(ctx, e.app, task); err != nil || spec.Image != "shop-image:2" {
 		t.Errorf("spec image: %s, %v", spec.Image, err)
 	}
 	task.Project = ""
@@ -1485,7 +1491,7 @@ func TestSandboxClaudeDirsApart(t *testing.T) {
 			task  *model.Task
 			other string
 		}{{a, "beta"}, {b, "alpha"}} {
-			spec, err := e.app.sandboxSpec(ctx, c.task)
+			spec, err := taskSpec(ctx, e.app, c.task)
 			if err != nil {
 				t.Fatal(err)
 			}
