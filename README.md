@@ -48,7 +48,7 @@ at the first failed check. Needs curl and openssl ≥ 3:
 curl -fsSL https://andreujuanc.github.io/atelier/install.sh | sh
 ```
 
-Or by hand, from the latest release (every merge to `main` is one), checked as `atl update` checks it:
+Or by hand, from the latest release (every merge to `main` that changes atl is one), checked as `atl update` checks it:
 the signature of `SHA256SUMS` against the release key in your clone, then the checksum.
 Needs curl and openssl ≥ 3.
 
@@ -163,7 +163,7 @@ an image of its own (`image = "…"` in its project file, typically `FROM atelie
 
 ### Updating
 
-Every merge to `main` is released automatically (`v0.1.<n>`, see [Releases](#releases)).
+Every merge to `main` that changes atl is released automatically (`v0.1.<n>`, see [Releases](#releases)).
 When a newer release exists, the TUI's top bar says so (`↑ atl v0.1.7 U update`): press
 **U**. atl downloads it, checks it, replaces itself and restarts the TUI once nothing
 runs. From the command line:
@@ -561,7 +561,8 @@ Design notes: [docs/WORKSPACES.md](docs/WORKSPACES.md), [docs/PLAN.md](docs/PLAN
 
 ## Releases
 
-Every merge to `main` that changes more than docs is released automatically by
+Every merge to `main` that changes atl (not only docs, `site/`, `test/`, `build-images` or the
+pages and image workflows) is released automatically by
 `.github/workflows/release.yml`:
 
 1. `test`: `ci.yml`.

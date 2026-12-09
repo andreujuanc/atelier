@@ -1,7 +1,8 @@
 // Package update finds atl's latest release on GitHub and replaces the
 // running binary with it (`atl update`, the TUI's U).
 //
-// Every merge to main is released by .github/workflows/release.yml: a
+// Every merge to main that changes atl (not only its docs, site, tests or
+// image and pages workflows) is released by .github/workflows/release.yml: a
 // static binary per architecture, SHA256SUMS, and SHA256SUMS.sig, an
 // Ed25519 signature of SignedMessage made with the release key. That key
 // is a secret of the repository's "release" environment, which only main

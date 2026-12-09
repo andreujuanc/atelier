@@ -1,7 +1,11 @@
-# Every merge to main is a release: tests, then the base image of the
-# task image (ghcr.io/andreujuanc/atelier-base, linux/amd64 and
-# linux/arm64, with its own provenance attestation; rebuilt only when the
-# Dockerfile's base stage changes, .github/base-key.sh), static binaries
+# Every merge to main that changes atl is a release. A merge that changes
+# only what no release is built from (paths-ignore below) is not, as it
+# would publish the same binaries; the next release ships it.
+#
+# A release is: tests, then the base image of the task image
+# (ghcr.io/andreujuanc/atelier-base, linux/amd64 and linux/arm64, with
+# its own provenance attestation; rebuilt only when the Dockerfile's base
+# stage changes, .github/base-key.sh), static binaries
 # for linux/amd64 and linux/arm64 that name it by digest, SHA256SUMS, its
 # signature SHA256SUMS.sig and a build provenance attestation, published
 # as GitHub release v<VERSION>.<n> (see .github/next-version.sh); then the
@@ -16,10 +20,18 @@ name: release
 on:
   push:
     branches: [main]
+    # What no release is built from; cmd/, internal/, go.*, VERSION, the
+    # Dockerfile, .github/*.sh, ci.yml (the test job) and this file all
+    # release (test/build_test.go: TestReleaseTriggers).
     paths-ignore:
       - "**.md"
       - docs/**
       - LICENSE
+      - site/**
+      - test/**
+      - build-images
+      - .github/workflows/pages.yml
+      - .github/workflows/image.yml
 
 permissions: {}
 

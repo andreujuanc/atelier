@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -463,6 +464,137 @@ func stepRun(workflow, name string) string {
 		}
 	}
 	return ""
+}
+
+// TestReleaseTriggers: a merge that changes only what no release is built
+// from (docs, site/, test/, build-images, the pages and image workflows;
+// v0.1.7 was such a release) publishes no release, whose binaries would be
+// the last one's and which every TUI would still offer with U; a merge that
+// changes anything atl is built or released from (cmd/, internal/ and what
+// it embeds, go.*, VERSION, the Dockerfile, .github/*.sh, ci.yml,
+// release.yml) still does.
+func TestReleaseTriggers(t *testing.T) {
+	workflow, err := os.ReadFile(filepath.Join("..", ".github", "workflows", "release.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ignores := pathsIgnore(t, string(workflow))
+	if len(ignores) == 0 {
+		t.Fatal("release.yml's push trigger has no paths-ignore")
+	}
+	released := func(path string) bool {
+		for _, re := range ignores {
+			if re.MatchString(path) {
+				return false
+			}
+		}
+		return true
+	}
+
+	// `git diff --name-only v0.1.6 v0.1.7` and the like.
+	for _, p := range []string{
+		"README.md", "SPEC.md", "docs/PROGRESS.md", "LICENSE",
+		"site/index.html", "site/install.sh", "site/.nojekyll", "site/og.png",
+		"test/build_test.go", "test/e2e.sh", "test/stubs/docker", "build-images",
+		".github/workflows/pages.yml", ".github/workflows/image.yml",
+	} {
+		if released(p) {
+			t.Errorf("a merge that changes only %s is released", p)
+		}
+	}
+
+	// What the binaries, the base image and the release are made of.
+	inputs := []string{"go.mod", "go.sum", "VERSION", "Dockerfile",
+		".github/workflows/release.yml", ".github/workflows/ci.yml"}
+	scripts, err := filepath.Glob(filepath.Join("..", ".github", "*.sh"))
+	if err != nil || len(scripts) == 0 {
+		t.Fatalf("no .github/*.sh (%v)", err)
+	}
+	for _, s := range scripts {
+		inputs = append(inputs, ".github/"+filepath.Base(s))
+	}
+	embed := regexp.MustCompile(`(?m)^//go:embed\s+(.+)$`)
+	for _, dir := range []string{"cmd", "internal"} {
+		err := filepath.WalkDir(filepath.Join("..", dir), func(p string, d os.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return err
+			}
+			rel, err := filepath.Rel("..", p)
+			if err != nil {
+				return err
+			}
+			rel = filepath.ToSlash(rel)
+			// atl embeds no Markdown (checked below): notes beside the
+			// code may change without a release.
+			if !strings.HasSuffix(rel, ".md") {
+				inputs = append(inputs, rel)
+			}
+			if !strings.HasSuffix(rel, ".go") {
+				return nil
+			}
+			src, err := os.ReadFile(p)
+			if err != nil {
+				return err
+			}
+			for _, m := range embed.FindAllStringSubmatch(string(src), -1) {
+				for _, f := range strings.Fields(m[1]) {
+					inputs = append(inputs, path.Join(path.Dir(rel), f))
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, p := range inputs {
+		if !released(p) {
+			t.Errorf("a merge that changes only %s is not released", p)
+		}
+	}
+}
+
+// pathsIgnore returns release.yml's push paths-ignore patterns as regular
+// expressions of the paths they match, as GitHub's filter patterns do: **
+// any characters, * any but /. It fails t on any other special character
+// (a ! negation, ?, [, +), which it does not implement.
+func pathsIgnore(t *testing.T, workflow string) []*regexp.Regexp {
+	t.Helper()
+	lines := strings.Split(workflow, "\n")
+	var res []*regexp.Regexp
+	for i, l := range lines {
+		if strings.TrimSpace(l) != "paths-ignore:" {
+			continue
+		}
+		for _, item := range lines[i+1:] {
+			s := strings.TrimSpace(item)
+			if !strings.HasPrefix(s, "- ") {
+				break
+			}
+			pat := strings.Trim(strings.TrimSpace(strings.TrimPrefix(s, "- ")), `"'`)
+			if strings.ContainsAny(pat, "!?[+") {
+				t.Fatalf("paths-ignore pattern %q: only * and ** are understood here", pat)
+			}
+			var re strings.Builder
+			re.WriteString("^")
+			for _, part := range strings.SplitAfter(pat, "**") {
+				globstar := strings.HasSuffix(part, "**")
+				part = strings.TrimSuffix(part, "**")
+				for j, seg := range strings.Split(part, "*") {
+					if j > 0 {
+						re.WriteString("[^/]*")
+					}
+					re.WriteString(regexp.QuoteMeta(seg))
+				}
+				if globstar {
+					re.WriteString(".*")
+				}
+			}
+			re.WriteString("$")
+			res = append(res, regexp.MustCompile(re.String()))
+		}
+	}
+	return res
 }
 
 // agyVersionPipeline matches the pipeline that reads the version of the
