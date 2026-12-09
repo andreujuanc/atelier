@@ -24,6 +24,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime/debug"
@@ -158,7 +159,9 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, env func(stri
 		// decision, so it gets agy's allow.
 		var p config.Paths
 		if env(sandbox.InEnv) == "" {
-			p, _ = workspace.Paths()
+			var ws *workspace.Applied
+			p, ws, _ = workspace.HookPaths()
+			defer ws.Undo()
 		}
 		logError(p, stderr, firstArg(args), "", err)
 		if firstArg(args) == EventPreToolUse {
@@ -225,7 +228,8 @@ func runEvent(h harness.Name, args []string, stdin io.Reader, stdout, stderr io.
 		}
 	}()
 
-	p, err := workspace.Paths()
+	p, ws, err := workspace.HookPaths()
+	defer ws.Undo()
 	if err != nil {
 		logError(p, stderr, event, "", err)
 		if event == EventAssistantGuard {
@@ -317,10 +321,17 @@ func typeErrorOnly(err error, data []byte) bool {
 // handleMain opens the store (unless d has one) and runs Handle, mapping its
 // result to the process exit code. For a SessionStart resolved to a task it
 // then writes the task context JSON to stdout (stdout is nil for callers
-// that must never print it).
+// that must never print it). Without a database there is no task: it does
+// nothing (a PreToolUse is allowed, and logged).
 func (d db) handleMain(stdout, stderr io.Writer, env func(string) string, event string, in Input) int {
 	if d.st == nil {
-		st, err := store.OpenWithTimeout(d.p.DB, dbBusyTimeout)
+		st, err := openStore(d.p)
+		if errors.Is(err, errNoDB) {
+			if event == EventPreToolUse {
+				logError(d.p, stderr, event, in.SessionID, fmt.Errorf("ro guard: %w; allowing", err))
+			}
+			return 0
+		}
 		if err != nil {
 			logError(d.p, stderr, event, in.SessionID, err)
 			return 0
@@ -351,6 +362,21 @@ func (d db) handleMain(stdout, stderr io.Writer, env func(string) string, event 
 		return 2
 	}
 	return 0
+}
+
+// errNoDB is openStore's error when there is no database.
+var errNoDB = errors.New("no atelier database")
+
+// openStore opens the database at p.DB for a hook, which never creates
+// one: an error wrapping errNoDB when there is none. Hooks run in every
+// session of a task directory, also one whose Claude was started outside
+// any workspace (no $ATL_WORKSPACE, see workspace.HookPaths): they must
+// not leave a stray, migrated database in the XDG data dir.
+func openStore(p config.Paths) (*store.Store, error) {
+	if _, err := os.Stat(p.DB); errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("%w at %s (is $%s set?)", errNoDB, p.DB, workspace.Var)
+	}
+	return store.OpenWithTimeout(p.DB, dbBusyTimeout)
 }
 
 // guardPartial runs the ro guard on PreToolUse input that could not be

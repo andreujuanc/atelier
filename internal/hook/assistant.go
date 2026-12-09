@@ -12,7 +12,6 @@ import (
 
 	"github.com/andreujuanc/atelier/internal/config"
 	"github.com/andreujuanc/atelier/internal/sandbox"
-	"github.com/andreujuanc/atelier/internal/store"
 )
 
 // assistantGuardMain runs the AssistantGuard event: no database, no store.
@@ -35,9 +34,13 @@ func assistantStartMain(p config.Paths, stdin io.Reader, stdout, stderr io.Write
 // writeAssistantContext writes the assistant's start context, the "User
 // preferences" section (assistantContext of the injection snapshot), to w
 // as one SessionStart JSON object; nothing when the section is empty, or
-// on an error (logged).
+// on an error (logged). It never creates the database (openStore): without
+// one there are no preferences.
 func writeAssistantContext(p config.Paths, w, stderr io.Writer) {
-	st, err := store.OpenWithTimeout(p.DB, dbBusyTimeout)
+	st, err := openStore(p)
+	if errors.Is(err, errNoDB) {
+		return
+	}
 	if err != nil {
 		logError(p, stderr, EventAssistantStart, "", err)
 		return

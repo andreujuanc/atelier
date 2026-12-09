@@ -27,7 +27,9 @@ What the hooks do:
   canonical clone of the task's rw repos (edits belong in the worktree).
 
 Hook failures never block Claude (except that guard) and go to `<workspace>/state/hook.log`.
-In a sandboxed task the gate runs them.
+In a sandboxed task the gate runs them. Without `$ATL_WORKSPACE` (a `claude` started by hand
+in a task directory) the hooks take the workspace the current directory is in, as atl
+commands do. A hook never creates the database: with none it does nothing.
 
 ## Start context
 

@@ -235,7 +235,11 @@ All workspaces share one Docker daemon, the host's ports and possibly canonical 
   written relative to it (since the repos dir lost its default, 2026-12-02, never omitted). The "how to adopt"
   hint names `ATL_WORKSPACES=<parent>` when the selected directory is not under the root.
 - `atl gate` also applies the workspace (so `ATL_WORKSPACE=<name>` works for it); hooks and
-  the status line keep their fast path and read the environment atl gave them.
+  the status line keep their fast path and read the environment atl gave them. With
+  `ATL_WORKSPACE` unset (a Claude started in a task dir from a shell atl did not set up)
+  they apply the workspace the current directory is in, as the CLI does
+  (`workspace.HookPaths`); outside any workspace they fall back to the XDG paths, and no
+  hook ever creates the database there (or anywhere).
 - Doctor without a workspace: the four tool checks and a failing `workspace` check, nothing
   that needs paths. With one: a `workspace` line (name, dir, how selected) and one line
   per setting (`$VAR = value (source)`, contexts by size, unset ones as unset).

@@ -70,7 +70,8 @@ func runStatusLine(stdin io.Reader, stdout, stderr io.Writer, env func(string) s
 			code = 0
 		}
 	}()
-	p, err := workspace.Paths()
+	p, ws, err := workspace.HookPaths()
+	defer ws.Undo()
 	if err != nil {
 		logError(p, stderr, EventStatusLine, "", err)
 		return 0
