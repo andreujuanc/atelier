@@ -19,9 +19,11 @@ import (
 // dir, which has no default). `atl` shows it alone, before the TUI, while
 // the workspace has none or the one it has is not usable (RunReposPrompt);
 // R in the TUI (the setup checklist's "Repos dir") shows it to change it.
-// The input starts empty; enter checks what was typed (Validate: it must
-// exist and hold at least one git repo) and saves it (Save), or says why
-// not and asks again.
+// The input starts empty; enter checks what was typed (Validate, in the
+// background: it must exist and hold at least one git repo) and, once the
+// check says yes, saves it (Save), or says why not and asks again. Save
+// runs only when the answer arrives with the prompt still open, so
+// leaving during the check (esc, ctrl+c) saves nothing.
 
 // reposShowFor is how long the prompt shows the repos found before atl
 // goes on.
@@ -43,9 +45,9 @@ type ReposPrompt struct {
 }
 
 type (
-	// reposCheckedMsg is Validate's and Save's answer to try seq.
+	// reposCheckedMsg is Validate's answer to the check ask started.
 	reposCheckedMsg struct {
-		seq   int
+		ask   *reposAsk
 		abs   string
 		found []string
 		err   error
@@ -59,7 +61,6 @@ type reposAsk struct {
 	p        ReposPrompt
 	input    textinput.Model
 	checking bool
-	seq      int
 	err      string   // the last refusal
 	abs      string   // saved ("" not yet)
 	found    []string // the repos found in abs
@@ -75,10 +76,12 @@ func newReposAsk(p ReposPrompt) *reposAsk {
 }
 
 // key handles a key press while nothing is saved yet: enter starts a
-// check (the returned command), esc is cancel; the rest goes to the input.
+// check (the returned command), esc is cancel (leave); the rest goes to
+// the input.
 func (r *reposAsk) key(msg tea.KeyPressMsg) (cmd tea.Cmd, cancel bool) {
 	switch msg.String() {
 	case "esc":
+		r.leave()
 		return nil, true
 	case "enter":
 		if r.checking {
@@ -90,16 +93,10 @@ func (r *reposAsk) key(msg tea.KeyPressMsg) (cmd tea.Cmd, cancel bool) {
 			return nil, false
 		}
 		r.checking, r.err = true, ""
-		r.seq++
-		seq, validate, save := r.seq, r.p.Validate, r.p.Save
+		validate := r.p.Validate
 		return func() tea.Msg {
 			abs, found, err := validate(typed)
-			if err == nil && save != nil {
-				if serr := save(abs); serr != nil {
-					err = errors.New("not saved: " + serr.Error())
-				}
-			}
-			return reposCheckedMsg{seq: seq, abs: abs, found: found, err: err}
+			return reposCheckedMsg{ask: r, abs: abs, found: found, err: err}
 		}, false
 	}
 	if r.checking {
@@ -121,15 +118,27 @@ func (r *reposAsk) paste(msg tea.PasteMsg) tea.Cmd {
 	return cmd
 }
 
-// checked applies a check's answer; it reports whether the path was saved.
+// leave drops the check under way, if any: its answer, when it comes, is
+// ignored and nothing is saved.
+func (r *reposAsk) leave() { r.checking = false }
+
+// checked applies a check's answer, saving the path when it is usable; it
+// reports whether the path was saved. The answer of a check this prompt
+// did not start, or left, is ignored.
 func (r *reposAsk) checked(msg reposCheckedMsg) bool {
-	if msg.seq != r.seq || !r.checking {
+	if msg.ask != r || !r.checking {
 		return false
 	}
 	r.checking = false
 	if msg.err != nil {
 		r.err = msg.err.Error()
 		return false
+	}
+	if r.p.Save != nil {
+		if err := r.p.Save(msg.abs); err != nil {
+			r.err = "not saved: " + err.Error()
+			return false
+		}
 	}
 	r.abs, r.found = msg.abs, msg.found
 	r.input.Blur()
@@ -219,7 +228,7 @@ func cut(lines []string, h int) []string {
 
 // RunReposPrompt shows the repos prompt alone on the terminal until a
 // usable repos dir is typed and saved, and returns it (absolute); ""
-// when the user left (esc, ctrl+c), nothing saved.
+// when the user left (esc, ctrl+c), nothing saved, even during a check.
 func RunReposPrompt(ctx context.Context, p ReposPrompt) (string, error) {
 	m := newReposPromptModel(p)
 	_, err := tea.NewProgram(m, tea.WithContext(ctx)).Run()
@@ -260,9 +269,7 @@ func (m *reposPromptModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.ask.paste(msg)
 	case tea.KeyPressMsg:
 		if msg.String() == "ctrl+c" {
-			if m.ask.checking {
-				m.ask.abs = "" // whatever the check does, atl does not go on
-			}
+			m.ask.leave() // a check under way saves nothing
 			return m, tea.Quit
 		}
 		if m.ask.abs != "" {

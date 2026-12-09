@@ -11,16 +11,19 @@ import (
 	"github.com/andreujuanc/atelier/internal/app"
 )
 
-// fakeRepos validates "~/src" (repos api, web) only, recording what it
-// saves.
+// fakeRepos validates "~/src" (repos api, web) and "~/other" (repo app)
+// only, recording what it saves.
 type fakeRepos struct {
 	saved   []string
 	saveErr error
 }
 
 func (f *fakeRepos) validate(path string) (string, []string, error) {
-	if path == "~/src" {
+	switch path {
+	case "~/src":
 		return "/home/u/src", []string{"api", "web"}, nil
+	case "~/other":
+		return "/home/u/other", []string{"app"}, nil
 	}
 	return "", nil, errors.New(path + " does not exist: give the directory that holds your git repos")
 }
@@ -188,5 +191,64 @@ func TestSetupReposKey(t *testing.T) {
 	key(m2, "enter")
 	if m2.reposChanged || !m2.statusErr || !strings.Contains(m2.status, "$ATL_REPOS in your environment overrides it") {
 		t.Errorf("with $ATL_REPOS: %v %q", m2.reposChanged, m2.status)
+	}
+}
+
+// TestReposPromptLeaveDuringCheck: leaving the prompt before atl (esc or
+// ctrl+c) while the typed path is being checked saves nothing, even when
+// the check says yes after.
+func TestReposPromptLeaveDuringCheck(t *testing.T) {
+	for _, k := range []string{"esc", "ctrl+c"} {
+		f := &fakeRepos{}
+		m := newReposPromptModel(ReposPrompt{Validate: f.validate, Save: f.save})
+		m.ask.input.SetValue("~/src")
+		_, check := m.Update(keyMsg("enter"))
+		if !m.ask.checking {
+			t.Fatalf("%s: enter does not check", k)
+		}
+		if !promptKey(m, k) {
+			t.Errorf("%s does not leave", k)
+		}
+		runPrompt(m, check) // the check's answer comes after
+		if len(f.saved) != 0 || m.ask.abs != "" {
+			t.Errorf("%s during the check: saved %v, abs %q", k, f.saved, m.ask.abs)
+		}
+	}
+}
+
+// TestSetupReposLeaveDuringCheck: esc on R's prompt while the typed path is
+// being checked leaves the repos dir unchanged, even when the check says
+// yes after; and the late answer is not taken for the next prompt's.
+func TestSetupReposLeaveDuringCheck(t *testing.T) {
+	m, _ := newTest(t, &fakeBackend{setup: claudeNoToken()})
+	f := &fakeRepos{}
+	m.validateRepos, m.saveRepos, m.home = f.validate, f.save, "/home/u"
+	key(m, "R")
+	m.reposAsk.input.SetValue("~/src")
+	first := press(m, "enter")
+	key(m, "esc")
+	if m.reposAsk != nil || m.status != "repos dir unchanged" {
+		t.Fatalf("esc during the check: %v %q", m.reposAsk != nil, m.status)
+	}
+	drain(m, first)
+	if len(f.saved) != 0 || m.reposChanged || m.status != "repos dir unchanged" {
+		t.Errorf("after esc: saved %v changed %v %q", f.saved, m.reposChanged, m.status)
+	}
+
+	// Asked again: the first check's late answer is not this one's.
+	key(m, "R")
+	m.reposAsk.input.SetValue("~/src")
+	first = press(m, "enter")
+	key(m, "esc")
+	key(m, "R")
+	m.reposAsk.input.SetValue("~/other")
+	second := press(m, "enter")
+	drain(m, first)
+	if len(f.saved) != 0 || m.reposChanged || m.reposAsk == nil || !m.reposAsk.checking {
+		t.Fatalf("stale answer taken: saved %v changed %v %q", f.saved, m.reposChanged, m.status)
+	}
+	drain(m, second)
+	if len(f.saved) != 1 || f.saved[0] != "/home/u/other" || !m.reposChanged || !strings.Contains(m.status, "repos dir: ~/other") {
+		t.Errorf("second check: saved %v changed %v %q", f.saved, m.reposChanged, m.status)
 	}
 }
