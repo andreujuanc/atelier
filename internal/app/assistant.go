@@ -195,7 +195,7 @@ func (a *App) assistantSpec(ctx context.Context) (sandbox.Spec, error) {
 	spec := sandbox.Spec{
 		ID:      id,
 		Image:   img,
-		User:    fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()),
+		User:    sandboxUser(),
 		Workdir: dir,
 		NoPull:  true,
 		Env: map[string]string{
@@ -267,21 +267,13 @@ func (a *App) ensureAssistantSandbox(ctx context.Context, busy bool) (string, er
 	if err := os.WriteFile(a.assistantMarker(), []byte(a.now().UTC().Format(time.RFC3339)+"\n"), 0o600); err != nil {
 		return "", err
 	}
-	fresh := func() error {
-		if missing, err := sandbox.ImageMissing(ctx, a.docker(), spec.Image); err == nil && missing {
-			return assistantImageMissing(spec.Image)
-		}
+	seed := func() error {
 		return a.seedClaudeDirAt(a.Paths.AssistantClaudeDir(), []string{a.Paths.AssistantDir()}, "the assistant")
 	}
-	container, stale, err := sandbox.Ensure(ctx, a.docker(), spec, func(bool) bool { return busy }, fresh)
+	container, stale, err := a.ensureAgentContainer(ctx, a.docker(), spec, func(bool) bool { return busy }, seed,
+		func() error { return assistantImageMissing(spec.Image) }, "the assistant's container")
 	if err != nil {
-		if errors.Is(err, sandbox.ErrNotAgent) {
-			return "", err
-		}
-		if missing, ierr := sandbox.ImageMissing(ctx, a.docker(), spec.Image); ierr == nil && missing {
-			return "", assistantImageMissing(spec.Image)
-		}
-		return "", fmt.Errorf("the assistant's container (image %s): %w", spec.Image, err)
+		return "", err
 	}
 	if stale {
 		a.warnf("the assistant's container predates a change (image, paths, $HOME, $LANG, $LC_ALL, $TZ or $ATL_CONTEXT); it is replaced once the assistant is closed")
@@ -291,17 +283,8 @@ func (a *App) ensureAssistantSandbox(ctx context.Context, busy bool) (string, er
 
 // assistantImageMissing is the one line that says the assistant's image
 // is not on the Docker daemon, which atl does not pull for it.
-func assistantImageMissing(image string) error { return unpulledImageMissing(image, "the assistant") }
-
-// unpulledImageMissing is the one line that says the workspace's task
-// image is not on the Docker daemon, which atl does not pull for who (it
-// runs the image's claude with the token).
-func unpulledImageMissing(image, who string) error {
-	if sandbox.AtlImage(image) {
-		return missingImage(image, "default")
-	}
-	return errors.New("task image " + image + " (from $ATL_SANDBOX_IMAGE) is not on the Docker daemon, and atl does not pull it for " + who + " " +
-		"(it runs the image's claude): build it with " + sandbox.BuildImage + ", or pull it yourself")
+func assistantImageMissing(image string) error {
+	return unpulledImageMissing(image, "for the assistant (it runs the image's claude)")
 }
 
 // endAssistantProcs ends everything that runs in the assistant's container
@@ -466,7 +449,7 @@ func (a *App) leaveAssistantContainer(ctx context.Context, dir string) error {
 	} else if err != nil {
 		return err
 	}
-	if err := a.removeAssistantContainer(ctx); err != nil {
+	if err := a.removeAgentContainer(ctx, a.assistantID()); err != nil {
 		return fmt.Errorf("the assistant ran in its container, which can write to %s, and atl cannot make sure that container is gone (%s): "+
 			"start Docker so that atl removes it, then start the assistant again", dir, strings.Join(strings.Fields(err.Error()), " "))
 	}
@@ -485,24 +468,6 @@ func (a *App) leaveAssistantContainer(ctx context.Context, dir string) error {
 		return err
 	}
 	return os.Remove(marker)
-}
-
-// removeAssistantContainer removes the assistant's container (only atl's
-// own, see sandbox.Agent); one that is not there is fine.
-func (a *App) removeAssistantContainer(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-	defer cancel()
-	c, err := sandbox.Agent(ctx, a.docker(), a.assistantID())
-	if sandbox.IsNoSuch(err) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if _, err := a.docker()(ctx, "rm", "-f", c.ID); err != nil && !sandbox.IsNoSuch(err) {
-		return err
-	}
-	return nil
 }
 
 // quarantineAssistant moves everything in the assistant dir but

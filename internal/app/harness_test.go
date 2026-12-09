@@ -56,6 +56,10 @@ func TestHarnessProbeScript(t *testing.T) {
 	if got := harnessProbeArgs("c1", "/opt/p/bin"); !reflect.DeepEqual(got[:4], []string{"exec", "-e", "PATH=/opt/p/bin", "c1"}) || !reflect.DeepEqual(got[4:], args[2:]) {
 		t.Fatalf("with a project PATH: %q", got)
 	}
+	// An image's probe runs the same script.
+	if img := imageHarnessProbeArgs("i1", ""); args[4] != harnessProbeScript || !slices.Contains(img, harnessProbeScript) {
+		t.Fatalf("scripts differ: %q, %q", args, img)
+	}
 	bin := t.TempDir()
 	if err := os.WriteFile(filepath.Join(bin, "agy"), []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)

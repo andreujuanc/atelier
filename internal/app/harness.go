@@ -21,6 +21,12 @@ import (
 // the harness binaries found on PATH (harnessProbeArgs).
 const harnessProbe = "atl-harnesses"
 
+// harnessProbeScript prints, one per line, which of its arguments (the
+// harness binaries) are on PATH, with the run dir's bin first; it always
+// succeeds. harnessProbeArgs runs it in a task container,
+// imageHarnessProbeArgs in a throwaway container of an image.
+var harnessProbeScript = `PATH=` + filepath.Dir(sandbox.InBin) + `:$PATH; for b; do command -v "$b" >/dev/null 2>&1 && printf '%s\n' "$b"; done; exit 0`
+
 // harnessProbeArgs is the docker command (for App.Docker) that prints, one
 // per line, which harness binaries are on PATH in container. The PATH is
 // a session's (sandbox.ExecArgv): the project's (path, if not "") or the
@@ -31,8 +37,7 @@ func harnessProbeArgs(container, path string) []string {
 	if path != "" {
 		args = append(args, "-e", "PATH="+path)
 	}
-	args = append(args, container, "sh", "-c",
-		`PATH=`+filepath.Dir(sandbox.InBin)+`:$PATH; for b; do command -v "$b" >/dev/null 2>&1 && printf '%s\n' "$b"; done; exit 0`, harnessProbe)
+	args = append(args, container, "sh", "-c", harnessProbeScript, harnessProbe)
 	for _, h := range harness.All() {
 		args = append(args, h.Binary())
 	}

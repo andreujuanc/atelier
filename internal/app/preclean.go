@@ -358,16 +358,16 @@ func (a *App) startLearner(ctx context.Context, agent harness.Name) (learnerRun,
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := a.removeLearnerContainer(ctx); err != nil {
+	if err := a.removeAgentContainer(ctx, a.learnerID()); err != nil {
 		return nil, nil, fmt.Errorf("remove the learner's container of an earlier run: %w", err)
 	}
 	stop := func() {
-		err := a.removeLearnerContainer(ctx)
+		err := a.removeAgentContainer(ctx, a.learnerID())
 		if ctx.Err() != nil {
 			// Interrupted: a docker run ended meanwhile may still have
 			// made the container; look for it once more.
 			time.Sleep(learnerRetryWait)
-			err = errors.Join(err, a.removeLearnerContainer(ctx))
+			err = errors.Join(err, a.removeAgentContainer(ctx, a.learnerID()))
 		}
 		if err != nil {
 			a.warnf("learn: remove the learner's container %s: %v", sandbox.ContainerName(a.learnerID()), err)
@@ -377,25 +377,17 @@ func (a *App) startLearner(ctx context.Context, agent harness.Name) (learnerRun,
 	if err != nil {
 		return nil, nil, err
 	}
-	fresh := func() error {
-		if missing, err := sandbox.ImageMissing(ctx, a.docker(), spec.Image); err == nil && missing {
-			return unpulledImageMissing(spec.Image, "atl learn")
-		}
+	seed := func() error {
 		if agent == harness.Antigravity {
 			return a.seedLearnerAgyDir(a.Paths.LearnerAgyDir())
 		}
 		return a.seedLearnerClaudeDir(a.Paths.LearnerClaudeDir(), spec.Workdir)
 	}
-	container, _, err := sandbox.Ensure(ctx, a.docker(), spec, nil, fresh)
+	container, _, err := a.ensureAgentContainer(ctx, a.docker(), spec, nil, seed,
+		func() error { return unpulledImageMissing(spec.Image, "for atl learn (it runs the image's claude)") }, "the learner's container")
 	if err != nil {
 		stop()
-		if errors.Is(err, sandbox.ErrNotAgent) {
-			return nil, nil, err
-		}
-		if missing, ierr := sandbox.ImageMissing(ctx, a.docker(), spec.Image); ierr == nil && missing {
-			return nil, nil, unpulledImageMissing(spec.Image, "atl learn")
-		}
-		return nil, nil, fmt.Errorf("the learner's container (image %s): %w", spec.Image, err)
+		return nil, nil, err
 	}
 	if agent == harness.Antigravity {
 		// The image is there (the container is): asking it pulls nothing.
@@ -578,25 +570,6 @@ func (a *App) seedLearnerAgyDir(dir string) error {
 		if err := prepareAgyTokenMount(dir); err != nil {
 			return fmt.Errorf("the learner: Antigravity config dir: %w", err)
 		}
-	}
-	return nil
-}
-
-// removeLearnerContainer removes the learner's container (only atl's own,
-// see sandbox.Agent); one that is not there is fine. It runs on even when
-// ctx has ended (an interrupted atl learn).
-func (a *App) removeLearnerContainer(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-	defer cancel()
-	c, err := sandbox.Agent(ctx, a.docker(), a.learnerID())
-	if sandbox.IsNoSuch(err) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if _, err := a.docker()(ctx, "rm", "-f", c.ID); err != nil && !sandbox.IsNoSuch(err) {
-		return err
 	}
 	return nil
 }

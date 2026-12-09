@@ -569,7 +569,7 @@ func TestSetupTokenCustomImageNotPulled(t *testing.T) {
 	e.app.Docker = fd.run
 	e.app.Sandbox = &sandbox.Config{Image: "my-image"}
 	if _, err := e.app.SetupToken(context.Background(), func(*exec.Cmd) error { return nil }, noAsk(t)); err == nil ||
-		!strings.Contains(err.Error(), "my-image") || !strings.Contains(err.Error(), "does not pull it") {
+		!strings.Contains(err.Error(), "my-image") || !strings.Contains(err.Error(), "does not pull it (its claude makes the token): build it with "+sandbox.BuildImage) {
 		t.Errorf("custom image missing: %v", err)
 	}
 	if e.app.Tmux.HasSession(context.Background(), TokenSession) {

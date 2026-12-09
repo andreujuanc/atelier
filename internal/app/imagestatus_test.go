@@ -206,3 +206,20 @@ func TestMissingImageNamesImageBuild(t *testing.T) {
 		t.Errorf("project: %s", d)
 	}
 }
+
+// TestUnpulledImageMissing: the one line for an image atl does not pull
+// says for whom and why; atl's own image gets missingImage's line.
+func TestUnpulledImageMissing(t *testing.T) {
+	if err := unpulledImageMissing(sandbox.DefaultImage, "(x)"); err.Error() != missingImage(sandbox.DefaultImage, "default").Error() {
+		t.Errorf("atl's image: %v", err)
+	}
+	tail := ": build it with " + sandbox.BuildImage + ", or pull it yourself"
+	for err, want := range map[error]string{
+		assistantImageMissing("mine:1"):                                "for the assistant (it runs the image's claude)",
+		unpulledImageMissing("mine:1", "(its claude makes the token)"): "(its claude makes the token)",
+	} {
+		if want = "task image mine:1 (from $ATL_SANDBOX_IMAGE) is not on the Docker daemon, and atl does not pull it " + want + tail; err.Error() != want {
+			t.Errorf("got  %s\nwant %s", err, want)
+		}
+	}
+}

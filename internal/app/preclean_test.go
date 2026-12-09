@@ -534,7 +534,7 @@ func TestPrecleanSandbox(t *testing.T) {
 	// The image is never pulled: one missing is an error that says so.
 	fd.missing = map[string]bool{"task-image": true}
 	e.setStub(t, "mode", "")
-	if _, err := precleanRun(ctx, e.app, "b", ""); err == nil || !strings.Contains(err.Error(), "does not pull it for atl learn") {
+	if _, err := precleanRun(ctx, e.app, "b", ""); err == nil || !strings.Contains(err.Error(), "does not pull it for atl learn (it runs the image's claude): build it with "+sandbox.BuildImage) {
 		t.Errorf("image missing: %v", err)
 	}
 }

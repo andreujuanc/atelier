@@ -297,6 +297,17 @@ func missingImage(image, from string) error {
 	return errors.New("task image " + missingImageDetail(image, from))
 }
 
+// unpulledImageMissing is the one line that says the workspace's task
+// image is not on the Docker daemon, which atl does not pull (why: for
+// whom, and why not, e.g. "for atl learn (it runs the image's claude)").
+func unpulledImageMissing(image, why string) error {
+	if sandbox.AtlImage(image) {
+		return missingImage(image, "default")
+	}
+	return errors.New("task image " + image + " (from $ATL_SANDBOX_IMAGE) is not on the Docker daemon, and atl does not pull it " + why + ": " +
+		"build it with " + sandbox.BuildImage + ", or pull it yourself")
+}
+
 func missingImageDetail(image, from string) string {
 	if sandbox.AtlImage(image) {
 		return image + " is not on the Docker daemon (each task's sessions run in a container made from it); " +
@@ -481,23 +492,10 @@ func (a *App) ensureContainer(ctx context.Context, t *model.Task, img *launchIma
 		}
 		return a.docker()(ctx, args...)
 	}
-	fresh := func() error {
-		if sandbox.AtlImage(spec.Image) {
-			if missing, err := sandbox.ImageMissing(ctx, a.docker(), spec.Image); err == nil && missing {
-				return missingImage(spec.Image, "default")
-			}
-		}
-		return a.seedClaudeDir(t)
-	}
-	container, stale, err := sandbox.Ensure(ctx, run, spec, busy, fresh)
+	container, stale, err := a.ensureAgentContainer(ctx, run, spec, busy, func() error { return a.seedClaudeDir(t) },
+		func() error { return missingImage(spec.Image, from) }, "task container")
 	if err != nil {
-		if errors.Is(err, sandbox.ErrNotAgent) {
-			return "", err
-		}
-		if missing, ierr := sandbox.ImageMissing(ctx, a.docker(), spec.Image); ierr == nil && missing {
-			return "", missingImage(spec.Image, from)
-		}
-		return "", fmt.Errorf("task container (image %s): %w", spec.Image, err)
+		return "", err
 	}
 	if replaced {
 		a.CleanImages(ctx)
@@ -507,6 +505,56 @@ func (a *App) ensureContainer(ctx context.Context, t *model.Task, img *launchIma
 			t.Slug, sandbox.MountsVar, a.restartHint(t))
 	}
 	return container, nil
+}
+
+// ensureAgentContainer runs sandbox.Ensure (with run and busy) for one of
+// atl's containers (a task's, the assistant's or the learner's) and makes
+// what it fails with one line: a container that is not atl's own
+// (sandbox.ErrNotAgent) as it is, an image not on the Docker daemon as
+// missing says, anything else as what's (e.g. "task container"). A new
+// container is seeded (seed) once its image is known to be there when
+// docker run would not pull it (spec.NoPull, or atl's own image, built for
+// the user).
+func (a *App) ensureAgentContainer(ctx context.Context, run sandbox.Runner, spec sandbox.Spec, busy func(imageOnly bool) bool,
+	seed, missing func() error, what string) (container string, stale bool, err error) {
+	fresh := func() error {
+		if spec.NoPull || sandbox.AtlImage(spec.Image) {
+			if gone, err := sandbox.ImageMissing(ctx, a.docker(), spec.Image); err == nil && gone {
+				return missing()
+			}
+		}
+		return seed()
+	}
+	container, stale, err = sandbox.Ensure(ctx, run, spec, busy, fresh)
+	if err != nil {
+		if errors.Is(err, sandbox.ErrNotAgent) {
+			return "", false, err
+		}
+		if gone, ierr := sandbox.ImageMissing(ctx, a.docker(), spec.Image); ierr == nil && gone {
+			return "", false, missing()
+		}
+		return "", false, fmt.Errorf("%s (image %s): %w", what, spec.Image, err)
+	}
+	return container, stale, nil
+}
+
+// removeAgentContainer removes the container of id, one of atl's own (see
+// sandbox.Agent); one that is not there is fine. It runs on, for up to 30
+// s, even when ctx has ended (an interrupted atl learn).
+func (a *App) removeAgentContainer(ctx context.Context, id string) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	c, err := sandbox.Agent(ctx, a.docker(), id)
+	if sandbox.IsNoSuch(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if _, err := a.docker()(ctx, "rm", "-f", c.ID); err != nil && !sandbox.IsNoSuch(err) {
+		return err
+	}
+	return nil
 }
 
 // restartHint names how to restart t onto a new container now

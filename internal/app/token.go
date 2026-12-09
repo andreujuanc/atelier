@@ -232,7 +232,7 @@ func (a *App) tokenArgv(image, name string) []string {
 		return []string{"sh", "-c", tokenScript}
 	}
 	return []string{"sh", "-c", tokenContainerScript, "atl-token",
-		"docker", "run", "--rm", "-it", "--pull=never", "--name", name, "--user", fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()),
+		"docker", "run", "--rm", "-it", "--pull=never", "--name", name, "--user", sandboxUser(),
 		"-e", "TERM", "-e", "LANG", "-e", "HOME=/tmp", image, "claude", "setup-token"}
 }
 
@@ -258,11 +258,7 @@ func (a *App) checkTokenImage(ctx context.Context, h harness.Harness, maker stri
 	}
 	id, err := a.imageID(ctx, image)
 	if sandbox.IsNoSuch(err) {
-		if sandbox.AtlImage(image) {
-			return "", missingImage(image, "default")
-		}
-		return "", errors.New("task image " + image + " (from $ATL_SANDBOX_IMAGE) is not on the Docker daemon, and atl does not pull it " +
-			"(" + maker + "): build it with " + sandbox.BuildImage + ", or pull it yourself")
+		return "", unpulledImageMissing(image, "("+maker+")")
 	}
 	if err != nil {
 		return image, nil
