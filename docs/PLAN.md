@@ -179,12 +179,11 @@ func (s *Store) GetTaskBySlug(ctx, slug string) (*model.Task, error)
 func (s *Store) GetTaskBrief(ctx, id int64) / GetTaskBriefBySlug(ctx, slug) (*model.Task, error) // one query, Repos nil (statusline)
 func (s *Store) ResolveTask(ctx, ref string) (*model.Task, error) // exact slug, else numeric id, else unique slug prefix
 func (s *Store) ListTasks(ctx, statuses ...model.Status) ([]model.Task, error) // none = all; order: status order, updated_at desc
-func (s *Store) CreateTaskAutoPort(ctx, t *model.Task) error   // one tx: unique slug + free port + insert (used by NewTask)
+func (s *Store) CreateTaskAutoPort(ctx, t *model.Task) error   // one tx: unique slug (base, base-2, base-3 ...) + free port + insert (used by NewTask)
 func (s *Store) DeleteTask(ctx, id int64) error
 func (s *Store) AddTaskRepo(ctx, taskID int64, r model.TaskRepo) error // position = max+1; ErrDuplicate; ErrTaskClosed if task closed
 func (s *Store) SetTaskStatus(ctx, id int64, st model.Status) error // bumps updated_at
 func (s *Store) UpdateTaskTitle(ctx, id int64, title string) error  // title only (must be NormalizeTitle's output); bumps updated_at
-func (s *Store) UniqueSlug(ctx, base string) (string, error)   // base, base-2, base-3 ...
 func (s *Store) NextPortOffset(ctx) (int, error)               // lowest multiple of 100 not used by an Open() task
 // sessions
 func (s *Store) CreateSession(ctx, sess *model.Session) error  // sets ID, timestamps
@@ -204,7 +203,6 @@ func (s *Store) SetClaudeSessionID(ctx, id int64, cid string, at time.Time) erro
 func (s *Store) SetStateIf(ctx, id int64, from, to model.SessionState, at time.Time) (bool, error)
 func (s *Store) TouchSession(ctx, id int64, at time.Time) error
 func OpenWithTimeout(path string, busy time.Duration) (*Store, error)        // hook uses 500ms; Open = 3s
-func (s *Store) TouchTask(ctx, id int64) error                 // updated_at = now
 ```
 
 ### `internal/gitx` (all take a context; errors include git's stderr)
@@ -475,7 +473,7 @@ the harness's hooks file is re-written (`gen.WriteSettings`, `gen.WriteAgyHooks`
 instructions file (`CLAUDE.md`, `AGENTS.md`) is written only if missing.
 
 NewTask flow: validate title (collapse whitespace; non-empty; ≤ model.MaxTitleLen runes, same cap as rename); load project (if given) and merge repos (`--repo` overrides mode of a project repo or adds
-one); ≥1 repo required; every repo must be `gitx.IsRepo(Paths.RepoPath(name))`; slug = `UniqueSlug(Slugify(title))`
+one); ≥1 repo required; every repo must be `gitx.IsRepo(Paths.RepoPath(name))`; slug = `Slugify(title)`, else `-2`, `-3` ... until free
 (also must not exist on disk); port = `NextPortOffset`; mkdir task dir; for each rw repo: `gitx.Fetch` (skipped with
 `--no-fetch`), `base_branch` from the task's base ("" auto = gitx.IntegrationBranch: origin/dev → develop → default; ":default" = DefaultBranch; else explicit branch), `base_commit = RevParse("refs/remotes/origin/"+base_branch)`,
 `AddWorktree(repo, wt, "atl/<slug>", base_commit)` → on any failure roll back created worktrees + dir; write CLAUDE.md + settings.json; `CreateTask`

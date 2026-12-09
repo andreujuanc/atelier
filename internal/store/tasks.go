@@ -73,7 +73,7 @@ type Avoid struct {
 // CreateTaskAutoPort inserts t and its repos like CreateTask, but first
 // allocates, inside the same BEGIN IMMEDIATE transaction, the lowest port
 // offset free of this database's open tasks and of avoid.PortOffsets (as
-// NextPortOffset) and a unique slug derived from t.Slug (as UniqueSlug,
+// NextPortOffset) and a unique slug derived from t.Slug (as uniqueSlug,
 // also skipping the slugs avoid.SlugTaken reports), so concurrent callers
 // on this database never get the same slug or offset. It sets t.ID,
 // t.Slug, t.Branch ("atl/"+slug), t.PortOffset and timestamps.
@@ -427,20 +427,10 @@ func (s *Store) UpdateTaskTitle(ctx context.Context, id int64, title string) err
 		title, toMS(now()), id)
 }
 
-// TouchTask sets a task's updated_at to now.
-func (s *Store) TouchTask(ctx context.Context, id int64) error {
-	return s.execOne(ctx, "task", id, `UPDATE tasks SET updated_at = ? WHERE id = ?`, toMS(now()), id)
-}
-
-// UniqueSlug returns base if no task uses it, else the first free of
-// base-2, base-3, ... Results never exceed 40 chars: base is trimmed (along
-// with any trailing "-") to make room for the suffix.
-func (s *Store) UniqueSlug(ctx context.Context, base string) (string, error) {
-	return uniqueSlug(ctx, s.db, base, nil)
-}
-
-// uniqueSlug is UniqueSlug within q; a slug for which also (if not nil)
-// returns true is taken too.
+// uniqueSlug returns base if no task in q uses it, else the first free of
+// base-2, base-3, ...; a slug for which also (if not nil) returns true is
+// taken too. Results never exceed 40 chars: base is trimmed (along with any
+// trailing "-") to make room for the suffix.
 func uniqueSlug(ctx context.Context, q querier, base string, also func(string) (bool, error)) (string, error) {
 	taken := func(slug string) (bool, error) {
 		var one int

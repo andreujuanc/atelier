@@ -247,13 +247,13 @@ var migrationSteps = map[int]func(context.Context, *sql.Tx) error{
 	6: backfillNoteLinesV1, // v7
 }
 
-// DefaultBusyTimeout is how long Open waits on a locked database.
-const DefaultBusyTimeout = 3 * time.Second
+// defaultBusyTimeout is how long Open waits on a locked database.
+const defaultBusyTimeout = 3 * time.Second
 
 // Open opens (creating if needed) the database at path, creating its parent
 // directory, and applies pending migrations. It is
-// OpenWithTimeout(path, DefaultBusyTimeout).
-func Open(path string) (*Store, error) { return OpenWithTimeout(path, DefaultBusyTimeout) }
+// OpenWithTimeout(path, defaultBusyTimeout).
+func Open(path string) (*Store, error) { return OpenWithTimeout(path, defaultBusyTimeout) }
 
 // OpenWithTimeout is Open with an explicit busy timeout: how long a
 // statement waits for a lock held by another connection before failing

@@ -161,18 +161,6 @@ func TestTaskCRUD(t *testing.T) {
 	if err := s.SetTaskStatus(ctx, 9999, model.StatusActive); !errors.Is(err, ErrNotFound) {
 		t.Errorf("SetTaskStatus(9999) err = %v", err)
 	}
-
-	time.Sleep(5 * time.Millisecond)
-	if err := s.TouchTask(ctx, task.ID); err != nil {
-		t.Fatal(err)
-	}
-	g2, _ := s.GetTask(ctx, task.ID)
-	if !g2.UpdatedAt.After(g.UpdatedAt) {
-		t.Errorf("TouchTask did not bump updated_at")
-	}
-	if err := s.TouchTask(ctx, 9999); !errors.Is(err, ErrNotFound) {
-		t.Errorf("TouchTask(9999) err = %v", err)
-	}
 }
 
 func TestTaskValidation(t *testing.T) {
@@ -334,9 +322,9 @@ func TestUniqueSlug(t *testing.T) {
 	ctx := context.Background()
 	check := func(base, want string) {
 		t.Helper()
-		got, err := s.UniqueSlug(ctx, base)
+		got, err := uniqueSlug(ctx, s.db, base, nil)
 		if err != nil || got != want {
-			t.Errorf("UniqueSlug(%q) = %q, %v; want %q", base, got, err, want)
+			t.Errorf("uniqueSlug(%q) = %q, %v; want %q", base, got, err, want)
 		}
 	}
 	check("fix", "fix")
