@@ -528,7 +528,7 @@ func TestGateLandings(t *testing.T) {
 		t.Fatal(err)
 	}
 	in := hookInput(Input{Cwd: f.p.TaskDir("fix"), ToolName: "Write", ToolInput: json.RawMessage(`{"file_path":"` + link + `/a.md"}`)})
-	landings := containerLandings([]byte(in))
+	landings := landingsOf([]byte(in), partialInput)
 	found := false
 	for _, l := range landings {
 		found = found || l.Path == filepath.Join(f.p.RepoPath("docs"), "a.md")
@@ -803,7 +803,7 @@ func TestViaGateLongRequestLine(t *testing.T) {
 	odd := strings.Repeat("\x01", 16000) // \u0001 on the line: six bytes each
 	target := filepath.Join(f.p.RepoPath("docs"), odd)
 	in := hookInput(Input{SessionID: "s", Cwd: f.p.TaskDir("fix"), ToolName: "Write", ToolInput: json.RawMessage(`{"file_path":` + strconvQuote(target) + `}`)})
-	if l := containerLandings([]byte(in)); len(l) == 0 {
+	if l := landingsOf([]byte(in), partialInput); len(l) == 0 {
 		t.Fatal("no landings: the test does not make a long line")
 	}
 	r := hookVia(t, f, sock, EventPreToolUse, in, map[string]string{envContextVar: strings.Repeat("\x01", 8000), "ATL_LAUNCH": strings.Repeat("\x01", 8000)})

@@ -341,7 +341,7 @@ func typeErrorOnly(err error, data []byte) bool {
 	return !ok || json.Unmarshal(raw, &sid) == nil
 }
 
-// handleMain opens the store (unless d has one) and runs Handle, mapping its
+// handleMain opens the store (unless d has one) and runs d.handle, mapping its
 // result to the process exit code. For a SessionStart resolved to a task it
 // then writes the task context JSON to stdout (stdout is nil for callers
 // that must never print it). Without a database there is no task: it does

@@ -148,17 +148,12 @@ func pickEnv(env func(string) string, keys []string) map[string]string {
 	return m
 }
 
-// containerLandings resolves the targets of a PreToolUse input here, in the
-// task container, the way the ro guard does (targetForms, resolvePath): a
+// landingsOf resolves the targets of a PreToolUse input here, in the task
+// container, the way the ro guard does (targetForms, resolvePath): a
 // symlink that exists only in the container is followed by the guard too.
-// The input is read with partialInput, which takes the same keys
-// json.Unmarshal would and skips large values without keeping them.
-func containerLandings(data []byte) []sandbox.Landing {
-	return landingsOf(data, partialInput)
-}
-
-// landingsOf is containerLandings for input read with partial
-// (partialAgyInput for Antigravity's).
+// The input is read with partial (partialInput, or partialAgyInput for
+// Antigravity's), which takes the same keys json.Unmarshal would and skips
+// large values without keeping them.
 func landingsOf(data []byte, partial func([]byte) (Input, bool)) []sandbox.Landing {
 	in, ok := partial(data)
 	if !ok {

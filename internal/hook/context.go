@@ -238,19 +238,6 @@ const sandboxNote = "Sandbox: you run in the task's own container. " +
 	"goes in a Docker service. " +
 	"No git credentials here (`git push`, `gh` fail): use `atl push`, `atl fetch`."
 
-// renderContext renders the SessionStart task context, plain markdown of
-// at most contextMaxChars chars: the task block, then the environment
-// notes, the atl cheat sheet and the notes. envText (the raw ATL_CONTEXT
-// value) is sanitised and, if not blank, rendered as its own section after
-// ATL_PORT_OFFSET. The notes come last and get all the room the rest
-// leaves: when they do not fit, their END is kept (appended notes are the
-// newest), cut at a line start (or a rune boundary when one line is too
-// long) after a truncation marker; with less than contextMinNotes chars of
-// room for them, they are left out.
-func renderContext(t model.Task, notes string, p config.Paths, envText string, now time.Time) string {
-	return renderSandboxContext(t, notes, p, envText, false, nil, now)
-}
-
 // mountsLineMax bounds the line that names the host paths a sandboxed task
 // has read-only (see mountsLine): $ATL_SANDBOX_MOUNTS can list any number.
 const mountsLineMax = 240
@@ -286,19 +273,22 @@ func mountsLine(paths []string, limit int) string {
 	return ""
 }
 
-// renderSandboxContext is renderContext with, if sandboxed, the sandbox
-// note after ATL_PORT_OFFSET, followed by the line that names roMounts
-// (mountsLine, at most mountsLineMax bytes).
-func renderSandboxContext(t model.Task, notes string, p config.Paths, envText string, sandboxed bool, roMounts []string, now time.Time) string {
-	return renderStartContext(t, notes, p, envText, "", sandboxed, roMounts, now)
-}
-
-// renderStartContext is renderSandboxContext with the "User preferences"
-// section (prefsSection of snapshot, the injection snapshot) right after
-// the task block (and the mounts line), before the environment notes and
-// the notes. A task block too long to leave the other sections their room
-// (pathological: very many repos or long paths) is cut at a line end, its
-// ATL_PORT_OFFSET line kept, a "…" line in place of the rest.
+// renderStartContext renders the SessionStart task context, plain markdown
+// of at most contextMaxChars chars: the task block, then the environment
+// notes, the atl cheat sheet and the notes. envText (the raw ATL_CONTEXT
+// value) is sanitised and, if not blank, rendered as its own section after
+// ATL_PORT_OFFSET. If sandboxed, the sandbox note follows ATL_PORT_OFFSET,
+// then the line that names roMounts (mountsLine, at most mountsLineMax
+// bytes). The "User preferences" section (prefsSection of snapshot, the
+// injection snapshot) comes right after the task block (and the mounts
+// line), before the environment notes. A task block too long to leave the
+// other sections their room (pathological: very many repos or long paths)
+// is cut at a line end, its ATL_PORT_OFFSET line kept, a "…" line in place
+// of the rest. The notes come last and get all the room the rest leaves:
+// when they do not fit, their END is kept (appended notes are the newest),
+// cut at a line start (or a rune boundary when one line is too long) after
+// a truncation marker; with less than contextMinNotes chars of room for
+// them, they are left out.
 func renderStartContext(t model.Task, notes string, p config.Paths, envText, snapshot string, sandboxed bool, roMounts []string, now time.Time) string {
 	slug := oneLine(t.Slug)
 	branch := t.Branch
