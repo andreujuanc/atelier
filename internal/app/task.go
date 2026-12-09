@@ -276,7 +276,9 @@ func (a *App) NewTask(ctx context.Context, o NewTaskOpts) (*model.Task, error) {
 }
 
 // NormalizeBase validates a task base choice and returns it trimmed:
-// model.BaseAuto (""), model.BaseDefault (":default") or a branch name.
+// model.BaseAuto (""), model.BaseDefault (":default") or a branch name. A
+// branch name must be one git takes (gitx.ValidBranchName), not start with
+// "-", and be named as on origin (no refs/ or origin/ prefix).
 func NormalizeBase(base string) (string, error) {
 	base = strings.TrimSpace(base)
 	switch {
@@ -284,8 +286,8 @@ func NormalizeBase(base string) (string, error) {
 		return base, nil
 	case strings.HasPrefix(base, ":"):
 		return "", fmt.Errorf("invalid base %q (want %q, a branch name, or empty for auto)", base, model.BaseDefault)
-	case strings.HasPrefix(base, "-") || strings.ContainsAny(base, " \t\n~^:?*[\\") ||
-		strings.Contains(base, "..") || strings.HasPrefix(base, "refs/") || strings.HasPrefix(base, "origin/"):
+	case strings.HasPrefix(base, "-") || !gitx.ValidBranchName(base) ||
+		strings.HasPrefix(base, "refs/") || strings.HasPrefix(base, "origin/"):
 		return "", fmt.Errorf("invalid base branch %q (give the branch name as on origin, e.g. dev)", base)
 	}
 	return base, nil

@@ -12,7 +12,7 @@ atl never edits the canonical clones' checkouts. Each rw repo of a task is a wor
 |---|---|
 | `auto` (default) | `origin/dev`, else `origin/develop`, else origin's default branch |
 | `default` or `production` | origin's default branch |
-| any other name | `origin/<name>`; must exist in every rw repo or nothing is created |
+| any other name | `origin/<name>`; a name git takes for a branch, given as on origin (no `origin/` or `refs/` prefix), that must exist in every rw repo or nothing is created |
 
 The choice is stored on the task: repos added later resolve the same way. Each repo records
 its base: `atl pr` targets it, `atl diff` compares against the commit it started from,
