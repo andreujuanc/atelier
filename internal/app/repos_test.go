@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -578,6 +579,76 @@ func TestAddRepoLockWait(t *testing.T) {
 	unlock()
 	if _, err := addOneRepo(ctx, e.app, task.Slug, RepoArg{"api", model.ModeRO}, true); err == nil || !strings.Contains(err.Error(), "already has repo api") {
 		t.Fatalf("after unlock: %v", err)
+	}
+}
+
+// lockOpenTask (and lockTaskLaunches under it) holds the task's lock and
+// its launch lock until the func it returns is called, and leaves neither
+// held when it fails: a closed task, or a launch lock held elsewhere.
+func TestLockOpenTask(t *testing.T) {
+	e := newTaskEnv(t)
+	ctx := context.Background()
+	e.addRepo(t, "api", "main")
+	task, err := e.app.NewTask(ctx, NewTaskOpts{Title: "Locking", NoFetch: true, Repos: []RepoArg{{"api", model.ModeRO}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// held reports whether the task's lock and its launch lock are held.
+	held := func() (taskLock, launches bool) {
+		t.Helper()
+		try := func(lock func(context.Context, int64) (func(), error), id int64) bool {
+			cctx, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+			defer cancel()
+			unlock, err := lock(cctx, id)
+			if err != nil {
+				return true
+			}
+			unlock()
+			return false
+		}
+		return try(e.app.lockTask, task.ID), try(e.app.lockLaunches, task.ID)
+	}
+
+	got, unlock, err := e.app.lockOpenTask(ctx, task.Slug, "why")
+	if err != nil || got.ID != task.ID || got.Slug != task.Slug || len(got.Repos) != 1 {
+		t.Fatalf("open task: %+v, %v", got, err)
+	}
+	if tl, ll := held(); !tl || !ll {
+		t.Fatalf("while held: task lock %v, launch lock %v; want both", tl, ll)
+	}
+	unlock()
+	if tl, ll := held(); tl || ll {
+		t.Fatalf("after unlock: task lock %v, launch lock %v; want neither", tl, ll)
+	}
+
+	// A launch under way: it is waited for, then given up on with ctx.
+	unlockLaunch, err := e.app.launchLock(ctx, task.ID, syscall.LOCK_SH)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cctx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+	_, _, err = e.app.lockTaskLaunches(cctx, task.Slug)
+	cancel()
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("launch under way: %v, want deadline exceeded", err)
+	}
+	unlockLaunch()
+	if tl, ll := held(); tl || ll {
+		t.Fatalf("after a failed lock: task lock %v, launch lock %v; want neither", tl, ll)
+	}
+
+	if err := e.app.Store.SetTaskStatus(ctx, task.ID, model.StatusDone); err != nil {
+		t.Fatal(err)
+	}
+	want := fmt.Sprintf("task %s is done; why", task.Slug)
+	if _, _, err := e.app.lockOpenTask(ctx, task.Slug, "why"); err == nil || err.Error() != want {
+		t.Fatalf("closed task: %v, want %q", err, want)
+	}
+	if tl, ll := held(); tl || ll {
+		t.Fatalf("after refusing a closed task: task lock %v, launch lock %v; want neither", tl, ll)
+	}
+	if _, _, err := e.app.lockOpenTask(ctx, "no-such-task", "why"); err == nil {
+		t.Fatal("unknown task: no error")
 	}
 }
 

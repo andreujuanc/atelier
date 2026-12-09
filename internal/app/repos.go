@@ -63,6 +63,51 @@ func (a *App) lockLaunches(ctx context.Context, id int64) (func(), error) {
 	return a.launchLock(ctx, id, syscall.LOCK_EX)
 }
 
+// lockTaskLaunches resolves task ref and takes its lock (lockTask) and then
+// its launch lock exclusive (lockLaunches), so neither another operation on
+// the task nor a launch into it runs until the returned func releases both.
+// It returns the task re-read under them, so current. Nothing the caller
+// runs takes either lock again (flock is per open file: that would
+// deadlock).
+func (a *App) lockTaskLaunches(ctx context.Context, ref string) (*model.Task, func(), error) {
+	t, err := a.Store.ResolveTask(ctx, ref)
+	if err != nil {
+		return nil, nil, err
+	}
+	unlockTask, err := a.lockTask(ctx, t.ID)
+	if err != nil {
+		return nil, nil, err
+	}
+	unlockLaunches, err := a.lockLaunches(ctx, t.ID)
+	if err != nil {
+		unlockTask()
+		return nil, nil, err
+	}
+	unlock := func() {
+		unlockLaunches()
+		unlockTask()
+	}
+	if t, err = a.Store.GetTask(ctx, t.ID); err != nil {
+		unlock()
+		return nil, nil, err
+	}
+	return t, unlock, nil
+}
+
+// lockOpenTask is lockTaskLaunches for an open task: a closed one is
+// refused ("task <slug> is <status>; " and why), with both locks released.
+func (a *App) lockOpenTask(ctx context.Context, ref, why string) (*model.Task, func(), error) {
+	t, unlock, err := a.lockTaskLaunches(ctx, ref)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !t.Status.Open() {
+		unlock()
+		return nil, nil, fmt.Errorf("task %s is %s; %s", t.Slug, t.Status, why)
+	}
+	return t, unlock, nil
+}
+
 // launchLock takes task id's launch lock (see lockLaunches) of kind how.
 func (a *App) launchLock(ctx context.Context, id int64, how int) (func(), error) {
 	path, err := a.lockPath(fmt.Sprintf("task-%d.launch.lock", id))

@@ -80,28 +80,13 @@ func (a *App) RestartTask(ctx context.Context, ref string, force bool) (RestartR
 	if _, err := a.checkDocker(ctx); err != nil {
 		return res, err
 	}
-	t, err := a.Store.ResolveTask(ctx, ref)
-	if err != nil {
-		return res, err
-	}
-	unlock, err := a.lockTask(ctx, t.ID)
+	// A launch under way would use the container being removed: it ends
+	// first, and none starts until the restart is done (see lockLaunches).
+	t, unlock, err := a.lockOpenTask(ctx, ref, "only open tasks have a container to restart")
 	if err != nil {
 		return res, err
 	}
 	defer unlock()
-	// A launch under way would use the container being removed: it ends
-	// first, and none starts until the restart is done (see lockLaunches).
-	unlockLaunches, err := a.lockLaunches(ctx, t.ID)
-	if err != nil {
-		return res, err
-	}
-	defer unlockLaunches()
-	if t, err = a.Store.GetTask(ctx, t.ID); err != nil {
-		return res, err
-	}
-	if !t.Status.Open() {
-		return res, fmt.Errorf("task %s is %s; only open tasks have a container to restart", t.Slug, t.Status)
-	}
 	c, err := a.agentContainer(ctx, t)
 	if err != nil {
 		return res, fmt.Errorf("task %s: %w", t.Slug, err)
@@ -309,28 +294,13 @@ func (a *App) AddRepos(ctx context.Context, ref string, repos []RepoArg, o AddOp
 		}
 		wants = append(wants, want{name, mode})
 	}
-	t, err := a.Store.ResolveTask(ctx, ref)
-	if err != nil {
-		return nil, err
-	}
-	unlock, err := a.lockTask(ctx, t.ID)
+	// A launch under way has read the task's repos: it ends first, and
+	// none starts until the repo is in (see lockLaunches).
+	t, unlock, err := a.lockOpenTask(ctx, ref, "repos can only be added to open tasks")
 	if err != nil {
 		return nil, err
 	}
 	defer unlock()
-	// A launch under way has read the task's repos: it ends first, and
-	// none starts until the repo is in (see lockLaunches).
-	unlockLaunches, err := a.lockLaunches(ctx, t.ID)
-	if err != nil {
-		return nil, err
-	}
-	defer unlockLaunches()
-	if t, err = a.Store.GetTask(ctx, t.ID); err != nil {
-		return nil, err
-	}
-	if !t.Status.Open() {
-		return nil, fmt.Errorf("task %s is %s; repos can only be added to open tasks", t.Slug, t.Status)
-	}
 
 	// Check every repo before restarting anything. addRepoLocked checks
 	// each again (cheap git calls, no fetch): the restart may take a while,

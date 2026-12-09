@@ -89,28 +89,52 @@ func (a *App) openTranscript(t *model.Task, path string) (*os.File, error) {
 		// they could lead out of the dir it was checked in.
 		return nil, fmt.Errorf("%q is not a clean path; not read", path)
 	}
+	root, rel, ok := a.claudeRoot(t, path)
+	if !ok {
+		return nil, fmt.Errorf("%s is neither in the task's Claude dir nor in yours; not read", path)
+	}
+	return openUnder(root, rel)
+}
+
+// claudeRoot returns the Claude dir path is below, the task's or the
+// user's (the dirs openTranscript reads in), and path relative to it; ok
+// is false if neither. A dir counts as written and as resolved (its
+// symlinks followed: the dir itself is not the task's to swap); path is
+// taken lexically, as given.
+func (a *App) claudeRoot(t *model.Task, path string) (root, rel string, ok bool) {
 	for _, root := range []string{a.Paths.ClaudeDir(t.Slug), config.ClaudeConfigDir()} {
 		if root == "" {
 			continue
 		}
-		real, err := filepath.EvalSymlinks(root) // the dir itself is not the task's to swap
-		if err != nil {
-			real = root
+		forms := []string{root}
+		if real, err := filepath.EvalSymlinks(root); err == nil && real != root {
+			forms = append(forms, real)
 		}
-		for _, form := range []string{root, real} {
+		for _, form := range forms {
 			rel, err := filepath.Rel(form, path)
-			if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-				continue
+			if err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				return root, rel, true
 			}
-			d, err := nofollow.Open(real)
-			if err != nil {
-				return nil, err
-			}
-			defer d.Close()
-			return d.OpenFile(rel)
 		}
 	}
-	return nil, fmt.Errorf("%s is neither in the task's Claude dir nor in yours; not read", path)
+	return "", "", false
+}
+
+// openUnder opens rel (slash-separated) in a Claude or agy config dir root
+// through package nofollow: no symlink below root is followed, only a
+// regular file is read, and nothing blocks. Root itself is resolved first
+// (it is not the task's to swap).
+func openUnder(root, rel string) (*os.File, error) {
+	real, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		real = root
+	}
+	d, err := nofollow.Open(real)
+	if err != nil {
+		return nil, err
+	}
+	defer d.Close()
+	return d.OpenFile(rel)
 }
 
 // transcriptInfo is readTranscriptInfo of a session's transcript, opened
@@ -576,7 +600,7 @@ func (a *App) agyRoots(t *model.Task) []string {
 // that has one, and returns that root. The id came from a hook, so from
 // the task, and the task writes its agy dir: an id that is not
 // learn.AgyIDOK (a path, "..") is refused, and the file is opened through
-// package nofollow (openAgyFile).
+// package nofollow (openUnder).
 func (a *App) openAgyTranscript(t *model.Task, id string) (*os.File, string, error) {
 	rel := learn.AgyTranscriptRel(id)
 	if rel == "" {
@@ -586,30 +610,13 @@ func (a *App) openAgyTranscript(t *model.Task, id string) (*os.File, string, err
 		if root == "" {
 			continue
 		}
-		f, err := a.openAgyFile(root, rel)
+		f, err := openUnder(root, rel)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
 		return f, root, err
 	}
 	return nil, "", fmt.Errorf("no transcript of conversation %s in the task's agy dir or yours: %w", id, fs.ErrNotExist)
-}
-
-// openAgyFile opens rel (slash-separated) in agy config dir root through
-// package nofollow: no symlink below root is followed, only a regular
-// file is read, and nothing blocks. Root itself is resolved first (it is
-// not the task's to swap).
-func (a *App) openAgyFile(root, rel string) (*os.File, error) {
-	real, err := filepath.EvalSymlinks(root)
-	if err != nil {
-		real = root
-	}
-	d, err := nofollow.Open(real)
-	if err != nil {
-		return nil, err
-	}
-	defer d.Close()
-	return d.OpenFile(rel)
 }
 
 // agyTranscriptInfo is the transcriptInfo of agy conversation id of a
@@ -665,7 +672,7 @@ func (a *App) agyTitle(root, id string) string {
 	if !learn.AgyIDOK(id) {
 		return ""
 	}
-	f, err := a.openAgyFile(root, "antigravity-cli/annotations/"+id+".pbtxt")
+	f, err := openUnder(root, "antigravity-cli/annotations/"+id+".pbtxt")
 	if err != nil {
 		return ""
 	}

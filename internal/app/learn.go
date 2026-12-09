@@ -9,7 +9,6 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/andreujuanc/atelier/internal/config"
 	"github.com/andreujuanc/atelier/internal/harness"
 	"github.com/andreujuanc/atelier/internal/learn"
 	"github.com/andreujuanc/atelier/internal/model"
@@ -115,7 +114,7 @@ func (a *App) taskExtract(ctx context.Context, t *model.Task, sessions []model.S
 			seen[p] = true
 			files = append(files, learnFile{s.ID, p})
 			claudeIDs[strings.TrimSuffix(filepath.Base(p), ".jsonl")] = true
-			if r := a.claudeRootOf(t, p); r != "" {
+			if r, _, ok := a.claudeRoot(t, p); ok {
 				roots[r] = true
 			}
 		}
@@ -164,27 +163,6 @@ func (a *App) taskExtract(ctx context.Context, t *model.Task, sessions []model.S
 	return te, nil
 }
 
-// claudeRootOf returns the Claude dir (the task's or the user's, as
-// openTranscript allows) that path is in, "" if neither.
-func (a *App) claudeRootOf(t *model.Task, path string) string {
-	for _, root := range []string{a.Paths.ClaudeDir(t.Slug), config.ClaudeConfigDir()} {
-		if root == "" {
-			continue
-		}
-		forms := []string{root}
-		if real, err := filepath.EvalSymlinks(root); err == nil {
-			forms = append(forms, real)
-		}
-		for _, form := range forms {
-			rel, err := filepath.Rel(form, path)
-			if err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-				return root
-			}
-		}
-	}
-	return ""
-}
-
 // agyConversation is one agy conversation of a task's session and the agy
 // config dir its transcript is in.
 type agyConversation struct {
@@ -230,7 +208,7 @@ func (a *App) collectAgy(t *model.Task, sessions []model.Session, paths map[int6
 	for root := range roots {
 		h := &learn.AgyHistory{}
 		hists[root] = h
-		f, err := a.openAgyFile(root, learn.AgyHistoryRel)
+		f, err := openUnder(root, learn.AgyHistoryRel)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
@@ -245,7 +223,7 @@ func (a *App) collectAgy(t *model.Task, sessions []model.Session, paths map[int6
 		}
 	}
 	for _, cv := range convs {
-		f, err := a.openAgyFile(cv.root, learn.AgyTranscriptRel(cv.id))
+		f, err := openUnder(cv.root, learn.AgyTranscriptRel(cv.id))
 		if err != nil {
 			warn("session %d: conversation %s: %v", cv.session, cv.id, err)
 			continue

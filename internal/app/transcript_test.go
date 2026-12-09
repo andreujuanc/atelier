@@ -110,6 +110,61 @@ func TestTranscriptReadIsConfined(t *testing.T) {
 	read("a recorded path that is not clean")
 }
 
+// claudeRoot, the match openTranscript reads by and atl learn finds the
+// input history by, takes a path below the task's Claude dir or the
+// user's (as configured or resolved), and nothing else.
+func TestClaudeRoot(t *testing.T) {
+	e := newTaskEnv(t)
+	task := &model.Task{Slug: "boxed"}
+	taskDir := e.app.Paths.ClaudeDir(task.Slug)
+	userReal := filepath.Join(e.root, "user-claude")
+	userLink := filepath.Join(e.root, "user-claude-link")
+	for _, d := range []string{taskDir, userReal} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(userReal, userLink); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CLAUDE_CONFIG_DIR", userLink)
+
+	for _, c := range []struct {
+		path      string
+		root, rel string // root "" when not matched
+	}{
+		{filepath.Join(taskDir, "projects", "p", "s.jsonl"), taskDir, "projects/p/s.jsonl"},
+		{filepath.Join(taskDir, "history.jsonl"), taskDir, "history.jsonl"},
+		{filepath.Join(userLink, "projects", "s.jsonl"), userLink, "projects/s.jsonl"},
+		{filepath.Join(userReal, "projects", "s.jsonl"), userLink, "projects/s.jsonl"}, // the resolved dir
+		{taskDir + "/a/../b.jsonl", taskDir, "b.jsonl"},                                // lexical: openTranscript refuses it as unclean
+		{taskDir, "", ""},
+		{userReal, "", ""},
+		{taskDir + "/../x.jsonl", "", ""},
+		{taskDir + "/..", "", ""},
+		{taskDir + "x/s.jsonl", "", ""}, // a sibling sharing the prefix
+		{userReal + "x/s.jsonl", "", ""},
+		{filepath.Join(e.root, "elsewhere.jsonl"), "", ""},
+		{"projects/s.jsonl", "", ""}, // relative
+		{"", "", ""},
+	} {
+		root, rel, ok := e.app.claudeRoot(task, c.path)
+		if ok != (c.root != "") || root != c.root || rel != c.rel {
+			t.Errorf("claudeRoot(%q) = %q, %q, %v; want %q, %q", c.path, root, rel, ok, c.root, c.rel)
+		}
+	}
+
+	// With no user dir known, only the task's counts.
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	t.Setenv("HOME", "")
+	if root, _, ok := e.app.claudeRoot(task, filepath.Join(taskDir, "s.jsonl")); !ok || root != taskDir {
+		t.Errorf("no user dir: task's path: %q, %v", root, ok)
+	}
+	if _, _, ok := e.app.claudeRoot(task, filepath.Join(userReal, "s.jsonl")); ok {
+		t.Error("no user dir: the former user's path matched")
+	}
+}
+
 func writeTestFile(t *testing.T, path, content string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {

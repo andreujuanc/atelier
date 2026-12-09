@@ -234,28 +234,13 @@ func (a *App) RemoveRepos(ctx context.Context, ref string, names []string, o Rem
 		}
 		want = append(want, n)
 	}
-	t, err := a.Store.ResolveTask(ctx, ref)
-	if err != nil {
-		return nil, err
-	}
-	unlock, err := a.lockTask(ctx, t.ID)
+	// A launch under way has read the task's repos: it ends first, and
+	// none starts until the repos are out (see lockLaunches).
+	t, unlock, err := a.lockOpenTask(ctx, ref, "repos can only be removed from open tasks")
 	if err != nil {
 		return nil, err
 	}
 	defer unlock()
-	// A launch under way has read the task's repos: it ends first, and
-	// none starts until the repos are out (see lockLaunches).
-	unlockLaunches, err := a.lockLaunches(ctx, t.ID)
-	if err != nil {
-		return nil, err
-	}
-	defer unlockLaunches()
-	if t, err = a.Store.GetTask(ctx, t.ID); err != nil {
-		return nil, err
-	}
-	if !t.Status.Open() {
-		return nil, fmt.Errorf("task %s is %s; repos can only be removed from open tasks", t.Slug, t.Status)
-	}
 	if err := checkRemoveNames(t, want); err != nil {
 		return nil, err
 	}

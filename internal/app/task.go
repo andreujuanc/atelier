@@ -1005,28 +1005,15 @@ func (a *App) Cancel(ctx context.Context, ref string, force bool) (*model.Task, 
 // whose dir was deleted by hand are skipped by the dirty check but still
 // removed (pruned) so their branch is no longer "used by worktree".
 func (a *App) finish(ctx context.Context, ref string, force bool, to model.Status) (*model.Task, error) {
-	t, err := a.Store.ResolveTask(ctx, ref)
-	if err != nil {
-		return nil, err
-	}
 	// Under the per-task lock (held until the status is set) a concurrent
-	// AddRepos cannot add a worktree this call would not remove; re-read
-	// the task so its repo list is current. Nothing below takes the lock
-	// again (flock is per open file: that would deadlock).
-	unlock, err := a.lockTask(ctx, t.ID)
+	// AddRepos cannot add a worktree this call would not remove, and the
+	// task re-read under it has a current repo list. And no session is
+	// launched into it from here on (see lockLaunches).
+	t, unlock, err := a.lockTaskLaunches(ctx, ref)
 	if err != nil {
 		return nil, err
 	}
 	defer unlock()
-	// And no session is launched into it from here on (see lockLaunches).
-	unlockLaunches, err := a.lockLaunches(ctx, t.ID)
-	if err != nil {
-		return nil, err
-	}
-	defer unlockLaunches()
-	if t, err = a.Store.GetTask(ctx, t.ID); err != nil {
-		return nil, err
-	}
 	if err := a.finishTask(ctx, t, force, to); err != nil {
 		return nil, err
 	}
