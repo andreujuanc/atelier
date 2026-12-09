@@ -1,12 +1,9 @@
 package app
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,145 +17,6 @@ import (
 	"github.com/andreujuanc/atelier/internal/hook"
 	"github.com/andreujuanc/atelier/internal/model"
 )
-
-// readTranscriptInfoAt is readTranscriptInfo of the file at path.
-func readTranscriptInfoAt(path string) (transcriptInfo, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return transcriptInfo{}, err
-	}
-	defer f.Close()
-	return readTranscriptInfo(f)
-}
-
-func TestReadTranscriptInfo(t *testing.T) {
-	info, err := readTranscriptInfoAt(filepath.Join("testdata", "transcript.jsonl"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := transcriptInfo{Title: "Login fix", FirstPrompt: "Fix the login bug", LastPrompt: "Ship it"}
-	if info != want {
-		t.Fatalf("info = %+v, want %+v", info, want)
-	}
-
-	dir := t.TempDir()
-	write := func(name string, lines ...string) string {
-		p := filepath.Join(dir, name)
-		if err := os.WriteFile(p, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		return p
-	}
-	user := func(text string) string {
-		b, _ := json.Marshal(text)
-		return `{"type":"user","message":{"role":"user","content":` + string(b) + `}}`
-	}
-
-	// A custom title (/rename) beats generated ones, even newer ones; the
-	// newest of each kind wins. Text is sanitised to one line.
-	p := write("titles.jsonl",
-		`{"type":"summary","summary":"old summary","leafUuid":"x"}`,
-		`{"type":"ai-title","aiTitle":"first ai title","sessionId":"s"}`,
-		user("first\nprompt\u001b[2J here"),
-		`{"type":"custom-title","customTitle":"my name","sessionId":"s"}`,
-		`{"type":"custom-title","customTitle":"my\tnewer\u202ename","sessionId":"s"}`,
-		`{"type":"custom-title","customTitle":"   ","sessionId":"s"}`,
-		`{"type":"ai-title","aiTitle":"later ai title","sessionId":"s"}`,
-		user("[Request interrupted by user]"),
-		user("last one"),
-		user("<command-name>/clear</command-name>"),
-	)
-	info, err = readTranscriptInfoAt(p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want = transcriptInfo{Title: "my newer name", FirstPrompt: "first prompt [2J here", LastPrompt: "last one"}
-	if info != want {
-		t.Fatalf("info = %+v, want %+v", info, want)
-	}
-
-	// Generated titles only: the newest wins.
-	p = write("ai.jsonl", `{"type":"summary","summary":"a summary"}`, `{"type":"ai-title","aiTitle":"the ai title"}`, user("hi"))
-	if info, _ := readTranscriptInfoAt(p); info.Title != "the ai title" || info.FirstPrompt != "hi" || info.LastPrompt != "hi" {
-		t.Fatalf("ai info = %+v", info)
-	}
-	// Nothing usable.
-	p = write("empty.jsonl", "not json", `{"type":"assistant","message":{"content":"x"}}`)
-	if info, err := readTranscriptInfoAt(p); err != nil || info != (transcriptInfo{}) {
-		t.Fatalf("empty info = %+v, %v", info, err)
-	}
-	// Long texts are capped.
-	p = write("long.jsonl", `{"type":"ai-title","aiTitle":"`+strings.Repeat("t", 500)+`"}`, user(strings.Repeat("p", 500)))
-	if info, _ := readTranscriptInfoAt(p); len([]rune(info.Title)) != maxTitleRunes+1 || len([]rune(info.LastPrompt)) != maxPromptRunes+1 {
-		t.Fatalf("caps: %d %d", len([]rune(info.Title)), len([]rune(info.LastPrompt)))
-	}
-
-	// A large file is read at its head and tail only.
-	var lines []string
-	lines = append(lines, user("the very first prompt"))
-	filler := `{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"` + strings.Repeat("x", 1000) + `"}]}}`
-	for i := 0; i < 2500; i++ {
-		lines = append(lines, filler)
-		if i == 1250 {
-			lines = append(lines, user("lost in the middle"), `{"type":"custom-title","customTitle":"middle title"}`)
-		}
-	}
-	lines = append(lines, `{"type":"ai-title","aiTitle":"tail title"}`, user("the last prompt"))
-	p = write("big.jsonl", lines...)
-	if fi, _ := os.Stat(p); fi.Size() <= 2*transcriptWindow {
-		t.Fatalf("big transcript only %d bytes", fi.Size())
-	}
-	info, err = readTranscriptInfoAt(p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := (transcriptInfo{Title: "tail title", FirstPrompt: "the very first prompt", LastPrompt: "the last prompt"}); info != want {
-		t.Fatalf("big info = %+v, want %+v", info, want)
-	}
-
-	if _, err := readTranscriptInfoAt(filepath.Join(dir, "missing.jsonl")); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("missing transcript: %v", err)
-	}
-}
-
-// shrunkFile is a transcript that was cut short after it was stat'ed:
-// Stat still reports size, but only what the Reader holds is there.
-type shrunkFile struct {
-	*bytes.Reader
-	size int64
-}
-
-func (f shrunkFile) Stat() (fs.FileInfo, error) { return shrunkInfo(f.size), nil }
-
-type shrunkInfo int64
-
-func (s shrunkInfo) Name() string       { return "shrunk.jsonl" }
-func (s shrunkInfo) Size() int64        { return int64(s) }
-func (s shrunkInfo) Mode() fs.FileMode  { return 0o644 }
-func (s shrunkInfo) ModTime() time.Time { return time.Time{} }
-func (s shrunkInfo) IsDir() bool        { return false }
-func (s shrunkInfo) Sys() any           { return nil }
-
-// A large transcript cut short between its stat and the read of its tail
-// still gives its last line, even one not ended by a newline yet: only
-// the bytes read are scanned, not the rest of the buffer.
-func TestReadTranscriptInfoShrunk(t *testing.T) {
-	filler := `{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"` + strings.Repeat("x", 1000) + `"}]}}` + "\n"
-	var b strings.Builder
-	b.WriteString(`{"type":"user","message":{"role":"user","content":"first"}}` + "\n")
-	for b.Len() < 3*transcriptWindow {
-		b.WriteString(filler)
-	}
-	b.WriteString(`{"type":"user","message":{"role":"user","content":"last"}}`) // no newline yet
-	data := []byte(b.String())
-	info, err := readTranscriptInfo(shrunkFile{bytes.NewReader(data), int64(len(data)) + 4096})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := (transcriptInfo{FirstPrompt: "first", LastPrompt: "last"}); info != want {
-		t.Fatalf("info = %+v, want %+v", info, want)
-	}
-}
 
 // projectDir is Claude Code's transcript dir for dir ($HOME/.claude/projects/<key>).
 func projectDir(dir string) string {

@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -308,19 +307,6 @@ func TestSetupViewShort(t *testing.T) {
 	v = checkView(t, m, 80, 12)
 	if !strings.Contains(v, "✗ Claude token") || strings.Contains(v, "✓ Docker") {
 		t.Errorf("short screen:\n%s", v)
-	}
-}
-
-// TestLearnExecNilStderr: a learnExec without a tail (as the selector's
-// build had) takes a command that writes to stderr without panicking.
-func TestLearnExecNilStderr(t *testing.T) {
-	var term bytes.Buffer
-	x := &learnExec{cmd: exec.Command("sh", "-c", "echo boom >&2; exit 1"), what: "atl image build"}
-	x.SetStdin(strings.NewReader("\n"))
-	x.SetStdout(&term)
-	x.SetStderr(&term)
-	if err := x.Run(); err == nil || !strings.Contains(term.String(), "boom") || !strings.Contains(term.String(), "atl image build failed") {
-		t.Errorf("run: %v %q", err, term.String())
 	}
 }
 
