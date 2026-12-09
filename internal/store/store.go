@@ -227,6 +227,13 @@ INSERT INTO instance (id, token) VALUES (1, lower(hex(randomblob(6))));`,
   agent_id TEXT NOT NULL,
   PRIMARY KEY (session_id, agent_id)
 );`,
+	// v16: indexes for what Recover (every atl command, every few seconds
+	// in the TUI) and task creation look up, so they do not scan every
+	// session or task ever made: the live sessions (a partial index, only
+	// as large as they are; SQLite uses it for a query whose WHERE has the
+	// very same term, see liveState) and the tasks by status.
+	`CREATE INDEX sessions_live ON sessions(id) WHERE state IN ('running', 'waiting', 'idle');
+CREATE INDEX tasks_status ON tasks(status);`,
 }
 
 // maxSessionTranscripts caps the session_transcripts rows of one session

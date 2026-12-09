@@ -485,15 +485,21 @@ func (s *Store) NextPortOffset(ctx context.Context, reserved ...int) (int, error
 	return nextPortOffset(ctx, s.db, reserved)
 }
 
-func nextPortOffset(ctx context.Context, q querier, reserved []int) (int, error) {
+// openPortOffsetsQuery is nextPortOffset's query, the port offsets of the
+// open tasks, and its arguments.
+func openPortOffsetsQuery() (string, []any) {
 	var open []any
 	for _, st := range model.AllStatuses {
 		if st.Open() {
 			open = append(open, string(st))
 		}
 	}
-	rows, err := q.QueryContext(ctx,
-		`SELECT DISTINCT port_offset FROM tasks WHERE status IN (`+placeholders(len(open))+`)`, open...)
+	return `SELECT DISTINCT port_offset FROM tasks WHERE status IN (` + placeholders(len(open)) + `)`, open
+}
+
+func nextPortOffset(ctx context.Context, q querier, reserved []int) (int, error) {
+	query, args := openPortOffsetsQuery()
+	rows, err := q.QueryContext(ctx, query, args...)
 	if err != nil {
 		return 0, err
 	}

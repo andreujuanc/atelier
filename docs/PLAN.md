@@ -132,6 +132,7 @@ CREATE INDEX sessions_task ON sessions(task_id);
 -- migration v7: notes_line_authors(task_id FK ON DELETE CASCADE, line_hash BLOB, copy, author, at, PK (task_id, line_hash, copy)): who first wrote each notes line (see §7)
 -- migration v8: session_transcripts(session_id FK ON DELETE CASCADE, path, first_seen, PK (session_id, path)): every transcript file a session had (triggers on sessions.transcript_path + AddSessionTranscript; max 100 per session)
 -- migration v14: instance(id = 1, token): a random token naming the database; session windows are tagged @atl_session = <token>:<sessions.id> (Store.InstanceToken)
+-- migration v16: CREATE INDEX sessions_live ON sessions(id) WHERE state IN ('running', 'waiting', 'idle') (partial: live sessions only; queries spell the WHERE as store.liveState) and CREATE INDEX tasks_status ON tasks(status), for Recover's and task creation's lookups
 CREATE INDEX sessions_claude ON sessions(claude_session_id);
 ```
 

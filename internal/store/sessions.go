@@ -13,6 +13,14 @@ import (
 
 const sessionCols = `id, task_id, claude_session_id, tmux_target, name, state, created_at, last_event_at, transcript_path, background, launch_seq, harness`
 
+// liveState is the condition on sessions that a session is live (running,
+// waiting, idle). It is the WHERE of the partial index sessions_live
+// (migration v16) word for word: SQLite uses that index only for a query
+// whose WHERE has this very term, so a query for the live sessions uses
+// liveState (prefixed with the table's alias in a join), not its own
+// spelling of it.
+const liveState = `state IN ('running', 'waiting', 'idle')`
+
 func scanSession(sc scanner) (*model.Session, error) {
 	var ss model.Session
 	var state string
@@ -235,7 +243,7 @@ const atLaunch = `(? < 0 OR launch_seq <= ? + 1)`
 // session is live (running, waiting, idle) and still at launch (atLaunch).
 // A session atl itself stopped or ended is not: only a SessionStart (its
 // resume) makes it live again.
-const liveAtLaunch = `state IN ('running', 'waiting', 'idle') AND ` + atLaunch
+const liveAtLaunch = liveState + ` AND ` + atLaunch
 
 // hookStateChange is the condition (two arguments, both the launch) of the
 // state changes the hooks make (SetLiveState, OpenPrompt): liveAtLaunch,
@@ -270,11 +278,14 @@ type Launch struct {
 	Seq    int64
 }
 
+// launchedLiveQuery is ListLaunchedLive's query.
+const launchedLiveQuery = `SELECT id, tmux_target, launch_seq FROM sessions
+	WHERE ` + liveState + ` AND tmux_target != '' ORDER BY id`
+
 // ListLaunchedLive returns every live session (running, waiting, idle) that
 // has a recorded tmux target, with the launch it was observed at.
 func (s *Store) ListLaunchedLive(ctx context.Context) ([]Launch, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, tmux_target, launch_seq FROM sessions
-		WHERE state IN ('running', 'waiting', 'idle') AND tmux_target != '' ORDER BY id`)
+	rows, err := s.db.QueryContext(ctx, launchedLiveQuery)
 	if err != nil {
 		return nil, err
 	}
@@ -297,7 +308,7 @@ func (s *Store) ListLaunchedLive(ctx context.Context) ([]Launch, error) {
 // meanwhile is left alone. It reports whether the row changed.
 func (s *Store) MarkStoppedIfLaunch(ctx context.Context, l Launch, at time.Time) (bool, error) {
 	return s.changed(ctx, `UPDATE sessions SET state = 'stopped', last_event_at = ?, background = ''
-		WHERE id = ? AND state IN ('running', 'waiting', 'idle') AND tmux_target != ''
+		WHERE id = ? AND `+liveState+` AND tmux_target != ''
 		AND tmux_target = ? AND launch_seq = ?`, toMS(normTime(at)), l.ID, l.Target, l.Seq)
 }
 
@@ -310,6 +321,12 @@ type Unrecorded struct {
 	Seq        int64  // its launch sequence number
 }
 
+// unrecordedLaunchesQuery is ListUnrecordedLaunches's query.
+const unrecordedLaunchesQuery = `SELECT s.id, s.task_id, t.slug, s.name, s.launch_seq
+	FROM sessions s JOIN tasks t ON t.id = s.task_id
+	WHERE s.` + liveState + ` AND s.tmux_target = ''
+	AND (s.name != '' OR s.launch_seq > 0) ORDER BY s.id`
+
 // ListUnrecordedLaunches returns the live sessions (running, waiting, idle)
 // that atl made or claimed for a launch (they have a window name, or a
 // launch sequence number past 0) and whose window it has not recorded (an
@@ -317,10 +334,7 @@ type Unrecorded struct {
 // recorded the window. A row the hooks made for a Claude atl did not launch
 // has neither.
 func (s *Store) ListUnrecordedLaunches(ctx context.Context) ([]Unrecorded, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT s.id, s.task_id, t.slug, s.name, s.launch_seq
-		FROM sessions s JOIN tasks t ON t.id = s.task_id
-		WHERE s.state IN ('running', 'waiting', 'idle') AND s.tmux_target = ''
-		AND (s.name != '' OR s.launch_seq > 0) ORDER BY s.id`)
+	rows, err := s.db.QueryContext(ctx, unrecordedLaunchesQuery)
 	if err != nil {
 		return nil, err
 	}
@@ -342,7 +356,7 @@ func (s *Store) ListUnrecordedLaunches(ctx context.Context) ([]Unrecorded, error
 // left alone. It reports whether the row changed.
 func (s *Store) MarkStoppedIfUnrecorded(ctx context.Context, u Unrecorded, at time.Time) (bool, error) {
 	return s.changed(ctx, `UPDATE sessions SET state = 'stopped', last_event_at = ?, background = ''
-		WHERE id = ? AND state IN ('running', 'waiting', 'idle') AND tmux_target = '' AND launch_seq = ?`,
+		WHERE id = ? AND `+liveState+` AND tmux_target = '' AND launch_seq = ?`,
 		toMS(normTime(at)), u.ID, u.Seq)
 }
 
@@ -464,6 +478,11 @@ func (s *Store) MoveClaudeSessionID(ctx context.Context, from, to int64, cid str
 	return true, tx.Commit()
 }
 
+// endHookAgyQuery is EndHookAgySessions's statement (one argument: at).
+const endHookAgyQuery = `UPDATE sessions SET state = 'ended', last_event_at = ?, background = ''
+	WHERE harness = 'antigravity' AND ` + liveState + `
+	AND tmux_target = '' AND name = '' AND launch_seq = 0`
+
 // EndHookAgySessions ends (last_event_at = at, now if zero) the live
 // Antigravity sessions no atl window ever ran: rows an earlier atl's agy
 // hooks made (for a subagent's conversation, or a nested agy's) and that
@@ -472,9 +491,7 @@ func (s *Store) MoveClaudeSessionID(ctx context.Context, from, to int64, cid str
 // name, no window and launch sequence 0. Hooks make no such row any more.
 // It returns how many it ended.
 func (s *Store) EndHookAgySessions(ctx context.Context, at time.Time) (int64, error) {
-	res, err := s.db.ExecContext(ctx, `UPDATE sessions SET state = 'ended', last_event_at = ?, background = ''
-		WHERE harness = 'antigravity' AND state IN ('running', 'waiting', 'idle')
-		AND tmux_target = '' AND name = '' AND launch_seq = 0`, toMS(normTime(at)))
+	res, err := s.db.ExecContext(ctx, endHookAgyQuery, toMS(normTime(at)))
 	if err != nil {
 		return 0, err
 	}
@@ -490,7 +507,12 @@ const hookMadeClaude = `harness = 'claude' AND tmux_target = '' AND name = '' AN
 
 // hookClaudeRow is the condition on sessions for a live row the hooks made
 // (hookMadeClaude).
-const hookClaudeRow = `state IN ('running', 'waiting', 'idle') AND ` + hookMadeClaude
+const hookClaudeRow = liveState + ` AND ` + hookMadeClaude
+
+// endStaleHookQuery is EndStaleHookSessions's statement (two arguments: at,
+// before).
+const endStaleHookQuery = `UPDATE sessions SET state = 'ended', last_event_at = ?, background = ''
+	WHERE ` + hookClaudeRow + ` AND (last_event_at < ? OR claude_session_id = '')`
 
 // EndStaleHookSessions ends (last_event_at = at, now if zero) the live
 // Claude Code rows the hooks made (see hookClaudeRow) that had no event
@@ -500,9 +522,7 @@ const hookClaudeRow = `state IN ('running', 'waiting', 'idle') AND ` + hookMadeC
 // runs sets its row live again at its next prompt. It returns how many it
 // ended.
 func (s *Store) EndStaleHookSessions(ctx context.Context, before, at time.Time) (int64, error) {
-	res, err := s.db.ExecContext(ctx, `UPDATE sessions SET state = 'ended', last_event_at = ?, background = ''
-		WHERE `+hookClaudeRow+` AND (last_event_at < ? OR claude_session_id = '')`,
-		toMS(normTime(at)), toMS(before))
+	res, err := s.db.ExecContext(ctx, endStaleHookQuery, toMS(normTime(at)), toMS(before))
 	if err != nil {
 		return 0, err
 	}
