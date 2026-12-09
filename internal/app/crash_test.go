@@ -96,7 +96,8 @@ func TestCrashHelper(t *testing.T) {
 	}
 	defer st.Close()
 	a := &App{Paths: paths, Store: st, Tmux: &tmux.Client{Socket: os.Getenv("CRASHTEST_SOCK")}, Out: os.Stderr,
-		Now: time.Now, AtlBin: os.Getenv("CRASHTEST_ATLBIN"), CheckBin: anyBin}
+		Now: time.Now, AtlBin: os.Getenv("CRASHTEST_ATLBIN"), CheckBin: anyBin,
+		LookPath: binLookPath(filepath.Join(root, "bin"))} // newEnv's stub bin, as in the parent
 	ctx := context.Background()
 	op := strings.Split(opv, "\n")
 	switch op[0] {

@@ -278,9 +278,11 @@ func TestResumeUsesRecordedHarness(t *testing.T) {
 	}
 
 	// agy is gone altogether: the session is not resumed in claude; the
-	// window fails, and the session stays stopped (resumable).
+	// window fails, and the session stays stopped (resumable). The window's
+	// agy fails as "command not found" does rather than being removed, so an
+	// agy on the PATH of the machine the tests run on is not run instead.
 	e.crash(t)
-	if err := os.Remove(filepath.Join(winBin, "agy")); err != nil {
+	if err := os.WriteFile(filepath.Join(winBin, "agy"), []byte("#!/bin/sh\nexit 127\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	n, err := e.app.Resume(ctx, "t")

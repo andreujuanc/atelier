@@ -103,17 +103,22 @@ exec sleep 300
 		out:  out,
 		sock: sock,
 	}
-	// Harness binaries are looked for in the test's bin only (a test adds
-	// bin/agy), never in the PATH of the machine the tests run on.
-	e.app.LookPath = func(file string) (string, error) {
+	e.app.LookPath = binLookPath(bin)
+	e.startServer(t)
+	return e
+}
+
+// binLookPath is an App.LookPath that looks for harness binaries in the
+// test's bin only (a test adds bin/agy), never in the PATH of the machine the
+// tests run on (which may have a real claude or agy).
+func binLookPath(bin string) func(string) (string, error) {
+	return func(file string) (string, error) {
 		p := filepath.Join(bin, file)
 		if fi, err := os.Stat(p); err == nil && !fi.IsDir() {
 			return p, nil
 		}
 		return "", exec.ErrNotFound
 	}
-	e.startServer(t)
-	return e
 }
 
 // startServer starts the test tmux server with -f /dev/null (neither
