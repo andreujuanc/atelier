@@ -52,6 +52,7 @@ type Input struct {
 	ToolName         string          `json:"tool_name"`
 	ToolInput        json.RawMessage `json:"tool_input"`      // file_path / notebook_path
 	TranscriptPath   string          `json:"transcript_path"` // every event: the session's transcript JSONL
+	AgentID          string          `json:"agent_id"`        // tool events: the subagent making the call ("" for the main agent)
 	// BackgroundTasks (Stop) is the background work Claude still has in
 	// flight as it goes idle (absent from older Claude Code versions).
 	BackgroundTasks []BackgroundTask `json:"background_tasks"`
@@ -114,6 +115,11 @@ const (
 	EventSessionEnd       = "SessionEnd"
 	EventPreToolUse       = "PreToolUse"
 	EventPostToolUse      = "PostToolUse"
+	// EventPermissionRequest comes as a permission prompt is about to be
+	// shown (its hook prints nothing: any decision would answer the
+	// prompt); EventPostToolUseFailure after a tool call that failed.
+	EventPermissionRequest  = "PermissionRequest"
+	EventPostToolUseFailure = "PostToolUseFailure"
 	// EventAssistantGuard is the atelier assistant's PreToolUse guard (see
 	// assistant.go); it never opens the database.
 	EventAssistantGuard = "AssistantGuard"
@@ -125,7 +131,8 @@ const (
 func knownEvent(e string) bool {
 	switch e {
 	case EventSessionStart, EventUserPromptSubmit, EventNotification, EventStop,
-		EventSessionEnd, EventPreToolUse, EventPostToolUse:
+		EventSessionEnd, EventPreToolUse, EventPostToolUse,
+		EventPermissionRequest, EventPostToolUseFailure:
 		return true
 	}
 	return false
@@ -616,7 +623,7 @@ func (d db) handle(ctx context.Context, event string, in Input, env func(string)
 		exit, msg, err = d.guard(ctx, in, env)
 		return exit, msg, 0, err
 	case EventSessionStart, EventUserPromptSubmit, EventNotification, EventStop,
-		EventSessionEnd, EventPostToolUse:
+		EventSessionEnd, EventPostToolUse, EventPermissionRequest, EventPostToolUseFailure:
 		taskID, err = d.transition(ctx, event, in, env, now)
 		return 0, "", taskID, err
 	default:
@@ -748,7 +755,21 @@ func transcriptIn(dir, path string) error {
 
 // transitionState applies event's state change to session id; launch is
 // the session's launch the event's Claude was started at (envLaunch).
+//
+// A session is waiting while one of its agents (the main one, or one of
+// its subagents, which run at the same time) has a permission prompt open:
+// from its PermissionRequest until that agent runs a tool again (its
+// PostToolUse or PostToolUseFailure); a tool another agent runs meanwhile
+// leaves it waiting. A prompt denied with no later tool call of its agent
+// is forgotten at the end of the turn or the next prompt. A waiting set by
+// a permission Notification alone (from a Claude Code without the
+// PermissionRequest hook) ends at any tool call, as no prompt is recorded.
 func transitionState(ctx context.Context, event string, in Input, id, launch int64, st *store.Store, now time.Time) error {
+	if endsTurn(event, in) {
+		if err := st.ClearPrompts(ctx, id); err != nil {
+			return err
+		}
+	}
 	switch event {
 	case EventSessionStart:
 		if in.Source == "compact" || in.agy {
@@ -772,8 +793,10 @@ func transitionState(ctx context.Context, event string, in Input, id, launch int
 			return st.SetSessionState(ctx, id, model.StateWaiting, now)
 		}
 		return st.TouchSession(ctx, id, now)
-	case EventPostToolUse:
-		ok, err := st.SetStateIf(ctx, id, model.StateWaiting, model.StateRunning, now)
+	case EventPermissionRequest:
+		return st.OpenPrompt(ctx, id, in.AgentID, now)
+	case EventPostToolUse, EventPostToolUseFailure:
+		ok, err := st.ClosePrompt(ctx, id, in.AgentID, now)
 		if err != nil || ok {
 			return err
 		}
@@ -790,6 +813,22 @@ func transitionState(ctx context.Context, event string, in Input, id, launch int
 		return st.TouchSession(ctx, id, now)
 	}
 	return nil
+}
+
+// endsTurn reports whether event ends a session's turn or starts a new one,
+// so that no permission prompt of it can still be open. Antigravity has
+// none (no PermissionRequest).
+func endsTurn(event string, in Input) bool {
+	if in.agy {
+		return false
+	}
+	switch event {
+	case EventUserPromptSubmit, EventStop, EventSessionEnd:
+		return true
+	case EventSessionStart:
+		return in.Source != "compact"
+	}
+	return false
 }
 
 // isPermissionPrompt reports whether a Notification asks the user for a

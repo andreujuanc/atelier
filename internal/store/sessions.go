@@ -512,6 +512,42 @@ func (s *Store) TouchSession(ctx context.Context, id int64, at time.Time) error 
 		toMS(normTime(at)), id)
 }
 
+// OpenPrompt records that agent ("" for the main agent, else a subagent's
+// id) of session id has a permission prompt open, and sets the session
+// waiting (last_event_at = at, now if zero). The prompt is recorded first,
+// so a ClosePrompt of another agent running at the same time cannot set
+// the session running in between.
+func (s *Store) OpenPrompt(ctx context.Context, id int64, agent string, at time.Time) error {
+	if _, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO session_prompts (session_id, agent_id) VALUES (?, ?)`,
+		id, agent); err != nil {
+		return err
+	}
+	return s.SetSessionState(ctx, id, model.StateWaiting, at)
+}
+
+// ClosePrompt records that agent of session id ran a tool, so its
+// permission prompt, if it had one open, is answered; then, if no agent
+// of the session still has one open, it moves the session from waiting
+// to running (last_event_at = at, now if zero), reporting whether it did.
+// A waiting session without any prompt recorded (set waiting by a
+// Notification alone) is moved too. An unknown id is not an error.
+func (s *Store) ClosePrompt(ctx context.Context, id int64, agent string, at time.Time) (bool, error) {
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM session_prompts WHERE session_id = ? AND agent_id = ?`,
+		id, agent); err != nil {
+		return false, err
+	}
+	return s.changed(ctx, `UPDATE sessions SET state = 'running', last_event_at = ?, background = ''
+		WHERE id = ? AND state = 'waiting' AND NOT EXISTS (SELECT 1 FROM session_prompts WHERE session_id = ?)`,
+		toMS(normTime(at)), id, id)
+}
+
+// ClearPrompts forgets every permission prompt recorded open in session id
+// (see OpenPrompt): its turn ended or a new one started.
+func (s *Store) ClearPrompts(ctx context.Context, id int64) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM session_prompts WHERE session_id = ?`, id)
+	return err
+}
+
 // SetTranscriptPath records the Claude Code transcript file of a session
 // (reported by every SessionStart hook), leaving every other column
 // untouched.

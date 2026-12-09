@@ -6,7 +6,7 @@ Before every Claude launch, atl writes `<task dir>/.claude/settings.json`, merge
 already there (yours are kept). It adds:
 
 - hooks running `atl hook <event>` for SessionStart, UserPromptSubmit, Notification,
-  PostToolUse, Stop, SessionEnd and PreToolUse;
+  PermissionRequest, PostToolUse, PostToolUseFailure, Stop, SessionEnd and PreToolUse;
 - a `statusLine` running `atl statusline` (see below).
 
 Your global `~/.claude/settings.json` is only read, never written.
@@ -22,6 +22,13 @@ What the hooks do:
 
 - keep session state: `running`, `waiting` (permission prompt), `idle`, `ended`
   (`stopped` comes from crash recovery, see [tasks.md](tasks.md#crash-recovery));
+- a session is `waiting` from a permission prompt (PermissionRequest only records it: the
+  prompt shows as usual) until the agent that asked (the main agent or one of its
+  subagents) runs a tool again, and stays so while other agents run theirs; with prompts of
+  several agents open, until each has. A prompt denied without a later tool call of that
+  agent is forgotten at the end of the turn (Stop) or the next prompt. Tools one agent runs
+  in parallel (reads, searches, fetches) cannot be told apart: one of them finishing ends
+  that agent's prompt;
 - record each session's transcript path;
 - PreToolUse blocks Edit/Write/MultiEdit/NotebookEdit inside ro repos and inside the
   canonical clone of the task's rw repos (edits belong in the worktree).

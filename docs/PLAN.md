@@ -275,7 +275,9 @@ settings.json (atlBin quoted for shell):
   "Stop":             [{"hooks":[{"type":"command","command":"<atl> hook Stop"}]}],
   "SessionEnd":       [{"hooks":[{"type":"command","command":"<atl> hook SessionEnd"}]}],
   "PreToolUse":  [{"matcher":"Edit|Write|MultiEdit|NotebookEdit","hooks":[{"type":"command","command":"<atl> hook PreToolUse"}]}],
-  "PostToolUse": [{"hooks":[{"type":"command","command":"<atl> hook PostToolUse"}]}]
+  "PostToolUse": [{"hooks":[{"type":"command","command":"<atl> hook PostToolUse"}]}],
+  "PostToolUseFailure": [{"hooks":[{"type":"command","command":"<atl> hook PostToolUseFailure"}]}],
+  "PermissionRequest":  [{"hooks":[{"type":"command","command":"<atl> hook PermissionRequest"}]}]
 },
   "statusLine": {"type":"command","command":"<atl> statusline"}
 }
@@ -304,6 +306,7 @@ type Input struct {
     Message       string          `json:"message"`           // Notification
     NotificationType string       `json:"notification_type"` // Notification: permission_prompt | idle_prompt | ...
     ToolName      string          `json:"tool_name"`
+    AgentID       string          `json:"agent_id"`    // tool events: the subagent making the call ("" for the main agent)
     ToolInput     json.RawMessage `json:"tool_input"`  // file_path / notebook_path
 }
 func Main(args []string) int  // args = events after "hook"; reads os.Stdin, os.Getenv; returns exit code
@@ -321,10 +324,14 @@ State machine:
 | SessionStart | attach/create row, set `claude_session_id` (overwrite: `/clear` and resume may change it), state=idle |
 | UserPromptSubmit | running |
 | Notification | waiting **only for permission prompts**: `notification_type == "permission_prompt"`, or (type empty) message contains "permission" (case-insensitive). Idle notifications (`idle_prompt`, "waiting for your input") and others leave state unchanged (still bump `last_event_at`) |
-| PostToolUse | running **only if** current state is waiting (clears waiting after a permission prompt is answered) |
+| PermissionRequest | records a prompt open for the asking agent (`agent_id`, "" for the main agent; table `session_prompts`) and sets waiting; prints nothing, so the prompt shows as usual |
+| PostToolUse, PostToolUseFailure | the agent's prompt, if any, is answered; running **only if** current state is waiting and no agent has a prompt open (subagents run in parallel: another agent's tool leaves waiting). A waiting set by a Notification alone (no prompt recorded) clears on any tool |
 | Stop | idle |
 | SessionEnd | ended |
 | PreToolUse | ro guard only; no state change |
+
+UserPromptSubmit, Stop, SessionEnd and a SessionStart other than compact also forget the session's open prompts (one
+denied with no later tool call of its agent).
 
 Every event updates `last_event_at`. Unknown events: no-op, exit 0.
 

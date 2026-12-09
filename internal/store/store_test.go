@@ -1281,22 +1281,8 @@ func TestInstanceToken(t *testing.T) {
 
 	// A database from before v14 gets one when migrated.
 	old := filepath.Join(t.TempDir(), "atelier.db")
+	makeAtVersion(t, old, 13)
 	s3, err := Open(old)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s3.Close()
-	db, err := sql.Open("sqlite", old)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, q := range []string{"DROP TABLE instance", "PRAGMA user_version = 13"} {
-		if _, err := db.Exec(q); err != nil {
-			t.Fatal(err)
-		}
-	}
-	db.Close()
-	s3, err = Open(old)
 	if err != nil {
 		t.Fatal(err)
 	}

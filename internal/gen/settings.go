@@ -27,6 +27,8 @@ var hookEvents = []struct {
 	{"SessionEnd", ""},
 	{"PreToolUse", "Edit|Write|MultiEdit|NotebookEdit"},
 	{"PostToolUse", ""},
+	{"PostToolUseFailure", ""},
+	{"PermissionRequest", ""},
 }
 
 // ShellQuote quotes s as a single POSIX shell word using single quotes.

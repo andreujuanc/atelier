@@ -197,6 +197,9 @@ func TestTransitions(t *testing.T) {
 		{"posttool leaves running", model.StateRunning, EventPostToolUse, Input{ToolName: "Bash"}, model.StateRunning, true},
 		{"posttool leaves idle", model.StateIdle, EventPostToolUse, Input{ToolName: "Bash"}, model.StateIdle, true},
 		{"posttool leaves stopped", model.StateStopped, EventPostToolUse, Input{}, model.StateStopped, true},
+		{"permission request", model.StateRunning, EventPermissionRequest, Input{ToolName: "Bash", AgentID: "a1"}, model.StateWaiting, true},
+		{"posttool failure clears waiting", model.StateWaiting, EventPostToolUseFailure, Input{ToolName: "Bash"}, model.StateRunning, true},
+		{"posttool failure leaves idle", model.StateIdle, EventPostToolUseFailure, Input{ToolName: "Bash"}, model.StateIdle, true},
 		{"stop", model.StateRunning, EventStop, Input{}, model.StateIdle, true},
 		{"session end", model.StateIdle, EventSessionEnd, Input{Source: "exit"}, model.StateEnded, true},
 		{"session end from running", model.StateRunning, EventSessionEnd, Input{}, model.StateEnded, true},
@@ -233,6 +236,76 @@ func TestTransitions(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestPermissionPromptsPerAgent: a permission prompt keeps its session
+// waiting while other agents (subagents running in parallel, or the main
+// agent) run tools; only a tool call of the agent that asked ends it, and
+// a session goes running once no agent has a prompt open. The end of the
+// turn or a new prompt forgets the prompts; a compaction does not.
+func TestPermissionPromptsPerAgent(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	s := f.session(t, model.StateRunning, "cid")
+	env := envOf(map[string]string{"ATL_SESSION": itoa(s.ID), "ATL_TASK": "fix"})
+	// send hands Handle the hook input as Claude Code sends it.
+	send := func(event, agent, tool, extra string) {
+		t.Helper()
+		raw := `{"session_id":"cid","hook_event_name":"` + event + `","tool_name":"` + tool + `","tool_input":{"command":"x"}` + extra
+		if agent != "" {
+			raw += `,"agent_id":"` + agent + `","agent_type":"general-purpose"`
+		}
+		var in Input
+		if err := json.Unmarshal([]byte(raw+"}"), &in); err != nil {
+			t.Fatal(err)
+		}
+		in.Cwd = f.p.TaskDir("fix")
+		if exit, msg, err := Handle(ctx, event, in, env, f.st, f.p, now); exit != 0 || msg != "" || err != nil {
+			t.Fatalf("Handle(%s) = %d, %q, %v", event, exit, msg, err)
+		}
+	}
+	want := func(step string, st model.SessionState) {
+		t.Helper()
+		if g := f.get(t, s.ID).State; g != st {
+			t.Fatalf("%s: state = %s, want %s", step, g, st)
+		}
+	}
+
+	send(EventPermissionRequest, "a1", "Bash", `,"permission_suggestions":[]`)
+	want("subagent a1 asks", model.StateWaiting)
+	send(EventPostToolUse, "a2", "Read", `,"tool_use_id":"t2","tool_response":{}`)
+	want("subagent a2 ran a tool", model.StateWaiting)
+	send(EventPostToolUse, "", "Grep", `,"tool_use_id":"t3","tool_response":{}`)
+	want("the main agent ran a tool", model.StateWaiting)
+	send(EventNotification, "", "", `,"notification_type":"permission_prompt","message":"Claude needs your permission to use Bash"`)
+	want("the prompt's notification", model.StateWaiting)
+	send(EventPermissionRequest, "", "WebFetch", "")
+	send(EventPostToolUseFailure, "a1", "Bash", `,"tool_use_id":"t1","error":"exit 1","is_interrupt":false`)
+	want("a1's prompt answered, the main agent's open", model.StateWaiting)
+	send(EventPostToolUse, "", "WebFetch", `,"tool_use_id":"t4","tool_response":{}`)
+	want("every prompt answered", model.StateRunning)
+
+	// A compaction mid-turn keeps the prompts.
+	send(EventPermissionRequest, "a1", "Bash", "")
+	send(EventSessionStart, "", "", `,"source":"compact"`)
+	send(EventPostToolUse, "a2", "Read", "")
+	want("after a compaction", model.StateWaiting)
+
+	// The end of the turn forgets them (a prompt denied: no tool call).
+	send(EventStop, "", "", "")
+	want("stop", model.StateIdle)
+	send(EventUserPromptSubmit, "", "", "")
+	send(EventNotification, "", "", `,"notification_type":"permission_prompt"`)
+	send(EventPostToolUse, "a2", "Read", "")
+	want("a prompt from before the stop", model.StateRunning)
+
+	// So does a new prompt.
+	send(EventPermissionRequest, "a1", "Bash", "")
+	send(EventUserPromptSubmit, "", "", "")
+	want("prompt", model.StateRunning)
+	send(EventNotification, "", "", `,"notification_type":"permission_prompt"`)
+	send(EventPostToolUse, "a2", "Read", "")
+	want("a prompt from before the user's prompt", model.StateRunning)
 }
 
 func itoa(i int64) string { b, _ := json.Marshal(i); return string(b) }

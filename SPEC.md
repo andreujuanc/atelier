@@ -40,6 +40,7 @@ Every hook runs `atl hook <event>`, which reads the hook JSON from stdin (sessio
 - SessionStart → create/attach session row, state=idle, store session_id
 - UserPromptSubmit → running
 - Notification → waiting (needs my input)
+- PermissionRequest → waiting until the agent that asked (main agent or a subagent) runs a tool again (PostToolUse / PostToolUseFailure); tools of other agents leave it waiting
 - Stop → idle (turn finished)
 - SessionEnd → ended, for a live session of the Claude atl last launched for it (`ATL_LAUNCH`); a session atl stopped or ended itself, or launched again since, keeps its state (its old Claude, killed, ending late)
 - PreToolUse on Edit|Write|MultiEdit|NotebookEdit → block (exit code 2 + message) if the target path is inside any ro repo path. This enforces read-only.

@@ -21,7 +21,7 @@ Resume point for the orchestrator. Spec: `SPEC.md`. Plan: `docs/PLAN.md`.
 - Module path `github.com/andreujuanc/atelier`; cobra for CLI (interspersed flags), BurntSushi/toml, bubbletea v1.
 - tmux windows tagged with `@atl_session=<instance token>:<sessions.id>` (token: random per database, `instance` table, migration v14; bare ids from older atl count only on the workspace's own default server); liveness checks use the tag (window ids get reused).
 - Hook ↔ session mapping via `ATL_SESSION`/`ATL_TASK` env set on the tmux window; fallback by claude session id, then cwd.
-- Extra `PostToolUse` hook clears `waiting` → `running` after a permission prompt is answered.
+- Extra `PostToolUse` hook clears `waiting` → `running` after a permission prompt is answered. (2026-12) `PermissionRequest` records the asking agent's prompt (migration v15, `session_prompts`); a `PostToolUse`/`PostToolUseFailure` of that agent answers it, and `waiting` ends only once no agent of the session has one open (parallel subagents).
 - ro guard fails open on internal errors (spec: never block on errors except the guard itself).
 - Worktrees created even for `--backlog` tasks; branches kept on done/cancel; task dir removed only if empty.
 - Port offset = lowest free multiple of 100 among open (backlog/active/review) tasks.

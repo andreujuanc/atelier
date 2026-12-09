@@ -218,6 +218,15 @@ CREATE INDEX learning_skips_task ON learning_skips(task_id);`,
   token TEXT NOT NULL
 );
 INSERT INTO instance (id, token) VALUES (1, lower(hex(randomblob(6))));`,
+	// v15: the agents of a Claude Code session with a permission prompt
+	// open (agent_id: a subagent's id, "" for the main agent; see
+	// Store.OpenPrompt): the session stays waiting until each of them
+	// runs a tool again.
+	`CREATE TABLE session_prompts (
+  session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  agent_id TEXT NOT NULL,
+  PRIMARY KEY (session_id, agent_id)
+);`,
 }
 
 // maxSessionTranscripts caps the session_transcripts rows of one session
