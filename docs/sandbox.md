@@ -51,8 +51,10 @@ At the same paths as on the host:
   `~/.gemini/antigravity-cli/antigravity-oauth-token`), only while there is one;
 - the paths in `[sandbox] mounts`, read-only.
 
-It does not see: the Docker socket, your SSH agent, other repos, other tasks, your Claude
+It does not see: the Docker socket, your SSH agent, other repos, other tasks' files, your Claude
 or Antigravity config dir, atelier's database, state dir (logs) or config dir (projects).
+Other containers on Docker's default bridge, other tasks' included, are reachable on the network
+([What the sandbox does not do yet](#what-the-sandbox-does-not-do-yet)).
 
 ## Lifecycle
 
@@ -428,6 +430,16 @@ complete list of atl commands the session may run (`atl note`, `atl notes`, `atl
   Read what you paste into a shell.
 - No BuildKit.
 - Tasks can bind any free host port; no network egress policy.
+- Tasks share Docker's default bridge network: a task's container (and the containers it
+  starts with default networking) can reach any port that a container on the default bridge
+  listens on: other tasks' containers, the assistant's, and your own started without
+  `--network` (such as a dev server or database on `0.0.0.0`). A task's compose networks are
+  its own: other tasks reach their services only through ports published on the host.
+- Bind mounts keep setuid and device files: a task, as root in its container, can leave a
+  setuid-root program or a device node in its task dir, on your file system. Whoever runs such
+  a program, you included, runs it as root, and whoever can open such a node gets that device.
+  Keep the workspace closed to other users (`chmod 700`), put it on a file system mounted
+  `nosuid,nodev`, and do not run programs from a task dir you have not checked.
 - Container names outside the `atl_<6 hex>` pattern are free: a task can take the name a compose project
   on the host would give a container (`shop-db-1`), so that project's `up` fails. Denial of service
   only: compose finds its containers by label, not name.

@@ -65,7 +65,7 @@ func outsideSandbox(what string) error {
 // the host paths of
 // $ATL_SANDBOX_MOUNTS (sandbox.ROMounts), read-only. The run dir, with the
 // gate's sockets and the atl binary, is at sandbox.RunMount. It does not see the
-// host's Docker socket, the SSH agent, other repos, other tasks, the user's
+// host's Docker socket, the SSH agent, other repos, other tasks' dirs, the user's
 // Claude config dir (login, other sessions' transcripts), nor atelier's
 // database, state or config dirs: atl in there (hooks, status line, notes,
 // push, fetch) asks the task's gate, which answers for this task only (see
