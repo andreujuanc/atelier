@@ -409,9 +409,10 @@ func decodeAnswer(env envelope, key string, v any, filled func() bool) error {
 // in stdout, the last line that is one (lines before it, warnings say,
 // are skipped): its structured_output, result text, total_cost_usd and
 // usage. A result that is an error (is_error) is a *ResultError of
-// "claude", with its text.
+// "claude", with its text. Each line decodes into a fresh value, so no
+// field of a line after the result leaks into it.
 func readClaude(stdout []byte) (envelope, error) {
-	var env struct {
+	type claudeResult struct {
 		Type             string          `json:"type"`
 		IsError          bool            `json:"is_error"`
 		Subtype          string          `json:"subtype"`
@@ -420,6 +421,7 @@ func readClaude(stdout []byte) (envelope, error) {
 		TotalCostUSD     float64         `json:"total_cost_usd"`
 		Usage            json.RawMessage `json:"usage"`
 	}
+	var env claudeResult
 	found := false
 	lines := bytes.Split(bytes.TrimSpace(stdout), []byte("\n"))
 	for i := len(lines) - 1; i >= 0 && !found; i-- {
@@ -427,9 +429,9 @@ func readClaude(stdout []byte) (envelope, error) {
 		if len(line) == 0 || line[0] != '{' {
 			continue
 		}
-		env.Type = ""
-		if json.Unmarshal(line, &env) == nil && env.Type == "result" {
-			found = true
+		var c claudeResult
+		if json.Unmarshal(line, &c) == nil && c.Type == "result" {
+			env, found = c, true
 		}
 	}
 	if !found {

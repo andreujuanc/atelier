@@ -156,6 +156,10 @@ func TestParsePreclean(t *testing.T) {
 		{"wrong shape", result(`"structured_output":{"items":[]}`), "structured output is not"},
 		{"wrong types", result(`"structured_output":{"occurrences":"none"}`), "structured output is not"},
 		{"an error", `{"type":"result","is_error":true,"total_cost_usd":0.5,"result":"Not logged in · Please run /login"}`, "claude: Not logged in"},
+		{"an error with a line after it", `{"type":"result","is_error":true,"subtype":"error_max_turns","total_cost_usd":0.5}` + "\n" +
+			`{"type":"log","result":"stale"}`, "claude: error_max_turns"},
+		{"no answer with a line after it", result(`"result":""`) + "\n" + `{"type":"x","structured_output":` + occ + `,"total_cost_usd":"bad"}`,
+			"no {\"occurrences\""},
 	}
 	for _, c := range bad {
 		res, err := ParsePreclean([]byte(c.out))
