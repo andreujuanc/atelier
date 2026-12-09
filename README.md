@@ -579,8 +579,8 @@ Every merge to `main` that changes more than docs is released automatically by
 4. `tag-base`: tags the base image `:<tag>` and `:latest`, once the release is out.
 
 `VERSION` holds MAJOR.MINOR (`0.1`), and each release takes the next patch number. To start
-`v0.2.0`, raise `VERSION` in a PR. Docker's actions run pinned by commit, and the QEMU and
-BuildKit images they start by digest: update them deliberately.
+`v0.2.0`, raise `VERSION` in a PR. The workflows' actions run pinned by commit, and the QEMU
+and BuildKit images they start by digest: update them deliberately.
 
 **Once, at the first release:** GHCR makes a new package private, so the first run fails at
 "Pullable anonymously". Make it public, then re-run the workflow (it reuses the pushed image):

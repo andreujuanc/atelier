@@ -343,7 +343,7 @@ func TestAgyVersionExtraction(t *testing.T) {
 // TestSingleSources: what atl's Go code, the scripts and the workflows
 // must say alike: the Antigravity CLI's manifests (image.AgyManifests) in
 // the task layer, the base image's repository (image.Repository) in
-// release.yml; and the workflows run docker's actions pinned by commit.
+// release.yml; and every workflow runs its actions pinned by commit.
 func TestSingleSources(t *testing.T) {
 	read := func(f string) string {
 		t.Helper()
@@ -360,15 +360,54 @@ func TestSingleSources(t *testing.T) {
 	if len(m) != 1 || m[0][1] != image.Repository {
 		t.Errorf("release.yml's BASE_IMAGE %q, want one: image.Repository %s", m, image.Repository)
 	}
-	uses := regexp.MustCompile(`(?m)^\s*(?:-\s+)?uses:\s*(docker/\S+)`)
-	pinned := regexp.MustCompile(`^docker/[a-z-]+@[0-9a-f]{40}$`)
-	for _, f := range []string{"release.yml", "image.yml", "ci.yml"} {
-		for _, u := range uses.FindAllStringSubmatch(read(filepath.Join(".github", "workflows", f)), -1) {
-			if !pinned.MatchString(u[1]) {
-				t.Errorf("%s: %s is not pinned by commit", f, u[1])
-			}
+	workflows, err := filepath.Glob(filepath.Join("..", ".github", "workflows", "*.y*ml"))
+	if err != nil || len(workflows) == 0 {
+		t.Fatalf("no workflows (%v)", err)
+	}
+	actions := 0
+	for _, w := range workflows {
+		f := filepath.Base(w)
+		all, unpinned := workflowActions(read(filepath.Join(".github", "workflows", f)))
+		actions += len(all)
+		for _, u := range unpinned {
+			t.Errorf("%s: %s is not pinned by commit", f, u)
 		}
 	}
+	if actions == 0 {
+		t.Error("no action found in the workflows")
+	}
+	// The check itself: a tag, a branch or a short SHA is no pin; a
+	// workflow of this repository (./) needs none.
+	for _, c := range []struct {
+		uses   string
+		pinned bool
+	}{
+		{"      - uses: actions/checkout@v4", false},
+		{"        uses: docker/login-action@master", false},
+		{"      - uses: actions/setup-go@40f1582 # v5.6.0", false},
+		{"      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0", true},
+		{"      - uses: actions/upload-artifact/merge@11d5960a326750d5838078e36cf38b85af677262", true},
+		{"    uses: ./.github/workflows/ci.yml", true},
+	} {
+		if all, unpinned := workflowActions(c.uses + "\n"); len(all) != 1 || (len(unpinned) == 0) != c.pinned {
+			t.Errorf("%q: actions %q, unpinned %q", c.uses, all, unpinned)
+		}
+	}
+}
+
+// workflowActions returns the actions a workflow uses (its steps' and its
+// jobs' uses:) and, of those, the ones neither pinned by a full commit SHA
+// nor of this repository (./).
+func workflowActions(workflow string) (all, unpinned []string) {
+	uses := regexp.MustCompile(`(?m)^\s*(?:-\s+)?uses:\s*(\S+)`)
+	pinned := regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40}$`)
+	for _, u := range uses.FindAllStringSubmatch(workflow, -1) {
+		all = append(all, u[1])
+		if !strings.HasPrefix(u[1], "./") && !pinned.MatchString(u[1]) {
+			unpinned = append(unpinned, u[1])
+		}
+	}
+	return all, unpinned
 }
 
 // TestBaseKey: .github/base-key.sh keys the base image by what its stage

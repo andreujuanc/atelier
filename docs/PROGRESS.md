@@ -167,6 +167,6 @@ Decisions:
 | Onboarding: `atl workspace new` next steps, TUI workspace creation with agents, setup checklist (`g`/`I`/`T`/`H`), build offer when the image is missing | done (docs/workspaces.md) |
 
 Decisions:
-- The release job holds the signing key and runs no third-party action; docker's actions are pinned by commit, QEMU and BuildKit images by digest.
+- The release job holds the signing key and runs no third-party action; every workflow's actions (GitHub's and docker's) are pinned by commit, QEMU and BuildKit images by digest.
 - The base is reused while its stage is unchanged: a release does not make every user pull ~600 MB and rebuild. Upstream updates (Debian, Node.js) need a change to the stage.
 - Task containers keep the image they were made from (the spec names the image, not its ID); a rebuild reaches a task once its container is replaced (docs/sandbox.md, Lifecycle).

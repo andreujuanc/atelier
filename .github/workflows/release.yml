@@ -59,7 +59,7 @@ jobs:
     outputs:
       digest: ${{ steps.result.outputs.digest }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
       - name: Content key
@@ -103,7 +103,7 @@ jobs:
           tags: ${{ env.BASE_IMAGE }}:key-${{ steps.key.outputs.key }}
           labels: dev.atelier.base-key=${{ steps.key.outputs.key }}
       - if: steps.reuse.outputs.digest == ''
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
         with:
           subject-name: ${{ env.BASE_IMAGE }}
           subject-digest: ${{ steps.build.outputs.digest }}
@@ -138,11 +138,11 @@ jobs:
     outputs:
       tag: ${{ steps.version.outputs.tag }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0 # the tags, to number the release
           persist-credentials: false
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: go.mod
           cache: false # a release builds from nothing cached
@@ -184,7 +184,7 @@ jobs:
           rm -f "$key"
       # Not what atl checks (that is the signature), but anyone can check
       # it with `gh attestation verify`.
-      - uses: actions/attest-build-provenance@v2
+      - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
         with:
           subject-path: dist/atl-linux-*
       - name: Publish
