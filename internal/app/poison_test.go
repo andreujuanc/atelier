@@ -8,7 +8,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/andreujuanc/atelier/internal/config"
+	"github.com/andreujuanc/atelier/internal/gitx"
 	"github.com/andreujuanc/atelier/internal/model"
 	"github.com/andreujuanc/atelier/internal/sandbox"
 )
@@ -318,4 +321,19 @@ func errorString(err error) string {
 		return "nil"
 	}
 	return err.Error()
+}
+
+// TestRefusalLogClock: noteRefusal stamps its refused.log line with the
+// App's clock, not the wall clock.
+func TestRefusalLogClock(t *testing.T) {
+	at := time.Date(2001, 2, 3, 4, 5, 6, 0, time.FixedZone("x", 3600))
+	a := &App{Paths: config.Paths{StateDir: filepath.Join(t.TempDir(), "state")}, Now: func() time.Time { return at }}
+	refused := &gitx.RefusedError{Dir: "/r", Hazard: gitx.Hazard{Key: "core.fsmonitor", Value: "x"}}
+	if err := a.noteRefusal("api", "git fetch", refused); err != refused {
+		t.Fatalf("noteRefusal: %v", err)
+	}
+	log, err := os.ReadFile(a.Paths.RefusalLog())
+	if want := "2001-02-03T03:05:06Z repo api: refused git fetch in /r: "; err != nil || !strings.HasPrefix(string(log), want) {
+		t.Errorf("refusal log %q (%v), want it to start with %q", log, err, want)
+	}
 }
