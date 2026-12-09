@@ -562,6 +562,12 @@ func TestROGuard(t *testing.T) {
 		{"bare tilde is home, allowed", "file_path", "~", taskDir, taskEnv, false, false},
 		{"tilde literal under cwd", "file_path", "~/a.md", filepath.Join(taskDir, "tilde"), taskEnv, true, false},
 		{"tilde into rw canonical blocked", "file_path", "~/repos/api/main.go", taskDir, taskEnv, true, false},
+		// On a case-insensitive file system these land in the clones.
+		{"case-variant repo name into ro", "file_path", filepath.Join(f.p.Repos, "DOCS", "a.md"), taskDir, taskEnv, true, false},
+		{"case-variant repos dir into ro", "file_path", filepath.Join(filepath.Dir(f.p.Repos), "REPOS", "docs", "a.md"), taskDir, taskEnv, true, false},
+		{"case-variant rw canonical clone blocked", "file_path", filepath.Join(f.p.Repos, "API", "main.go"), taskDir, taskEnv, true, false},
+		{"case-variant relative into ro", "file_path", "../../Repos/Docs/a.md", taskDir, taskEnv, true, false},
+		{"case-variant sibling prefix allowed", "file_path", filepath.Join(f.p.Repos, "DOCS2", "a.md"), taskDir, taskEnv, false, false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -569,7 +575,7 @@ func TestROGuard(t *testing.T) {
 			exit, msg, err := Handle(ctx, EventPreToolUse, in, c.env, f.st, f.p, now)
 			if c.block {
 				want := "is inside read-only repo docs; edit it in a rw repo instead"
-				if strings.Contains(c.path, "api") {
+				if strings.Contains(strings.ToLower(c.path), "api") {
 					want = "is inside the original clone of api; edit the task's worktree " + f.p.WorktreePath("fix", "api") + " instead"
 				}
 				if exit != 2 || !strings.Contains(msg, want) ||
@@ -887,6 +893,35 @@ func TestROGuardRepoAddedLater(t *testing.T) {
 	exit, msg, err := Handle(ctx, EventPreToolUse, in, env, f.st, f.p, now)
 	if exit != 2 || err != nil || !strings.Contains(msg, "inside read-only repo docs2") {
 		t.Fatalf("after add: %d %q %v", exit, msg, err)
+	}
+}
+
+// TestWithinFold: whole components compared with case folding, including
+// folds that change the byte length.
+func TestWithinFold(t *testing.T) {
+	for _, c := range []struct {
+		root, path string
+		want       bool
+	}{
+		{"/r/docs", "/r/docs", true},
+		{"/r/docs", "/r/docs/a.md", true},
+		{"/r/docs", "/R/DOCS/a.md", true},
+		{"/r/docs", "/r/Docs", true},
+		{"/r/kit", "/r/\u212ait/a", true}, // KELVIN SIGN folds to k (3 bytes vs 1)
+		{"/r/\u212ait", "/r/KIT", true},
+		{"/r/sub", "/r/\u017fub/a", true}, // LATIN SMALL LETTER LONG S folds to s
+		{"/r/docs", "/r/docs2/a.md", false},
+		{"/r/docs", "/r/DOCS2", false},
+		{"/r/docs", "/r/doc", false},
+		{"/r/docs", "/r", false},
+		{"/r/docs", "/", false},
+		{"/r/docs", "/x/docs/a", false},
+		{"/", "/", true},
+		{"/", "/a/b", true},
+	} {
+		if got := withinFold(c.root, c.path); got != c.want {
+			t.Errorf("withinFold(%q, %q) = %v, want %v", c.root, c.path, got, c.want)
+		}
 	}
 }
 

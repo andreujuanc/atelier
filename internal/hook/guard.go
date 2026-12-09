@@ -22,6 +22,10 @@ const maxSymlinks = 40
 // an --add-dir after it is upgraded to rw). It fails open (exit 0, error for
 // the log) on anything it cannot resolve.
 //
+// Paths are compared with the clone roots ignoring case (withinFold): on a
+// case-insensitive file system <repos>/DOCS/x is inside the clone docs, and
+// resolvePath keeps the caller's spelling, not the one on disk.
+//
 // Paths are resolved where the hook runs. Through a sandboxed task's gate
 // that is next to atl, not in the task container, so the container's own
 // resolution of the targets (in.landings, see viaGate) is checked too: it
@@ -97,7 +101,7 @@ func (d db) guard(ctx context.Context, in Input, env func(string) string) (int, 
 		root := p.RepoPath(name)
 		for _, r := range []string{root, realPath(root)} {
 			for _, c := range candidates {
-				if _, ok := within(r, c.landing); ok {
+				if withinFold(r, c.landing) {
 					what := c.given
 					if c.landing != c.given {
 						what += " (resolves to " + c.landing + ")"
@@ -112,6 +116,26 @@ func (d db) guard(ctx context.Context, in Input, env func(string) string) (int, 
 		}
 	}
 	return 0, "", resolveErr
+}
+
+// withinFold reports whether path is root or inside it, comparing whole
+// components with Unicode case folding (strings.EqualFold). A fold can change
+// a component's byte length (U+212A KELVIN SIGN vs "k"), so a byte prefix
+// cannot be folded. Both must be clean. For the ro guard only, a deny list:
+// the allow lists keep within, so a case mismatch there fails closed.
+func withinFold(root, path string) bool {
+	sep := string(filepath.Separator)
+	rs := strings.Split(strings.TrimSuffix(root, sep), sep)
+	ps := strings.Split(path, sep)
+	if len(ps) < len(rs) {
+		return false
+	}
+	for i, r := range rs {
+		if !strings.EqualFold(r, ps[i]) {
+			return false
+		}
+	}
+	return true
 }
 
 // inputTargets returns the tool targets of in: tool_input's (guardTargets)
