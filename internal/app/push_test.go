@@ -269,6 +269,20 @@ func TestPushGoesToThePinnedOrigin(t *testing.T) {
 	if _, _, _, err := e.app.RepinOrigin(ctx, "api"); err != nil {
 		t.Fatal(err)
 	}
+	// A pin it cannot write is an error naming the repo (atl repos pin
+	// may report several).
+	if err := os.Remove(pin); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(pin, "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := e.app.RepinOrigin(ctx, "api"); err == nil || !strings.HasPrefix(err.Error(), "repo api: ") {
+		t.Errorf("RepinOrigin over an unwritable pin: %v", err)
+	}
+	if err := os.RemoveAll(pin); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv(sandbox.InEnv, "x")
 	if _, _, _, err := e.app.RepinOrigin(ctx, "api"); err == nil {
 		t.Error("RepinOrigin from inside a task container succeeded")

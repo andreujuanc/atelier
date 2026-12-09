@@ -146,12 +146,15 @@ func (a *App) RepinOrigin(ctx context.Context, name string) (old gitx.Origin, ha
 	old = pin.Origin
 	now, ok, err := gitx.CurrentOrigin(ctx, dir)
 	if err != nil {
-		return old, had, now, err
+		return old, had, now, fmt.Errorf("repo %s: %w", name, err)
 	}
 	if !ok {
 		return old, had, now, fmt.Errorf("repo %s has no origin URL (remote.origin.url)", name)
 	}
-	return old, had, now, a.writePin(name, originPin{Origin: now})
+	if err := a.writePin(name, originPin{Origin: now}); err != nil {
+		return old, had, now, fmt.Errorf("repo %s: %w", name, err)
+	}
+	return old, had, now, nil
 }
 
 // noOriginError is the error of a push, fetch or other operation (what) that

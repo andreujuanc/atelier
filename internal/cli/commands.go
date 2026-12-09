@@ -337,10 +337,13 @@ func (c *cli) reposCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			// Pin every repo it can, reporting each one that fails.
+			var errs []error
 			for _, name := range a {
 				old, had, now, err := ap.RepinOrigin(cmd.Context(), name)
 				if err != nil {
-					return err
+					errs = append(errs, err)
+					continue
 				}
 				switch {
 				case !had:
@@ -351,7 +354,7 @@ func (c *cli) reposCmd() *cobra.Command {
 					fmt.Fprintf(c.stdout, "%s: pinned %s (was %s)\n", name, now, old)
 				}
 			}
-			return nil
+			return errors.Join(errs...)
 		},
 	})
 	return cmd
