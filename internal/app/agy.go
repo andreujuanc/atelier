@@ -250,6 +250,7 @@ func seedAgyOnboarding(d *nofollow.Dir) bool {
 	return err == nil && string(data) == agyOnboardingOld
 }
 
+// addTrusted adds dir to settings' trustedWorkspaces (a list of exact
 // paths) if it is missing. The settings are a task's own: a
 // trustedWorkspaces that is not a list is replaced.
 func addTrusted(settings map[string]any, dir string) {

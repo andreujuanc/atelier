@@ -247,5 +247,3 @@ func (a *App) rememberAgyImage(answers map[string]bool) {
 	}
 	_ = atomicfile.Write(path, []byte(strings.Join(lines, "\n")+"\n"), 0o600)
 }
-
-// addTrusted adds dir to settings' trustedWorkspaces (a list of exact

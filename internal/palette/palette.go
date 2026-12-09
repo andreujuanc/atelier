@@ -12,7 +12,7 @@ import (
 )
 
 // Color is a pair of "#RRGGBB" colours for light and dark terminal
-// backgrounds (the fields of a lipgloss.AdaptiveColor).
+// backgrounds (lipgloss.LightDark picks between them).
 type Color struct{ Light, Dark string }
 
 // The TUI's colours.

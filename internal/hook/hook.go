@@ -125,7 +125,9 @@ const (
 	// assistant.go); it never opens the database.
 	EventAssistantGuard = "AssistantGuard"
 	// EventAssistantStart is the atelier assistant's SessionStart (see
-	// assistant.go): it only reads the injection snapshot.
+	// assistant.go): it opens the database as the other hooks do
+	// (openStore: never creates it, but may migrate it) and reads only
+	// the injection snapshot; it writes no session state.
 	EventAssistantStart = "AssistantStart"
 )
 
@@ -406,9 +408,10 @@ func openStore(p config.Paths) (*store.Store, error) {
 // guardPartial runs the ro guard on PreToolUse input that could not be
 // read or decoded in full (truncated, oversized or malformed), using
 // whatever fields a streaming decode recovers from its prefix. If a target
-// path is recovered the guard decides as usual; otherwise an oversized
-// input is refused (exit 2: the guard cannot see where the write goes) and
-// any other undecodable input fails open.
+// path is recovered the guard decides, but an oversized input it allows is
+// still refused (exit 2: the guard cannot see the whole call). Without a
+// target an oversized input is refused (exit 2: the guard cannot see where
+// the write goes) and any other undecodable input fails open.
 func (d db) guardPartial(stderr io.Writer, env func(string) string, event string, data []byte, oversized bool, landings []candidate) int {
 	return d.guardPartialWith(partialInput, stderr, env, event, data, oversized, landings)
 }
