@@ -20,6 +20,7 @@ import (
 	"github.com/andreujuanc/atelier/internal/gitx"
 	"github.com/andreujuanc/atelier/internal/model"
 	"github.com/andreujuanc/atelier/internal/sandbox"
+	"github.com/andreujuanc/atelier/internal/workspace"
 )
 
 // TestSandboxStoredTokenFirstSession: with the token only in the file `atl
@@ -1081,6 +1082,41 @@ func TestDoctorTaskImage(t *testing.T) {
 	fd.missing = map[string]bool{"mine:1": true}
 	if c := check(); c.Level() != "warn" || !strings.Contains(c.Detail, "mine:1") {
 		t.Errorf("missing other: %s %q", c.Level(), c.Detail)
+	}
+}
+
+// TestDoctorTaskImageDockerFails: when docker cannot say whether the
+// workspace's own image is there (another error than "no such image"),
+// doctor warns with that error and asks docker about the image only once.
+func TestDoctorTaskImageDockerFails(t *testing.T) {
+	e, fd := sandboxEnv(t)
+	ctx := context.Background()
+	t.Setenv("ATL_SANDBOX", "docker")
+	t.Setenv("ATL_SANDBOX_IMAGE", "")
+	e.app.Sandbox.Image = sandbox.DefaultImage // as atl sets it from the environment
+	e.app.Workspace = &workspace.Applied{Workspace: &workspace.Workspace{Name: "alpha", Dir: filepath.Join(wsRoot(t), "alpha")}}
+	own := e.app.OwnImage()
+	if own == sandbox.DefaultImage {
+		t.Fatalf("own image %q is the shared one", own)
+	}
+	fd.imageErr = errors.New("docker image inspect: context deadline exceeded")
+	var c Check
+	for _, ch := range e.app.checkSandbox(ctx) {
+		if ch.Name == "task image" {
+			c = ch
+		}
+	}
+	if c.Level() != "warn" || !strings.Contains(c.Detail, own) || !strings.Contains(c.Detail, "deadline exceeded") {
+		t.Errorf("task image: %s %q", c.Level(), c.Detail)
+	}
+	var inspects [][]string
+	for _, call := range fd.find("image") {
+		if call[1] == "inspect" {
+			inspects = append(inspects, call)
+		}
+	}
+	if len(inspects) != 1 || inspects[0][len(inspects[0])-1] != own {
+		t.Errorf("image inspects %q, want one of %s", inspects, own)
 	}
 }
 

@@ -1447,3 +1447,57 @@ func TestDoctorRepoConfigs(t *testing.T) {
 		t.Fatalf("a pass besides the warnings: %+v", found)
 	}
 }
+
+// TestDoctorRepoConfigsPins: doctor warns about a repo pinned as having no
+// origin whose config now has one, and reads the origin of a repo pinned
+// to its URLs from the pin alone, without running git for it.
+func TestDoctorRepoConfigsPins(t *testing.T) {
+	e := newTaskEnv(t)
+	ctx := context.Background()
+	e.addRepo(t, "api", "main")
+	e.addRepo(t, "docs", "main")
+	api := e.canonical("api")
+	o, ok, err := gitx.CurrentOrigin(ctx, api)
+	if err != nil || !ok {
+		t.Fatalf("api's origin: %v %v", ok, err)
+	}
+	if err := e.app.writePin("api", originPin{Origin: o}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.app.writePin("docs", originPin{None: true}); err != nil {
+		t.Fatal(err)
+	}
+
+	// A git first on PATH that logs its arguments, a line per run.
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	log := filepath.Join(bin, "log")
+	script := fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' \"$*\" >> '%s'\nexec '%s' \"$@\"\n", log, realGit)
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	found := map[string]Check{}
+	for _, c := range e.app.checkRepoConfigs(ctx) {
+		found[c.Name] = c
+	}
+	if c, ok := found["repo docs"]; !ok || !c.Warn || !strings.Contains(c.Detail, "pinned it as having none") {
+		t.Errorf("repo docs: %+v (all: %+v)", c, found)
+	}
+	if c, ok := found["repo api"]; ok {
+		t.Errorf("repo api flagged: %+v", c)
+	}
+	data, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if strings.Contains(line, "-C "+api+" config --null --get-all remote.origin.") {
+			t.Errorf("git read the origin of api, pinned to its URLs: %s", line[strings.Index(line, "-C "):])
+		}
+	}
+}

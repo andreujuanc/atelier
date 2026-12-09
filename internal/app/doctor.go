@@ -150,20 +150,23 @@ func (a *App) checkSandbox(ctx context.Context) []Check {
 		} else {
 			checks = append(checks, pass("docker", "daemon "+ver+" via "+sandbox.UpstreamSocket()))
 		}
-		tag, legacy, werr := a.WorkspaceImage(ctx)
-		switch missing, err := sandbox.ImageMissing(ctx, a.docker(), tag); {
-		case werr != nil:
-			checks = append(checks, warn("task image", werr.Error()))
-		case err != nil:
+		// When WorkspaceImage cannot tell, its error is docker's on an image
+		// inspect that ImageMissing would only repeat.
+		if tag, legacy, err := a.WorkspaceImage(ctx); err != nil {
 			checks = append(checks, warn("task image", err.Error()))
-		case missing && sandbox.AtlImage(tag):
-			checks = append(checks, fail("task image", missingImageDetail(tag, "default")))
-		case missing:
-			checks = append(checks, warn("task image", tag+" (from $ATL_SANDBOX_IMAGE) is not on the Docker daemon (docker will try to pull it); build it with "+sandbox.BuildImage+", or pull it"))
-		case legacy:
-			checks = append(checks, warn("task image", tag+": the shared legacy image; this workspace has no own image yet: rebuild to move to "+a.OwnImage()+" with `"+a.AtlCommand()+" image build`"))
-		default:
-			checks = append(checks, pass("task image", tag))
+		} else {
+			switch missing, err := sandbox.ImageMissing(ctx, a.docker(), tag); {
+			case err != nil:
+				checks = append(checks, warn("task image", err.Error()))
+			case missing && sandbox.AtlImage(tag):
+				checks = append(checks, fail("task image", missingImageDetail(tag, "default")))
+			case missing:
+				checks = append(checks, warn("task image", tag+" (from $ATL_SANDBOX_IMAGE) is not on the Docker daemon (docker will try to pull it); build it with "+sandbox.BuildImage+", or pull it"))
+			case legacy:
+				checks = append(checks, warn("task image", tag+": the shared legacy image; this workspace has no own image yet: rebuild to move to "+a.OwnImage()+" with `"+a.AtlCommand()+" image build`"))
+			default:
+				checks = append(checks, pass("task image", tag))
+			}
 		}
 	}
 	tok := a.checkClaudeToken()
@@ -366,9 +369,11 @@ func (a *App) checkRepoConfigs(ctx context.Context) []Check {
 			checks = append(checks, warn("repo "+r, err.Error()))
 		} else if ok {
 			origin = &p.Origin // the zero Origin when pinned as having none
-			if now, cur, err := gitx.CurrentOrigin(ctx, dir); p.None && err == nil && cur {
-				// Every task base, fetch and push of the repo fails on it.
-				checks = append(checks, warn("repo "+r, (&originAppearedError{Name: r, Now: now}).Error()))
+			if p.None {
+				if now, has, err := gitx.CurrentOrigin(ctx, dir); err == nil && has {
+					// Every task base, fetch and push of the repo fails on it.
+					checks = append(checks, warn("repo "+r, (&originAppearedError{Name: r, Now: now}).Error()))
+				}
 			}
 		}
 		if origin == nil {
