@@ -626,6 +626,7 @@ All workspaces share one Docker daemon, the host's ports and possibly canonical 
   same compose names, and images tasks built before builds were labelled must stay
   rebuildable after a `docker rmi` (the refusal says so). Tasks overwriting each other's
   non-reserved tags is the old behaviour, listed in "does not do yet". (4)
-  `notes-history/<slug>.md` is capped at 1 MiB (`maxNotesHistory`): under `flock`, the
-  tail is read, the entry appended, and whole entries (found by their heading line) are
-  dropped from the front; rewritten in place.
+  `notes-history/<slug>.md` is capped at 1 MiB (`maxNotesHistory`): under a `flock` on
+  `<slug>.md.lock` beside it, the tail is read, the entry appended, and whole entries
+  (found by their heading line) are dropped from the front; the result is written to a
+  temp file renamed over the history (a crash or failed write leaves the old one whole).

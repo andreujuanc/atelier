@@ -492,3 +492,74 @@ func TestNotesHistoryCap(t *testing.T) {
 		t.Errorf("%d headings for %d entries: one cut in the middle", n, strings.Count(s, "version "))
 	}
 }
+
+// TestNotesHistoryConcurrent: concurrent keepNotes calls (each atl notes
+// --set is its own process) each add their entry: none is lost to another's
+// rename, and no temp file is left behind.
+func TestNotesHistoryConcurrent(t *testing.T) {
+	a := &App{Paths: config.Paths{StateDir: t.TempDir()}}
+	const n = 16
+	errs := make(chan error, n)
+	for i := 0; i < n; i++ {
+		go func() { errs <- a.keepNotes("alpha", fmt.Sprintf("version %d", i)) }()
+	}
+	for i := 0; i < n; i++ {
+		if err := <-errs; err != nil {
+			t.Fatal(err)
+		}
+	}
+	b, err := os.ReadFile(a.NotesHistory("alpha"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < n; i++ {
+		if !strings.Contains(string(b), fmt.Sprintf("\n\nversion %d\n\n", i)) {
+			t.Errorf("entry %d lost:\n%s", i, b)
+		}
+	}
+	ents, err := os.ReadDir(filepath.Dir(a.NotesHistory("alpha")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, e := range ents {
+		names = append(names, e.Name())
+	}
+	if strings.Join(names, " ") != "alpha.md alpha.md.lock" {
+		t.Errorf("notes-history holds %q, want the history and its lock", names)
+	}
+	if fi, err := os.Stat(a.NotesHistory("alpha")); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Errorf("history mode: %v, %v", fi.Mode(), err)
+	}
+}
+
+// TestNotesHistoryWriteFails: when the new history cannot be written (here:
+// its directory is read-only, so no temp file can be made), keepNotes fails
+// and the old history is left as it was, never emptied or cut short.
+func TestNotesHistoryWriteFails(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root may write to any directory")
+	}
+	a := &App{Paths: config.Paths{StateDir: t.TempDir()}}
+	for i := 0; i < 3; i++ {
+		if err := a.keepNotes("alpha", fmt.Sprintf("version %d", i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := a.NotesHistory("alpha")
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Dir(path)
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(dir, 0o700) })
+	if err := a.keepNotes("alpha", "version 3"); err == nil {
+		t.Error("keepNotes succeeded in a read-only directory")
+	}
+	if after, err := os.ReadFile(path); err != nil || string(after) != string(before) {
+		t.Errorf("history changed:\n%s\nwant:\n%s (%v)", after, before, err)
+	}
+}
