@@ -201,13 +201,10 @@ func (a *App) NewTask(ctx context.Context, o NewTaskOpts) (*model.Task, error) {
 		return nil, err
 	}
 	// The title is one line: collapse whitespace runs (newlines included).
-	title := strings.Join(strings.Fields(o.Title), " ")
-	if title == "" {
-		return nil, errors.New("title is required")
-	}
-	// Then the checks of a rename (other control characters, UTF-8, the
-	// length cap), so `atl rename`/TUI `t` can always resave it.
-	title, err := model.NormalizeTitle(title)
+	// Then the checks of a rename (empty, other control characters, UTF-8,
+	// the length cap), so `atl rename`/TUI `t` can always resave it. A
+	// rejected title is one of the model.ErrTitle* errors.
+	title, err := model.NormalizeTitle(strings.Join(strings.Fields(o.Title), " "))
 	if err != nil {
 		return nil, err
 	}

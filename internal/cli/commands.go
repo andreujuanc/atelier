@@ -41,12 +41,6 @@ func (c *cli) newCmd() *cobra.Command {
 		Args:  args(cobra.MinimumNArgs(1)),
 		RunE: func(cmd *cobra.Command, a []string) error {
 			o.Title = strings.Join(a, " ")
-			if strings.TrimSpace(o.Title) == "" {
-				return usagef("title is required")
-			}
-			if err := model.CheckTitleLen(strings.Join(strings.Fields(o.Title), " ")); err != nil {
-				return usageError{err}
-			}
 			for _, r := range repos {
 				ra, err := parseRepoArg("--repo", r)
 				if err != nil {
@@ -65,7 +59,7 @@ func (c *cli) newCmd() *cobra.Command {
 			}
 			t, err := ap.NewTask(cmd.Context(), o)
 			if err != nil {
-				return err
+				return titleUsage(err)
 			}
 			fmt.Fprintf(c.stdout, "%s\t%s\n", t.Slug, ap.Paths.TaskDir(t.Slug))
 			return nil
@@ -818,22 +812,30 @@ func (c *cli) renameCmd() *cobra.Command {
 		Short: "Change a task's title (slug, branch, tmux session and dirs keep the original name); prints the new title",
 		Args:  args(cobra.MinimumNArgs(2)),
 		RunE: func(cmd *cobra.Command, a []string) error {
-			title, err := model.NormalizeTitle(strings.Join(a[1:], " "))
-			if err != nil {
-				return usageError{err}
-			}
 			ap, err := c.App()
 			if err != nil {
 				return err
 			}
-			t, err := ap.Rename(cmd.Context(), a[0], title)
+			t, err := ap.Rename(cmd.Context(), a[0], strings.Join(a[1:], " "))
 			if err != nil {
-				return err
+				return titleUsage(err)
 			}
 			fmt.Fprintln(c.stdout, t.Title)
 			return nil
 		},
 	}
+}
+
+// titleUsage turns err into a usage error (exit 2) if it rejects a title:
+// app.NewTask and app.Rename validate titles, so `atl new` and `atl rename`
+// report a bad one the same way.
+func titleUsage(err error) error {
+	for _, e := range []error{model.ErrTitleEmpty, model.ErrTitleControl, model.ErrTitleUTF8, model.ErrTitleTooLong} {
+		if errors.Is(err, e) {
+			return usageError{err}
+		}
+	}
+	return err
 }
 
 func (c *cli) diffCmd() *cobra.Command {

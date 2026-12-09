@@ -93,8 +93,17 @@ func TestRenameTitleCap(t *testing.T) {
 	if _, err := e.app.NewTask(ctx, NewTaskOpts{Title: long, Repos: []RepoArg{{"api", model.ModeRW}}, NoFetch: true}); !errors.Is(err, model.ErrTitleTooLong) {
 		t.Fatalf("NewTask with a %d-char title: %v", len(long), err)
 	}
+	// the other title errors of a rename too (tabs and newlines collapse)
+	for _, c := range []struct {
+		title string
+		err   error
+	}{{"", model.ErrTitleEmpty}, {" \t\n ", model.ErrTitleEmpty}, {"x\x1b[2J", model.ErrTitleControl}, {"bad\xff", model.ErrTitleUTF8}} {
+		if _, err := e.app.NewTask(ctx, NewTaskOpts{Title: c.title, Repos: []RepoArg{{"api", model.ModeRW}}, NoFetch: true}); !errors.Is(err, c.err) {
+			t.Errorf("NewTask(%q) err = %v, want %v", c.title, err, c.err)
+		}
+	}
 	if ts, _ := e.app.List(ctx); len(ts) != 0 {
-		t.Fatalf("a too long title created a task: %+v", ts)
+		t.Fatalf("a rejected title created a task: %+v", ts)
 	}
 	// the cap counts after collapsing spaces, in runes
 	max := strings.Repeat("é", model.MaxTitleLen)

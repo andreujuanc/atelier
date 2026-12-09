@@ -44,7 +44,12 @@ func TestRename(t *testing.T) {
 		{[]string{"rename", "fix-login", "esc\x1b[31m"}, 2, "control characters"},
 		{[]string{"rename", "nope", "x"}, 1, ""},
 		{[]string{"rename", "fix-login", strings.Repeat("x", 201)}, 2, "title is too long (the limit is 200 characters)"},
+		{[]string{"rename", "fix-login", "bad\xff"}, 2, "not valid UTF-8"},
 		{[]string{"new", strings.Repeat("y", 150), strings.Repeat("y", 60), "--repo", "api", "--no-fetch"}, 2, "title is too long (the limit is 200 characters)"},
+		// atl new rejects a title like atl rename (exit 2), but collapses tabs and newlines
+		{[]string{"new", "esc\x1b[31m", "--repo", "api", "--no-fetch"}, 2, "control characters"},
+		{[]string{"new", "bad\xff", "--repo", "api", "--no-fetch"}, 2, "not valid UTF-8"},
+		{[]string{"new", " \t\n ", "--repo", "api", "--no-fetch"}, 2, "title is empty"},
 	} {
 		code, out, errs := atl(t, c.args...)
 		if code != c.code || out != "" || !strings.Contains(errs, c.msg) {
