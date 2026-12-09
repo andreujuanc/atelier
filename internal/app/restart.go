@@ -586,13 +586,14 @@ func (a *App) stopSessions(ctx context.Context, t *model.Task) ([]int64, error) 
 }
 
 // resumeSessions resumes (claude --resume) the sessions ids of t that
-// stopSessions closed, as Resume does. Each is claimed first, so nothing
-// else resumes it too, from the state it has now: stopped; ended, if its
-// Claude reported its end meanwhile; or a live state a hook wrote after
-// stopSessions' stopped (it is set back to stopped first). A session that
-// has a live window again is left alone (resumeClaimed never resumes over
-// one). Sessions without a Claude id cannot be resumed: they are marked
-// ended, with a warning. It returns how many it resumed.
+// stopSessions closed, as Resume does. Each is claimed first
+// (claimForResume), so nothing else resumes it too, from the state it has
+// now: stopped; ended, if its Claude reported its end meanwhile; or a live
+// state a hook wrote after stopSessions' stopped (it is set back to
+// stopped first). A session that has a live window again is left alone
+// (resumeClaimed never resumes over one). Sessions without a Claude id
+// cannot be resumed: they are marked ended, with a warning. It returns how
+// many it resumed.
 func (a *App) resumeSessions(ctx context.Context, t *model.Task, ids []int64) (int, error) {
 	if len(ids) == 0 {
 		return 0, nil
@@ -616,29 +617,9 @@ func (a *App) resumeSessions(ctx context.Context, t *model.Task, ids []int64) (i
 		if _, ok := wins.window(id); ok {
 			continue // running again: someone resumed it
 		}
-		s, err := a.Store.GetSession(ctx, id)
+		from, claimed, err := a.claimForResume(ctx, t, id)
 		if err != nil {
-			errs = append(errs, fmt.Errorf("session %d: %w", id, err))
-			continue
-		}
-		from := s.State
-		if from.Live() {
-			if _, err := a.Store.SetStateIf(ctx, id, from, model.StateStopped, a.now()); err != nil {
-				errs = append(errs, fmt.Errorf("session %d: %w", id, err))
-				continue
-			}
-			from = model.StateStopped
-		}
-		if s.ClaudeSessionID == "" {
-			if err := a.Store.SetSessionState(ctx, id, model.StateEnded, a.now()); err != nil {
-				errs = append(errs, err)
-			}
-			a.warnf("session %s of %s had not reported its conversation: ended, not resumed", sessionName(*s), t.Slug)
-			continue
-		}
-		claimed, err := a.Store.ClaimFrom(ctx, id, from, a.now())
-		if err != nil {
-			errs = append(errs, fmt.Errorf("claim session %d: %w", id, err))
+			errs = append(errs, err)
 			continue
 		}
 		if !claimed {
@@ -651,4 +632,49 @@ func (a *App) resumeSessions(ctx context.Context, t *model.Task, ids []int64) (i
 		n++
 	}
 	return n, errors.Join(errs...)
+}
+
+// resumeClaimTries is how many times claimForResume tries to claim a
+// session whose row keeps moving under it.
+const resumeClaimTries = 3
+
+// claimForResume claims session id of t for resumeSessions (see there),
+// returning the state it claimed it from. A session without a Claude id is
+// ended instead, with a warning, and not claimed. A hook of the session's
+// Claude may move its row between the read and the claim (a SessionEnd
+// ending it, a prompt setting it running): the claim is then tried again
+// from the state the row has now, and a row that keeps moving is an
+// error, never a session silently left closed.
+func (a *App) claimForResume(ctx context.Context, t *model.Task, id int64) (model.SessionState, bool, error) {
+	for range resumeClaimTries {
+		s, err := a.Store.GetSession(ctx, id)
+		if err != nil {
+			return "", false, fmt.Errorf("session %d: %w", id, err)
+		}
+		from := s.State
+		if from.Live() {
+			changed, err := a.Store.SetStateIf(ctx, id, from, model.StateStopped, a.now())
+			if err != nil {
+				return "", false, fmt.Errorf("session %d: %w", id, err)
+			}
+			if !changed {
+				continue // moved since the read
+			}
+			from = model.StateStopped
+		}
+		if s.ClaudeSessionID == "" {
+			err := a.Store.SetSessionState(ctx, id, model.StateEnded, a.now())
+			a.warnf("session %s of %s had not reported its conversation: ended, not resumed", sessionName(*s), t.Slug)
+			return "", false, err
+		}
+		claimed, err := a.Store.ClaimFrom(ctx, id, from, a.now())
+		if err != nil {
+			return "", false, fmt.Errorf("claim session %d: %w", id, err)
+		}
+		if claimed {
+			return from, true, nil
+		}
+		// Moved since the read, or since it was set back to stopped.
+	}
+	return "", false, fmt.Errorf("session %d: its state kept changing; not resumed", id)
 }

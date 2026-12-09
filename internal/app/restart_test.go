@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"os"
@@ -457,6 +458,82 @@ func TestRestartTaskHarnesses(t *testing.T) {
 	}
 	if got := e.session(t, as.ID); got.State.Live() {
 		t.Fatalf("agy session live without agy: %+v", got)
+	}
+}
+
+// A hook of the closed session's Claude may move its row while a restart
+// claims it: the claim is tried again from the state the row has now, so
+// the session is resumed rather than silently left closed; a row that
+// keeps moving is an error. A SQLite trigger plays the hook, firing on the
+// claim's own update of the row back to stopped.
+func TestRestartTaskRowMovedDuringClaim(t *testing.T) {
+	e, _ := sandboxEnv(t)
+	ctx := context.Background()
+	task := e.task(t, "boxed", model.StatusActive, true)
+	s, err := e.app.NewSession(ctx, "boxed", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.argv(t, s.ID)
+	if err := e.app.Store.SetClaudeSessionID(ctx, s.ID, "cid-1", e.app.now()); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", e.app.Paths.DB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	sid := fmt.Sprint(s.ID)
+
+	for _, tc := range []struct {
+		name, trigger, err string
+	}{
+		{"ended by a SessionEnd", `CREATE TRIGGER race BEFORE UPDATE ON sessions
+			WHEN OLD.state = 'idle' AND NEW.state = 'stopped'
+			BEGIN UPDATE sessions SET state = 'ended' WHERE id = OLD.id; SELECT RAISE(IGNORE); END`, ""},
+		{"set running by a prompt", `CREATE TRIGGER race BEFORE UPDATE ON sessions
+			WHEN OLD.state = 'idle' AND NEW.state = 'stopped'
+			BEGIN UPDATE sessions SET state = 'running' WHERE id = OLD.id; SELECT RAISE(IGNORE); END`, ""},
+		{"never still", `CREATE TRIGGER race BEFORE UPDATE ON sessions
+			WHEN OLD.state IN ('idle', 'running') AND NEW.state = 'stopped'
+			BEGIN UPDATE sessions SET state = CASE OLD.state WHEN 'idle' THEN 'running' ELSE 'idle' END
+				WHERE id = OLD.id; SELECT RAISE(IGNORE); END`,
+			"session " + sid + ": its state kept changing; not resumed"},
+	} {
+		os.Remove(filepath.Join(e.out, "argv-"+sid))
+		oldTarget := e.session(t, s.ID).TmuxTarget
+		// With the session closed, its Claude's hook sets it idle again;
+		// the trigger moves it once more when the claim sets it stopped.
+		change := func(ctx context.Context) {
+			if err := e.app.Store.SetSessionState(ctx, s.ID, model.StateIdle, e.app.now()); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.Exec(tc.trigger); err != nil {
+				t.Fatal(err)
+			}
+		}
+		n, ran, err := e.app.restartTask(ctx, task, true, "restart", change)
+		if _, derr := db.Exec(`DROP TRIGGER race`); derr != nil {
+			t.Fatal(derr)
+		}
+		if tc.err != "" {
+			if n != 0 || !ran || err == nil || !strings.Contains(err.Error(), tc.err) {
+				t.Fatalf("%s: restartTask = %d, %v, %v", tc.name, n, ran, err)
+			}
+			if _, serr := os.Stat(filepath.Join(e.out, "argv-"+sid)); serr == nil {
+				t.Fatalf("%s: resumed all the same", tc.name)
+			}
+			continue
+		}
+		if n != 1 || !ran || err != nil {
+			t.Fatalf("%s: restartTask = %d, %v, %v", tc.name, n, ran, err)
+		}
+		if argv := e.argv(t, s.ID); !slices.Equal(argv, []string{"--resume=cid-1"}) {
+			t.Fatalf("%s: resumed argv %q", tc.name, argv)
+		}
+		if got := e.session(t, s.ID); got.TmuxTarget == oldTarget || !got.State.Live() {
+			t.Fatalf("%s: session not resumed: %+v", tc.name, got)
+		}
 	}
 }
 
