@@ -67,3 +67,32 @@ func TestHookWorkspaceFlag(t *testing.T) {
 		t.Errorf("hook -w without a value: own hook log %q, %v", b, err)
 	}
 }
+
+// TestHookCmdExitCode: run by cobra, atl hook exits with hook.Main's code,
+// a blocking 2 included, and adds nothing to the hook's own stderr (no
+// "atl: exit status 2"). An AssistantGuard whose input does not decode is
+// refused.
+func TestHookCmdExitCode(t *testing.T) {
+	setup(t)
+	stdin, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stdin.Close()
+	stderr, err := os.Create(filepath.Join(t.TempDir(), "stderr"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stderr.Close()
+	oldStdin, oldStderr := os.Stdin, os.Stderr
+	os.Stdin, os.Stderr = stdin, stderr
+	t.Cleanup(func() { os.Stdin, os.Stderr = oldStdin, oldStderr })
+	code, out, errs := atl(t, "--workspace", os.Getenv(workspace.Var), "hook", "AssistantGuard")
+	b, err := os.ReadFile(stderr.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code != 2 || out != "" || errs != "" || !strings.Contains(string(b), "is not allowed (cannot decode the hook input)") {
+		t.Errorf("hook AssistantGuard: %d %q %q; hook's stderr %q", code, out, errs, b)
+	}
+}

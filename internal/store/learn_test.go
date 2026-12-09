@@ -35,6 +35,23 @@ func TestLearnDigest(t *testing.T) {
 	if err := s.PutLearnDigest(ctx, LearnDigest{TaskID: 999, CacheKey: "k", OccurrencesJSON: "[]"}); err == nil {
 		t.Error("a digest of no task")
 	}
+	// DeleteLearnDigest removes the task's digest only (the task stays);
+	// a task without one is no error.
+	if err := s.DeleteLearnDigest(ctx, task.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := s.GetLearnDigest(ctx, task.ID); ok || err != nil {
+		t.Errorf("after DeleteLearnDigest: %v %v", ok, err)
+	}
+	if _, err := s.GetTask(ctx, task.ID); err != nil {
+		t.Errorf("DeleteLearnDigest took the task: %v", err)
+	}
+	if err := s.DeleteLearnDigest(ctx, task.ID); err != nil {
+		t.Errorf("DeleteLearnDigest without a digest: %v", err)
+	}
+	if err := s.PutLearnDigest(ctx, d); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.DeleteTask(ctx, task.ID); err != nil {
 		t.Fatal(err)
 	}

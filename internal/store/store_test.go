@@ -462,6 +462,37 @@ func TestSessions(t *testing.T) {
 		t.Errorf(`GetSessionByClaudeID("nope") err = %v`, err)
 	}
 
+	// The InTask and InOtherTask lookups: s2 (task) and s4 (other) share
+	// cid-A; a task's own rows never count as another's.
+	if g, err := s.GetSessionByClaudeIDInTask(ctx, "cid-A", task.ID); err != nil || g.ID != s2.ID {
+		t.Errorf("GetSessionByClaudeIDInTask(cid-A, task) = %+v, %v; want id %d", g, err, s2.ID)
+	}
+	if g, err := s.GetSessionByClaudeIDInTask(ctx, "cid-A", third.ID); !errors.Is(err, ErrNotFound) {
+		t.Errorf("GetSessionByClaudeIDInTask(cid-A, third) = %+v, %v; want ErrNotFound", g, err)
+	}
+	if _, err := s.GetSessionByClaudeIDInTask(ctx, "", task.ID); !errors.Is(err, ErrNotFound) {
+		t.Errorf(`GetSessionByClaudeIDInTask("") err = %v`, err)
+	}
+	for _, tc := range []struct {
+		cid  string
+		task int64
+		want bool
+	}{
+		{"cid-A", task.ID, true}, {"cid-A", other.ID, true}, {"cid-A", third.ID, true},
+		{"nope", third.ID, false}, {"", third.ID, false},
+	} {
+		if got, err := s.ClaudeIDInOtherTask(ctx, tc.cid, tc.task); err != nil || got != tc.want {
+			t.Errorf("ClaudeIDInOtherTask(%q, %d) = %v, %v; want %v", tc.cid, tc.task, got, err, tc.want)
+		}
+	}
+	s4.ClaudeSessionID = "cid-B"
+	if err := s.UpdateSession(ctx, s4); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.ClaudeIDInOtherTask(ctx, "cid-B", other.ID); err != nil || got {
+		t.Errorf("ClaudeIDInOtherTask(cid-B, its own task) = %v, %v; want false", got, err)
+	}
+
 	// SetSessionState.
 	at := base.Add(2 * time.Hour)
 	if err := s.SetSessionState(ctx, s1.ID, model.StateStopped, at); err != nil {

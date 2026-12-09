@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -60,7 +61,7 @@ func TestMoveClaudeSessionID(t *testing.T) {
 	if ok, err := s.MoveClaudeSessionID(ctx, other.ID, to.ID, "y", at); err != nil || ok {
 		t.Errorf("moved an id the row does not have: %v, %v", ok, err)
 	}
-	if ok, err := s.MoveClaudeSessionID(ctx, other.ID, 9999, "x", at); err == nil || ok {
+	if ok, err := s.MoveClaudeSessionID(ctx, other.ID, 9999, "x", at); !errors.Is(err, ErrNotFound) || ok {
 		t.Errorf("moved to a missing row: %v, %v", ok, err)
 	}
 	if g := get(other.ID); g.ClaudeSessionID != "x" {
