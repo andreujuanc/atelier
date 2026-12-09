@@ -372,7 +372,7 @@ func TestOpenSessionResumesEnded(t *testing.T) {
 		t.Fatalf("resumed session = %+v", got)
 	}
 	tags, _ := e.app.Tmux.TaggedWindows(ctx)
-	if tags[strconv.FormatInt(ended.ID, 10)] != got.TmuxTarget {
+	if tags[e.tag(t, ended.ID)] != got.TmuxTarget {
 		t.Errorf("tags = %v", tags)
 	}
 	if w := e.activeWindow(t, "atl-t"); w != got.TmuxTarget {
@@ -497,7 +497,7 @@ func TestOpenSessionConcurrent(t *testing.T) {
 		got := e.session(t, s.ID)
 		var tagged []string
 		for _, l := range strings.Split(e.tmux(t, "list-windows", "-a", "-F", "#{@atl_session}"), "\n") {
-			if l == strconv.FormatInt(s.ID, 10) {
+			if l == e.tag(t, s.ID) {
 				tagged = append(tagged, l)
 			}
 		}
@@ -557,8 +557,8 @@ func TestOpenLiveWindowOfPastRow(t *testing.T) {
 	}
 	win := e.session(t, s.ID).TmuxTarget
 	pid := e.tmux(t, "display-message", "-p", "-t", win, "#{pane_pid}")
-	tag := strconv.FormatInt(s.ID, 10)
-	argvFile := filepath.Join(e.out, "argv-"+tag)
+	sid := strconv.FormatInt(s.ID, 10)
+	argvFile := filepath.Join(e.out, "argv-"+sid)
 	if err := os.Remove(argvFile); err != nil {
 		t.Fatal(err)
 	}
@@ -570,8 +570,8 @@ func TestOpenLiveWindowOfPastRow(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if tags[tag] != win {
-			t.Errorf("%s: tagged window = %q, want the running %s", what, tags[tag], win)
+		if tags[e.tag(t, s.ID)] != win {
+			t.Errorf("%s: tagged window = %q, want the running %s", what, tags[e.tag(t, s.ID)], win)
 		}
 		if got := e.tmux(t, "display-message", "-p", "-t", win, "#{pane_pid} #{pane_dead}"); got != pid+" 0" {
 			t.Errorf("%s: pane = %q, want %q", what, got, pid+" 0")
@@ -624,12 +624,12 @@ func TestOpenLiveWindowOfPastRow(t *testing.T) {
 	// That Claude, adopted rather than launched again, still ends the
 	// session when it exits: the launch it was started at stays current.
 	launch := ""
-	for _, kv := range strings.Split(readFile(t, filepath.Join(e.out, "env-"+tag)), "\n") {
+	for _, kv := range strings.Split(readFile(t, filepath.Join(e.out, "env-"+sid)), "\n") {
 		if v, ok := strings.CutPrefix(kv, "ATL_LAUNCH="); ok {
 			launch = v
 		}
 	}
-	env := map[string]string{"ATL_SESSION": tag, "ATL_TASK": "t", "ATL_LAUNCH": launch}
+	env := map[string]string{"ATL_SESSION": sid, "ATL_TASK": "t", "ATL_LAUNCH": launch}
 	in := hook.Input{SessionID: "cid-1", Cwd: e.app.Paths.TaskDir("t")}
 	if _, _, err := hook.Handle(ctx, hook.EventSessionEnd, in, func(k string) string { return env[k] }, e.app.Store, e.app.Paths, time.Now()); err != nil {
 		t.Fatal(err)

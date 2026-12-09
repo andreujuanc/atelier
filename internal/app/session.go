@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"strconv"
 	"strings"
 	"syscall"
 
@@ -96,6 +95,10 @@ func (a *App) launch(ctx context.Context, t *model.Task, s *model.Session, dir, 
 		// argument it would be an option (claude's is joined to --resume).
 		return "", fmt.Errorf("conversation id %q looks like an option; not resuming it", resumeID)
 	}
+	tag, err := a.windowTag(ctx, s.ID)
+	if err != nil {
+		return "", err
+	}
 	if err := a.prepareTaskDir(ctx, t, h); err != nil {
 		return "", fmt.Errorf("prepare task dir: %w", err)
 	}
@@ -177,7 +180,7 @@ func (a *App) launch(ctx context.Context, t *model.Task, s *model.Session, dir, 
 		Dir:       dir,
 		Env:       a.windowEnv(env),
 		Argv:      argv,
-		Tag:       strconv.FormatInt(s.ID, 10),
+		Tag:       tag,
 		SecretEnv: auth,
 	})
 }
@@ -324,11 +327,11 @@ func (a *App) resumeClaimed(ctx context.Context, t *model.Task, id int64, dir st
 	if err == nil && s.Name == "" {
 		s.Name = sessionName(*s)
 	}
-	var tags map[string]string
+	var wins sessionWindows
 	if err == nil {
-		tags, err = a.Tmux.TaggedWindows(bg)
+		wins, err = a.sessionWindows(bg)
 	}
-	if live, ok := tags[strconv.FormatInt(id, 10)]; ok && err == nil {
+	if live, ok := wins.window(id); ok && err == nil {
 		if err := a.Store.AdoptLaunch(bg, id, live, s.Name); err != nil {
 			return "", fmt.Errorf("record live window %s: %w", live, err)
 		}
@@ -357,7 +360,7 @@ func (a *App) resumeClaimed(ctx context.Context, t *model.Task, id int64, dir st
 	// session, which this caller now owns), sparing the new window. This runs
 	// after the launch so that, when the dead window was the tmux session's
 	// only one, the tmux session survives.
-	if _, kerr := a.Tmux.KillTaggedWindows(bg, strconv.FormatInt(id, 10), win); kerr != nil {
+	if kerr := a.killSessionWindows(bg, id, win); kerr != nil {
 		a.warnf("session %d: kill old windows: %v", id, kerr)
 	}
 	if err := a.Store.SetSessionLaunch(bg, id, win, s.Name); err != nil {
@@ -428,11 +431,11 @@ func (a *App) hasLiveWindow(ctx context.Context, t *model.Task, name string) (bo
 	if !a.Tmux.HasSession(ctx, name) {
 		return false, nil
 	}
-	tags, err := a.Tmux.TaggedWindows(ctx)
+	wins, err := a.sessionWindows(ctx)
 	if err != nil {
 		return false, err
 	}
-	if len(tags) == 0 {
+	if wins.empty() {
 		return false, nil
 	}
 	sessions, err := a.Store.ListSessions(ctx, t.ID)
@@ -440,7 +443,7 @@ func (a *App) hasLiveWindow(ctx context.Context, t *model.Task, name string) (bo
 		return false, err
 	}
 	for _, s := range sessions {
-		if _, ok := tags[strconv.FormatInt(s.ID, 10)]; ok {
+		if _, ok := wins.window(s.ID); ok {
 			return true, nil
 		}
 	}

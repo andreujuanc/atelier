@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strconv"
 	"syscall"
 	"time"
 
@@ -68,7 +67,7 @@ func (a *App) Recover(ctx context.Context) (int, error) {
 	if len(live) == 0 && len(unrecorded) == 0 {
 		return 0, nil
 	}
-	tags, err := a.Tmux.TaggedWindows(ctx)
+	wins, err := a.sessionWindows(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("recover: %w", err)
 	}
@@ -76,7 +75,7 @@ func (a *App) Recover(ctx context.Context) (int, error) {
 	n := 0
 	var errs []error
 	for _, l := range live {
-		if _, ok := tags[strconv.FormatInt(l.ID, 10)]; ok {
+		if _, ok := wins.window(l.ID); ok {
 			continue
 		}
 		changed, err := a.Store.MarkStoppedIfLaunch(ctx, l, now)
@@ -135,14 +134,14 @@ func (a *App) recoverUnrecordedIn(ctx context.Context, id int64, us []store.Unre
 	defer unlock()
 	// Listed now, under the lock: a window made by a launch that has just
 	// ended is in it.
-	tags, err := a.Tmux.TaggedWindows(ctx)
+	wins, err := a.sessionWindows(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("recover: %w", err)
 	}
 	n := 0
 	var errs []error
 	for _, u := range us {
-		if _, ok := tags[strconv.FormatInt(u.ID, 10)]; ok {
+		if _, ok := wins.window(u.ID); ok {
 			continue
 		}
 		name := u.Name

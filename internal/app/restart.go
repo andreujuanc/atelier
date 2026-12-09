@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strconv"
 	"strings"
 	"time"
 
@@ -445,7 +444,7 @@ func (a *App) agentContainer(ctx context.Context, t *model.Task) (*sandbox.Agent
 
 // liveSessions returns the sessions of t that have a live tagged window.
 func (a *App) liveSessions(ctx context.Context, t *model.Task) ([]model.Session, error) {
-	tags, err := a.Tmux.TaggedWindows(ctx)
+	wins, err := a.sessionWindows(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -455,7 +454,7 @@ func (a *App) liveSessions(ctx context.Context, t *model.Task) ([]model.Session,
 	}
 	var live []model.Session
 	for _, s := range sessions {
-		if _, ok := tags[strconv.FormatInt(s.ID, 10)]; ok {
+		if _, ok := wins.window(s.ID); ok {
 			live = append(live, s)
 		}
 	}
@@ -569,7 +568,7 @@ func (a *App) stopSessions(ctx context.Context, t *model.Task) ([]int64, error) 
 	var errs []error
 	for _, s := range live {
 		ids = append(ids, s.ID)
-		if _, err := a.Tmux.KillTaggedWindows(bg, strconv.FormatInt(s.ID, 10), ""); err != nil {
+		if err := a.killSessionWindows(bg, s.ID, ""); err != nil {
 			errs = append(errs, fmt.Errorf("close the window of session %d: %w", s.ID, err))
 		}
 		if err := a.Store.SetSessionState(bg, s.ID, model.StateStopped, a.now()); err != nil {
@@ -607,14 +606,14 @@ func (a *App) resumeSessions(ctx context.Context, t *model.Task, ids []int64) (i
 	if err != nil {
 		return 0, err
 	}
-	tags, err := a.Tmux.TaggedWindows(ctx)
+	wins, err := a.sessionWindows(ctx)
 	if err != nil {
 		return 0, err
 	}
 	n := 0
 	var errs []error
 	for _, id := range ids {
-		if _, ok := tags[strconv.FormatInt(id, 10)]; ok {
+		if _, ok := wins.window(id); ok {
 			continue // running again: someone resumed it
 		}
 		s, err := a.Store.GetSession(ctx, id)

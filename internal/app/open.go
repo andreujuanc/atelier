@@ -64,7 +64,7 @@ func (a *App) sessionChoices(ctx context.Context, t *model.Task) ([]SessionChoic
 	if len(sessions) == 0 {
 		return nil, nil
 	}
-	tags, err := a.Tmux.TaggedWindows(ctx)
+	wins, err := a.sessionWindows(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -72,7 +72,7 @@ func (a *App) sessionChoices(ctx context.Context, t *model.Task) ([]SessionChoic
 	var out []SessionChoice
 	for _, s := range sessions {
 		c := SessionChoice{Session: s}
-		if win, ok := tags[strconv.FormatInt(s.ID, 10)]; ok {
+		if win, ok := wins.window(s.ID); ok {
 			c.Live, c.Window = true, win
 		} else if s.State.Live() {
 			continue // not launched by atl, or its window is being launched
@@ -236,11 +236,11 @@ func (a *App) OpenSession(ctx context.Context, ref string, sessionID int64) (*ex
 		return nil, fmt.Errorf("session %d belongs to task %s, not %s", s.ID, other, t.Slug)
 	}
 	attach := a.Tmux.AttachCmd(tmux.SessionName(t.Slug))
-	tags, err := a.Tmux.TaggedWindows(ctx)
+	wins, err := a.sessionWindows(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if win, ok := tags[strconv.FormatInt(s.ID, 10)]; ok {
+	if win, ok := wins.window(s.ID); ok {
 		a.selectWindow(ctx, s.ID, win)
 		return attach, nil
 	}

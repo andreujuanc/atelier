@@ -180,6 +180,22 @@ func (e *env) session(t *testing.T, id int64) *model.Session {
 	return s
 }
 
+// tag is the @atl_session tag of session id's windows (App.windowTag).
+func (e *env) tag(t *testing.T, id int64) string {
+	t.Helper()
+	return windowTagOf(t, e.app, id)
+}
+
+// windowTagOf is a.windowTag(id), failing t on an error.
+func windowTagOf(t *testing.T, a *App, id int64) string {
+	t.Helper()
+	tag, err := a.windowTag(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tag
+}
+
 // argv waits for the stub's argv record of session id.
 func (e *env) argv(t *testing.T, id int64) []string {
 	t.Helper()
@@ -249,7 +265,7 @@ func TestNewSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if tags[strconv.FormatInt(s.ID, 10)] != got.TmuxTarget {
+	if tags[e.tag(t, s.ID)] != got.TmuxTarget {
 		t.Fatalf("tags = %v, want %d → %s", tags, s.ID, got.TmuxTarget)
 	}
 	if name := e.tmux(t, "display-message", "-p", "-t", got.TmuxTarget, "#{session_name}:#{window_name}"); name != "atl-fix-login:"+got.Name {
@@ -492,7 +508,7 @@ func TestResume(t *testing.T) {
 		t.Fatalf("resumed session = %+v (old target %s)", got, oldTarget)
 	}
 	tags, _ := e.app.Tmux.TaggedWindows(ctx)
-	if tags[strconv.FormatInt(s1.ID, 10)] != got.TmuxTarget || len(tags) != 1 {
+	if tags[e.tag(t, s1.ID)] != got.TmuxTarget || len(tags) != 1 {
 		t.Errorf("tags = %v", tags)
 	}
 	want := []string{"--resume=cid-1", "--add-dir=" + e.app.Paths.RepoPath("docs")}
@@ -678,7 +694,7 @@ func TestUserTmuxOptions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]string{strconv.FormatInt(s1.ID, 10): got.TmuxTarget, strconv.FormatInt(s2.ID, 10): s2.TmuxTarget}
+	want := map[string]string{e.tag(t, s1.ID): got.TmuxTarget, e.tag(t, s2.ID): s2.TmuxTarget}
 	if !reflect.DeepEqual(tags, want) {
 		t.Errorf("tags = %v, want %v", tags, want)
 	}
@@ -790,7 +806,7 @@ func TestOpenDeadWindow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := map[string]string{strconv.FormatInt(live[0].ID, 10): live[0].TmuxTarget}; !reflect.DeepEqual(tags, want) {
+	if want := map[string]string{e.tag(t, live[0].ID): live[0].TmuxTarget}; !reflect.DeepEqual(tags, want) {
 		t.Errorf("live tags = %v, want %v", tags, want)
 	}
 }
@@ -893,7 +909,7 @@ func TestResumeConcurrent(t *testing.T) {
 	tags, _ := e.app.Tmux.TaggedWindows(ctx)
 	for _, id := range ids {
 		got := e.session(t, id)
-		if got.State != model.StateIdle || tags[strconv.FormatInt(id, 10)] != got.TmuxTarget {
+		if got.State != model.StateIdle || tags[e.tag(t, id)] != got.TmuxTarget {
 			t.Errorf("session %d = %+v, tags %v", id, got, tags)
 		}
 	}

@@ -1250,3 +1250,58 @@ func TestOpenPrivate(t *testing.T) {
 		t.Errorf("existing %s: %v %v, want it kept 0644", shared, fi.Mode(), err)
 	}
 }
+
+// TestInstanceToken: every database gets its own random token (by
+// migration v14, an existing database too), which never changes.
+func TestInstanceToken(t *testing.T) {
+	ctx := context.Background()
+	s1, path := openTest(t)
+	tok, err := s1.InstanceToken(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tok) != 12 || strings.Trim(tok, "0123456789abcdef") != "" {
+		t.Fatalf("token %q, want 12 lowercase hex digits", tok)
+	}
+	if err := s1.Close(); err != nil {
+		t.Fatal(err)
+	}
+	again, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := again.InstanceToken(ctx); err != nil || got != tok {
+		t.Errorf("reopened: token %q (%v), want %q", got, err, tok)
+	}
+	again.Close()
+	s2, _ := openTest(t)
+	if other, err := s2.InstanceToken(ctx); err != nil || other == tok {
+		t.Errorf("another database: token %q (%v), want one other than %q", other, err, tok)
+	}
+
+	// A database from before v14 gets one when migrated.
+	old := filepath.Join(t.TempDir(), "atelier.db")
+	s3, err := Open(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s3.Close()
+	db, err := sql.Open("sqlite", old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{"DROP TABLE instance", "PRAGMA user_version = 13"} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	db.Close()
+	s3, err = Open(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s3.Close()
+	if got, err := s3.InstanceToken(ctx); err != nil || len(got) != 12 || got == tok {
+		t.Errorf("migrated from v13: token %q (%v)", got, err)
+	}
+}

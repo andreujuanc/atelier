@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -397,7 +396,7 @@ func TestRemoveRepoRefusesUnderLiveSessions(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := e.app.Tmux.NewWindow(ctx, tmux.WindowSpec{Session: tmux.SessionName(task.Slug), Name: "claude-x",
-		Dir: e.app.Paths.TaskDir(task.Slug), Argv: []string{"sleep", "300"}, Tag: strconv.FormatInt(s.ID, 10)}); err != nil {
+		Dir: e.app.Paths.TaskDir(task.Slug), Argv: []string{"sleep", "300"}, Tag: windowTagOf(t, e.app, s.ID)}); err != nil {
 		t.Fatal(err)
 	}
 	_, err := e.app.RemoveRepo(ctx, "boxed", "docs", false)

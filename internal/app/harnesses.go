@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -420,7 +419,7 @@ func (a *App) HarnessSessions(ctx context.Context, n harness.Name) (live, stoppe
 	if err != nil {
 		return nil, nil, err
 	}
-	tags, err := a.Tmux.TaggedWindows(ctx)
+	wins, err := a.sessionWindows(ctx)
 	if err != nil {
 		return nil, nil, fmt.Errorf("find the running sessions: %w", err)
 	}
@@ -430,7 +429,7 @@ func (a *App) HarnessSessions(ctx context.Context, n harness.Name) (live, stoppe
 				continue
 			}
 			hs := HarnessSession{Task: t.Slug, Session: sessionName(s)}
-			if _, ok := tags[strconv.FormatInt(s.ID, 10)]; ok {
+			if _, ok := wins.window(s.ID); ok {
 				live = append(live, hs)
 			} else if s.State == model.StateStopped && s.ClaudeSessionID != "" {
 				stopped = append(stopped, hs)

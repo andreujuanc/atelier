@@ -471,7 +471,7 @@ func TestAgyQuitEndsSession(t *testing.T) {
 	waitGone := func(id int64) {
 		t.Helper()
 		for deadline := time.Now().Add(10 * time.Second); ; {
-			if tags, _ := e.app.Tmux.TaggedWindows(ctx); tags[strconv.FormatInt(id, 10)] == "" {
+			if tags, _ := e.app.Tmux.TaggedWindows(ctx); tags[e.tag(t, id)] == "" {
 				return
 			}
 			if time.Now().After(deadline) {

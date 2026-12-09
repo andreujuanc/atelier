@@ -11,7 +11,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -649,7 +648,7 @@ func TestAddRepoRefusesUnderLiveSessions(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := e.app.Tmux.NewWindow(ctx, tmux.WindowSpec{Session: tmux.SessionName(task.Slug), Name: "claude-x",
-		Dir: e.app.Paths.TaskDir(task.Slug), Argv: []string{"sleep", "300"}, Tag: strconv.FormatInt(s.ID, 10)}); err != nil {
+		Dir: e.app.Paths.TaskDir(task.Slug), Argv: []string{"sleep", "300"}, Tag: windowTagOf(t, e.app, s.ID)}); err != nil {
 		t.Fatal(err)
 	}
 	for _, r := range []RepoArg{{"lib", model.ModeRO}, {"web", model.ModeRW}, {"docs", model.ModeRW}} {

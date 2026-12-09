@@ -209,6 +209,15 @@ CREATE INDEX learning_skips_task ON learning_skips(task_id);`,
 	// (the repo has no origin; model.TaskRepo.BaseLocal). Every base from
 	// before is origin's.
 	`ALTER TABLE task_repos ADD COLUMN base_local INTEGER NOT NULL DEFAULT 0;`,
+	// v14: a random token naming this database (one row, never changed):
+	// the tmux windows of its sessions are tagged <token>:<sessions.id>
+	// (see InstanceToken), so that workspaces sharing a tmux server, whose
+	// session ids repeat, tell their windows apart.
+	`CREATE TABLE instance (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  token TEXT NOT NULL
+);
+INSERT INTO instance (id, token) VALUES (1, lower(hex(randomblob(6))));`,
 }
 
 // maxSessionTranscripts caps the session_transcripts rows of one session
@@ -448,6 +457,17 @@ func (s *Store) migrate(ctx context.Context) error {
 		return err
 	}
 	return tx.Commit()
+}
+
+// InstanceToken returns the random token naming this database (made by
+// migration v14 and never changed; 12 lowercase hex digits): what tells
+// its sessions' tmux windows from another workspace's on the same server.
+func (s *Store) InstanceToken(ctx context.Context) (string, error) {
+	var tok string
+	if err := s.db.QueryRowContext(ctx, "SELECT token FROM instance WHERE id = 1").Scan(&tok); err != nil {
+		return "", fmt.Errorf("store: instance token: %w", err)
+	}
+	return tok, nil
 }
 
 // userVersion reads PRAGMA user_version, failing if the schema is newer

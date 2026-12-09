@@ -2,8 +2,10 @@
 // command runs as `tmux [-L socket] ...` via os/exec (never a shell).
 //
 // Windows created by atelier carry the window user option @atl_session (the
-// sessions.id they belong to). Window ids are reused after a server restart,
-// so liveness checks use the tag, never the id alone.
+// session they belong to: package app tags them <instance token>:<sessions.id>,
+// so that workspaces sharing a server tell theirs apart; to this package a
+// tag is an opaque string). Window ids are reused after a server restart, so
+// liveness checks use the tag, never the id alone.
 //
 // Requires tmux >= 3.2 (new-session -e).
 package tmux
@@ -24,7 +26,7 @@ import (
 	"github.com/andreujuanc/atelier/internal/gen"
 )
 
-// TagOption is the window user option holding the atelier session id.
+// TagOption is the window user option holding the atelier session's tag.
 const TagOption = "@atl_session"
 
 // launchTimeout bounds NewWindow's launch-and-tag sequence, which does not

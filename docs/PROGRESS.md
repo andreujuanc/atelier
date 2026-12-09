@@ -19,7 +19,7 @@ Resume point for the orchestrator. Spec: `SPEC.md`. Plan: `docs/PLAN.md`.
 ## Decisions
 
 - Module path `github.com/andreujuanc/atelier`; cobra for CLI (interspersed flags), BurntSushi/toml, bubbletea v1.
-- tmux windows tagged with `@atl_session=<sessions.id>`; liveness checks use the tag (window ids get reused).
+- tmux windows tagged with `@atl_session=<instance token>:<sessions.id>` (token: random per database, `instance` table, migration v14; bare ids from older atl count only on the workspace's own default server); liveness checks use the tag (window ids get reused).
 - Hook ↔ session mapping via `ATL_SESSION`/`ATL_TASK` env set on the tmux window; fallback by claude session id, then cwd.
 - Extra `PostToolUse` hook clears `waiting` → `running` after a permission prompt is answered.
 - ro guard fails open on internal errors (spec: never block on errors except the guard itself).

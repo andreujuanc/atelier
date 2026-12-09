@@ -93,6 +93,15 @@ tmux reads config only at server start; the server restarts after its last sessi
 `tmux_socket = "default"` uses your default tmux server and your config. Sessions on another
 server are invisible to atl, which then marks them stopped and ends them.
 
+Workspaces can share a tmux server (the same `tmux_socket`, or an `ATL_TMUX_SOCKET` you
+export). Each session's window carries `@atl_session = <token>:<session id>`, the token being
+random per workspace database, so a workspace never takes, resumes over or kills another's
+windows. Windows that an atl from before this tag (bare `@atl_session = <session id>`) started
+count only on the workspace's own default server (`tmux_socket` not set, nor
+`ATL_TMUX_SOCKET`); on a shared server atl treats them as gone, marks their sessions stopped and
+resumes those in new windows while the old ones keep running: after upgrading atl, close such
+windows (or restart the sessions) yourself.
+
 ## Between workspaces
 
 Workspaces share the Docker daemon, the host's ports and, if `repos` is the same directory,

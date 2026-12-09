@@ -131,6 +131,7 @@ CREATE INDEX sessions_task ON sessions(task_id);
 -- migration v5: ALTER TABLE tasks ADD COLUMN notes TEXT NOT NULL DEFAULT '' (one notes text per task; see §7)
 -- migration v7: notes_line_authors(task_id FK ON DELETE CASCADE, line_hash BLOB, copy, author, at, PK (task_id, line_hash, copy)): who first wrote each notes line (see §7)
 -- migration v8: session_transcripts(session_id FK ON DELETE CASCADE, path, first_seen, PK (session_id, path)): every transcript file a session had (triggers on sessions.transcript_path + AddSessionTranscript; max 100 per session)
+-- migration v14: instance(id = 1, token): a random token naming the database; session windows are tagged @atl_session = <token>:<sessions.id> (Store.InstanceToken)
 CREATE INDEX sessions_claude ON sessions(claude_session_id);
 ```
 
@@ -246,8 +247,9 @@ func (c *Client) AttachCmd(name string) *exec.Cmd               // $TMUX set →
 func (c *Client) SelectWindow(ctx, window string) error         // select-window -t @N (open a chosen session's window)
 ```
 
-Windows are identified by tag `@atl_session=<sessions.id>` (window ids are reused after a server restart, so
-liveness checks use the tag, never the id alone).
+Windows are identified by tag `@atl_session=<instance token>:<sessions.id>` (window ids are reused after a server restart, so
+liveness checks use the tag, never the id alone; the token, random per database, keeps workspaces that share a tmux server
+apart; a bare `<sessions.id>` from an older atl counts only on the workspace's own default server).
 
 ### `internal/gen`
 
