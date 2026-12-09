@@ -71,14 +71,11 @@ type restartDoneMsg struct {
 // restartRun runs RestartTask on task id (S, or its dialog).
 func (m *Model) restartRun(id int64, slug string, force bool) tea.Cmd {
 	m.busy[id] = "restart " + slug
-	be, ctx, flush := m.be, m.ctx, m.flushOut
-	return func() tea.Msg {
+	be, ctx := m.be, m.ctx
+	return m.afterOut(func() tea.Msg {
 		res, err := be.RestartTask(ctx, slug, force)
-		if flush != nil {
-			flush() // RestartTask's output lines land before this result
-		}
 		return restartDoneMsg{id: id, slug: slug, force: force, res: res, err: err}
-	}
+	})
 }
 
 // restartDone reports S's restart: waits in the restart dialog while
@@ -166,14 +163,11 @@ type restartCheckMsg struct {
 // addRun runs AddRepos for repos on task id; removal then follows it.
 func (m *Model) addRun(id int64, slug string, repos []app.RepoArg, force bool, then *rmReq) tea.Cmd {
 	m.busy[id] = "add " + summary(repos) + " to " + slug
-	be, ctx, flush := m.be, m.ctx, m.flushOut
-	return func() tea.Msg {
+	be, ctx := m.be, m.ctx
+	return m.afterOut(func() tea.Msg {
 		res, err := be.AddRepos(ctx, slug, repos, app.AddOpts{Force: force})
-		if flush != nil {
-			flush() // AddRepos' output lines land before this result
-		}
 		return addDoneMsg{id: id, slug: slug, repos: repos, force: force, then: then, res: res, err: err}
-	}
+	})
 }
 
 // dialogAdd runs dialog r's call: AddRepos, RemoveRepos for a removal,

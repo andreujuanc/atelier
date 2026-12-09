@@ -174,17 +174,17 @@ func (m *Model) retryWithHarness(p *harnessPicker, name harness.Name) tea.Cmd {
 	h := string(name)
 	if action == harnessSession {
 		m.busy[id] = "session " + slug
-		return func() tea.Msg {
+		return m.afterOut(func() tea.Msg {
 			s, err := be.NewSession(ctx, slug, h)
 			text := ""
 			if err == nil {
 				text = fmt.Sprintf("started %s in %s", s.Name, slug)
 			}
 			return opMsg{id: id, slug: slug, op: "session", text: text, err: err}
-		}
+		})
 	}
 	m.busy[id] = "open " + slug
-	return func() tea.Msg {
+	return m.afterOut(func() tea.Msg {
 		var (
 			cmd     *exec.Cmd
 			choices []app.SessionChoice
@@ -196,7 +196,7 @@ func (m *Model) retryWithHarness(p *harnessPicker, name harness.Name) tea.Cmd {
 			cmd, err = be.OpenNew(ctx, slug, h)
 		}
 		return openMsg{id: id, slug: slug, cmd: cmd, choices: choices, err: err, action: action}
-	}
+	})
 }
 
 // harnessChoiceErr is err, but a *harness.ChoiceError (a new session needs

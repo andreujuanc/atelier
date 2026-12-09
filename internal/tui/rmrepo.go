@@ -105,14 +105,11 @@ func (m *Model) addedThen(q rmReq, added []app.RepoArg, restarted int) tea.Cmd {
 // rmRun runs RemoveRepos for q.
 func (m *Model) rmRun(q rmReq, discard, forceRestart bool) tea.Cmd {
 	m.busy[q.id] = "remove " + summary(q.repos) + " from " + q.slug
-	be, ctx, flush := m.be, m.ctx, m.flushOut
-	return func() tea.Msg {
+	be, ctx := m.be, m.ctx
+	return m.afterOut(func() tea.Msg {
 		res, err := be.RemoveRepos(ctx, q.slug, repoNames(q.repos), app.RemoveOpts{Force: discard, ForceRestart: forceRestart})
-		if flush != nil {
-			flush() // RemoveRepos' output lines land before this result
-		}
 		return rmDoneMsg{req: q, discard: discard, forceRestart: forceRestart, res: res, err: err}
-	}
+	})
 }
 
 // rmDone reports a removal: waits in the restart dialog while things run

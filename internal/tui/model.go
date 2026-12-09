@@ -212,7 +212,7 @@ type Model struct {
 	execing *execState
 	// flushOut, if set, returns once every App.Out line written so far has
 	// been delivered to the program (as warnMsg): an op's result message
-	// sent after it is then handled after the op's output lines.
+	// sent after it is then handled after the op's output lines (afterOut).
 	flushOut func()
 
 	width, height int
@@ -569,15 +569,30 @@ func (m *Model) reload() tea.Cmd {
 	return tea.Batch(cmds...)
 }
 
+// afterOut returns fn as a Cmd whose result is handled after every App.Out
+// line written while fn ran (flushOut): a late progress line would replace
+// the status the result sets. The flush waits for the program to take the
+// lines, so it runs in the Cmd, never in Update.
+func (m *Model) afterOut(fn func() tea.Msg) tea.Cmd {
+	flush := m.flushOut
+	return func() tea.Msg {
+		msg := fn()
+		if flush != nil {
+			flush()
+		}
+		return msg
+	}
+}
+
 // startOp marks task t busy with op and runs fn asynchronously; fn returns
 // the status text.
 func (m *Model) startOp(t *app.TaskView, op string, fn func(ctx context.Context) (string, error)) tea.Cmd {
 	id, ctx := t.Task.ID, m.ctx
 	m.busy[id] = op + " " + t.Task.Slug
-	return func() tea.Msg {
+	return m.afterOut(func() tea.Msg {
 		text, err := fn(ctx)
 		return opMsg{id: id, slug: t.Task.Slug, op: op, text: text, err: err}
-	}
+	})
 }
 
 // --- selection ---
@@ -1407,13 +1422,13 @@ func (m *Model) renameKey(msg tea.KeyPressMsg) tea.Cmd {
 		m.renameInput.Blur()
 		id, slug, be, ctx := m.renameID, m.renameSlug, m.be, m.ctx
 		m.busy[id] = "rename " + slug
-		return func() tea.Msg {
+		return m.afterOut(func() tea.Msg {
 			t, err := be.Rename(ctx, slug, title)
 			if err != nil {
 				return opMsg{id: id, op: "rename", err: err}
 			}
 			return opMsg{id: id, op: "rename", text: "renamed " + slug + " to " + clean(t.Title)}
-		}
+		})
 	}
 	if m.statusErr {
 		m.setStatus("") // a validation error goes away once the user edits
@@ -1476,15 +1491,15 @@ func (m *Model) sessionsKey(msg tea.KeyPressMsg) tea.Cmd {
 	m.busy[id] = "open " + slug
 	if c := p.picked(); c != nil {
 		sid := c.Session.ID
-		return func() tea.Msg {
+		return m.afterOut(func() tea.Msg {
 			cmd, err := be.OpenSession(ctx, slug, sid)
 			return openMsg{id: id, slug: slug, cmd: cmd, err: err}
-		}
+		})
 	}
-	return func() tea.Msg {
+	return m.afterOut(func() tea.Msg {
 		cmd, err := be.OpenNew(ctx, slug, "")
 		return openMsg{id: id, slug: slug, cmd: cmd, err: err, action: harnessOpenNew}
-	}
+	})
 }
 
 // pickerKey handles a key in the repo picker.
@@ -1539,10 +1554,10 @@ func (m *Model) formKey(msg tea.KeyPressMsg) tea.Cmd {
 		m.creating = true
 		m.setStatus("creating " + o.Title + "…")
 		be, ctx := m.be, m.ctx
-		return func() tea.Msg {
+		return m.afterOut(func() tea.Msg {
 			t, err := be.NewTask(ctx, o)
 			return newTaskMsg{t, err}
-		}
+		})
 	}
 	return tea.Batch(cmd, m.syncProject())
 }
@@ -1588,7 +1603,7 @@ func (m *Model) confirmKey(key string) tea.Cmd {
 	}
 	m.busy[c.id] = c.verb + " " + c.slug
 	be, ctx := m.be, m.ctx
-	return func() tea.Msg {
+	return m.afterOut(func() tea.Msg {
 		var err error
 		if c.verb == "cancel" {
 			_, err = be.Cancel(ctx, c.slug, force)
@@ -1596,7 +1611,7 @@ func (m *Model) confirmKey(key string) tea.Cmd {
 			_, err = be.Done(ctx, c.slug, force)
 		}
 		return finishMsg{id: c.id, slug: c.slug, verb: c.verb, force: force, err: err}
-	}
+	})
 }
 
 func (m *Model) normalKey(key string) tea.Cmd {
@@ -1677,10 +1692,10 @@ func (m *Model) normalKey(key string) tea.Cmd {
 	case "enter":
 		m.busy[t.Task.ID] = "open " + slug
 		be, ctx, id := m.be, m.ctx, t.Task.ID
-		return func() tea.Msg {
+		return m.afterOut(func() tea.Msg {
 			c, choices, err := be.OpenOrChoose(ctx, slug, "")
 			return openMsg{id: id, slug: slug, cmd: c, choices: choices, err: err, action: harnessOpen}
-		}
+		})
 	case "s":
 		be := m.be
 		return m.startOp(t, "session", func(ctx context.Context) (string, error) {
@@ -1800,10 +1815,10 @@ func (m *Model) assistant() tea.Cmd {
 	}
 	m.assisting = true
 	be, ctx := m.be, m.ctx
-	return func() tea.Msg {
+	return m.afterOut(func() tea.Msg {
 		c, hint, err := be.Assistant(ctx, slug)
 		return assistantMsg{cmd: c, hint: hint, err: err}
-	}
+	})
 }
 
 // prSummary formats PR results for the status line.

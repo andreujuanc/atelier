@@ -46,6 +46,9 @@ type fakeBackend struct {
 	projRepos map[string][]app.RepoArg
 	addErr    map[string]error    // AddRepos error per repo name
 	addOut    func(r app.RepoArg) // called by AddRepos per repo (to write App.Out)
+	// out, if set, is called by NewTask, NewSession, Resume, SetStatus,
+	// Done, Cancel, PR and Rename with the method name (to write App.Out).
+	out func(op string)
 	// addBusy, if set, is what runs in the task: AddRepos without force
 	// refuses with an *app.BusyError while it returns something.
 	addBusy    func() []string
@@ -93,6 +96,13 @@ type fakeBackend struct {
 }
 
 func (f *fakeBackend) rec(name string, args ...any) { f.calls = append(f.calls, call{name, args}) }
+
+// write calls f.out, if set, for method op.
+func (f *fakeBackend) write(op string) {
+	if f.out != nil {
+		f.out(op)
+	}
+}
 
 func (f *fakeBackend) count(name string) int {
 	n := 0
@@ -147,6 +157,7 @@ func (f *fakeBackend) Get(ctx context.Context, ref string) (*app.TaskView, error
 
 func (f *fakeBackend) NewTask(ctx context.Context, o app.NewTaskOpts) (*model.Task, error) {
 	f.rec("NewTask", o)
+	f.write("NewTask")
 	if f.newTask != nil {
 		return f.newTask, nil
 	}
@@ -196,6 +207,7 @@ func (f *fakeBackend) Assistant(ctx context.Context, slug string) (*exec.Cmd, st
 
 func (f *fakeBackend) NewSession(ctx context.Context, ref, harness string) (*model.Session, error) {
 	f.rec("NewSession", ref, harness)
+	f.write("NewSession")
 	if err := chosen(f.sessErr, harness); err != nil {
 		return nil, err
 	}
@@ -217,11 +229,13 @@ func chosen(err error, h string) error {
 
 func (f *fakeBackend) Resume(ctx context.Context, ref string) (int, error) {
 	f.rec("Resume", ref)
+	f.write("Resume")
 	return 1, nil
 }
 
 func (f *fakeBackend) SetStatus(ctx context.Context, ref string, st model.Status) error {
 	f.rec("SetStatus", ref, st)
+	f.write("SetStatus")
 	for i := range f.tasks {
 		if f.tasks[i].Task.Slug == ref {
 			f.tasks[i].Task.Status = st
@@ -232,6 +246,7 @@ func (f *fakeBackend) SetStatus(ctx context.Context, ref string, st model.Status
 
 func (f *fakeBackend) Done(ctx context.Context, ref string, force bool) (*model.Task, error) {
 	f.rec("Done", ref, force)
+	f.write("Done")
 	if !force && f.doneErr != nil {
 		return nil, f.doneErr
 	}
@@ -243,6 +258,7 @@ func (f *fakeBackend) Done(ctx context.Context, ref string, force bool) (*model.
 
 func (f *fakeBackend) Cancel(ctx context.Context, ref string, force bool) (*model.Task, error) {
 	f.rec("Cancel", ref, force)
+	f.write("Cancel")
 	if !force && f.doneErr != nil {
 		return nil, f.doneErr
 	}
@@ -254,6 +270,7 @@ func (f *fakeBackend) Cancel(ctx context.Context, ref string, force bool) (*mode
 
 func (f *fakeBackend) PR(ctx context.Context, ref string) ([]app.PRResult, error) {
 	f.rec("PR", ref)
+	f.write("PR")
 	return []app.PRResult{{Repo: "api", URL: "https://example.com/pr/1"}, {Repo: "web", Skipped: true, Reason: "no commits"}}, nil
 }
 
@@ -431,6 +448,7 @@ func (f *fakeBackend) SetNotes(ctx context.Context, ref, text, base string) (str
 
 func (f *fakeBackend) Rename(ctx context.Context, ref, title string) (*model.Task, error) {
 	f.rec("Rename", ref, title)
+	f.write("Rename")
 	if f.renameErr != nil {
 		return nil, f.renameErr
 	}
@@ -2300,6 +2318,91 @@ func TestAddSummaryAfterOutput(t *testing.T) {
 	m.Update(warnMsg("fetching docs..."))
 	if m.status != "fetching docs..." {
 		t.Fatalf("a line did not replace a line: %q", m.status)
+	}
+}
+
+// The output lines of every task operation travel through the ordered
+// queue: its result's success status must land after them, not be
+// replaced by a line the queue delivers late.
+func TestOpStatusAfterOutput(t *testing.T) {
+	newTask := func(m *Model) tea.Cmd {
+		key(m, "n")
+		typeText(m, "T")
+		key(m, "down")
+		typeText(m, "shop") // its repos are picked
+		for i := fieldProject; i < fieldBacklog; i++ {
+			key(m, "down")
+		}
+		return press(m, "enter")
+	}
+	closeTask := func(k string) func(m *Model) tea.Cmd {
+		return func(m *Model) tea.Cmd {
+			key(m, k)   // the dialog, once the check is back
+			key(m, " ") // tick the box
+			return press(m, "enter")
+		}
+	}
+	rename := func(m *Model) tea.Cmd {
+		key(m, "t")
+		m.renameInput.SetValue("New title")
+		return press(m, "enter")
+	}
+	for _, tc := range []struct {
+		name string
+		run  func(m *Model) tea.Cmd
+		want string
+	}{
+		{"done", closeTask("d"), "beta done"},
+		{"cancel", closeTask("c"), "beta cancelled"},
+		{"new task", newTask, "created t (/tasks/t)"},
+		{"session", func(m *Model) tea.Cmd { return press(m, "s") }, "started claude-1 in beta"},
+		{"resume", func(m *Model) tea.Cmd { return press(m, "r") }, "resumed 1 session(s) in beta"},
+		{"pr", func(m *Model) tea.Cmd { return press(m, "p") }, prSummary("beta", []app.PRResult{{Repo: "api", URL: "https://example.com/pr/1"}, {Repo: "web", Skipped: true, Reason: "no commits"}})},
+		{"status", func(m *Model) tea.Cmd { return press(m, "2") }, "beta → " + string(model.AllStatuses[1])},
+		{"rename", rename, "renamed beta to New title"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fb := &fakeBackend{tasks: sampleTasks(), repos: []string{"api"}, projects: []string{"shop"},
+				projRepos: map[string][]app.RepoArg{"shop": {{Name: "api", Mode: model.ModeRW}}}}
+			m, _ := newTest(t, fb)
+			if s := m.selected().Task.Slug; s != "beta" {
+				t.Fatalf("selected %s", s)
+			}
+			var mu sync.Mutex
+			var delivered []tea.Msg
+			send, flush, stop := orderedSend(func(s string) {
+				time.Sleep(20 * time.Millisecond) // a slow program: lines lag behind
+				mu.Lock()
+				delivered = append(delivered, warnMsg(s))
+				mu.Unlock()
+			}, io.Discard)
+			defer stop()
+			m.flushOut = flush
+			fb.out = func(op string) { send(op + ": progress...") }
+			// as in TestAddSummaryAfterOutput: the result is handled after
+			// what the queue delivered while the call ran, later lines after it
+			feed := func() {
+				mu.Lock()
+				msgs := delivered
+				delivered = nil
+				mu.Unlock()
+				for _, x := range msgs {
+					m.Update(x)
+				}
+			}
+			cmd := tc.run(m)
+			if cmd == nil {
+				t.Fatalf("no command; status %q", m.status)
+			}
+			msg := cmd()
+			feed()
+			m.Update(msg)
+			flush()
+			feed()
+			if m.status != tc.want || m.statusErr || !m.statusOK {
+				t.Fatalf("status %q (err %v, ok %v), want %q", m.status, m.statusErr, m.statusOK, tc.want)
+			}
+		})
 	}
 }
 
