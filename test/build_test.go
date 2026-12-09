@@ -354,6 +354,117 @@ func TestSignRelease(t *testing.T) {
 	}
 }
 
+// TestReleaseSignStep: release.yml's Sign step, run as Actions runs it
+// (bash -eo pipefail), removes the signing key it writes to $RUNNER_TEMP
+// both when signing succeeds and when it fails (a key release-key.pub
+// does not hold).
+func TestReleaseSignStep(t *testing.T) {
+	if _, err := exec.LookPath("openssl"); err != nil {
+		t.Skip("openssl not installed")
+	}
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("bash not installed")
+	}
+	workflow, err := os.ReadFile(filepath.Join("..", ".github", "workflows", "release.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := stepRun(string(workflow), "Sign")
+	if body == "" {
+		t.Fatal("release.yml has no Sign step with a run block")
+	}
+	script, err := os.ReadFile(filepath.Join("..", ".github", "sign-release.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The checkout the step runs in: the script, a release-key.pub with
+	// key.pub only, and the sums to sign.
+	dir := t.TempDir()
+	for _, d := range []string{".github", "internal/update", "dist", "keys"} {
+		if err := os.MkdirAll(filepath.Join(dir, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".github", "sign-release.sh"), script, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"key", "stranger"} {
+		pem := filepath.Join(dir, "keys", k+".pem")
+		if out, err := exec.Command("openssl", "genpkey", "-algorithm", "ed25519", "-out", pem).CombinedOutput(); err != nil {
+			t.Fatalf("openssl genpkey: %v\n%s", err, out)
+		}
+	}
+	pub := filepath.Join(dir, "internal", "update", "release-key.pub")
+	if out, err := exec.Command("openssl", "pkey", "-in", filepath.Join(dir, "keys", "key.pem"), "-pubout", "-out", pub).CombinedOutput(); err != nil {
+		t.Fatalf("openssl pkey: %v\n%s", err, out)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "dist", "SHA256SUMS"), []byte(strings.Repeat("ab", 32)+"  atl-linux-arm64\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, c := range []struct {
+		key    string
+		signed bool
+	}{{"key", true}, {"stranger", false}} {
+		t.Run(c.key, func(t *testing.T) {
+			pem, err := os.ReadFile(filepath.Join(dir, "keys", c.key+".pem"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			runnerTemp := t.TempDir()
+			cmd := exec.Command("bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", body)
+			cmd.Dir = dir
+			cmd.Env = append(os.Environ(), "RUNNER_TEMP="+runnerTemp, "TAG=v0.1.1",
+				"RELEASE_SIGNING_KEY="+strings.TrimSpace(string(pem)))
+			out, err := cmd.CombinedOutput()
+			if (err == nil) != c.signed {
+				t.Errorf("signed = %v, want %v\n%s", err == nil, c.signed, out)
+			}
+			left, _ := os.ReadDir(runnerTemp)
+			for _, e := range left {
+				t.Errorf("left %s in $RUNNER_TEMP", e.Name())
+			}
+		})
+	}
+}
+
+// stepRun returns the run block of the step of workflow named name, with
+// its indentation removed, or "" if there is none.
+func stepRun(workflow, name string) string {
+	lines := strings.Split(workflow, "\n")
+	indent := func(l string) int { return len(l) - len(strings.TrimLeft(l, " ")) }
+	for i, l := range lines {
+		if strings.TrimSpace(l) != "- name: "+name {
+			continue
+		}
+		step := indent(l)
+		for j := i + 1; j < len(lines); j++ {
+			r := lines[j]
+			if strings.TrimSpace(r) != "" && indent(r) <= step {
+				return "" // the next step: this one has no run block
+			}
+			if strings.TrimSpace(r) != "run: |" {
+				continue
+			}
+			var body strings.Builder
+			for _, b := range lines[j+1:] {
+				if strings.TrimSpace(b) != "" && indent(b) <= indent(r) {
+					break
+				}
+				if len(b) > indent(r)+2 {
+					b = b[indent(r)+2:]
+				} else {
+					b = strings.TrimLeft(b, " ")
+				}
+				body.WriteString(b + "\n")
+			}
+			return body.String()
+		}
+	}
+	return ""
+}
+
 // agyVersionPipeline matches the pipeline that reads the version of the
 // Antigravity CLI's release manifest, from its tr to its head.
 var agyVersionPipeline = regexp.MustCompile(`tr ',\{\}' .*? \| head -n 1`)

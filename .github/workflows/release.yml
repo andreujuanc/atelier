@@ -181,9 +181,11 @@ jobs:
             echo "no RELEASE_SIGNING_KEY in the release environment (README: Releases)"; exit 1
           fi
           key="$RUNNER_TEMP/release-key.pem"
+          # Removed however the step ends: bash -e stops it at a failed
+          # signing, before any line after it.
+          trap 'rm -f "$key"' EXIT
           (umask 077 && printf '%s\n' "$RELEASE_SIGNING_KEY" > "$key")
           .github/sign-release.sh "$key" "$TAG" dist/SHA256SUMS dist/SHA256SUMS.sig internal/update/release-key.pub
-          rm -f "$key"
       # Not what atl checks (that is the signature), but anyone can check
       # it with `gh attestation verify`.
       - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
