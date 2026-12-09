@@ -330,7 +330,7 @@ func resolveBase(ctx context.Context, name, path, base string) (branch, commit s
 // originless): the branch is a local one of the canonical clone at path
 // and commit its tip (refs/heads/<branch>). BaseAuto and BaseDefault take
 // the branch the clone has checked out (an error while its HEAD is
-// detached); a named base must exist as refs/heads/<base>.
+// detached or not on a refs/heads/ branch); a named base must exist as refs/heads/<base>.
 //
 // Local branches, and the clone's HEAD, are in the git dir that the
 // containers of the tasks with the repo rw can write: unlike origin's

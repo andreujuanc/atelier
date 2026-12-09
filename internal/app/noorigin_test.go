@@ -109,6 +109,22 @@ func TestNewTaskNoOrigin(t *testing.T) {
 	}
 }
 
+func TestNewTaskNoOriginTagNamedLikeBranch(t *testing.T) {
+	// A tag named like the checked-out branch must not turn the auto base
+	// into "heads/work" (what `git symbolic-ref --short HEAD` prints then).
+	e := newTaskEnv(t)
+	ctx := context.Background()
+	_, workSHA := e.addLocalRepo(t, "solo")
+	git(t, e.canonical("solo"), "tag", "work", "main")
+	task, err := e.app.NewTask(ctx, NewTaskOpts{Title: "x", Repos: []RepoArg{{"solo", model.ModeRW}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := task.Repos[0]; r.BaseBranch != "work" || r.BaseCommit != workSHA || !r.BaseLocal {
+		t.Fatalf("solo repo %+v", r)
+	}
+}
+
 func TestNewTaskNoOriginErrors(t *testing.T) {
 	e := newTaskEnv(t)
 	ctx := context.Background()

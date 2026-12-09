@@ -899,6 +899,32 @@ func TestCurrentBranchAndHead(t *testing.T) {
 	}
 }
 
+func TestCurrentBranchAmbiguousRef(t *testing.T) {
+	// `symbolic-ref --short` prints "heads/<b>" when refs/tags/<b> or
+	// refs/<b> exists; CurrentBranch must still return "<b>".
+	ctx := context.Background()
+	for _, tc := range []struct{ name, ref string }{
+		{"tag", "refs/tags/main"},
+		{"toplevel", "refs/main"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			git(t, f.repo, "update-ref", tc.ref, "HEAD")
+			if br, err := CurrentBranch(ctx, f.repo); err != nil || br != "main" {
+				t.Fatalf("branch = %q, %v; want main", br, err)
+			}
+		})
+	}
+
+	// HEAD pointing outside refs/heads/ is not on a branch.
+	f := newFixture(t)
+	git(t, f.repo, "tag", "v1")
+	git(t, f.repo, "symbolic-ref", "HEAD", "refs/tags/v1")
+	if br, err := CurrentBranch(ctx, f.repo); err != nil || br != "" {
+		t.Fatalf("HEAD -> refs/tags/v1: branch = %q, %v; want empty", br, err)
+	}
+}
+
 func TestEnvIsolation(t *testing.T) {
 	// Repo-local GIT_* vars in the environment (e.g. inside a git hook) must
 	// not redirect us.

@@ -376,10 +376,12 @@ func commonDirAndTop(ctx context.Context, dir string) (common, top string, err e
 	return common, top, nil
 }
 
-// CurrentBranch returns the checked-out branch name, or "" if HEAD is detached.
+// CurrentBranch returns the checked-out branch name, or "" if HEAD is detached
+// or points outside refs/heads/. It strips refs/heads/ from the full ref itself:
+// `symbolic-ref --short` prints "heads/<b>" when refs/tags/<b> or refs/<b>
+// also exists.
 func CurrentBranch(ctx context.Context, repo string) (string, error) {
-	args := []string{"symbolic-ref", "--quiet", "--short", "HEAD"}
-	out, err := run(ctx, repo, args...)
+	out, err := run(ctx, repo, "symbolic-ref", "--quiet", "HEAD")
 	if err != nil {
 		var ge *Error
 		// exit 1 with --quiet: HEAD is not a symbolic ref (detached).
@@ -388,7 +390,11 @@ func CurrentBranch(ctx context.Context, repo string) (string, error) {
 		}
 		return "", err
 	}
-	return out, nil
+	b, ok := strings.CutPrefix(out, "refs/heads/")
+	if !ok {
+		return "", nil
+	}
+	return b, nil
 }
 
 // HeadCommit returns the full sha of HEAD.
