@@ -458,7 +458,7 @@ func (a *App) Done(ctx, ref string, force bool) (*model.Task, error)
 func (a *App) Cancel(ctx, ref string, force bool) (*model.Task, error)
 func (a *App) RepoPathFor(t *model.Task, repo model.TaskRepo) string // worktree (rw) or canonical (ro)
 func (a *App) AvailableRepos(ctx) ([]string, error) // git repos directly under Paths.Repos (symlinks followed)
-func (a *App) AddRepo(ctx, ref string, r RepoArg, noFetch bool) (*model.Task, error) // open tasks; per-task flock; rw = fetch + worktree on task branch from origin default; regenerates CLAUDE.md; setup for that repo only
+func (a *App) AddRepo(ctx, ref string, r RepoArg, noFetch bool) (*model.Task, error) // open tasks; per-task flock; rw = fetch + worktree on task branch from origin default; rewrites CLAUDE.md (and AGENTS.md if atl wrote it) if present, as rm (writeRepoFiles: never creates them, nor for ro the task dir); setup for that repo only
 func (a *App) Doctor(ctx) []Check  // type Check struct{ Name string; OK, Warn bool; Detail string }
 // M7
 func (a *App) Diff(ctx, ref string, w io.Writer, color bool) error

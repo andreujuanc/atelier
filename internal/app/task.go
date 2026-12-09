@@ -967,8 +967,8 @@ func (a *App) rewriteClaudeMD(ctx context.Context, id int64) error {
 	return a.rewriteOwnInstructions(t)
 }
 
-// beforeClaudeMDRewrite, if set (tests only), runs in rewriteClaudeMD
-// between its checks and the write.
+// beforeClaudeMDRewrite, if set (tests only), runs in rewriteOwnInstructions
+// (rename, add, rm) between its checks and the write of CLAUDE.md.
 var beforeClaudeMDRewrite func(dir string)
 
 // Done closes a task as done and returns it (with its new status); see
@@ -1303,9 +1303,10 @@ func notOursHint(err error) string {
 		"(and run such containers as your user)"
 }
 
-// removeTaskDir removes task slug's generated files (CLAUDE.md; AGENTS.md
-// and .agents/hooks.json only as far as atl wrote them; the links to the
-// ro repos), then its task dir if that is empty; failures are warnings.
+// removeTaskDir removes task slug's generated files (CLAUDE.md if a file or
+// a symlink; AGENTS.md and .agents/hooks.json only as far as atl wrote them;
+// the links to the ro repos: see ownsInstructions), then its task dir if
+// that is empty; failures are warnings.
 func (a *App) removeTaskDir(slug string) {
 	dir := a.Paths.TaskDir(slug)
 	if d, err := nofollow.Open(dir); err == nil {

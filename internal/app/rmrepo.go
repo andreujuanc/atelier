@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/andreujuanc/atelier/internal/gen"
 	"github.com/andreujuanc/atelier/internal/gitx"
 	"github.com/andreujuanc/atelier/internal/model"
 	"github.com/andreujuanc/atelier/internal/store"
@@ -158,14 +157,16 @@ func (a *App) removeRepoLocked(ctx context.Context, id int64, name string, force
 }
 
 // writeRepoFiles rewrites what t's sessions are told about its repos after
-// repo name was removed (what says how it went, for the warning): CLAUDE.md
-// and, as far as atl wrote them, AGENTS.md and the links to the ro repos
-// (refreshAgyRepos). Failures are warnings.
+// repo name was added or removed (what says how it went, for the
+// warning): CLAUDE.md and, as far as atl wrote them, AGENTS.md
+// (rewriteOwnInstructions) and the links to the ro repos (refreshROLinks).
+// As for atl rename, none of them is created, nor the task dir: the next
+// launch writes what is missing. Failures are warnings.
 func (a *App) writeRepoFiles(t *model.Task, name, what string) {
-	if err := gen.WriteClaudeMD(a.Paths.TaskDir(t.Slug), *t, a.repoInfos(t)); err != nil {
-		a.warnf("repo %s %s but CLAUDE.md not updated: %v", name, what, err)
+	if err := a.rewriteOwnInstructions(t); err != nil {
+		a.warnf("repo %s %s but the task's instructions not updated: %v", name, what, err)
 	}
-	a.refreshAgyRepos(t)
+	a.refreshROLinks(t)
 }
 
 // checkRemoveNames refuses what task t itself refuses of removing names

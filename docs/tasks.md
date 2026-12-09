@@ -21,7 +21,8 @@ branch, and the add goes on. If that worktree holds work, the add fails and keep
 
 Titles: trimmed, spaces collapsed, at most 200 characters, no control characters.
 `atl rename` (TUI `t`) changes only the title and rewrites the task's `CLAUDE.md` (and
-`AGENTS.md`, if atl wrote one).
+`AGENTS.md`, if atl wrote one). It, `atl add` and `atl rm` rewrite these files only where they
+are: a deleted one is not made again until the next session starts.
 
 ## Opening sessions
 

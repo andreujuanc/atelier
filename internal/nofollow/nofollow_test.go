@@ -301,3 +301,50 @@ func TestWriteFileLongName(t *testing.T) {
 		t.Errorf("sub holds %q, want %q", names, want)
 	}
 }
+
+// TestOpenDir: a dir under d opens as a Dir of its own, never through a
+// symlink on the way or at the end.
+func TestOpenDir(t *testing.T) {
+	d, root, _, _ := setup(t)
+	sub, err := d.OpenDir("sub")
+	must(t, err)
+	defer sub.Close()
+	if sub.Path() != filepath.Join(root, "sub") {
+		t.Errorf("Path = %q", sub.Path())
+	}
+	if data, err := sub.ReadFile("f", 1<<10); err != nil || string(data) != "inside\n" {
+		t.Errorf("ReadFile = %q, %v", data, err)
+	}
+	for _, rel := range []string{"dirlink", "dirlink/x", "link"} {
+		if s, err := d.OpenDir(rel); err == nil {
+			s.Close()
+			t.Errorf("OpenDir(%s): no error", rel)
+		} else if !errors.Is(err, ErrSymlink) {
+			t.Errorf("OpenDir(%s) = %v, want ErrSymlink", rel, err)
+		}
+	}
+	if _, err := d.OpenDir("sub/f"); err == nil {
+		t.Error("OpenDir of a file: no error")
+	}
+}
+
+// TestSymlink: a symlink is made where nothing is, never through one.
+func TestSymlink(t *testing.T) {
+	d, root, victim, victimDir := setup(t)
+	must(t, d.Symlink(victim, "sub/l"))
+	if got, err := os.Readlink(filepath.Join(root, "sub", "l")); err != nil || got != victim {
+		t.Errorf("sub/l -> %q, %v", got, err)
+	}
+	if err := d.Symlink("x", "sub/l"); !errors.Is(err, fs.ErrExist) {
+		t.Errorf("Symlink over a symlink: %v, want ErrExist", err)
+	}
+	if err := d.Symlink("x", "sub/f"); !errors.Is(err, fs.ErrExist) {
+		t.Errorf("Symlink over a file: %v, want ErrExist", err)
+	}
+	if err := d.Symlink("x", "dirlink/l"); !errors.Is(err, ErrSymlink) {
+		t.Errorf("Symlink under a symlink: %v, want ErrSymlink", err)
+	}
+	if _, err := os.Lstat(filepath.Join(victimDir, "l")); !os.IsNotExist(err) {
+		t.Errorf("a symlink was made in the symlinked dir: %v", err)
+	}
+}

@@ -96,7 +96,7 @@ func TestAgyROLinks(t *testing.T) {
 
 	// The repo becomes rw (or goes): its link goes.
 	task.Repos = nil
-	e.app.refreshAgyRepos(task)
+	e.app.refreshROLinks(task)
 	if exists(links) {
 		t.Error(".atl-ro left with no ro repos")
 	}
@@ -139,7 +139,7 @@ func TestUserInstructionsKept(t *testing.T) {
 	if _, err := e.app.Rename(ctx, "plain", "New title"); err != nil {
 		t.Fatal(err)
 	}
-	e.app.refreshAgyRepos(task)
+	e.app.refreshROLinks(task)
 	if got := readFile(t, agents); got != mine {
 		t.Errorf("user's AGENTS.md rewritten: %q", got)
 	}

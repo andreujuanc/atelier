@@ -60,6 +60,22 @@ func Open(path string) (*Dir, error) {
 	return &Dir{fd: fd, path: path}, nil
 }
 
+// OpenDir opens the directory rel under d as a Dir of its own, following
+// no symlink on the way or at rel itself (ErrSymlink). Its Path is d's
+// joined with rel.
+func (d *Dir) OpenDir(rel string) (*Dir, error) {
+	fd, base, err := d.parent("open", rel)
+	if err != nil {
+		return nil, err
+	}
+	defer d.closeParent(fd)
+	sub, err := unix.Openat(fd, base, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, pathErr("open", d.join(rel), err)
+	}
+	return &Dir{fd: sub, path: d.join(rel)}, nil
+}
+
 // Close closes d.
 func (d *Dir) Close() error {
 	if d.fd < 0 {
@@ -325,6 +341,20 @@ func (d *Dir) CreateExcl(rel string, data []byte, perm os.FileMode) error {
 	if werr != nil {
 		unix.Unlinkat(fd, base, 0)
 		return pathErr("create", d.join(rel), werr)
+	}
+	return nil
+}
+
+// Symlink creates rel, a symlink to target (taken as it is: neither checked
+// nor followed); anything already at rel is an error (fs.ErrExist).
+func (d *Dir) Symlink(target, rel string) error {
+	fd, base, err := d.parent("symlink", rel)
+	if err != nil {
+		return err
+	}
+	defer d.closeParent(fd)
+	if err := unix.Symlinkat(target, fd, base); err != nil {
+		return pathErr("symlink", d.join(rel), err)
 	}
 	return nil
 }

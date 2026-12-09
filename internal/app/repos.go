@@ -242,12 +242,8 @@ func (a *App) addRepoLocked(ctx context.Context, id int64, name string, mode mod
 		t.Repos = append(t.Repos, tr)
 	}
 
-	// atelier owns CLAUDE.md: rewrite it so it lists the new repo.
-	if err := gen.WriteClaudeMD(a.Paths.TaskDir(t.Slug), *t, a.repoInfos(t)); err != nil {
-		a.warnf("repo %s added but CLAUDE.md not updated: %v", name, err)
-	}
-	// And, as far as atl wrote them, what agy is told (AGENTS.md, the links).
-	a.refreshAgyRepos(t)
+	// Rewrite what the task's sessions are told so it lists the new repo.
+	a.writeRepoFiles(t, name, "added")
 	if mode == model.ModeRW {
 		if err := a.runSetup(ctx, t, func(x model.TaskRepo) bool { return x.Name == name }); err != nil {
 			a.warnf("setup for %s in task %s failed (repo kept): %v", name, t.Slug, err)

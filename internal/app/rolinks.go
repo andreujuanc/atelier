@@ -71,14 +71,9 @@ func (a *App) syncROLinks(t *model.Task) error {
 	if err := d.MkdirAll(roLinksDir, 0o755); err != nil {
 		return err
 	}
-	// Opened by itself, without following it: the task dir's own path is
-	// atl's (its parent is not the task's).
-	fd, err := unix.Open(filepath.Join(taskDir, roLinksDir), unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-	if err != nil {
-		return &fs.PathError{Op: "open", Path: filepath.Join(taskDir, roLinksDir), Err: err}
-	}
-	defer unix.Close(fd)
-	links, err := nofollow.Open(filepath.Join(taskDir, roLinksDir))
+	// Opened once, from the task dir and without following it: every
+	// change below goes through this one descriptor.
+	links, err := d.OpenDir(roLinksDir)
 	if err != nil {
 		return err
 	}
@@ -106,32 +101,32 @@ func (a *App) syncROLinks(t *model.Task) error {
 				continue
 			}
 		}
-		if err := replaceSymlinkAt(fd, links, name, target); err != nil {
+		if err := replaceSymlinkAt(links, name, target); err != nil {
 			return fmt.Errorf("link %s to %s: %w", filepath.Join(taskDir, roLinksDir, name), target, err)
 		}
 	}
 	return nil
 }
 
-// replaceSymlinkAt replaces name in the dir open at fd (links, the same
-// dir) with a symlink to target: one made under a temporary name, renamed
-// over what is there; a dir there is removed first (not followed).
-func replaceSymlinkAt(fd int, links *nofollow.Dir, name, target string) error {
+// replaceSymlinkAt replaces name in links with a symlink to target: one
+// made under a temporary name, renamed over what is there; a dir there is
+// removed first (not followed).
+func replaceSymlinkAt(links *nofollow.Dir, name, target string) error {
 	tmp := "." + name + ".atl-tmp"
 	if err := links.RemoveAll(tmp); err != nil {
 		return err
 	}
-	if err := unix.Symlinkat(target, fd, tmp); err != nil {
+	if err := links.Symlink(target, tmp); err != nil {
 		return err
 	}
-	err := unix.Renameat(fd, tmp, fd, name)
+	err := links.Rename(tmp, name)
 	if errors.Is(err, unix.EISDIR) || errors.Is(err, unix.ENOTEMPTY) || errors.Is(err, unix.EEXIST) || errors.Is(err, unix.ENOTDIR) {
 		if rerr := links.RemoveAll(name); rerr == nil {
-			err = unix.Renameat(fd, tmp, fd, name)
+			err = links.Rename(tmp, name)
 		}
 	}
 	if err != nil {
-		unix.Unlinkat(fd, tmp, 0)
+		links.Remove(tmp)
 	}
 	return err
 }
@@ -170,16 +165,21 @@ const maxInstructions = 1 << 20
 
 // ownsInstructions reports whether atl may rewrite or remove the
 // instructions file name in the task dir open at d: CLAUDE.md whenever it
-// is there (atelier owns it), another (AGENTS.md) only when atl generated
+// is a file or a symlink (atelier owns it; a symlink is replaced, never
+// written through), not a dir or anything else there, which atl could
+// neither rewrite nor remove; another (AGENTS.md) only when atl generated
 // it (gen.IsGenerated): a user's own AGENTS.md, in a task that never ran
 // Antigravity, is never touched. A missing file is not owned.
 func ownsInstructions(d *nofollow.Dir, name string) (bool, error) {
 	if name == "CLAUDE.md" {
-		_, err := d.Lstat(name)
-		if errors.Is(err, fs.ErrNotExist) {
+		fi, err := d.Lstat(name)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
 			return false, nil
+		case err != nil:
+			return false, err
 		}
-		return err == nil, err
+		return fi.Mode().IsRegular() || fi.Mode()&fs.ModeSymlink != 0, nil
 	}
 	data, err := d.ReadFile(name, maxInstructions)
 	switch {
@@ -194,7 +194,9 @@ func ownsInstructions(d *nofollow.Dir, name string) (bool, error) {
 
 // rewriteOwnInstructions rewrites every harness's instructions file in
 // t's task dir that atl owns (ownsInstructions), CLAUDE.md first; none is
-// created.
+// created, nor the task dir (a missing one is an error): the next launch
+// writes what is missing. One that fails does not keep the others from
+// being rewritten; the errors are joined.
 func (a *App) rewriteOwnInstructions(t *model.Task) error {
 	dir := a.Paths.TaskDir(t.Slug)
 	d, err := nofollow.Open(dir)
@@ -202,11 +204,13 @@ func (a *App) rewriteOwnInstructions(t *model.Task) error {
 		return err
 	}
 	defer d.Close()
+	var errs []error
 	for _, h := range harness.All() {
 		name := h.InstructionsFile()
 		own, err := ownsInstructions(d, name)
 		if err != nil {
-			return err
+			errs = append(errs, err)
+			continue
 		}
 		if !own {
 			continue
@@ -215,29 +219,21 @@ func (a *App) rewriteOwnInstructions(t *model.Task) error {
 			beforeClaudeMDRewrite(dir)
 		}
 		if err := gen.RewriteInstructions(dir, name, *t, a.repoInfos(t)); err != nil {
-			return err
+			errs = append(errs, err)
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
-// refreshAgyRepos brings what Antigravity sessions of t are told about its
-// repos up to date after a repo was added: AGENTS.md if atl generated it,
-// and the links to the ro repos if there are any (syncROLinks). Failures
-// are warnings: the next agy launch writes both again.
-func (a *App) refreshAgyRepos(t *model.Task) {
-	dir := a.Paths.TaskDir(t.Slug)
-	d, err := nofollow.Open(dir)
+// refreshROLinks brings the links to t's ro repos up to date after a repo
+// was added or removed, if there are any (syncROLinks: agy launches make
+// them). Failures are warnings: the next agy launch makes them again.
+func (a *App) refreshROLinks(t *model.Task) {
+	d, err := nofollow.Open(a.Paths.TaskDir(t.Slug))
 	if err != nil {
 		return
 	}
 	defer d.Close()
-	name := gen.AgentsMD
-	if own, err := ownsInstructions(d, name); err == nil && own {
-		if err := gen.RewriteInstructions(dir, name, *t, a.repoInfos(t)); err != nil {
-			a.warnf("task %s: %s not updated: %v", t.Slug, name, err)
-		}
-	}
 	if _, err := d.Lstat(roLinksDir); err == nil {
 		if err := a.syncROLinks(t); err != nil {
 			a.warnf("task %s: links to the ro repos not updated: %v", t.Slug, err)
