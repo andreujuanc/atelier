@@ -30,7 +30,7 @@ type devcontainerImport struct {
 // envKeys maps the variables a box set (in containerEnv or remoteEnv) to
 // the atelier.toml keys they become.
 var envKeys = map[string]string{
-	"ATL_REPOS":           "repos",
+	ReposVar:              "repos",
 	"ATL_CONTEXT":         "context",
 	"ATL_TMUX_SOCKET":     "tmux_socket",
 	"ATL_SANDBOX_IMAGE":   "sandbox.image",

@@ -18,9 +18,6 @@ import (
 	"github.com/andreujuanc/atelier/internal/sandbox"
 )
 
-// settingKeys are atelier.toml's keys, in the order of the design's table.
-var settingKeys = []string{"repos", "git_config", "context", "tmux_socket", "harness", "sandbox.image", "sandbox.mounts", "sandbox.context", "sandbox.registries"}
-
 // getKey returns setting key of c; sandbox.mounts joined with ':' (a
 // mount never contains one).
 func getKey(c *Config, key string) string {
@@ -104,16 +101,6 @@ func fill(dst *Config, src Config, from map[string]string, source func(key strin
 // envFillKeys are the settings `atl workspace new` takes from the user's
 // environment.
 var envFillKeys = []string{"repos", "context", "sandbox.image", "sandbox.mounts", "sandbox.context", "sandbox.registries"}
-
-// keyVar is the environment variable of a setting.
-func keyVar(key string) string {
-	for v, k := range envKeys {
-		if k == key {
-			return v
-		}
-	}
-	return ""
-}
 
 // envConfig is the settings the user's environment gives `atl workspace
 // new` ($ATL_REPOS, $ATL_SANDBOX_MOUNTS, $ATL_SANDBOX_IMAGE,
@@ -514,7 +501,7 @@ func (e *AdoptDBError) Error() string {
 // reposKnown reports whether adopting dir finds its repos without a flag:
 // in its .devcontainer/devcontainer.json or the user's $ATL_REPOS.
 func reposKnown(dir string) bool {
-	if UserEnv("ATL_REPOS") != "" {
+	if UserEnv(ReposVar) != "" {
 		return true
 	}
 	im, found, err := readDevcontainer(dir)

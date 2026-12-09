@@ -13,6 +13,7 @@ import (
 	"github.com/BurntSushi/toml"
 
 	"github.com/andreujuanc/atelier/internal/config"
+	"github.com/andreujuanc/atelier/internal/gen"
 	"github.com/andreujuanc/atelier/internal/model"
 )
 
@@ -71,7 +72,10 @@ func Load(p config.Paths, name string) (*Project, error) {
 	for i := range pr.Repos {
 		r := &pr.Repos[i]
 		r.Name = strings.TrimSpace(r.Name)
-		if err := validName(r.Name); err != nil {
+		// The task dir keeps some names for itself (gen.CheckRepoName):
+		// reject them here, with the project in the error, rather than only
+		// when a task is made from it.
+		if err := gen.CheckRepoName(r.Name); err != nil {
 			return nil, fmt.Errorf("project %q: repo #%d: %w", name, i+1, err)
 		}
 		if r.Mode == "" {
@@ -95,7 +99,7 @@ func Load(p config.Paths, name string) (*Project, error) {
 	return &pr, nil
 }
 
-// validName checks a project or repo name: non-empty, a single path
+// validName checks a project name: non-empty, a single path
 // component.
 func validName(n string) error {
 	switch {
