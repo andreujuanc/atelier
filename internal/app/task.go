@@ -988,7 +988,9 @@ func (a *App) Cancel(ctx context.Context, ref string, force bool) (*model.Task, 
 // left stopped, resumable), runs teardown, removes its worktrees and
 // generated files, deletes each task
 // branch that has no unpushed commits (see cleanupBranch), removes the task
-// dir if it is then empty and sets the status. Worktrees
+// dir if it is then empty and sets the status. Once teardown is past, the
+// rest runs to its end even if ctx is cancelled; cancelled before that, the
+// task stays open (as when the close fails). Worktrees
 // whose dir was deleted by hand are skipped by the dirty check but still
 // removed (pruned) so their branch is no longer "used by worktree".
 func (a *App) finish(ctx context.Context, ref string, force bool, to model.Status) (*model.Task, error) {
@@ -1082,6 +1084,18 @@ func (a *App) finishTask(ctx context.Context, t *model.Task, force bool, to mode
 		}
 		a.warnf("teardown for task %s: %v", t.Slug, err)
 	}
+	if err := ctx.Err(); err != nil {
+		// Interrupted before anything is removed: the task stays open, as
+		// after a failed teardown.
+		for _, s := range ended {
+			a.killSessionProcs(ctx, t, s.ID)
+		}
+		return fmt.Errorf("task %s: %w", t.Slug, err)
+	}
+	// From here on the close runs to its end even if ctx is cancelled: an
+	// interrupt must not leave the task open with its container, worktrees
+	// or branches partly gone (cf. restartTask).
+	ctx = context.WithoutCancel(ctx)
 	// Before the worktrees go: the task's containers may hold them mounted.
 	a.removeSandbox(ctx, t)
 	removed, err := a.removeWorktrees(ctx, t, wts, force, closeScope.op)

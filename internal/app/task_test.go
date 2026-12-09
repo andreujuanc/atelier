@@ -1074,6 +1074,38 @@ func TestFinishBranchMovedBeforeDelete(t *testing.T) {
 	}
 }
 
+// TestFinishInterruptedAfterRemovalRunsToEnd: an interrupt (ctx cancelled)
+// once the close is removing things does not cut it short: the branch is
+// still cleaned up and the task closed, not left open without its
+// worktrees.
+func TestFinishInterruptedAfterRemovalRunsToEnd(t *testing.T) {
+	e := newTaskEnv(t)
+	e.addRepo(t, "api", "main")
+	task, err := e.app.NewTask(context.Background(), NewTaskOpts{Title: "late int", Repos: []RepoArg{{"api", model.ModeRW}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	beforeBranchDelete = func(string, string) { cancel() }
+	t.Cleanup(func() { beforeBranchDelete = nil })
+	got, err := e.app.Done(ctx, task.Slug, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != model.StatusDone {
+		t.Fatalf("status %s", got.Status)
+	}
+	st, err := e.app.Store.GetTaskBySlug(context.Background(), task.Slug)
+	if err != nil || st.Status != model.StatusDone {
+		t.Fatalf("stored task %+v, %v", st, err)
+	}
+	assertNoBranch(t, e.canonical("api"), "atl/late-int")
+	if exists(e.app.Paths.WorktreePath(task.Slug, "api")) {
+		t.Fatal("worktree not removed")
+	}
+}
+
 // --force discards a dirty worktree but still protects unpushed commits.
 func TestDoneForceKeepsUnpushedBranch(t *testing.T) {
 	e := newTaskEnv(t)
