@@ -301,6 +301,22 @@ func TestHarnessOnProjectPath(t *testing.T) {
 	ctx := context.Background()
 	t.Setenv(harness.EnvVar, "")
 	projBin := t.TempDir()
+	task := projectPathTask(t, e, projBin, projBin+":"+os.Getenv("PATH"))
+	got, err := e.app.availableHarnesses(ctx, task, "")
+	if err != nil || !reflect.DeepEqual(got, []harness.Name{harness.Claude, harness.Antigravity}) {
+		t.Fatalf("available %v, %v", got, err)
+	}
+	s, err := e.app.NewSession(ctx, "shopt", "agy")
+	if err != nil || s.Harness != "antigravity" {
+		t.Fatalf("NewSession = %+v, %v", s, err)
+	}
+	e.argv(t, s.ID) // the project's agy ran
+}
+
+// projectPathTask creates task shopt of project shop, whose [env] sets
+// PATH to path, with a stub agy (the claude stub) in projBin.
+func projectPathTask(t *testing.T, e *env, projBin, path string) *model.Task {
+	t.Helper()
 	stub, err := os.ReadFile(filepath.Join(filepath.Dir(e.out), "bin", "claude"))
 	if err != nil {
 		t.Fatal(err)
@@ -312,26 +328,40 @@ func TestHarnessOnProjectPath(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(pf), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	path := projBin + ":" + os.Getenv("PATH")
 	if err := os.WriteFile(pf, []byte("[env]\nPATH = \""+path+"\"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	task := &model.Task{Slug: "shopt", Title: "shopt", Status: model.StatusActive, Branch: "atl/shopt", Project: "shop"}
-	if err := e.app.Store.CreateTask(ctx, task); err != nil {
+	if err := e.app.Store.CreateTask(context.Background(), task); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.MkdirAll(e.app.Paths.TaskDir("shopt"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	return task
+}
+
+// TestHarnessNotOnProjectPath: with the sandbox off and a project that
+// sets PATH, a harness only on atl's PATH is not available, as the window
+// looks it up on the project's PATH only: choosing it is refused, saying
+// where atl looked, before a window is started that could not run it.
+func TestHarnessNotOnProjectPath(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	t.Setenv(harness.EnvVar, "")
+	projBin := t.TempDir()
+	task := projectPathTask(t, e, projBin, projBin) // claude is on atl's PATH only
 	got, err := e.app.availableHarnesses(ctx, task, "")
-	if err != nil || !reflect.DeepEqual(got, []harness.Name{harness.Claude, harness.Antigravity}) {
-		t.Fatalf("available %v, %v", got, err)
+	if err != nil || !reflect.DeepEqual(got, []harness.Name{harness.Antigravity}) {
+		t.Fatalf("available %v, %v; want only antigravity", got, err)
 	}
-	s, err := e.app.NewSession(ctx, "shopt", "agy")
-	if err != nil || s.Harness != "antigravity" {
-		t.Fatalf("NewSession = %+v, %v", s, err)
+	_, err = e.app.NewSession(ctx, "shopt", "claude")
+	if !errors.Is(err, harness.ErrNotAvailable) || !strings.Contains(err.Error(), "looked on the PATH project shop sets") {
+		t.Fatalf("NewSession claude = %v, want ErrNotAvailable on the project's PATH", err)
 	}
-	e.argv(t, s.ID) // the project's agy ran
+	if ss, err := e.app.Store.ListSessions(ctx, task.ID); err != nil || len(ss) != 0 {
+		t.Fatalf("sessions %+v, %v; want none", ss, err)
+	}
 }
 
 // TestSelectHarnessValidates: an unknown choice or preference is refused

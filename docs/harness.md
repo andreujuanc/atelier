@@ -61,8 +61,9 @@ expired). Installed means:
 - sandbox on: one `docker exec` in the task's container (started first if needed) running
   `command -v` for each binary, with a session's PATH (the project's `PATH` if it sets one, else
   the image's, after `/run/atl/bin`), bounded by a timeout;
-- sandbox off: the project's `PATH`, then atl's own. A window atl creates gets the PATH of the
-  tmux client that creates it (atl's), not the tmux server's, so atl's PATH is the window's.
+- sandbox off: the window's PATH: the project's `PATH` if it sets one (the window looks only
+  there), else atl's own. A window atl creates gets the PATH of the tmux client that creates it
+  (atl's), not the tmux server's, so without a project `PATH` atl's PATH is the window's.
 
 The login check only reads the environment and atl's files; no version probe runs at a session
 start. `harness.Select` picks among them (`harness.Options`):

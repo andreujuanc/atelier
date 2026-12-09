@@ -65,11 +65,19 @@ func (a *App) lookPath(file string) (string, error) {
 // projectPath is the PATH t's project sets for its sessions ("" for none,
 // or a project that does not load: launchEnv warns about that).
 func (a *App) projectPath(t *model.Task) string {
+	path, _ := a.projectPathSet(t)
+	return path
+}
+
+// projectPathSet is projectPath and whether t's project sets PATH at all
+// (to "" included): then a window gets that PATH (launchEnv), not atl's.
+func (a *App) projectPathSet(t *model.Task) (string, bool) {
 	pr, err := a.taskProject(t)
 	if err != nil || pr == nil {
-		return ""
+		return "", false
 	}
-	return pr.Env["PATH"]
+	path, ok := pr.Env["PATH"]
+	return path, ok
 }
 
 // lookPathIn is exec.LookPath in the directories of path (a PATH value)
@@ -94,17 +102,20 @@ const harnessProbeTimeout = 20 * time.Second
 // availableHarnesses returns the harnesses whose binary is available where
 // t's sessions run: in the task's container (its full ID; one docker exec,
 // with a session's PATH, at most harnessProbeTimeout) with the sandbox on,
-// else here, on the PATH the project sets for its sessions (if any) or
+// else here, on the PATH the window gets: the one the project sets for its
+// sessions if it sets one (the window looks only there: launchEnv), else
 // atl's own (a window atl creates gets the PATH of the tmux client that
 // creates it, atl's, not the tmux server's). What the container printed
 // reaches an error only on one line, without control characters.
 func (a *App) availableHarnesses(ctx context.Context, t *model.Task, container string) ([]harness.Name, error) {
-	path := a.projectPath(t)
+	path, set := a.projectPathSet(t)
 	if a.Sandbox == nil {
 		var names []harness.Name
 		for _, h := range harness.All() {
-			_, err := lookPathIn(h.Binary(), path)
-			if err != nil {
+			var err error
+			if set {
+				_, err = lookPathIn(h.Binary(), path)
+			} else {
 				_, err = a.lookPath(h.Binary())
 			}
 			if err == nil {
@@ -234,6 +245,10 @@ func (a *App) selectHarness(ctx context.Context, t *model.Task, explicit string)
 		return nil, err
 	case errors.Is(err, harness.ErrNone), errors.Is(err, harness.ErrNotAvailable):
 		where, install := "on PATH", "install it there"
+		if _, set := a.projectPathSet(t); set {
+			// The window's (availableHarnesses).
+			where = "on the PATH project " + t.Project + " sets"
+		}
 		if a.Sandbox != nil {
 			where, install = "in the task's container (image "+image+")", "install it in that image"
 			var want harness.Name
