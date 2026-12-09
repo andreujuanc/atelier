@@ -451,8 +451,9 @@ const (
 // is removed, its tmux session (whose window ran in it) ended and its gate
 // stopped, then everything in the dir that atl does not write
 // itself (assistantKept) is moved, symlinks as they are, into a new dir
-// <state dir>/assistant-quarantine/<time>/, at the same relative paths, and
-// one warning names what moved; then the marker goes. The container had
+// <data dir>/assistant-quarantine/<time>/ (next to the assistant dir, on
+// its filesystem: a rename cannot cross one), at the same relative paths,
+// and one warning names what moved; then the marker goes. The container had
 // the dir read-write: what it left there (instructions, settings, MCP
 // servers, a .git with hooks or core.fsmonitor that any git run there
 // would execute) would act on the host. If Docker cannot confirm that the
@@ -505,13 +506,14 @@ func (a *App) removeAssistantContainer(ctx context.Context) error {
 }
 
 // quarantineAssistant moves everything in the assistant dir but
-// assistantKept into a new quarantine dir (see leaveAssistantContainer)
-// and returns what it moved, relative to dir, and that dir. Nothing is
+// assistantKept into a new quarantine dir next to dir (see
+// leaveAssistantContainer) and returns what it moved, relative to dir, and
+// that dir. Nothing is
 // followed: dir and its .claude are opened with O_NOFOLLOW, and each entry
 // is renamed as it is (a symlink stays a symlink; a .claude that is not a
 // directory goes whole). It stops at the first move that fails.
 func (a *App) quarantineAssistant(dir string) (moved []string, q string, err error) {
-	q = filepath.Join(a.Paths.StateDir, "assistant-quarantine", a.now().UTC().Format("20060102T150405.000000000Z"))
+	q = filepath.Join(filepath.Dir(dir), "assistant-quarantine", a.now().UTC().Format("20060102T150405.000000000Z"))
 	keepSettings := !a.foreignAssistantSettings(dir)
 	d, err := os.OpenFile(dir, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
 	if errors.Is(err, os.ErrNotExist) {

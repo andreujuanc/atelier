@@ -585,8 +585,9 @@ All workspaces share one Docker daemon, the host's ports and possibly canonical 
   everything but `CLAUDE.md` (regular) and `.claude/settings.json` (regular and equal to
   the fresh form for the host or for the container, whose hooks run `/run/atl/bin/atl`:
   the merge then rewrites them, so atl's own file from a container run stays)
-  into `<state dir>/assistant-quarantine/<time>/`, then removes the marker;
-  a failed move refuses the launch and keeps the marker. No marker: nothing moves.
+  into `<data dir>/assistant-quarantine/<time>/` (first `<state dir>/...`, but a rename
+  cannot cross filesystems, and the state dir can be on another one), then removes the
+  marker; a failed move refuses the launch and keeps the marker. No marker: nothing moves.
   `foreignAssistantSettings` reads through `nofollow` (regular only, 1 MiB). (2) Task gates:
   `/build` `t=` (each) and `/images/create` (`fromImage` once, `tag` once; no tag at all =
   every tag, refused; by digest moves no tag) pass `Gate.checkTag`: not one of

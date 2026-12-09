@@ -309,7 +309,7 @@ func TestHasClaudeConversation(t *testing.T) {
 // user's own files there stay launch after launch, and only once after.
 // Then the container goes first (with Docker unreachable the assistant
 // does not start, and nothing moves), and everything in the dir but atl's
-// own files moves into a quarantine dir under the state dir, with one
+// own files moves into a quarantine dir next to the assistant dir, with one
 // warning: a .git whose core.fsmonitor any git there would run, a .claude
 // that is a symlink (moved as it is, never followed), the rest.
 func TestAssistantQuarantine(t *testing.T) {
@@ -319,7 +319,7 @@ func TestAssistantQuarantine(t *testing.T) {
 	out := e.app.Out.(*bytes.Buffer)
 	marker := filepath.Join(e.app.Paths.StateDir, "assistant-in-container")
 	quarantines := func() []string {
-		qs, _ := filepath.Glob(filepath.Join(e.app.Paths.StateDir, "assistant-quarantine", "*"))
+		qs, _ := filepath.Glob(filepath.Join(filepath.Dir(e.app.Paths.AssistantDir()), "assistant-quarantine", "*"))
 		return qs
 	}
 	write := func(files map[string]string) {
@@ -498,7 +498,7 @@ func TestAssistantSettingsOnHost(t *testing.T) {
 	inContainer := e.app.Sandbox
 	settings := filepath.Join(e.app.Paths.AssistantDir(), ".claude", "settings.json")
 	quarantines := func() []string {
-		qs, _ := filepath.Glob(filepath.Join(e.app.Paths.StateDir, "assistant-quarantine", "*"))
+		qs, _ := filepath.Glob(filepath.Join(filepath.Dir(e.app.Paths.AssistantDir()), "assistant-quarantine", "*"))
 		return qs
 	}
 	launch := func(sb *sandbox.Config) {
@@ -552,5 +552,55 @@ func TestAssistantSettingsOnHost(t *testing.T) {
 	}
 	if o := out.String(); strings.Count(o, "warning:") != 1 || !strings.Contains(o, ".claude/settings.json") {
 		t.Errorf("output %q", o)
+	}
+}
+
+// TestAssistantQuarantineStateDirElsewhere: with the state dir (and so
+// the marker) on another filesystem than the assistant dir, the quarantine
+// still moves what the container left there, as a rename cannot cross
+// filesystems: the quarantine dir is next to the assistant dir, not in the
+// state dir. Skipped without a /dev/shm on another filesystem.
+func TestAssistantQuarantineStateDirElsewhere(t *testing.T) {
+	e, _, _ := assistantSandboxEnv(t)
+	ctx := context.Background()
+	dir := e.app.Paths.AssistantDir()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	state, err := os.MkdirTemp("/dev/shm", "atl-state-")
+	if err != nil {
+		t.Skipf("no /dev/shm: %v", err)
+	}
+	t.Cleanup(func() { os.RemoveAll(state) })
+	var shm, data syscall.Stat_t
+	if syscall.Stat(state, &shm) != nil || syscall.Stat(filepath.Dir(dir), &data) != nil || shm.Dev == data.Dev {
+		t.Skip("/dev/shm is on the data dir's filesystem")
+	}
+	e.app.Paths.StateDir = state
+	launch := func() {
+		t.Helper()
+		if e.app.Tmux.HasSession(ctx, AssistantSession) {
+			e.tmux(t, "kill-session", "-t", "="+AssistantSession)
+		}
+		if _, _, err := e.app.Assistant(ctx, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	launch() // in its container: the marker
+	marker := filepath.Join(state, "assistant-in-container")
+	if !exists(marker) {
+		t.Fatal("no marker after a launch in the container")
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".mcp.json"), []byte("{}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	e.app.Sandbox = nil
+	launch()
+	qs, _ := filepath.Glob(filepath.Join(filepath.Dir(dir), "assistant-quarantine", "*"))
+	if len(qs) != 1 || readFile(t, filepath.Join(qs[0], ".mcp.json")) != "{}\n" || exists(filepath.Join(dir, ".mcp.json")) {
+		t.Errorf(".mcp.json not moved: %q", qs)
+	}
+	if exists(marker) {
+		t.Error("marker left")
 	}
 }
