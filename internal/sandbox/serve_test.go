@@ -3,6 +3,7 @@ package sandbox
 import (
 	"bufio"
 	"context"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -206,6 +207,83 @@ func TestServeRunDirIsPrivate(t *testing.T) {
 			t.Errorf("%s: mode %v, want %v", path, fi.Mode(), want)
 		}
 	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestServeDropsStalledConnections: the gate hangs up on a client that
+// stalls before its request's headers are in, or leaves a keep-alive
+// connection idle, but not on one whose body comes slowly (a build context
+// upload).
+func TestServeDropsStalledConnections(t *testing.T) {
+	header, idle := gateHeaderTimeout, gateIdleTimeout
+	gateHeaderTimeout, gateIdleTimeout = 200*time.Millisecond, 200*time.Millisecond
+	t.Cleanup(func() { gateHeaderTimeout, gateIdleTimeout = header, idle })
+	d, upstream := newDaemon(t)
+	runDir := filepath.Join(t.TempDir(), "run")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- Serve(ctx, &Gate{ID: testID, Root: t.TempDir(), Upstream: upstream}, nil, runDir)
+	}()
+	for deadline := time.Now().Add(5 * time.Second); !Alive(runDir); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("gate never came up")
+		}
+	}
+	dial := func() net.Conn {
+		t.Helper()
+		conn, err := net.Dial("unix", SocketPath(runDir))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { conn.Close() })
+		return conn
+	}
+	// hungUp: the gate closes conn (read through r) well before 3s.
+	hungUp := func(what string, conn net.Conn, r io.Reader) {
+		t.Helper()
+		conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+		if _, err := io.Copy(io.Discard, r); err != nil {
+			t.Errorf("%s: the gate kept the connection: %v", what, err)
+		}
+	}
+
+	conn := dial()
+	io.WriteString(conn, "GET /_ping HTTP/1.1\r\n")
+	hungUp("request line without headers", conn, conn)
+
+	conn = dial()
+	br := bufio.NewReader(conn)
+	io.WriteString(conn, "GET /v1.45/containers/json HTTP/1.1\r\nHost: d\r\n\r\n")
+	if resp, err := http.ReadResponse(br, nil); err != nil {
+		t.Fatal(err)
+	} else {
+		io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+	}
+	hungUp("idle keep-alive connection", conn, br)
+
+	conn = dial()
+	io.WriteString(conn, "POST /v1.45/containers/create HTTP/1.1\r\nHost: d\r\nContent-Type: application/json\r\n"+
+		"Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n")
+	for _, chunk := range []string{`{"Image":`, `"slow"}`} {
+		time.Sleep(2 * gateHeaderTimeout)
+		fmt.Fprintf(conn, "%x\r\n%s\r\n", len(chunk), chunk)
+	}
+	io.WriteString(conn, "0\r\n\r\n")
+	conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if resp, err := http.ReadResponse(bufio.NewReader(conn), nil); err != nil {
+		t.Errorf("a body sent slowly: %v", err)
+	} else if out, _ := io.ReadAll(resp.Body); resp.StatusCode != http.StatusCreated {
+		t.Errorf("a body sent slowly: %s %s", resp.Status, out)
+	} else if b := d.body("POST /v1.45/containers/create"); !strings.Contains(b, `"slow"`) {
+		t.Errorf("a body sent slowly reached the daemon as %q", b)
+	}
+
 	cancel()
 	if err := <-done; err != nil {
 		t.Fatal(err)

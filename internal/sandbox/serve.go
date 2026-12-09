@@ -60,6 +60,18 @@ const (
 	shutdownWait  = 10 * time.Second
 )
 
+// gateHeaderTimeout is how long the gate waits for a request's headers,
+// gateIdleTimeout how long it keeps a keep-alive connection no request
+// comes on: a client that stalls, or leaves its connection open, holds no
+// goroutine and fd of the gate for good. Nothing times out once the
+// headers are in: a build's context upload, a pull and logs or events
+// followed take as long as they take, and attach and exec streams are
+// hijacked. Variables for the tests.
+var (
+	gateHeaderTimeout = 10 * time.Second
+	gateIdleTimeout   = 2 * time.Minute
+)
+
 // MaxSocketPath is the longest unix socket path Linux accepts (sun_path
 // holds 108 bytes including the final NUL).
 const MaxSocketPath = 107
@@ -154,7 +166,7 @@ func Serve(ctx context.Context, g *Gate, ctl *Control, runDir string) error {
 		}
 	}
 
-	srv := &http.Server{Handler: g}
+	srv := &http.Server{Handler: g, ReadHeaderTimeout: gateHeaderTimeout, IdleTimeout: gateIdleTimeout}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	stopped := make(chan struct{})
