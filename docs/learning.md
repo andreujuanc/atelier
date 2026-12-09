@@ -454,8 +454,9 @@ As built:
   marked done and copies of the project files of the login `atl token --agent antigravity`
   stored; the token file of that login is mounted read-only on top, as in task containers
   (agy's `Harness.ContainerEnv`: file token storage, no self-update). It needs that login (or
-  `GEMINI_API_KEY` / `AGY_ADC_AUTH` where atl runs, passed by name): without, `atl learn`
-  says "run `atl token --agent antigravity`". An image without `agy` is an error that
+  `GEMINI_API_KEY` where atl runs, passed by name; not `AGY_ADC_AUTH`, whose credentials
+  file this container does not mount): without, `atl learn` says "run
+  `atl harness login antigravity`". An image without `agy` is an error that
   says so. agy keeps its conversations in that dir; they go with it.
 - With `ATL_SANDBOX=off`, as the assistant: the host's `claude` with your Claude config
   dir (its settings files are not loaded: `--setting-sources ""`), in a new empty

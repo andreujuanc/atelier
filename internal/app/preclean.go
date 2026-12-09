@@ -342,19 +342,27 @@ type learnerRun func(ctx context.Context, argv []string, stdin []byte) (stdout, 
 // errNoAgyLearnAuth is what starting a sandboxed learner of Antigravity
 // without a login says.
 var errNoAgyLearnAuth = errors.New("atl learn's analysis agent is Antigravity, which runs in atl learn's container and needs " +
-	"an Antigravity login there: run `atl harness login antigravity` (or set GEMINI_API_KEY or AGY_ADC_AUTH where atl runs)")
+	"an Antigravity login there: run `atl harness login antigravity` (or set GEMINI_API_KEY where atl runs; " +
+	"AGY_ADC_AUTH does not reach atl learn's container)")
 
 // learnerAuth returns the variables that authenticate agent's calls in the
 // learner's container, which each call gets by name: Claude Code's token
-// (sandboxAuth), or agy's agyAuthVars set, which may be none when `atl
+// (sandboxAuth), or agy's $GEMINI_API_KEY, which may be unset when `atl
 // token --agent antigravity` stored a login (mounted read-only, see
-// learnerSpec); with neither, errNoAgyLearnAuth.
+// learnerSpec); with neither, errNoAgyLearnAuth. Application Default
+// Credentials ($AGY_ADC_AUTH and the variables that go with it) are no
+// learner login and are not passed: they need a credentials file, which
+// task containers get from the [sandbox] mounts, and the learner mounts
+// none of those.
 func (a *App) learnerAuth(agent harness.Name) (map[string]string, error) {
 	if agent != harness.Antigravity {
 		return a.sandboxAuth()
 	}
-	vars := agyAuth()
-	if a.agyAuthToken() == "" && vars["GEMINI_API_KEY"] == "" && vars["AGY_ADC_AUTH"] == "" {
+	vars := map[string]string{}
+	if key := os.Getenv("GEMINI_API_KEY"); key != "" {
+		vars["GEMINI_API_KEY"] = key
+	}
+	if a.agyAuthToken() == "" && len(vars) == 0 {
 		return nil, errNoAgyLearnAuth
 	}
 	return vars, nil

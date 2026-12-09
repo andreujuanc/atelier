@@ -542,3 +542,35 @@ func TestLearnerTimeoutArgv(t *testing.T) {
 		t.Errorf("sleep 30 under timeout 1: %v after %s", err, time.Since(start))
 	}
 }
+
+// TestLearnerAuthAgy: an Antigravity learner's login is the stored one or
+// $GEMINI_API_KEY, which alone is passed; Application Default Credentials
+// ($AGY_ADC_AUTH), whose file the learner's container does not mount, are
+// none, and are not passed with the key.
+func TestLearnerAuthAgy(t *testing.T) {
+	e := newTaskEnv(t)
+	for _, k := range agyAuthVars {
+		t.Setenv(k, "")
+	}
+	t.Setenv("AGY_ADC_AUTH", "1")
+	t.Setenv("GOOGLE_CLOUD_QUOTA_PROJECT", "proj")
+	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", "/creds/adc.json")
+	if vars, err := e.app.learnerAuth(harness.Antigravity); !errors.Is(err, errNoAgyLearnAuth) {
+		t.Fatalf("ADC alone: %v %v", vars, err)
+	}
+	t.Setenv("GEMINI_API_KEY", "secret-key")
+	vars, err := e.app.learnerAuth(harness.Antigravity)
+	if err != nil || len(vars) != 1 || vars["GEMINI_API_KEY"] != "secret-key" {
+		t.Errorf("key with ADC: %v %v", vars, err)
+	}
+	t.Setenv("GEMINI_API_KEY", "")
+	if err := os.MkdirAll(e.app.Paths.AgyAuthDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(e.app.Paths.AgyAuthToken(), []byte(agyTestToken), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if vars, err := e.app.learnerAuth(harness.Antigravity); err != nil || len(vars) != 0 {
+		t.Errorf("stored login with ADC: %v %v", vars, err)
+	}
+}
