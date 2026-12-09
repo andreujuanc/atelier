@@ -385,9 +385,18 @@ func (s *Store) SetSessionLaunch(ctx context.Context, id int64, tmuxTarget, name
 // from its last launch, which it adopts rather than launching one: the
 // claim's bump of the launch sequence is undone, back to that launch's
 // record, so that Claude's $ATL_LAUNCH stays current (see EndLive).
+//
+// The session must still have the empty tmux_target the claim left (nothing
+// records a window between the claim and its launch or adoption), so the
+// claim's bump is undone at most once: a second call (or one for a session
+// with a window recorded) changes nothing and is an error.
 func (s *Store) AdoptLaunch(ctx context.Context, id int64, tmuxTarget, name string) error {
-	return s.execOne(ctx, "session", id, `UPDATE sessions SET tmux_target = ?, name = ?,
-		launch_seq = launch_seq - 1 WHERE id = ?`, tmuxTarget, name, id)
+	ok, err := s.changed(ctx, `UPDATE sessions SET tmux_target = ?, name = ?,
+		launch_seq = launch_seq - 1 WHERE id = ? AND tmux_target = ''`, tmuxTarget, name, id)
+	if err == nil && !ok {
+		err = fmt.Errorf("session %d: not found or not freshly claimed", id)
+	}
+	return err
 }
 
 // changed runs a conditional UPDATE and reports whether it changed a row.
