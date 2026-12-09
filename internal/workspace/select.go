@@ -206,7 +206,7 @@ func Open(flag string) (*Workspace, string, error) {
 		if err != nil {
 			return nil, "", err
 		}
-		return nil, "", &NoneError{Root: root, Names: Names(root)}
+		return nil, "", &NoneError{Root: root, Names: names(root)}
 	}
 	ws, err := Load(sel.Dir)
 	if err != nil {

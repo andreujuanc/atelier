@@ -579,7 +579,7 @@ func TestCreate(t *testing.T) {
 	t.Setenv("ATL_CONTEXT", "box rules\nline 2")
 	t.Setenv(Var, "old") // in old's box: its $ATL_WORKSPACE, by name
 	c := Config{Sandbox: &SandboxConfig{Image: "img"}}
-	FillFromEnv(&c)
+	fillFromEnv(&c)
 	_, notes, err := create(root, "old", c)
 	if err != nil {
 		t.Fatal(err)
@@ -633,9 +633,9 @@ func TestCreate(t *testing.T) {
 		t.Fatal(err)
 	}
 	c = Config{}
-	FillFromEnv(&c)
+	fillFromEnv(&c)
 	if c.Repos != "" || c.Sandbox.Image != "" || c.Context == "" {
-		t.Errorf("FillFromEnv took atl's values: %+v %+v", c, c.Sandbox)
+		t.Errorf("fillFromEnv took atl's values: %+v %+v", c, c.Sandbox)
 	}
 	c.Repos = src
 	if _, notes, err := create(root, "old2", c); err != nil || len(notes) != 0 {
@@ -823,6 +823,11 @@ func create(root, name string, c Config) (string, []string, error) {
 	}
 	return p.Dir, p.Notes, nil
 }
+
+// fillFromEnv sets the settings c does not have from the user's
+// environment (see envConfig), as Prepare does with no flags and no
+// devcontainer.json.
+func fillFromEnv(c *Config) { fill(c, envConfig(), nil, nil) }
 
 // A failed write of atelier.toml (a full disk) leaves no partial file
 // behind: a retry makes the workspace rather than calling it existing.

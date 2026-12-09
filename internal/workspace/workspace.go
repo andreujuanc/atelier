@@ -102,8 +102,8 @@ func List(root string) ([]Entry, error) {
 	return out, nil
 }
 
-// Names returns the names of the workspaces (with atelier.toml) under root.
-func Names(root string) []string {
+// names returns the names of the workspaces (with atelier.toml) under root.
+func names(root string) []string {
 	es, _ := List(root)
 	var names []string
 	for _, e := range es {
@@ -508,10 +508,10 @@ func isFile(p string) bool {
 	return err == nil && fi.Mode().IsRegular()
 }
 
-// CheckSocketBudget returns an error when the gate socket of a task in
+// checkSocketBudget returns an error when the gate socket of a task in
 // workspace dir (<dir>/run/<12 chars>/docker.sock) would not fit in a unix
 // socket path.
-func CheckSocketBudget(dir string) error {
+func checkSocketBudget(dir string) error {
 	sock := sandbox.SocketPath(config.Paths{Workspace: dir}.RunDir("x"))
 	if len(sock) > sandbox.MaxSocketPath {
 		return fmt.Errorf("workspace path %s is too long: a task's gate socket there (%s) would be %d bytes, more than the %d a unix socket path can have; use a shorter name or $%s",

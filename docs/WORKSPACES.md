@@ -381,7 +381,7 @@ All workspaces share one Docker daemon, the host's ports and possibly canonical 
   workspace, nothing when it is `<ws>/gitconfig` (the default; said as skipped). The other
   mounts (workspace, repos, `~/.claude`, the Docker socket, the files of
   `ATL_SANDBOX_MOUNTS`) are the box's plumbing. Precedence per key: flags, the
-  devcontainer.json, the user's environment (`FillFromEnv`'s rules: `UserEnv`), the
+  devcontainer.json, the user's environment (`envConfig`'s rules: `UserEnv`), the
   default; recorded as `--repos`/`--mount`/`--image`, `.devcontainer/devcontainer.json`,
   `$VAR`. A devcontainer.json that does not parse is a warning (nothing taken from it). The
   `AdoptDBError` check runs after all three sources; `NotWorkspaceError` names the plain

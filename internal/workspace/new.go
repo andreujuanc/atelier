@@ -127,11 +127,6 @@ func envConfig() Config {
 	return c
 }
 
-// FillFromEnv sets the settings c does not have from the user's
-// environment (see envConfig), so that `atl workspace new` run in an old
-// box writes that box's settings.
-func FillFromEnv(c *Config) { fill(c, envConfig(), nil, nil) }
-
 // Plan is what Create writes for a new or adopted workspace, as Prepare
 // computed it (without writing anything).
 type Plan struct {
@@ -225,7 +220,7 @@ func Prepare(root, name string, flags Config) (*Plan, error) {
 		return nil, err
 	}
 	dir := filepath.Join(root, name)
-	if err := CheckSocketBudget(dir); err != nil {
+	if err := checkSocketBudget(dir); err != nil {
 		return nil, err
 	}
 	if _, err := os.Lstat(filepath.Join(dir, File)); err == nil {
