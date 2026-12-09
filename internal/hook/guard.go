@@ -63,10 +63,17 @@ func (d db) guard(ctx context.Context, in Input, env func(string) string) (int, 
 	if task == nil {
 		return 0, "", errors.New("ro guard: cannot resolve task (no ATL_TASK, session or task cwd); allowing")
 	}
-	if len(task.Repos) == 0 || p.Repos == "" {
-		// No repos dir set (atl refuses to run without one; the hook
-		// never fails): no canonical clone to keep edits out of.
+	if len(task.Repos) == 0 {
+		// No repos: no canonical clone to keep edits out of.
 		return 0, "", nil
+	}
+	if p.Repos == "" {
+		// atl refuses to run without a repos dir, but the hook takes it
+		// only from its own environment, which can lack it (Claude
+		// started by hand in the task dir with the sandbox off): no
+		// telling where the clones are. Allowed, but logged, so the guard
+		// is not off unnoticed.
+		return 0, "", errors.New("ro guard: repos dir not set ($ATL_REPOS unset in the hook's environment); allowing")
 	}
 
 	var candidates []candidate

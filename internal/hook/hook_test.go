@@ -846,6 +846,18 @@ func TestMainProcess(t *testing.T) {
 		}
 	})
 
+	t.Run("unset ATL_REPOS is logged, exit 0", func(t *testing.T) {
+		t.Setenv("ATL_REPOS", "")
+		in, _ := json.Marshal(Input{SessionID: "c-main", Cwd: f.p.TaskDir("fix"), HookEventName: "PreToolUse",
+			ToolName: "Edit", ToolInput: toolInput("file_path", filepath.Join(f.p.RepoPath("docs"), "README.md"))})
+		if exit, out, _, _ := runMain(t, "PreToolUse", string(in)); exit != 0 || out != "" {
+			t.Errorf("exit=%d stdout=%q", exit, out)
+		}
+		if log := readLog(t, f.p); !strings.Contains(log, "event=PreToolUse session_id=c-main error=ro guard: repos dir not set") {
+			t.Errorf("hook.log = %q", log)
+		}
+	})
+
 	t.Run("large write into ro is blocked", func(t *testing.T) {
 		b, _ := json.Marshal(map[string]string{"file_path": filepath.Join(f.p.RepoPath("docs"), "big.txt"),
 			"content": strings.Repeat("0123456789abcdef", 1<<17)}) // 2 MiB
@@ -893,6 +905,35 @@ func TestROGuardRepoAddedLater(t *testing.T) {
 	exit, msg, err := Handle(ctx, EventPreToolUse, in, env, f.st, f.p, now)
 	if exit != 2 || err != nil || !strings.Contains(msg, "inside read-only repo docs2") {
 		t.Fatalf("after add: %d %q %v", exit, msg, err)
+	}
+}
+
+// TestROGuardNoReposDir: without a repos dir (the hook's $ATL_REPOS unset)
+// the guard cannot find the clones: it allows the call, with an error for
+// hook.log so the guard is not off unnoticed. A task with no repos has
+// nothing to guard: allowed, nothing to log.
+func TestROGuardNoReposDir(t *testing.T) {
+	ctx := context.Background()
+	f := setup(t)
+	p := f.p
+	p.Repos = ""
+	target := filepath.Join(f.p.RepoPath("docs"), "a.md")
+	in := Input{SessionID: "s", Cwd: f.p.TaskDir("fix"), ToolName: "Edit", ToolInput: toolInput("file_path", target)}
+	exit, msg, err := Handle(ctx, EventPreToolUse, in, envOf(map[string]string{"ATL_TASK": "fix"}), f.st, p, now)
+	if exit != 0 || msg != "" || err == nil || !strings.Contains(err.Error(), "repos dir not set") {
+		t.Errorf("repos dir unset: %d %q %v", exit, msg, err)
+	}
+
+	empty := &model.Task{Slug: "bare", Title: "Bare", Status: model.StatusActive, Branch: "atl/bare", PortOffset: 200}
+	if err := f.st.CreateTask(ctx, empty); err != nil {
+		t.Fatal(err)
+	}
+	in.Cwd = f.p.TaskDir("bare")
+	env := envOf(map[string]string{"ATL_TASK": "bare"})
+	for _, q := range []config.Paths{p, f.p} {
+		if exit, msg, err := Handle(ctx, EventPreToolUse, in, env, f.st, q, now); exit != 0 || msg != "" || err != nil {
+			t.Errorf("no repos (repos dir %q): %d %q %v", q.Repos, exit, msg, err)
+		}
 	}
 }
 
