@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -36,8 +37,8 @@ func (a *App) claudeConfigDirFor(t *model.Task) string {
 // Claude Code keeps there. What the task can read of the user's setup is
 // theirs to keep free of secrets, except where atl knows to look: the
 // settings that run a program for credentials (settingsDropped) and the
-// variables of the settings' env block whose names look secret
-// (secretEnvName) are dropped from the copy of settings.json; skills,
+// variables of the settings' env block that look secret (secretEnv) are
+// dropped from the copy of settings.json; skills,
 // agents, commands and CLAUDE.md are copied as they are.
 var claudeCopied = []string{"settings.json", "CLAUDE.md", "keybindings.json", "skills", "agents", "commands"}
 
@@ -46,19 +47,43 @@ var claudeCopied = []string{"settings.json", "CLAUDE.md", "keybindings.json", "s
 // and take precedence over the token.
 var settingsDropped = []string{"apiKeyHelper", "awsAuthRefresh", "awsCredentialExport", "gcpAuthRefresh", "otelHeadersHelper"}
 
-// secretEnvName reports whether a variable of the settings' env block looks
-// like it holds a secret, by its name: one that has KEY, TOKEN, SECRET,
-// PASSWORD, PASSWD, CREDENTIAL or AUTH in it, or starts with AWS_, in any
-// case. Claude Code exports the env block to every session, so the task
-// could read it.
+// secretEnv reports whether a variable of the settings' env block looks like
+// it holds a secret: by its name (secretEnvName), or by its value, a URL
+// with a password in it (a proxy's, a gateway's). Claude Code exports the
+// env block to every session, so the task could read it.
+func secretEnv(name string, value json.RawMessage) bool {
+	if secretEnvName(name) {
+		return true
+	}
+	var s string
+	if json.Unmarshal(value, &s) != nil {
+		return false
+	}
+	u, err := url.Parse(strings.TrimSpace(s))
+	if err != nil || u.User == nil {
+		return false
+	}
+	_, ok := u.User.Password()
+	return ok
+}
+
+// secretEnvName reports whether a variable's name looks like it holds a
+// secret: one that has KEY, TOKEN, SECRET, PASSWORD, PASSWD, CREDENTIAL,
+// AUTH, HEADERS, COOKIE or DSN in it, ends in _PASS, _PWD or _DATABASE_URL,
+// is DATABASE_URL or starts with AWS_, in any case.
 func secretEnvName(name string) bool {
 	u := strings.ToUpper(name)
-	for _, w := range []string{"KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "AUTH"} {
+	for _, w := range []string{"KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "AUTH", "HEADERS", "COOKIE", "DSN"} {
 		if strings.Contains(u, w) {
 			return true
 		}
 	}
-	return strings.HasPrefix(u, "AWS_")
+	for _, s := range []string{"_PASS", "_PWD", "_DATABASE_URL"} {
+		if strings.HasSuffix(u, s) {
+			return true
+		}
+	}
+	return u == "DATABASE_URL" || strings.HasPrefix(u, "AWS_")
 }
 
 // Bounds of what seedClaudeDir copies from the user's dir.
@@ -270,8 +295,8 @@ func (c *seedCopy) copy(src, dst string, depth int) error {
 	return nil // sockets, devices, pipes: not setup
 }
 
-// dropSettings removes settingsDropped and the env variables whose names
-// look secret (secretEnvName) from a settings file. A file that is not a
+// dropSettings removes settingsDropped and the env variables that look
+// secret (secretEnv) from a settings file. A file that is not a
 // JSON object is copied as it is (Claude Code reports it); an env that is
 // not an object is dropped.
 func dropSettings(data []byte) []byte {
@@ -292,8 +317,8 @@ func dropSettings(data []byte) []byte {
 			delete(root, "env")
 			changed = true
 		} else {
-			for k := range env {
-				if secretEnvName(k) {
+			for k, v := range env {
+				if secretEnv(k, v) {
 					delete(env, k)
 					changed = true
 				}

@@ -1186,6 +1186,8 @@ func userClaudeDir(t *testing.T) string {
 		"settings.json": `{"theme":"x","apiKeyHelper":"/home/u/bin/key","statusLine":{"type":"command","command":"mine"},` +
 			`"env":{"GITHUB_TOKEN":"SECRET-GH","aws_profile":"SECRET-AWS","MY_API_KEY":"SECRET-KEY","Db_Password":"SECRET-PW",` +
 			`"PGPASSWD":"SECRET-PG","OAUTH_CLIENT":"SECRET-OAUTH","GOOGLE_APPLICATION_CREDENTIALS":"SECRET-GCP","NPM_SECRET":"SECRET-NPM",` +
+			`"ANTHROPIC_CUSTOM_HEADERS":"X-Key: SECRET-HDR","DATABASE_URL":"SECRET-DB","SENTRY_DSN":"SECRET-DSN",` +
+			`"HTTPS_PROXY":"http://u:SECRET-PROXY@p:3128","ANTHROPIC_BASE_URL":"https://gw.example",` +
 			`"EDITOR":"vim","NODE_OPTIONS":"--max-old-space-size=4096"}}`,
 		"CLAUDE.md":               "# my rules\n",
 		"keybindings.json":        `{"bindings":[]}`,
@@ -1254,7 +1256,8 @@ func TestSandboxSeedsClaudeDir(t *testing.T) {
 	}
 	// The env block keeps what does not look secret (the walk below finds
 	// no SECRET in the copies).
-	if env, _ := settings["env"].(map[string]any); len(env) != 2 || env["EDITOR"] != "vim" || env["NODE_OPTIONS"] == nil {
+	if env, _ := settings["env"].(map[string]any); len(env) != 3 || env["EDITOR"] != "vim" || env["NODE_OPTIONS"] == nil ||
+		env["ANTHROPIC_BASE_URL"] != "https://gw.example" {
 		t.Errorf("settings.json env copy: %v", settings["env"])
 	}
 	for _, never := range []string{".credentials.json", "projects", "todos", "skills/creds.md", "agents/old"} {

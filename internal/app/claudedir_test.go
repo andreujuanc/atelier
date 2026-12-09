@@ -184,3 +184,44 @@ func TestWriteClaudeStateTrustsEach(t *testing.T) {
 		t.Errorf("projects: %+v", st.Projects)
 	}
 }
+
+// TestSecretEnvName: the names of the settings' env block that look like
+// they hold a secret, in any case; the others are kept.
+func TestSecretEnvName(t *testing.T) {
+	for _, name := range []string{
+		"GITHUB_TOKEN", "MY_API_KEY", "NPM_SECRET", "Db_Password", "PGPASSWD", "GOOGLE_APPLICATION_CREDENTIALS",
+		"OAUTH_CLIENT", "aws_profile", "ANTHROPIC_CUSTOM_HEADERS", "OTEL_EXPORTER_OTLP_HEADERS",
+		"OTEL_EXPORTER_OTLP_LOGS_HEADERS", "DATABASE_URL", "app_database_url", "SENTRY_DSN", "DB_PASS",
+		"MYSQL_PWD", "SESSION_COOKIE",
+	} {
+		if !secretEnvName(name) {
+			t.Errorf("secretEnvName(%q) = false, want true", name)
+		}
+	}
+	for _, name := range []string{"EDITOR", "NODE_OPTIONS", "PWD", "ANTHROPIC_BASE_URL", "HTTPS_PROXY", "DATABASE", "PASSAGE"} {
+		if secretEnvName(name) {
+			t.Errorf("secretEnvName(%q) = true, want false", name)
+		}
+	}
+}
+
+// TestDropSettingsURLCredentials: an env variable whose value is a URL with
+// a password in it is dropped whatever its name; a URL without one, or
+// with a user only, and a value that is not a string are kept.
+func TestDropSettingsURLCredentials(t *testing.T) {
+	in := `{"env":{"HTTPS_PROXY":"http://u:SECRET@proxy:3128","ANTHROPIC_BASE_URL":" https://me:SECRET@gw.example/v1",` +
+		`"NO_PROXY":"localhost","HTTP_PROXY":"http://proxy:3128","GIT_URL":"ssh://git@github.com/x","DEBUG":1}}`
+	var got struct{ Env map[string]any }
+	if err := json.Unmarshal(dropSettings([]byte(in)), &got); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{"NO_PROXY": "localhost", "HTTP_PROXY": "http://proxy:3128", "GIT_URL": "ssh://git@github.com/x", "DEBUG": float64(1)}
+	if len(got.Env) != len(want) {
+		t.Errorf("env = %v, want %v", got.Env, want)
+	}
+	for k, v := range want {
+		if got.Env[k] != v {
+			t.Errorf("env[%s] = %v, want %v", k, got.Env[k], v)
+		}
+	}
+}

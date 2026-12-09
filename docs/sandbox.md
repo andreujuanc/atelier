@@ -364,8 +364,11 @@ In its `.claude.json` it marks onboarding done and the task dir and its ro repos
 
 - Stripped from `settings.json`: `apiKeyHelper` and other credential-running settings, and
   `env` entries whose name contains `KEY`, `TOKEN`, `SECRET`, `PASSWORD`, `PASSWD`,
-  `CREDENTIAL` or `AUTH`, or starts with `AWS_`. Everything else copied is readable by the
-  task.
+  `CREDENTIAL`, `AUTH`, `HEADERS`, `COOKIE` or `DSN`, ends in `_PASS`, `_PWD` or
+  `_DATABASE_URL`, is `DATABASE_URL` or starts with `AWS_`, and those whose value is a URL
+  with a password in it (`http://user:pass@proxy:3128`). So `ANTHROPIC_CUSTOM_HEADERS`, OTEL
+  exporter headers or a proxy that takes a password set there do not reach the task: give
+  it those another way if it needs them. Everything else copied is readable by the task.
 - Not copied: your login, `.claude.json` (account, your MCP servers), transcripts,
   plugins, scripts your settings point to (a status line script must exist in the image).
   Put MCP servers a task needs in the repo's `.mcp.json`.
