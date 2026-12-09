@@ -24,6 +24,14 @@ var statusOrder = func() string {
 	return b.String()
 }()
 
+// openStatus and closedStatus are the conditions on tasks that a task is
+// open (model.Status.Open: backlog, active, review) or closed (done,
+// cancelled).
+var (
+	openStatus   = inSet("status", model.AllStatuses, model.Status.Open)
+	closedStatus = inSet("status", model.AllStatuses, func(st model.Status) bool { return !st.Open() })
+)
+
 func scanTask(sc scanner) (*model.Task, error) {
 	var t model.Task
 	var status string
@@ -381,7 +389,7 @@ func (s *Store) ReopenTask(ctx context.Context, id int64, to model.Status, rebas
 	}
 	defer tx.Rollback()
 	res, err := tx.ExecContext(ctx, `UPDATE tasks SET status = ?, updated_at = ?
-		WHERE id = ? AND status IN ('done', 'cancelled')`, string(to), toMS(now()), id)
+		WHERE id = ? AND `+closedStatus, string(to), toMS(now()), id)
 	if err != nil {
 		return err
 	}
@@ -476,20 +484,11 @@ func (s *Store) NextPortOffset(ctx context.Context, reserved ...int) (int, error
 }
 
 // openPortOffsetsQuery is nextPortOffset's query, the port offsets of the
-// open tasks, and its arguments.
-func openPortOffsetsQuery() (string, []any) {
-	var open []any
-	for _, st := range model.AllStatuses {
-		if st.Open() {
-			open = append(open, string(st))
-		}
-	}
-	return `SELECT DISTINCT port_offset FROM tasks WHERE status IN (` + placeholders(len(open)) + `)`, open
-}
+// open tasks.
+var openPortOffsetsQuery = `SELECT DISTINCT port_offset FROM tasks WHERE ` + openStatus
 
 func nextPortOffset(ctx context.Context, q querier, reserved []int) (int, error) {
-	query, args := openPortOffsetsQuery()
-	rows, err := q.QueryContext(ctx, query, args...)
+	rows, err := q.QueryContext(ctx, openPortOffsetsQuery)
 	if err != nil {
 		return 0, err
 	}
@@ -621,7 +620,7 @@ func (s *Store) RemoveTaskRepo(ctx context.Context, taskID int64, name string) e
 // ErrTaskClosed (done/cancelled) or ErrNotFound.
 func touchOpenTask(ctx context.Context, tx *sql.Tx, taskID int64) error {
 	res, err := tx.ExecContext(ctx, `UPDATE tasks SET updated_at = ?
-		WHERE id = ? AND status IN ('backlog', 'active', 'review')`, toMS(now()), taskID)
+		WHERE id = ? AND `+openStatus, toMS(now()), taskID)
 	if err != nil {
 		return err
 	}

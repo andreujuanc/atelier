@@ -526,6 +526,22 @@ func placeholders(n int) string {
 	return strings.TrimSuffix(strings.Repeat("?,", n), ",")
 }
 
+// inSet returns the condition "col IN ('a', 'b', ...)" over the values of
+// all (in their order) that keep accepts, e.g. the open statuses of
+// model.AllStatuses: a set the model defines (model.Status.Open,
+// model.SessionState.Live) is spelled out from it, not in a literal of its
+// own that could drift. The values are the model's constants, so quoting
+// them inline is safe.
+func inSet[T ~string](col string, all []T, keep func(T) bool) string {
+	var q []string
+	for _, v := range all {
+		if keep(v) {
+			q = append(q, "'"+string(v)+"'")
+		}
+	}
+	return col + " IN (" + strings.Join(q, ", ") + ")"
+}
+
 // execOne runs a statement on the row what id (an UPDATE or DELETE by id),
 // failing with ErrNotFound when it matches no row.
 func (s *Store) execOne(ctx context.Context, what string, id int64, query string, args ...any) error {

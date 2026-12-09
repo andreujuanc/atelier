@@ -45,19 +45,17 @@ func queryPlan(t *testing.T, db *sql.DB, query string, args ...any) []string {
 // a scan of every session or task ever made.
 func TestRecoverQueriesUseIndexes(t *testing.T) {
 	s, _ := openTest(t)
-	portQuery, portArgs := openPortOffsetsQuery()
 	for _, c := range []struct {
 		name, query string
-		args        []any
 		index       string
 	}{
-		{"ListLaunchedLive", launchedLiveQuery, nil, "sessions_live"},
-		{"ListUnrecordedLaunches", unrecordedLaunchesQuery, nil, "sessions_live"},
-		{"EndHookAgySessions", endHookAgyQuery, nil, "sessions_live"},
-		{"EndStaleHookSessions", endStaleHookQuery, nil, "sessions_live"},
-		{"nextPortOffset", portQuery, portArgs, "tasks_status"},
+		{"ListLaunchedLive", launchedLiveQuery, "sessions_live"},
+		{"ListUnrecordedLaunches", unrecordedLaunchesQuery, "sessions_live"},
+		{"EndHookAgySessions", endHookAgyQuery, "sessions_live"},
+		{"EndStaleHookSessions", endStaleHookQuery, "sessions_live"},
+		{"nextPortOffset", openPortOffsetsQuery, "tasks_status"},
 	} {
-		plan := queryPlan(t, s.db, c.query, c.args...)
+		plan := queryPlan(t, s.db, c.query)
 		joined := strings.Join(plan, "; ")
 		if !strings.Contains(joined, "USING INDEX "+c.index) && !strings.Contains(joined, "USING COVERING INDEX "+c.index) {
 			t.Errorf("%s: plan %q does not use index %s", c.name, joined, c.index)

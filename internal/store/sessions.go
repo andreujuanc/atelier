@@ -13,13 +13,18 @@ import (
 
 const sessionCols = `id, task_id, claude_session_id, tmux_target, name, state, created_at, last_event_at, transcript_path, background, launch_seq, harness`
 
-// liveState is the condition on sessions that a session is live (running,
-// waiting, idle). It is the WHERE of the partial index sessions_live
-// (migration v16) word for word: SQLite uses that index only for a query
-// whose WHERE has this very term, so a query for the live sessions uses
-// liveState (prefixed with the table's alias in a join), not its own
-// spelling of it.
-const liveState = `state IN ('running', 'waiting', 'idle')`
+// liveState is the condition on sessions that a session is live
+// (model.SessionState.Live: running, waiting, idle). It is the WHERE of the
+// partial index sessions_live (migration v16) word for word: SQLite uses
+// that index only for a query whose WHERE has this very term, so a query
+// for the live sessions uses liveState (prefixed with the table's alias in
+// a join), not its own spelling of it. Should the live states ever change,
+// the index needs a new migration (TestLiveStateIsIndexWhere).
+var liveState = inSet("state", model.AllSessionStates, model.SessionState.Live)
+
+// overState is the condition on sessions that a session is over (not live:
+// stopped, ended).
+var overState = inSet("state", model.AllSessionStates, func(st model.SessionState) bool { return !st.Live() })
 
 func scanSession(sc scanner) (*model.Session, error) {
 	var ss model.Session
@@ -243,14 +248,14 @@ const atLaunch = `(? < 0 OR launch_seq <= ? + 1)`
 // session is live (running, waiting, idle) and still at launch (atLaunch).
 // A session atl itself stopped or ended is not: only a SessionStart (its
 // resume) makes it live again.
-const liveAtLaunch = liveState + ` AND ` + atLaunch
+var liveAtLaunch = liveState + ` AND ` + atLaunch
 
 // hookStateChange is the condition (two arguments, both the launch) of the
 // state changes the hooks make (SetLiveState, OpenPrompt): liveAtLaunch,
 // or a row the hooks made (hookMadeClaude), which no launch of atl's can
 // be late from and which Recover ends while its Claude may still run
 // (EndStaleHookSessions): that Claude's next event sets it live again.
-const hookStateChange = `((` + liveAtLaunch + `) OR (` + hookMadeClaude + `))`
+var hookStateChange = `((` + liveAtLaunch + `) OR (` + hookMadeClaude + `))`
 
 // SetLiveState sets a live session's state to st, which must be live, and
 // last_event_at (now if at is zero), reporting whether it did, with the
@@ -279,7 +284,7 @@ type Launch struct {
 }
 
 // launchedLiveQuery is ListLaunchedLive's query.
-const launchedLiveQuery = `SELECT id, tmux_target, launch_seq FROM sessions
+var launchedLiveQuery = `SELECT id, tmux_target, launch_seq FROM sessions
 	WHERE ` + liveState + ` AND tmux_target != '' ORDER BY id`
 
 // ListLaunchedLive returns every live session (running, waiting, idle) that
@@ -322,7 +327,7 @@ type Unrecorded struct {
 }
 
 // unrecordedLaunchesQuery is ListUnrecordedLaunches's query.
-const unrecordedLaunchesQuery = `SELECT s.id, s.task_id, t.slug, s.name, s.launch_seq
+var unrecordedLaunchesQuery = `SELECT s.id, s.task_id, t.slug, s.name, s.launch_seq
 	FROM sessions s JOIN tasks t ON t.id = s.task_id
 	WHERE s.` + liveState + ` AND s.tmux_target = ''
 	AND (s.name != '' OR s.launch_seq > 0) ORDER BY s.id`
@@ -457,7 +462,7 @@ func (s *Store) MoveClaudeSessionID(ctx context.Context, from, to int64, cid str
 	}
 	defer tx.Rollback()
 	res, err := tx.ExecContext(ctx, `UPDATE sessions SET claude_session_id = ''
-		WHERE id = ? AND claude_session_id = ? AND state IN ('stopped', 'ended')`, from, cid)
+		WHERE id = ? AND claude_session_id = ? AND `+overState, from, cid)
 	if err != nil {
 		return false, err
 	}
@@ -479,7 +484,7 @@ func (s *Store) MoveClaudeSessionID(ctx context.Context, from, to int64, cid str
 }
 
 // endHookAgyQuery is EndHookAgySessions's statement (one argument: at).
-const endHookAgyQuery = `UPDATE sessions SET state = 'ended', last_event_at = ?, background = ''
+var endHookAgyQuery = `UPDATE sessions SET state = 'ended', last_event_at = ?, background = ''
 	WHERE harness = 'antigravity' AND ` + liveState + `
 	AND tmux_target = '' AND name = '' AND launch_seq = 0`
 
@@ -507,11 +512,11 @@ const hookMadeClaude = `harness = 'claude' AND tmux_target = '' AND name = '' AN
 
 // hookClaudeRow is the condition on sessions for a live row the hooks made
 // (hookMadeClaude).
-const hookClaudeRow = liveState + ` AND ` + hookMadeClaude
+var hookClaudeRow = liveState + ` AND ` + hookMadeClaude
 
 // endStaleHookQuery is EndStaleHookSessions's statement (two arguments: at,
 // before).
-const endStaleHookQuery = `UPDATE sessions SET state = 'ended', last_event_at = ?, background = ''
+var endStaleHookQuery = `UPDATE sessions SET state = 'ended', last_event_at = ?, background = ''
 	WHERE ` + hookClaudeRow + ` AND (last_event_at < ? OR claude_session_id = '')`
 
 // EndStaleHookSessions ends (last_event_at = at, now if zero) the live
