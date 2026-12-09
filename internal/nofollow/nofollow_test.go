@@ -281,3 +281,23 @@ func TestCreateExclAndRename(t *testing.T) {
 		t.Error("rename out of the directory: no error")
 	}
 }
+
+// TestWriteFileLongName: a name of NAME_MAX bytes is written although the
+// temporary file's name adds to it, and no temporary file is left behind.
+func TestWriteFileLongName(t *testing.T) {
+	d, root, _, _ := setup(t)
+	name := strings.Repeat("a", 255)
+	must(t, d.WriteFile("sub/"+name, []byte("long\n"), 0o644))
+	if data, err := d.ReadFile("sub/"+name, 1<<10); err != nil || string(data) != "long\n" {
+		t.Errorf("ReadFile = %q, %v", data, err)
+	}
+	ents, err := os.ReadDir(filepath.Join(root, "sub"))
+	must(t, err)
+	var names []string
+	for _, e := range ents {
+		names = append(names, e.Name())
+	}
+	if want := []string{name, "f"}; !slices.Equal(names, want) {
+		t.Errorf("sub holds %q, want %q", names, want)
+	}
+}

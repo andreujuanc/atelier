@@ -229,7 +229,14 @@ func (d *Dir) WriteFile(rel string, data []byte, perm os.FileMode) error {
 	if _, err := rand.Read(rnd[:]); err != nil {
 		return err
 	}
-	tmp := "." + base + ".tmp" + hex.EncodeToString(rnd[:])
+	// The temporary name adds 17 bytes to base: cut base so that it stays
+	// within NAME_MAX (255) for any valid base. The random part and O_EXCL
+	// keep it unique, and it is renamed or removed before WriteFile returns.
+	prefix := base
+	if len(prefix) > 200 {
+		prefix = prefix[:200]
+	}
+	tmp := "." + prefix + ".tmp" + hex.EncodeToString(rnd[:])
 	f, err := unix.Openat(fd, tmp, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
 	if err != nil {
 		return pathErr("write", d.join(rel), err)
