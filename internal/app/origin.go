@@ -10,7 +10,7 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/andreujuanc/atelier/internal/gen"
+	"github.com/andreujuanc/atelier/internal/atomicfile"
 	"github.com/andreujuanc/atelier/internal/gitx"
 	"github.com/andreujuanc/atelier/internal/model"
 )
@@ -116,7 +116,7 @@ func (a *App) writePin(name string, p originPin) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	if err := gen.WriteAtomic(path, append(data, '\n')); err != nil {
+	if err := atomicfile.Write(path, append(data, '\n'), 0o644); err != nil {
 		return fmt.Errorf("pin origin: %w", err)
 	}
 	return nil

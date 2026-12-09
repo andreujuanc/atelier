@@ -407,7 +407,7 @@ All workspaces share one Docker daemon, the host's ports and possibly canonical 
 - W4, tmux config: `tmux.ServerConfig` (the box's `/etc/tmux.conf` settings, under a
   comment saying atl rewrites the file) is written by `Client.UseConfig(path, user)` to
   `Paths.TmuxConf()` (`<StateDir>/tmux.conf`) when the file's content differs
-  (`gen.WriteAtomic`, parent dir created), and then passed with `-f` on every command of
+  (`atomicfile.Write`, parent dir created), and then passed with `-f` on every command of
   that client (the existing `config` field; tests still set it to `/dev/null`). tmux reads
   it only when a command starts the server (`new-session`, `start-server`, and
   `attach-session`, which starts one too: checked), and ignores it otherwise. Fix round: the

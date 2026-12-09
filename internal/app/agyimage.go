@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -10,9 +9,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
 
+	"github.com/andreujuanc/atelier/internal/atomicfile"
 	"github.com/andreujuanc/atelier/internal/sandbox"
 )
 
@@ -246,38 +245,7 @@ func (a *App) rememberAgyImage(answers map[string]bool) {
 	if err := a.Paths.EnsureStateDir(); err != nil {
 		return
 	}
-	_ = writeFileAtomic(path, []byte(strings.Join(lines, "\n")+"\n"), 0o600)
-}
-
-// writeFileAtomic replaces path with a file holding data, mode perm: a
-// temporary file in path's dir, written, synced and renamed over it.
-func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
-	var rnd [6]byte
-	if _, err := rand.Read(rnd[:]); err != nil {
-		return err
-	}
-	tmp := filepath.Join(filepath.Dir(path), "."+filepath.Base(path)+".tmp"+hex.EncodeToString(rnd[:]))
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, perm)
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp) // a no-op after the rename
-	werr := func() error {
-		if _, err := f.Write(data); err != nil {
-			return err
-		}
-		if err := f.Chmod(perm); err != nil { // past the umask
-			return err
-		}
-		return f.Sync()
-	}()
-	if cerr := f.Close(); werr == nil {
-		werr = cerr
-	}
-	if werr != nil {
-		return werr
-	}
-	return os.Rename(tmp, path)
+	_ = atomicfile.Write(path, []byte(strings.Join(lines, "\n")+"\n"), 0o600)
 }
 
 // addTrusted adds dir to settings' trustedWorkspaces (a list of exact

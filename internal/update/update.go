@@ -30,7 +30,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/andreujuanc/atelier/internal/gen"
+	"github.com/andreujuanc/atelier/internal/atomicfile"
 	"github.com/andreujuanc/atelier/internal/sandbox"
 	"github.com/andreujuanc/atelier/internal/version"
 )
@@ -199,7 +199,7 @@ func (u *Updater) saveCache(latest string) {
 	if os.MkdirAll(filepath.Dir(u.Cache), 0o755) != nil {
 		return
 	}
-	gen.WriteAtomic(u.Cache, append(data, '\n'))
+	atomicfile.Write(u.Cache, append(data, '\n'), 0o644)
 }
 
 // Target is the binary atl update replaces, symlinks resolved: the one

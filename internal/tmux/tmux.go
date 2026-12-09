@@ -23,7 +23,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/andreujuanc/atelier/internal/gen"
+	"github.com/andreujuanc/atelier/internal/atomicfile"
 )
 
 // TagOption is the window user option holding the atelier session's tag.
@@ -127,7 +127,7 @@ func (c *Client) UseConfig(path, user string) error {
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 			return fmt.Errorf("tmux: write its config: %w", err)
 		}
-		if err := gen.WriteAtomic(path, []byte(conf)); err != nil {
+		if err := atomicfile.Write(path, []byte(conf), 0o644); err != nil {
 			return fmt.Errorf("tmux: write its config: %w", err)
 		}
 	}

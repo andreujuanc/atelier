@@ -18,7 +18,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"os"
 	"os/exec"
@@ -30,6 +29,8 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+
+	"github.com/andreujuanc/atelier/internal/atomicfile"
 )
 
 // DefaultImage is atelier's shared task image, which `atl image build`
@@ -982,24 +983,10 @@ func installBin(src, runDir string) error {
 		return err
 	}
 	defer in.Close()
-	tmp, err := os.CreateTemp(filepath.Dir(dst), ".atl.tmp*")
-	if err != nil {
+	if err := atomicfile.WriteFrom(dst, in, 0o755); err != nil {
 		return err
 	}
-	defer os.Remove(tmp.Name()) // no-op after the rename
-	if _, err := io.Copy(tmp, in); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Chmod(0o755); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Chtimes(tmp.Name(), sfi.ModTime(), sfi.ModTime()); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), dst)
+	// src's times, set after the rename: a crash in between only costs the
+	// next launch another copy.
+	return os.Chtimes(dst, sfi.ModTime(), sfi.ModTime())
 }

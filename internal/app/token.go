@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/andreujuanc/atelier/internal/atomicfile"
 	"github.com/andreujuanc/atelier/internal/harness"
 	"github.com/andreujuanc/atelier/internal/sandbox"
 	"github.com/andreujuanc/atelier/internal/tmux"
@@ -105,35 +106,14 @@ func (a *App) StoreToken(tok string) error {
 		return errors.New("that is not a Claude Code token from `claude setup-token` (sk-ant-oat01-…); nothing stored")
 	}
 	path := a.Paths.ClaudeToken()
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
 	data, err := json.Marshal(storedToken{Token: tok, StoredAt: a.now().UTC().Truncate(time.Second)})
 	if err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(dir, ".claude-token.tmp*") // mode 0600
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name()) // no-op after the rename
-	if err := tmp.Chmod(0o600); err != nil {
-		tmp.Close()
-		return err
-	}
-	if _, err := tmp.Write(append(data, '\n')); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), path)
+	return atomicfile.Write(path, append(data, '\n'), 0o600)
 }
 
 // claudeAuth is what authenticates sandboxed sessions.
