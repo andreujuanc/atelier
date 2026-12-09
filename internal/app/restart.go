@@ -267,11 +267,13 @@ type AddResult struct {
 // (which ends whatever runs in it), the repos added, and the same
 // conversations resumed, in a new container that has the repos.
 //
-// What can fail on its own comes first, while the sessions still run: each
-// repo is checked (checkAdd) and, for rw unless o.NoFetch, fetched; a repo
-// that fails is in the result's Failed and is not added, and when none is
-// left nothing is restarted. Then, unless o.Force, a task where things run
-// (busyLines) is refused with a *BusyError, before anything changes.
+// What can fail on its own comes first, while the sessions still run: for
+// each repo, what an unfinished (killed) add of it left is removed
+// (undoKilledAdd), then the repo is checked (checkAdd) and, for rw unless
+// o.NoFetch, fetched; a repo that fails is in the result's Failed and is
+// not added, and when none is left nothing is restarted. Then, unless
+// o.Force, a task where things run (busyLines) is refused with a
+// *BusyError, before the sessions or the task's repos change.
 // Once the sessions are closed, the rest runs to its end even if ctx is
 // cancelled (an interrupt must not leave them closed), and they are
 // resumed even if every add failed.

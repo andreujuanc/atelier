@@ -132,9 +132,10 @@ func lockFile(ctx context.Context, path string, how int, wait time.Duration, bus
 // created as above and the same repo row becomes rw. Any other repeat is an
 // error.
 //
-// It refuses (ErrRestartNeeded), before anything changes, while the task
-// has sessions that would not see the repo (see addNeedsRestart): AddRepos
-// is the call that restarts them around the add.
+// It refuses (ErrRestartNeeded) while the task has sessions that would not
+// see the repo (see addNeedsRestart), after removing what an unfinished
+// (killed) add of it left (undoKilledAdd) and before anything else
+// changes: AddRepos is the call that restarts them around the add.
 func (a *App) AddRepo(ctx context.Context, ref string, r RepoArg, noFetch bool) (*model.Task, error) {
 	if err := outsideSandbox("add a repo"); err != nil {
 		return nil, err
