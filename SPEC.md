@@ -23,29 +23,30 @@ A terminal tool that groups Claude Code sessions by task. Each task has its own 
 
 ## Concepts
 - Repo: a canonical clone in $ATL_REPOS/<name> (the workspace's repos dir; no default, it must be set). Never edited directly.
-- Project: named group of repos + optional setup/teardown scripts. Config: ~/.config/atelier/projects/<name>.toml
+- Project: named group of repos + optional setup/teardown scripts. Config: <workspace>/config/projects/<name>.toml
 - Task: title, slug, status (backlog | active | review | done | cancelled), project, repos each with mode rw|ro, branch name `atl/<slug>`, port offset, created/updated.
 - Session: belongs to a task. claude_session_id, tmux target, state (running | waiting | idle | ended | stopped), last_event_at.
 
 ## Filesystem
-- Task dir: $ATL_TASKS (default ~/tasks)/<slug>/
-- rw repo → `git -C $ATL_REPOS/<repo> worktree add <taskdir>/<repo> -b atl/<slug>`
+atl's commands run in a workspace (`$ATL_WORKSPACE`, docs/workspaces.md); `<workspace>` below is its dir.
+- Task dir: $ATL_TASKS (default <workspace>/tasks)/<slug>/
+- rw repo → a worktree of $ATL_REPOS/<repo> at <taskdir>/<repo> on a new branch `atl/<slug>` from the task's base branch (docs/git.md). atl registers the worktree itself, not with `git worktree add` (gitx addWorktree says why)
 - ro repo → NOT a worktree; passed to claude via `--add-dir $ATL_REPOS/<repo>`
 - atelier generates <taskdir>/CLAUDE.md: task title, description, list of repos with paths and rw/ro mode, port offset.
 - atelier generates <taskdir>/.claude/settings.json with hooks (below).
-- DB: $XDG_DATA_HOME/atelier/atelier.db (default ~/.local/share/atelier/atelier.db)
+- DB: <workspace>/data/atelier.db
 
 ## Claude Code hooks (state tracking)
 Every hook runs `atl hook <event>`, which reads the hook JSON from stdin (session_id, cwd, hook_event_name, tool input when present) and updates the DB:
 - SessionStart → create/attach session row, state=idle, store session_id
 - UserPromptSubmit → running
-- Notification → waiting (needs my input)
+- Notification → waiting (needs my input) only for a permission prompt (notification_type `permission_prompt`; without a type, a message that mentions permission), until any tool call (PostToolUse / PostToolUseFailure); other notifications leave the state as it is
 - PermissionRequest → waiting until the agent that asked (main agent or a subagent) runs a tool again (PostToolUse / PostToolUseFailure); tools of other agents leave it waiting
 - Stop → idle (turn finished)
 - SessionEnd → ended, for a live session of the Claude atl last launched for it (`ATL_LAUNCH`); a session atl stopped or ended itself, or launched again since, keeps its state (its old Claude, killed, ending late)
 - Every event but SessionStart changes the state of such a session only: one atl stopped or ended itself, or launched again since, keeps its state (its old Claude, finishing a turn late); only a SessionStart (its resume) makes it live again. A row the hooks made for a Claude atl did not launch is the exception: Recover ends it once stale, and its next event sets it live again
 - PreToolUse on Edit|Write|MultiEdit|NotebookEdit → block (exit code 2 + message) if the target path is inside any ro repo path. This enforces read-only.
-`atl hook` must be fast (<50ms), never block on errors except the ro guard, and log failures to $XDG_STATE_HOME/atelier/hook.log.
+`atl hook` must be fast (<50ms), never block on errors except the ro guard, and log failures to <workspace>/state/hook.log.
 
 ## Sessions / tmux
 - One tmux session per task: `atl-<slug>`. One tmux window per Claude session.
