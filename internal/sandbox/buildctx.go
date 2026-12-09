@@ -215,50 +215,30 @@ var (
 //
 // It reads every line as the start of an instruction (also lines the
 // parser takes for a continuation or a heredoc body: an older parser did
-// not know heredocs), continued while it ends with either escape token
-// (the escape directive may pick either), skipping comment and blank lines
-// in between as the parser does. An ADD's arguments are read every way the
-// parser might (its flags off or not, JSON form or words; see addArgs),
-// and a source word (not the last, the destination, and not a flag) is
-// refused when it has a variable, which could expand to a URL, or, with
-// its quotes and escape characters taken out, has "://" in it (dockerd
-// fetches http:// and https://; any scheme is refused).
+// not know heredocs), joined as the parser joins it (see join), once with
+// each escape token (the escape directive may pick either). An ADD's
+// arguments are read every way the parser might (its flags off or not,
+// JSON form or words; see addArgs), and a source word (not the last, the
+// destination, and not a flag) is refused when it has a variable, which
+// could expand to a URL, or, with its quotes and escape characters taken
+// out, has "://" in it (dockerd fetches http:// and https://; any scheme is
+// refused).
 func checkDockerfile(df []byte) error {
-	df = bytes.TrimPrefix(df, utf8BOM)
-	lines := strings.SplitAfter(string(df), "\n")
+	f, err := splitDockerfile(df)
+	if err != nil {
+		return err
+	}
 	budget := maxDockerfileWork
-	for i := range lines {
-		seg := strings.TrimLeftFunc(trimNewline(lines[i]), unicode.IsSpace)
-		if seg == "" || seg[0] == '#' {
-			continue
-		}
-		var line strings.Builder
-		checked := true
-		for j := i; ; {
-			rest, more := cutContinuation(seg)
-			line.WriteString(rest)
-			if budget -= len(rest); budget < 0 {
-				return refuseBuild("the Dockerfile is too large for the gate to check")
+	for _, esc := range []byte{'\\', '`'} {
+		for i := range f.lines {
+			in, ok, err := f.join(i, esc, instructionsChecked, &budget)
+			if err != nil {
+				return err
 			}
-			if kw, whole := keyword(line.String()); whole && !instructionsChecked[kw] || len(kw) > 16 {
-				checked = false // not an instruction checkInstruction refuses
-				break
+			if !ok {
+				continue // blank, comment, or not an instruction checkInstruction refuses
 			}
-			if !more {
-				break
-			}
-			for j++; j < len(lines) && isBlankOrComment(lines[j]); j++ {
-			}
-			if j >= len(lines) {
-				break
-			}
-			seg = trimNewline(lines[j])
-		}
-		if checked {
-			if budget -= line.Len(); budget < 0 {
-				return refuseBuild("the Dockerfile is too large for the gate to check")
-			}
-			if err := checkInstruction(line.String()); err != nil {
+			if err := checkInstruction(in.text); err != nil {
 				return err
 			}
 		}
@@ -266,12 +246,12 @@ func checkDockerfile(df []byte) error {
 	return nil
 }
 
-// maxDockerfileWork bounds how much text checkDockerfile joins and reads
-// in all (it reads lines more than once).
+// maxDockerfileWork bounds how much text join reads for one checkDockerfile
+// or readDockerfile in all (checkDockerfile reads lines more than once).
 const maxDockerfileWork = 8 << 20
 
 // instructionsChecked are the instructions checkInstruction looks at.
-var instructionsChecked = map[string]bool{"add": true, "onbuild": true}
+var instructionsChecked = []string{"add", "onbuild"}
 
 // keyword is the instruction the line starts with, in lower case as the
 // parser compares it, and whether it is whole (a blank follows it).
@@ -282,23 +262,6 @@ func keyword(line string) (string, bool) {
 		return strings.ToLower(t), false
 	}
 	return strings.ToLower(t[:k]), true
-}
-
-func trimNewline(s string) string { return strings.TrimRight(s, "\r\n") }
-
-func isBlankOrComment(s string) bool {
-	s = strings.TrimLeftFunc(s, unicode.IsSpace)
-	return s == "" || s[0] == '#'
-}
-
-// cutContinuation reports whether line ends with an escape token (either
-// one), and returns it without that token and the blanks after it.
-func cutContinuation(line string) (string, bool) {
-	t := strings.TrimRightFunc(line, unicode.IsSpace)
-	if strings.HasSuffix(t, `\`) || strings.HasSuffix(t, "`") {
-		return t[:len(t)-1], true
-	}
-	return line, false
 }
 
 func checkInstruction(line string) error {
@@ -328,7 +291,9 @@ func checkInstruction(line string) error {
 func addArgs(args string) [][]string {
 	var out [][]string
 	var seen []string
-	for _, rest := range []string{args, builderFlagsOff(args, '\\'), builderFlagsOff(args, '`')} {
+	_, back := builderFlags(args, '\\')
+	_, tick := builderFlags(args, '`')
+	for _, rest := range []string{args, args[back:], args[tick:]} {
 		rest = strings.TrimSpace(rest)
 		if slices.Contains(seen, rest) {
 			continue
@@ -373,78 +338,4 @@ func checkAddWord(w string, source bool) error {
 		return refuseBuild("ADD %s: ADD from a URL is not allowed (the daemon would fetch it from the host's network): download it in a RUN step", strconv.Quote(w))
 	}
 	return nil
-}
-
-// builderFlagsOff is args without the flags the parser takes off its start
-// (--name=value words, until a word that does not start with --, or --),
-// with esc as the escape token: the parser's extractBuilderFlags.
-func builderFlagsOff(line string, esc byte) string {
-	const (
-		inSpaces = iota
-		inWord
-		inQuote
-	)
-	phase := inSpaces
-	var word strings.Builder
-	var quote byte
-	for pos := 0; pos <= len(line); pos++ {
-		var ch byte
-		if pos != len(line) {
-			ch = line[pos]
-		}
-		if phase == inSpaces {
-			if pos == len(line) {
-				break
-			}
-			if unicode.IsSpace(rune(ch)) {
-				continue
-			}
-			if ch != '-' || pos+1 == len(line) || line[pos+1] != '-' {
-				return line[pos:]
-			}
-			phase = inWord
-		}
-		if pos == len(line) {
-			break
-		}
-		switch phase {
-		case inWord:
-			if unicode.IsSpace(rune(ch)) {
-				phase = inSpaces
-				if word.String() == "--" {
-					return line[pos:]
-				}
-				word.Reset()
-				continue
-			}
-			if ch == '\'' || ch == '"' {
-				quote = ch
-				phase = inQuote
-				continue
-			}
-			if ch == esc {
-				if pos+1 == len(line) {
-					continue
-				}
-				pos++
-				ch = line[pos]
-			}
-			word.WriteByte(ch)
-		case inQuote:
-			if ch == quote {
-				phase = inWord
-				continue
-			}
-			if ch == esc {
-				if pos+1 == len(line) {
-					phase = inWord
-					continue
-				}
-				pos++
-				ch = line[pos]
-			}
-			word.WriteByte(ch)
-		}
-	}
-	return ""
 }
