@@ -70,7 +70,7 @@ Or build it without Go (the Dockerfile's `build` stage writes `/out/atl`):
 
 ```bash
 mkdir -p ~/.local/bin \
-  && docker build --target build -t atl-build . \
+  && docker build --pull --target build -t atl-build . \
   && id=$(docker create atl-build) \
   && docker cp "$id:/out/atl" ~/.local/bin/atl \
   && docker rm "$id"

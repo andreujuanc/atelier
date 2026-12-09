@@ -17,7 +17,9 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
-          go-version-file: go.mod
+          # The latest Go and its security fixes, not go.mod's go line
+          # (the oldest Go atl builds with, which go-version-file installs).
+          go-version: stable
       # The e2e test (test/e2e.sh) drives a real tmux; jq is on the runner.
       - name: Install tmux
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends tmux
@@ -28,6 +30,10 @@ jobs:
             echo "not gofmt-ed:"; echo "$unformatted"; exit 1
           fi
       - run: go vet ./...
+      # Known vulnerabilities atl reaches, in a module or in Go's library
+      # (a Go without their fixes); release.yml runs this job first.
+      - name: govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
       - run: go test ./...
       # Task containers run atl: it must stay a static binary.
       - name: Static build

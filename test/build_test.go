@@ -126,6 +126,78 @@ func TestDockerfileStages(t *testing.T) {
 	}
 }
 
+// TestLatestGo: what builds atl (the workflows' setup-go, the
+// Dockerfile's build stage) takes the latest Go, with its security fixes,
+// not go.mod's go line (the oldest Go atl builds with: setup-go's
+// go-version-file installs exactly that), and ci.yml, which release.yml
+// runs first, fails on the known vulnerabilities atl reaches.
+func TestLatestGo(t *testing.T) {
+	workflows, err := filepath.Glob(filepath.Join("..", ".github", "workflows", "*.y*ml"))
+	if err != nil || len(workflows) == 0 {
+		t.Fatalf("no workflows (%v)", err)
+	}
+	steps := 0
+	for _, w := range workflows {
+		data, err := os.ReadFile(w)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := setupGoSteps(string(data))
+		if n := len(regexp.MustCompile(`uses:\s*actions/setup-go@`).FindAllIndex(data, -1)); n != len(found) {
+			t.Errorf("%s: %d setup-go steps, %d of them read (each a \"- uses:\" step)", filepath.Base(w), n, len(found))
+		}
+		for _, step := range found {
+			steps++
+			if !regexp.MustCompile(`(?m)^\s*go-version:\s*stable\s*$`).MatchString(step) || regexp.MustCompile(`(?m)^\s*go-version-file:`).MatchString(step) {
+				t.Errorf("%s: setup-go does not install the latest Go (go-version: stable):\n%s", filepath.Base(w), step)
+			}
+		}
+	}
+	if steps == 0 {
+		t.Error("no setup-go step found in the workflows")
+	}
+	ci, err := os.ReadFile(filepath.Join("..", ".github", "workflows", "ci.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !regexp.MustCompile(`(?m)^\s*run: go run golang\.org/x/vuln/cmd/govulncheck@v[0-9.]+ \./\.\.\.$`).Match(ci) {
+		t.Error("ci.yml does not run govulncheck, at a version, on ./...")
+	}
+	df, err := os.ReadFile(filepath.Join("..", "Dockerfile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// golang:<Debian release>, no Go version: the latest.
+	if m := regexp.MustCompile(`(?m)^FROM golang\S* AS build$`).Find(df); !regexp.MustCompile(`^FROM golang:[a-z]+ AS build$`).Match(m) {
+		t.Errorf("the Dockerfile's build stage %q does not take the latest Go (golang:<Debian release>)", m)
+	}
+}
+
+// setupGoStep matches the first line of a step that uses actions/setup-go.
+var setupGoStep = regexp.MustCompile(`^\s*-\s+uses:\s*actions/setup-go@`)
+
+// setupGoSteps returns the steps of workflow that use actions/setup-go,
+// each with the lines indented under it.
+func setupGoSteps(workflow string) []string {
+	var steps []string
+	lines := strings.Split(workflow, "\n")
+	for i, l := range lines {
+		if !setupGoStep.MatchString(l) {
+			continue
+		}
+		indent := len(l) - len(strings.TrimLeft(l, " "))
+		step := l + "\n"
+		for _, next := range lines[i+1:] {
+			if strings.TrimSpace(next) != "" && len(next)-len(strings.TrimLeft(next, " ")) <= indent {
+				break
+			}
+			step += next + "\n"
+		}
+		steps = append(steps, step)
+	}
+	return steps
+}
+
 // downloadToShell matches curl or wget piped into sh, bash or dash.
 var downloadToShell = regexp.MustCompile(`\b(curl|wget)\b[^|;&]*\|\s*(sudo\s+)?(ba|da)?sh\b`)
 
