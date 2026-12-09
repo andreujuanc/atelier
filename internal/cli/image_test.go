@@ -17,13 +17,18 @@ import (
 // (the images named in $FAKE_IMAGES, space-separated, and those it built;
 // the label image.TaskLayerLabel: $FAKE_LABEL, "1" for those it built; the
 // ID $FAKE_ID, else sha256:1234), run (the harness probe: $FAKE_PROBE),
-// pull and build; image ls lists no image. It replaces the user atl
-// builds for (imageUser).
+// pull and build; image ls lists no image. With $FAKE_CONTAINER_IMAGE every
+// task in $ATL_TASKS has a container made from that image: docker ps
+// lists them (named atl-<sandbox.ID>, the ID the sha256 of the slug),
+// docker inspect takes a name or an ID. It replaces the user atl builds
+// for (imageUser).
 func fakeImageDocker(t *testing.T) (dir string) {
 	t.Helper()
 	dir = t.TempDir()
 	script := `#!/bin/sh
 printf '%s\n' "$*" >> "` + dir + `/log"
+cid() { printf '%s' "$1" | sha256sum | cut -c1-64; }
+agent() { printf '%s-%s' "$1" "$(printf '%s' "$ATL_TASKS/$1" | sha256sum | cut -c1-6)"; }
 case $1 in
 version) [ -n "$FAKE_DOWN" ] && { echo "Cannot connect to the Docker daemon" >&2; exit 1; }; echo 29.0 ;;
 image)
@@ -41,9 +46,24 @@ image)
 run) printf '%b' "$FAKE_PROBE" ;;
 build) cat > "` + dir + `/stdin"; printf '%s\n' "$3" >> "` + dir + `/built"; echo "Successfully built" ;;
 pull) echo pulled ;;
-inspect) for a; do last=$a; done
-	[ -n "$FAKE_CONTAINER_IMAGE" ] || { echo "Error: No such container: $last" >&2; exit 1; }
-	printf "%064d true %s {\"atelier.agent\":\"%s\"}\n" 0 "$FAKE_CONTAINER_IMAGE" "${last#atl-}" ;;
+ps)
+	case "$*" in *label=atelier.agent*) ;; *) echo "unexpected docker $*" >&2; exit 1 ;; esac
+	[ -n "$FAKE_CONTAINER_IMAGE" ] || exit 0
+	for t in "$ATL_TASKS"/*/; do
+		[ -d "$t" ] || continue
+		s=$(basename "$t")
+		echo "$(cid "$s") atl-$(agent "$s")"
+	done ;;
+inspect) shift 5 # --type container --format F
+	for x; do
+		[ -n "$FAKE_CONTAINER_IMAGE" ] || { echo "Error: No such container: $x" >&2; exit 1; }
+		id=$(printf %064d 0) a=${x#atl-} # by name
+		for t in "$ATL_TASKS"/*/; do
+			s=$(basename "$t")
+			if [ "$x" = "$(cid "$s")" ]; then id=$x a=$(agent "$s"); fi # by ID
+		done
+		printf "%s true %s {\"atelier.agent\":\"%s\"}\n" "$id" "$FAKE_CONTAINER_IMAGE" "$a"
+	done ;;
 *) echo "unexpected docker $*" >&2; exit 1 ;;
 esac
 `

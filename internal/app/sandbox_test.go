@@ -406,6 +406,11 @@ func (f *fakeDocker) run(_ context.Context, args ...string) (string, error) {
 		if f.onPs != nil {
 			f.onPs()
 		}
+		if slices.Contains(args, "label=atelier.agent") && f.label != "" && f.agent != "" {
+			// The listing of sandbox.Agents: the container, named after
+			// the sandbox its atelier.agent label names.
+			return fakeContainerID + " " + sandbox.ContainerName(f.agent), nil
+		}
 	case "rm":
 		f.label = ""
 		if f.onRm != nil {

@@ -579,12 +579,22 @@ var ErrNotAgent = errors.New("not atl's")
 // (IsNoSuch).
 func Agent(ctx context.Context, run Runner, id string) (AgentContainer, error) {
 	name := ContainerName(id)
-	out, err := run(ctx, "inspect", "--type", "container", "--format",
-		`{{.Id}} {{.State.Running}} {{.Image}} {{json .Config.Labels}}`, name)
+	out, err := run(ctx, "inspect", "--type", "container", "--format", agentFormat, name)
 	if err != nil {
 		return AgentContainer{}, err
 	}
-	fields := strings.SplitN(out, " ", 4)
+	return parseAgent(out, name, id)
+}
+
+// agentFormat is the docker inspect format of Agent and Agents: one line
+// per container, which parseAgent reads.
+const agentFormat = `{{.Id}} {{.State.Running}} {{.Image}} {{json .Config.Labels}}`
+
+// parseAgent reads line, docker inspect's answer (agentFormat) for the
+// container named name, and checks that it is the task container of
+// sandbox id (see Agent).
+func parseAgent(line, name, id string) (AgentContainer, error) {
+	fields := strings.SplitN(line, " ", 4)
 	var labels map[string]string
 	if len(fields) != 4 || json.Unmarshal([]byte(fields[3]), &labels) != nil || !fullID(fields[0]) {
 		return AgentContainer{}, fmt.Errorf("docker inspect %s: unexpected answer", name)
@@ -594,6 +604,83 @@ func Agent(ctx context.Context, run Runner, id string) (AgentContainer, error) {
 			"atl neither uses nor removes it: remove or rename it yourself", name, fields[0], ErrNotAgent, LabelAgent, id, LabelTask)
 	}
 	return AgentContainer{ID: fields[0], Running: fields[1] == "true", Image: fields[2], Hash: labels[labelSpec]}, nil
+}
+
+// Agents is Agent for the sandboxes ids at once, in two docker calls
+// however many there are: docker ps lists the containers that carry the
+// atelier.agent label, and one docker inspect reads those named after one
+// of ids. A container removed in between is skipped: then each is
+// inspected alone, as docker's failure drops what it told of the others.
+// found has the task containers that pass Agent's check, by sandbox ID;
+// bad the error of each one that does not (wrapping ErrNotAgent) or whose
+// answer cannot be read. An id with no container is in neither; nor is
+// one whose container lacks the atelier.agent label altogether, which
+// Agent refuses (ErrNotAgent) and atl never uses. err is docker's
+// failure, with nothing else told.
+func Agents(ctx context.Context, run Runner, ids []string) (found map[string]AgentContainer, bad map[string]error, err error) {
+	found, bad = map[string]AgentContainer{}, map[string]error{}
+	if len(ids) == 0 {
+		return found, bad, nil
+	}
+	want := make(map[string]string, len(ids)) // container name → sandbox ID
+	for _, id := range ids {
+		want[ContainerName(id)] = id
+	}
+	out, err := run(ctx, "ps", "-a", "--no-trunc", "--filter", "label="+LabelAgent, "--format", "{{.ID}} {{.Names}}")
+	if err != nil {
+		return nil, nil, err
+	}
+	of := map[string]string{} // container ID → sandbox ID
+	var cids []string
+	for _, line := range strings.Split(out, "\n") {
+		cid, names, _ := strings.Cut(strings.TrimSpace(line), " ")
+		for _, n := range strings.Split(names, ",") {
+			if id, ok := want[n]; ok && of[cid] == "" {
+				of[cid] = id
+				cids = append(cids, cid)
+			}
+		}
+	}
+	if len(cids) == 0 {
+		return found, bad, nil
+	}
+	inspect := func(cids ...string) (string, error) {
+		return run(ctx, append([]string{"inspect", "--type", "container", "--format", agentFormat}, cids...)...)
+	}
+	out, err = inspect(cids...)
+	if IsNoSuch(err) {
+		var outs []string
+		for _, cid := range cids {
+			o, err := inspect(cid)
+			if IsNoSuch(err) {
+				continue
+			}
+			if err != nil {
+				return nil, nil, err
+			}
+			outs = append(outs, o)
+		}
+		out, err = strings.Join(outs, "\n"), nil
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, line := range strings.Split(out, "\n") {
+		if line == "" {
+			continue
+		}
+		cid, _, _ := strings.Cut(line, " ")
+		id, ok := of[cid]
+		if !ok {
+			return nil, nil, errors.New("docker inspect: unexpected answer")
+		}
+		if c, err := parseAgent(line, ContainerName(id), id); err != nil {
+			bad[id] = err
+		} else {
+			found[id] = c
+		}
+	}
+	return found, bad, nil
 }
 
 // fullID reports whether s is a full Docker object ID: 64 hex digits.

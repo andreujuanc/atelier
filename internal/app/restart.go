@@ -137,10 +137,12 @@ func (a *App) RestartCheck(ctx context.Context, ref string) ([]string, error) {
 // no container, or one not atl's (sandbox.Agent), is not stale; nor is
 // one whose container only predates another change of its spec (its
 // repos, mounts, environment), which the next session start, or
-// RestartTask by name, takes care of. Each project's image, and each
-// image's ID, is asked once. What docker could not answer for a task (or
-// an image) is in the error, joined, next to the tasks found stale. With
-// the sandbox off: refused, as RestartTask.
+// RestartTask by name, takes care of. The tasks' containers are asked
+// for all at once (sandbox.Agents), each project's image, and each
+// image's ID, once. What docker could not answer for a task (or an image)
+// is in the error, joined, next to the tasks found stale; when it could
+// not list or inspect the containers at all, that error alone. With the
+// sandbox off: refused, as RestartTask.
 func (a *App) StaleTasks(ctx context.Context) ([]model.Task, error) {
 	if a.Sandbox == nil {
 		return nil, ErrNoContainers
@@ -152,18 +154,25 @@ func (a *App) StaleTasks(ctx context.Context) ([]model.Task, error) {
 	if err != nil {
 		return nil, err
 	}
+	sids := make([]string, len(tasks))
+	for i := range tasks {
+		sids[i] = a.sandboxID(&tasks[i])
+	}
+	found, bad, err := sandbox.Agents(ctx, a.docker(), sids)
+	if err != nil {
+		return nil, fmt.Errorf("task containers: %s", cleanLine(err.Error()))
+	}
 	images := map[string]string{} // project → its tasks' image
 	ids := map[string]string{}    // image → its ID ("": not on the daemon, or docker failed)
 	var stale []model.Task
 	var errs []error
-	for _, t := range tasks {
-		c, err := sandbox.Agent(ctx, a.docker(), a.sandboxID(&t))
-		switch {
-		case sandbox.IsNoSuch(err), errors.Is(err, sandbox.ErrNotAgent):
+	for i, t := range tasks {
+		c, ok := found[sids[i]]
+		if !ok {
+			if err := bad[sids[i]]; err != nil && !errors.Is(err, sandbox.ErrNotAgent) {
+				errs = append(errs, fmt.Errorf("task %s: %s", t.Slug, cleanLine(err.Error())))
+			}
 			continue // none, or not atl's: nothing atl would restart
-		case err != nil:
-			errs = append(errs, fmt.Errorf("task %s: %s", t.Slug, cleanLine(err.Error())))
-			continue
 		}
 		image, ok := images[t.Project]
 		if !ok {

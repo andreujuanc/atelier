@@ -1045,6 +1045,89 @@ func TestEnsureAdoptsOnlyItsOwn(t *testing.T) {
 	}
 }
 
+// TestAgents: the task containers of many sandboxes are found in two docker
+// calls (ps, then one inspect), checked as Agent checks one; a container
+// removed between the two is skipped.
+func TestAgents(t *testing.T) {
+	const (
+		ownID      = "1111111111111111111111111111111111111111111111111111111111111111"
+		impostorID = "2222222222222222222222222222222222222222222222222222222222222222"
+		strangerID = "3333333333333333333333333333333333333333333333333333333333333333"
+	)
+	own := &container{Id: ownID, Image: oldImage}
+	own.State.Running = true
+	own.Config.Labels = map[string]string{LabelAgent: "t-a", labelSpec: "h"}
+	impostor := &container{Id: impostorID} // has t-b's name, another sandbox's label
+	impostor.Config.Labels = map[string]string{LabelAgent: "t-other"}
+	stranger := &container{Id: strangerID} // not one of the sandboxes asked for
+	stranger.Config.Labels = map[string]string{LabelAgent: "t-x"}
+	byID := map[string]*container{ownID: own, impostorID: impostor, strangerID: stranger}
+	ids := []string{"t-a", "t-b", "t-c"} // t-c has no container
+
+	agents := func(gone string) (map[string]AgentContainer, map[string]error, []string, error) {
+		var calls []string
+		run := func(_ context.Context, args ...string) (string, error) {
+			calls = append(calls, strings.Join(args, " "))
+			switch args[0] {
+			case "ps":
+				if !slices.Contains(args, "label="+LabelAgent) {
+					t.Fatalf("docker ps not filtered on %s: %q", LabelAgent, args)
+				}
+				return ownID + " atl-t-a\n" + impostorID + " atl-t-b\n" + strangerID + " atl-t-x", nil
+			case "inspect":
+				var lines []string
+				for _, cid := range args[5:] { // inspect --type container --format F <ids>
+					if cid == gone {
+						return "", errors.New("docker inspect: Error: No such container: " + cid)
+					}
+					lines = append(lines, byID[cid].inspect(t, args))
+				}
+				return strings.Join(lines, "\n"), nil
+			}
+			return "", fmt.Errorf("unexpected docker %q", args)
+		}
+		found, bad, err := Agents(context.Background(), run, ids)
+		return found, bad, calls, err
+	}
+
+	found, bad, calls, err := agents("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]AgentContainer{"t-a": {ID: ownID, Running: true, Hash: "h", Image: oldImage}}
+	if len(calls) != 2 || !strings.HasPrefix(calls[1], "inspect ") || !strings.HasSuffix(calls[1], " "+ownID+" "+impostorID) {
+		t.Errorf("docker calls %q; want ps, then one inspect of t-a's and t-b's", calls)
+	}
+	if len(found) != 1 || found["t-a"] != want["t-a"] {
+		t.Errorf("found %+v; want %+v", found, want)
+	}
+	if len(bad) != 1 || !errors.Is(bad["t-b"], ErrNotAgent) || !strings.Contains(bad["t-b"].Error(), "atl-t-b") {
+		t.Errorf("bad %v; want t-b's, not atl's", bad)
+	}
+
+	// t-b's is removed after the listing: each is asked alone, t-b's skipped.
+	found, bad, calls, err = agents(impostorID)
+	if err != nil || len(calls) != 4 || len(found) != 1 || found["t-a"] != want["t-a"] || len(bad) != 0 {
+		t.Errorf("after a removal: found %+v, bad %v, err %v, calls %q", found, bad, err, calls)
+	}
+
+	// No sandbox: no docker call.
+	if found, bad, err := Agents(context.Background(), func(context.Context, ...string) (string, error) {
+		t.Fatal("docker called")
+		return "", nil
+	}, nil); err != nil || len(found) != 0 || len(bad) != 0 {
+		t.Errorf("no ids: %v %v %v", found, bad, err)
+	}
+
+	// docker fails: the error, nothing found.
+	down := errors.New("docker ps: Cannot connect to the Docker daemon")
+	if found, _, err := Agents(context.Background(), func(context.Context, ...string) (string, error) {
+		return "", down
+	}, ids); err != down || found != nil {
+		t.Errorf("docker down: %v %v", found, err)
+	}
+}
+
 func TestCleanup(t *testing.T) {
 	inspect := "inspect --type container --format {{.Id}} {{.State.Running}} {{.Image}} {{json .Config.Labels}} atl-t-abc123"
 	rest := []string{

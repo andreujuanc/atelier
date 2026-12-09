@@ -157,7 +157,8 @@ func TestRestartUsage(t *testing.T) {
 // the ID of the image the container was made from (every image name has
 // sha256:new now); busy-<slug> makes the activity probe find a dev server
 // left running; docker rm leaves rm-<slug>. A container's ID is the
-// sha256 of its slug.
+// sha256 of its slug, its name atl-<sandbox.ID of the task>; docker ps
+// lists them all, docker inspect takes either.
 func fakeRestartDocker(t *testing.T) (dir string) {
 	t.Helper()
 	dir = t.TempDir()
@@ -165,14 +166,27 @@ func fakeRestartDocker(t *testing.T) (dir string) {
 d="` + dir + `"
 printf '%s\n' "$*" >> "$d/log"
 cid() { printf '%s' "$1" | sha256sum | cut -c1-64; }
+agent() { printf '%s-%s' "$1" "$(printf '%s' "$ATL_TASKS/$1" | sha256sum | cut -c1-6)"; }
 for a; do last=$a; done
 case $1 in
 version) echo 29.0.0 ;;
+ps)
+	case "$*" in *label=atelier.agent*) ;; *) echo "unexpected docker $*" >&2; exit 1 ;; esac
+	for f in "$d"/c-*; do
+		slug=${f##*/c-}
+		if [ -e "$f" ] && [ ! -e "$d/rm-$slug" ]; then echo "$(cid "$slug") atl-$(agent "$slug")"; fi
+	done ;;
 inspect)
-	agent=${last#atl-}
-	slug=${agent%-*}
-	if [ ! -e "$d/c-$slug" ] || [ -e "$d/rm-$slug" ]; then echo "Error: No such container: $last" >&2; exit 1; fi
-	echo "$(cid "$slug") true $(cat "$d/c-$slug") {\"atelier.agent\":\"$agent\"}" ;;
+	shift 5 # --type container --format F
+	for x; do
+		slug=
+		for f in "$d"/c-*; do
+			s=${f##*/c-}
+			if [ "$x" = "atl-$(agent "$s")" ] || [ "$x" = "$(cid "$s")" ]; then slug=$s; fi
+		done
+		if [ -z "$slug" ] || [ -e "$d/rm-$slug" ]; then echo "Error: No such container: $x" >&2; exit 1; fi
+		echo "$(cid "$slug") true $(cat "$d/c-$slug") {\"atelier.agent\":\"$(agent "$slug")\"}"
+	done ;;
 image) echo sha256:new ;;
 exec|rm)
 	for f in "$d"/c-*; do

@@ -279,12 +279,14 @@ func TestAddReposForcedEndsUnreportedSession(t *testing.T) {
 // container replaced and the same conversations resumed. StaleTasks finds
 // the tasks whose container was made from an older image than its image
 // name has now (fakeDocker.oldImage: a container made before atl asked,
-// as any has the image ID), which the warning of a kept container names.
+// as any has the image ID), which the warning of a kept container names;
+// it inspects the containers of all the open tasks at once.
 func TestRestartTask(t *testing.T) {
 	e, fd := sandboxEnv(t)
 	ctx := context.Background()
 	task := e.task(t, "boxed", model.StatusActive, true)
-	e.task(t, "bare", model.StatusActive, true) // no container of its own
+	e.task(t, "bare", model.StatusActive, true)    // no container of its own
+	e.task(t, "later", model.StatusBacklog, false) // nor this one
 	s, err := e.app.NewSession(ctx, "boxed", "")
 	if err != nil {
 		t.Fatal(err)
@@ -298,7 +300,11 @@ func TestRestartTask(t *testing.T) {
 	fd.ps = idle
 	stale := func() []string {
 		t.Helper()
+		inspects := len(fd.find("inspect"))
 		ts, err := e.app.StaleTasks(ctx)
+		if n := len(fd.find("inspect")) - inspects; n > 1 {
+			t.Errorf("StaleTasks ran docker inspect %d times for 3 tasks, 1 container; want once", n)
+		}
 		if err != nil {
 			t.Fatal(err)
 		}
