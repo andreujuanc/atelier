@@ -902,7 +902,7 @@ type helpItem struct{ key, desc string }
 
 // listHelp is the help of the task list: its keys.
 var listHelp = []helpItem{
-	{"n", "new"}, {"enter", "open"}, {"s", "session"}, {"r", "resume"}, {"a", "add repo"},
+	{"n", "new"}, {"enter", "open"}, {"s", "session"}, {"r", "resume"}, {"a", "repos"},
 	{"m", "notes"}, {"t", "rename"}, {"d", "done"}, {"c", "cancel"}, {"p", "pr"}, {"D", "diff"},
 	{"A", "assistant"}, {"1-5", "status"}, {"/", "filter"}, {"w", "workspace"}, {"q", "quit"},
 }

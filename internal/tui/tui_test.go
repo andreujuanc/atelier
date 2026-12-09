@@ -1543,7 +1543,7 @@ func TestAddRepoFlow(t *testing.T) {
 	fb := &fakeBackend{tasks: sampleTasks(), repos: []string{"api", "docs", "lib", "web"},
 		addErr: map[string]error{"web": errors.New("repo web: boom")}}
 	m, _ := newTest(t, fb) // beta (backlog) selected; it has api rw, docs ro
-	if !strings.Contains(plainView(m), "a add repo") {
+	if !strings.Contains(plainView(m), "a repos") {
 		t.Fatal("help line lacks a")
 	}
 	key(m, "a")

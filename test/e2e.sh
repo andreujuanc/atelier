@@ -1,9 +1,13 @@
 #!/usr/bin/env bash
 # End-to-end test for atelier: builds atl, creates fake repos and a project in
-# a temp dir, and exercises new → session → hooks → crash recovery → resume →
-# diff → pr → done → notes → cancel against an isolated tmux server. `claude` and `gh`
-# are stub scripts (test/stubs). Requires bash, go, git, tmux and jq or
-# python3. Run from anywhere: test/e2e.sh. Prints "E2E OK" on success.
+# a temp dir, and exercises doctor → new → session → hooks → ro guard → status
+# line → copy relay → crash recovery → resume → open --session → diff → pr →
+# done → notes → cancel → reopen → done from the task's own session →
+# antigravity against an isolated tmux server (the copy relay is the real
+# `atl gate`, with a second tmux server as the terminal). `claude`, `gh` and
+# `agy` are stub scripts (test/stubs, test/stubs/antigravity). Requires bash,
+# go, git, tmux and jq or python3. Run from anywhere: test/e2e.sh. Prints
+# "E2E OK" on success.
 
 # `done` is an atl command here (atl done), not the end of a loop.
 # shellcheck disable=SC1010

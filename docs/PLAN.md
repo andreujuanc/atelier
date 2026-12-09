@@ -12,7 +12,7 @@ inter-package interfaces and CLI surface so milestones can be built independentl
   - `github.com/BurntSushi/toml`
   - `github.com/charmbracelet/bubbletea` (v1), `github.com/charmbracelet/lipgloss`, `github.com/charmbracelet/bubbles`
 - External tools are invoked with `os/exec` (never via a shell, except project setup/teardown scripts which run with `sh -c`).
-- Tests use real `git` and real `tmux` on an isolated socket (`ATL_TMUX_SOCKET`); `claude` and `gh` are stub scripts on `PATH`. Tests that need tmux skip if it is not installed.
+- Tests use real `git` and real `tmux` on an isolated socket (`ATL_TMUX_SOCKET`); `claude`, `gh` and `agy` are stub scripts on `PATH`. Tests that need tmux skip if it is not installed.
 - All timestamps stored as INTEGER unix milliseconds (UTC); Go side uses `time.Time`.
 - `go build ./... && go test ./...` must pass after every milestone.
 
@@ -33,7 +33,7 @@ internal/project         project TOML load (M5), script runner + env (M7)
 internal/learn           learning: config, static extract (prompts typed, notes blame), input hash (L1)
 internal/cli             cobra commands                                         (M5)
 internal/tui             Bubble Tea UI                                          (M6)
-test/e2e.sh              end-to-end script (+ test/stubs/claude, test/stubs/gh) (M8)
+test/e2e.sh              end-to-end script (+ test/stubs/claude, gh, antigravity/agy) (M8)
 ```
 
 Dependency direction (no cycles): `model ← config ← store`; `gitx`, `tmux` depend on nothing internal;
