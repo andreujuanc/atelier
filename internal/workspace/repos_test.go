@@ -159,6 +159,26 @@ func TestSetRepos(t *testing.T) {
 	}
 }
 
+// TestSetReposControlChars: SetRepos writes a path holding control
+// characters with TOML escapes (not Go's \a, \v or \xNN, which TOML has
+// not), so it reads back; a path that is not UTF-8 is refused up front.
+func TestSetReposControlChars(t *testing.T) {
+	root := env(t)
+	ws := mk(t, root, "alpha", "# atelier workspace alpha\n")
+	for _, p := range []string{"/srv/a\x01b", "/srv/a\x07b", "/srv/a\x0bb", "/srv/a\x1bb", "/srv/a\x7fb", "/srv/a\tb­é"} {
+		if err := SetRepos(ws, p); err != nil {
+			t.Errorf("SetRepos(%q): %v", p, err)
+			continue
+		}
+		if c, err := ReadConfig(ws); err != nil || c.Repos != p {
+			t.Errorf("SetRepos(%q) read back %q %v", p, c.Repos, err)
+		}
+	}
+	if err := SetRepos(ws, "/srv/a\xffb"); err == nil || !strings.Contains(err.Error(), "UTF-8") {
+		t.Errorf("SetRepos of a path that is not UTF-8: %v, want a UTF-8 error", err)
+	}
+}
+
 // srcRepos makes ~/src with a git repo "api" in it and returns it: a
 // usable repos dir.
 func srcRepos(t *testing.T) string {

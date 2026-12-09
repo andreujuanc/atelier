@@ -8,8 +8,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/BurntSushi/toml"
 
@@ -48,7 +48,10 @@ func SetKey(dir, key, value string) error {
 	if value == "" || strings.ContainsAny(value, "\r\n") {
 		return fmt.Errorf("%s: the value must be one non-empty line", key)
 	}
-	quoted := strconv.Quote(value)
+	if !utf8.ValidString(value) {
+		return fmt.Errorf("%s: the value is not valid UTF-8, which a TOML string cannot hold", key)
+	}
+	quoted := tomlString(value)
 	return editTOML(dir, key, value, func(path string, lines []string, has bool, eol string) ([]string, error) {
 		if has {
 			i := topLevelKeyLine(lines, key)
