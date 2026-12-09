@@ -276,6 +276,7 @@ func agyResumable(cfg string, s model.Session) error {
 	if cfg == "" {
 		return errors.New("there is no Antigravity config dir (no home directory)")
 	}
+	//lint:ignore ST1005 Antigravity is a proper noun.
 	missing := fmt.Errorf("Antigravity has no conversation %q in %s, so agy --resume cannot find it", id, filepath.Join(cfg, agyConversationsRel))
 	root := cfg
 	if r, err := filepath.EvalSymlinks(cfg); err == nil {

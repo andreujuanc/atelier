@@ -422,10 +422,24 @@ var noGit = []string{"GuardedEnv", "RemoveLeftover", "ValidBranchName"}
 // package is either run against the poisoned repo or known not to run git.
 // A function added to the package fails this until it is.
 func TestPoisonedRepoCoversEveryFunction(t *testing.T) {
-	fset := token.NewFileSet()
-	pkgs, err := parser.ParseDir(fset, ".", func(fi os.FileInfo) bool { return !strings.HasSuffix(fi.Name(), "_test.go") }, 0)
+	sources, err := filepath.Glob("*.go")
 	if err != nil {
 		t.Fatal(err)
+	}
+	fset := token.NewFileSet()
+	var files []*ast.File
+	for _, name := range sources {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		f, err := parser.ParseFile(fset, name, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files = append(files, f)
+	}
+	if len(files) == 0 {
+		t.Fatal("no source file of the package found")
 	}
 	covered := map[string]bool{}
 	for _, c := range gitxCalls {
@@ -435,12 +449,10 @@ func TestPoisonedRepoCoversEveryFunction(t *testing.T) {
 		covered[n] = true
 	}
 	var missing []string
-	for _, pkg := range pkgs {
-		for _, f := range pkg.Files {
-			for _, d := range f.Decls {
-				if fd, ok := d.(*ast.FuncDecl); ok && fd.Recv == nil && fd.Name.IsExported() && !covered[fd.Name.Name] {
-					missing = append(missing, fd.Name.Name)
-				}
+	for _, f := range files {
+		for _, d := range f.Decls {
+			if fd, ok := d.(*ast.FuncDecl); ok && fd.Recv == nil && fd.Name.IsExported() && !covered[fd.Name.Name] {
+				missing = append(missing, fd.Name.Name)
 			}
 		}
 	}

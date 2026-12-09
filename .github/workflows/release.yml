@@ -63,6 +63,7 @@ jobs:
   base-image:
     needs: test
     runs-on: ubuntu-24.04
+    timeout-minutes: 60
     permissions:
       contents: read
       packages: write # push the base image to GHCR
@@ -140,6 +141,7 @@ jobs:
   release:
     needs: [test, base-image]
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     # Holds the secret RELEASE_SIGNING_KEY. Its deployment branch rule
     # admits main only: no other branch's workflow gets the key.
     environment: release
@@ -251,6 +253,7 @@ jobs:
   tag-base:
     needs: [base-image, release]
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions:
       packages: write # tag the base image on GHCR
     steps:

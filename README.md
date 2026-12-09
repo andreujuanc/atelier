@@ -616,7 +616,9 @@ If the key is lost or leaks, make a new one. Put both public keys in `release-ke
 old key, so they refuse releases signed with the new one: reinstall those by hand (step 1 of
 the install).
 
-Pull requests run `ci.yml` (gofmt, vet, `go test ./...` including e2e, the static build) and,
+Pull requests run `ci.yml` (gofmt, `go mod tidy -diff` and `go mod verify`, vet, staticcheck,
+govulncheck, shellcheck on every shell script, `go test -race ./...` including e2e, the static
+build; `TestCIChecks` in `test/build_test.go` keeps them there) and,
 when they change the images or the atl code that builds or runs them (`Dockerfile`,
 `build-images`, `internal/image`, `internal/sandbox`, `internal/harness`, …), `image.yml`
 (builds the base with `build-images`, then the task image on it with

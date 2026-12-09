@@ -12,7 +12,7 @@
 #                   atelier-base, so after building another name use
 #                   atl image build --base <name>
 set -eu
-here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 base=${ATL_BASE_IMAGE:-atelier-base}
 
 docker build --target base -t "$base" "$@" "$here"

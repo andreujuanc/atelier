@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"encoding/json"
+	"io"
 	"os"
 	"os/exec"
 	"path"
@@ -172,6 +173,131 @@ func TestLatestGo(t *testing.T) {
 	if m := regexp.MustCompile(`(?m)^FROM golang\S* AS build$`).Find(df); !regexp.MustCompile(`^FROM golang:[a-z]+ AS build$`).Match(m) {
 		t.Errorf("the Dockerfile's build stage %q does not take the latest Go (golang:<Debian release>)", m)
 	}
+}
+
+// TestCIChecks: ci.yml, which every pull request and every release runs,
+// fails on a go.mod or go.sum that is not tidy or not what was downloaded,
+// on what staticcheck (at a version) finds, on a data race in the tests and
+// on what shellcheck finds in any shell script of the repo; and every job
+// of every workflow has a time limit (not GitHub's 6 hours).
+func TestCIChecks(t *testing.T) {
+	ci, err := os.ReadFile(filepath.Join("..", ".github", "workflows", "ci.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`go mod tidy -diff`,
+		`go mod verify`,
+		`go run honnef\.co/go/tools/cmd/staticcheck@v[0-9.]+ \./\.\.\.`,
+		`go test -race \./\.\.\.`,
+	} {
+		if !regexp.MustCompile(`(?m)^\s*(-\s+)?(run:\s+)?` + want + `$`).Match(ci) {
+			t.Errorf("ci.yml does not run %s", want)
+		}
+	}
+
+	m := regexp.MustCompile(`(?m)^\s*run: shellcheck (.+)$`).FindSubmatch(ci)
+	if m == nil {
+		t.Fatal("ci.yml does not run shellcheck")
+	}
+	checked := map[string]bool{}
+	for _, arg := range strings.Fields(string(m[1])) {
+		files, err := filepath.Glob(filepath.Join("..", arg))
+		if err != nil || len(files) == 0 {
+			t.Errorf("ci.yml shellchecks %s, which is no file (%v)", arg, err)
+		}
+		for _, f := range files {
+			checked[filepath.ToSlash(f)] = true
+		}
+	}
+	scripts := 0
+	err = filepath.WalkDir("..", func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() && d.Name() == ".git" {
+			return filepath.SkipDir
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		f, err := os.Open(p)
+		if err != nil {
+			return err
+		}
+		head := make([]byte, 128)
+		n, _ := io.ReadFull(f, head)
+		f.Close()
+		if !shellShebang.Match(head[:n]) {
+			return nil
+		}
+		scripts++
+		if !checked[filepath.ToSlash(p)] {
+			t.Errorf("ci.yml does not shellcheck %s", p)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if scripts == 0 {
+		t.Error("no shell script found in the repo")
+	}
+
+	workflows, err := filepath.Glob(filepath.Join("..", ".github", "workflows", "*.y*ml"))
+	if err != nil || len(workflows) == 0 {
+		t.Fatalf("no workflows (%v)", err)
+	}
+	timeout := regexp.MustCompile(`(?m)^    timeout-minutes: [1-9][0-9]*$`)
+	// A job that runs another workflow takes that workflow's jobs' limits
+	// (and may not have its own).
+	reusable := regexp.MustCompile(`(?m)^    uses: `)
+	for _, w := range workflows {
+		data, err := os.ReadFile(w)
+		if err != nil {
+			t.Fatal(err)
+		}
+		jobs := workflowJobs(string(data))
+		if len(jobs) == 0 {
+			t.Errorf("%s: no job found", filepath.Base(w))
+		}
+		for name, job := range jobs {
+			if !reusable.MatchString(job) && !timeout.MatchString(job) {
+				t.Errorf("%s: job %s has no timeout-minutes", filepath.Base(w), name)
+			}
+		}
+	}
+	// The parser itself.
+	got := workflowJobs("on: push\njobs:\n  # a\n  a:\n    runs-on: x\n\n  b:\n    uses: ./w.yml\nenv:\n  c: d\n")
+	if len(got) != 2 || got["a"] != "    runs-on: x\n\n" || got["b"] != "    uses: ./w.yml\n" {
+		t.Errorf("workflowJobs: %q", got)
+	}
+}
+
+// shellShebang matches a file that starts with a sh, bash or dash shebang.
+var shellShebang = regexp.MustCompile(`^#!\s*\S*(/|env\s+)(ba|da)?sh\b`)
+
+// workflowJobs returns the jobs of workflow by name, each the lines
+// indented under its name (a workflow's jobs are at two spaces).
+func workflowJobs(workflow string) map[string]string {
+	key := regexp.MustCompile(`^  ([A-Za-z0-9_-]+):\s*$`)
+	jobs := map[string]string{}
+	in, name := false, ""
+	for _, l := range strings.Split(workflow, "\n") {
+		switch {
+		case l == "jobs:":
+			in = true
+		case !in:
+		case l != "" && !strings.HasPrefix(l, " ") && !strings.HasPrefix(l, "#"):
+			in, name = false, "" // the next top-level key
+		case key.MatchString(l):
+			name = key.FindStringSubmatch(l)[1]
+			jobs[name] = ""
+		case name != "":
+			jobs[name] += l + "\n"
+		}
+	}
+	return jobs
 }
 
 // setupGoStep matches the first line of a step that uses actions/setup-go.

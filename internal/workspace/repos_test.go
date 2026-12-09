@@ -165,7 +165,7 @@ func TestSetRepos(t *testing.T) {
 func TestSetReposControlChars(t *testing.T) {
 	root := env(t)
 	ws := mk(t, root, "alpha", "# atelier workspace alpha\n")
-	for _, p := range []string{"/srv/a\x01b", "/srv/a\x07b", "/srv/a\x0bb", "/srv/a\x1bb", "/srv/a\x7fb", "/srv/a\tb­é"} {
+	for _, p := range []string{"/srv/a\x01b", "/srv/a\x07b", "/srv/a\x0bb", "/srv/a\x1bb", "/srv/a\x7fb", "/srv/a\tb\u00adé"} {
 		if err := SetRepos(ws, p); err != nil {
 			t.Errorf("SetRepos(%q): %v", p, err)
 			continue
