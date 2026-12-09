@@ -1107,7 +1107,6 @@ func (m *Model) overlay(w, h int) *dialog {
 type dialog struct {
 	lines []string // the box, border included
 	w     int      // its width
-	top   bool     // placed near the top rather than centred
 }
 
 // box frames content (inner width iw) as a dialog titled title in colour c.
@@ -1146,9 +1145,6 @@ func composite(lines []string, d *dialog, w int) []string {
 	}
 	x := max((w-d.w)/2, 0)
 	y := max((h-bh)/2, 0)
-	if d.top {
-		y = min(1, h-bh)
-	}
 	bd := lipgloss.NewStyle().Foreground(faint)
 	out := make([]string, h)
 	for i, l := range lines {
