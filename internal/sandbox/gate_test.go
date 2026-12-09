@@ -1231,6 +1231,8 @@ func TestGateRefusesEverythingElse(t *testing.T) {
 		{"POST", "/build?version=2", ""},
 		{"POST", "/build?networkmode=host", ""},
 		{"POST", "/build?cgroupparent=" + url.QueryEscape("/system.slice"), ""},
+		{"POST", "/build?securityopt=" + url.QueryEscape("seccomp=unconfined"), ""},
+		{"POST", "/build?securityopt=", ""},
 		{"POST", "/build?remote=" + url.QueryEscape("git@github.com:org/private.git"), ""},
 		{"POST", "/build?remote=" + url.QueryEscape("https://example.com/context.tar"), ""},
 		{"POST", "/containers/mine/update", "{}"},

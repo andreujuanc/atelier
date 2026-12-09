@@ -837,6 +837,12 @@ func gateBuild(g *Gate, w http.ResponseWriter, r *http.Request, _ []string) {
 		g.deny(w, r, http.StatusForbidden, "build network mode "+q.Get("networkmode")+" is not allowed")
 	case q.Get("cgroupparent") != "":
 		g.deny(w, r, http.StatusForbidden, "build cgroup parent is not allowed")
+	case q.Has("securityopt"):
+		// The daemon refuses it on Linux today, even empty; without that
+		// the classic builder would run each RUN step with these options
+		// (seccomp, AppArmor, SELinux off), which a container create may
+		// not set either.
+		g.deny(w, r, http.StatusForbidden, "build security options are not allowed")
 	case q.Get("remote") != "":
 		// The daemon would fetch it itself, with the credentials of the
 		// host it runs on.
