@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"syscall"
+	"time"
 
 	"github.com/andreujuanc/atelier/internal/harness"
 	"github.com/andreujuanc/atelier/internal/sandbox"
@@ -13,15 +14,21 @@ import (
 	"github.com/andreujuanc/atelier/internal/tmux"
 )
 
+// staleHookSession is how long a live row the hooks made for a Claude atl
+// did not launch may go without an event before Recover ends it.
+const staleHookSession = 24 * time.Hour
+
 // Recover marks live sessions (running, waiting, idle) whose tagged tmux
 // window no longer exists (or only has dead panes) as stopped, and returns
 // how many were marked. If tmux cannot be queried (e.g. not installed) it
 // returns 0 and an error the caller may treat as a warning.
 //
 // Live sessions with an empty tmux target are either Claude processes atl
-// did not launch (rows created by hooks), which are skipped entirely (but
-// Antigravity rows of that kind, which only an earlier atl's hooks made,
-// are ended: Store.EndHookAgySessions), or
+// did not launch (rows created by hooks), which no window tells about:
+// they are ended once they had no event for staleHookSession (a Claude
+// that still runs sets its row live again at its next prompt:
+// Store.EndStaleHookSessions), and Antigravity rows of that kind, which
+// only an earlier atl's hooks made, at once (Store.EndHookAgySessions); or
 // sessions atl launched without recording the window yet: a launch under
 // way (NewSession, Resume), or one whose atl was killed before it recorded
 // it. Those are left alone while their task's launch lock is held (every
@@ -43,6 +50,11 @@ func (a *App) Recover(ctx context.Context) (int, error) {
 	a.recoverTokenLogin(ctx)
 	// Rows an earlier atl's agy hooks made, which nothing would end.
 	if _, err := a.Store.EndHookAgySessions(ctx, a.now()); err != nil {
+		return 0, fmt.Errorf("recover: %w", err)
+	}
+	// Rows the hooks made for a Claude atl did not launch, which nothing
+	// ends if it died without a SessionEnd.
+	if _, err := a.Store.EndStaleHookSessions(ctx, a.now().Add(-staleHookSession), a.now()); err != nil {
 		return 0, fmt.Errorf("recover: %w", err)
 	}
 	live, err := a.Store.ListLaunchedLive(ctx)

@@ -1107,3 +1107,43 @@ func TestWronglyTypedField(t *testing.T) {
 		}
 	}
 }
+
+// TestStrayClaudeRow: a SessionStart of a Claude atl did not launch makes a
+// row for it only if it has an id (no later event could find one without);
+// once Recover ends that row as stale, the Claude's next prompt (it still
+// runs after all) sets it live again.
+func TestStrayClaudeRow(t *testing.T) {
+	ctx := context.Background()
+	f := setup(t)
+	env := envOf(map[string]string{"ATL_TASK": "fix"})
+	cwd := f.p.TaskDir("fix")
+	n := countSessions(t, f)
+	for _, sid := range []string{"", "-x"} { // none, or one that is ignored
+		if _, _, err := Handle(ctx, EventSessionStart, Input{SessionID: sid, Source: "startup", Cwd: cwd}, env, f.st, f.p, now); err != nil {
+			t.Fatal(err)
+		}
+		if got := countSessions(t, f); got != n {
+			t.Fatalf("SessionStart with id %q made a row: %d rows, was %d", sid, got, n)
+		}
+	}
+	if _, _, err := Handle(ctx, EventSessionStart, Input{SessionID: "stray", Source: "startup", Cwd: cwd}, env, f.st, f.p, now); err != nil {
+		t.Fatal(err)
+	}
+	s, err := f.st.GetSessionByClaudeID(ctx, "stray")
+	if err != nil || s.State != model.StateIdle {
+		t.Fatalf("stray row %+v, %v", s, err)
+	}
+	if n, err := f.st.EndStaleHookSessions(ctx, now.Add(time.Minute), now.Add(time.Minute)); err != nil || n != 1 {
+		t.Fatalf("EndStaleHookSessions = %d, %v", n, err)
+	}
+	if g := f.get(t, s.ID); g.State != model.StateEnded {
+		t.Fatalf("after the reaper: %+v", g)
+	}
+	later := now.Add(48 * time.Hour)
+	if _, _, err := Handle(ctx, EventUserPromptSubmit, Input{SessionID: "stray", Cwd: cwd}, env, f.st, f.p, later); err != nil {
+		t.Fatal(err)
+	}
+	if g := f.get(t, s.ID); g.State != model.StateRunning || !g.LastEventAt.Equal(later) {
+		t.Fatalf("after a prompt: %+v", g)
+	}
+}

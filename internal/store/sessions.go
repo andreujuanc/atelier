@@ -442,6 +442,46 @@ func (s *Store) EndHookAgySessions(ctx context.Context, at time.Time) (int64, er
 	return res.RowsAffected()
 }
 
+// hookClaudeRow is the condition on sessions for a live Claude Code row
+// the hooks made, for a Claude atl did not launch (a nested `claude -p`,
+// one started by hand in the task dir): atl names every row it launches
+// (CreateNamedSession) and a resume names it too, so such a row has no
+// name, no window and launch sequence 0.
+const hookClaudeRow = `harness = 'claude' AND state IN ('running', 'waiting', 'idle')
+	AND tmux_target = '' AND name = '' AND launch_seq = 0`
+
+// EndStaleHookSessions ends (last_event_at = at, now if zero) the live
+// Claude Code rows the hooks made (see hookClaudeRow) that had no event
+// since before, or that have no Claude session id (no later event can find
+// them): no window tells whether their Claude still runs, and one killed
+// without a SessionEnd would leave them live for good. A Claude that still
+// runs sets its row live again at its next prompt. It returns how many it
+// ended.
+func (s *Store) EndStaleHookSessions(ctx context.Context, before, at time.Time) (int64, error) {
+	res, err := s.db.ExecContext(ctx, `UPDATE sessions SET state = 'ended', last_event_at = ?, background = ''
+		WHERE `+hookClaudeRow+` AND (last_event_at < ? OR claude_session_id = '')`,
+		toMS(normTime(at)), toMS(before))
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+// EndExtraHookSessions ends (last_event_at = at, now if zero) the live
+// Claude Code rows the hooks made (see hookClaudeRow) in task taskID but
+// the keep most recent (by last event, then id), and returns how many it
+// ended. It bounds how many such rows a sandboxed task can keep live.
+func (s *Store) EndExtraHookSessions(ctx context.Context, taskID int64, keep int, at time.Time) (int64, error) {
+	res, err := s.db.ExecContext(ctx, `UPDATE sessions SET state = 'ended', last_event_at = ?, background = ''
+		WHERE id IN (SELECT id FROM sessions WHERE task_id = ? AND `+hookClaudeRow+`
+			ORDER BY last_event_at DESC, id DESC LIMIT -1 OFFSET ?)`,
+		toMS(normTime(at)), taskID, max(keep, 0))
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
 // EndLive sets a live session (running, waiting, idle) ended (last_event_at
 // = at, now if zero), reporting whether it did. A session atl itself
 // stopped or ended is left as it is: a SessionEnd from its Claude being

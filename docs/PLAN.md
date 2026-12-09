@@ -309,7 +309,7 @@ func Handle(ctx, event string, in Input, env func(string) string, st *store.Stor
 ```
 
 Session resolution order: `ATL_SESSION` env (sessions.id, set by atelier on the tmux window) → row by
-`claude_session_id` → task from `ATL_TASK` env or from `cwd` under `Paths.Tasks/<slug>` (create a new row) →
+`claude_session_id` → task from `ATL_TASK` env or from `cwd` under `Paths.Tasks/<slug>` (SessionStart with a session id creates a new row; through a sandboxed task's gate only the task's latest 16 such rows stay live, older ones are ended) →
 otherwise no-op.
 
 State machine:
@@ -478,7 +478,7 @@ PR: atelier never pushes. For each rw repo: no commits (`CommitsAhead(base_commi
 `gh pr create --head atl/<slug> --base <base_branch> --title <title> --body <description + "Created by atelier">`;
 capture URL from stdout. If ≥1 PR created → status review.
 
-Recover only considers rows with a non-empty tmux_target (rows created by hooks for claude processes atl didn't launch are never stopped). Writes from Recover/launch/hooks use targeted or conditional updates, never read-modify-write of a whole row. atelier assumes one tmux server (`ATL_TMUX_SOCKET` for non-default sockets).
+Recover only stops rows with a non-empty tmux_target or a launch under way (rows created by hooks for claude processes atl didn't launch are never stopped; they are ended once they had no event for 24h, or at once without a claude session id, and the next prompt of a claude still running sets them live again). Writes from Recover/launch/hooks use targeted or conditional updates, never read-modify-write of a whole row. atelier assumes one tmux server (`ATL_TMUX_SOCKET` for non-default sockets).
 
 Recover runs at the start of every `atl` invocation except `hook` and `statusline`, and every 5s inside the TUI.
 

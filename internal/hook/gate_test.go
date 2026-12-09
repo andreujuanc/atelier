@@ -838,3 +838,50 @@ func TestLogErrorPrivate(t *testing.T) {
 		}
 	}
 }
+
+// TestGateStrayClaudeCap: a sandboxed task that starts many Claudes atl did
+// not launch keeps only the latest maxHookSessions of their rows live; the
+// rows atl launched are left alone. Without the gate there is no cap.
+func TestGateStrayClaudeCap(t *testing.T) {
+	ctx := context.Background()
+	const starts = maxHookSessions + 8
+	for _, viaGate := range []bool{false, true} {
+		t.Run(fmt.Sprintf("gate=%v", viaGate), func(t *testing.T) {
+			f := setup(t)
+			sock := ""
+			if viaGate {
+				sock = gated(t, f)
+			}
+			mine := f.session(t, model.StateIdle, "mine")
+			for i := range starts {
+				in := hookInput(Input{SessionID: fmt.Sprint("stray-", i), Source: "startup", Cwd: f.p.TaskDir("fix")})
+				if r := hookVia(t, f, sock, EventSessionStart, in, map[string]string{"ATL_TASK": "fix"}); r.code != 0 {
+					t.Fatalf("start %d: %+v", i, r)
+				}
+			}
+			want := starts
+			if viaGate {
+				want = maxHookSessions
+			}
+			live := 0
+			for i := range starts {
+				s, err := f.st.GetSessionByClaudeID(ctx, fmt.Sprint("stray-", i))
+				if err != nil {
+					t.Fatalf("start %d: %v", i, err)
+				}
+				if s.State.Live() {
+					live++
+					if i < starts-want {
+						t.Errorf("start %d still live, a later one ended", i)
+					}
+				}
+			}
+			if live != want {
+				t.Errorf("%d stray rows live, want %d", live, want)
+			}
+			if g := f.get(t, mine.ID); g.State != model.StateIdle {
+				t.Errorf("atl's session: %+v", g)
+			}
+		})
+	}
+}

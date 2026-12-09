@@ -353,17 +353,20 @@ func TestRecover(t *testing.T) {
 		t.Fatal(err)
 	}
 	old := time.Now().Add(-time.Hour)
-	mk := func(st model.SessionState, target string, created time.Time) *model.Session {
-		s := &model.Session{TaskID: task.ID, State: st, TmuxTarget: target, CreatedAt: created, LastEventAt: created}
+	mk := func(st model.SessionState, target, cid string, created time.Time) *model.Session {
+		s := &model.Session{TaskID: task.ID, State: st, TmuxTarget: target, ClaudeSessionID: cid, CreatedAt: created, LastEventAt: created}
 		if err := e.app.Store.CreateSession(ctx, s); err != nil {
 			t.Fatal(err)
 		}
 		return s
 	}
-	ended := mk(model.StateEnded, "@99", old)
-	waiting := mk(model.StateWaiting, "@98", old)    // window long gone
-	launching := mk(model.StateIdle, "", time.Now()) // NewSession mid-launch
-	foreign := mk(model.StateRunning, "", old)       // hook row: claude not launched by atl
+	ended := mk(model.StateEnded, "@99", "", old)
+	waiting := mk(model.StateWaiting, "@98", "", old) // window long gone
+	// Hook rows (a Claude atl did not launch): no window tells about them.
+	idleForeign := mk(model.StateIdle, "", "by-hand", time.Now())
+	foreign := mk(model.StateRunning, "", "nested", old)
+	stale := mk(model.StateWaiting, "", "gone", time.Now().Add(-staleHookSession-time.Minute)) // ended
+	noID := mk(model.StateIdle, "", "", time.Now())                                            // ended: no event finds it
 
 	e.argv(t, s1.ID)
 	e.tmux(t, "kill-window", "-t", e.session(t, s1.ID).TmuxTarget)
@@ -383,8 +386,10 @@ func TestRecover(t *testing.T) {
 		{s2.ID, model.StateIdle},
 		{ended.ID, model.StateEnded},
 		{waiting.ID, model.StateStopped},
-		{launching.ID, model.StateIdle},
+		{idleForeign.ID, model.StateIdle},
 		{foreign.ID, model.StateRunning},
+		{stale.ID, model.StateEnded},
+		{noID.ID, model.StateEnded},
 	} {
 		if got := e.session(t, c.id); got.State != c.want {
 			t.Errorf("session %d: state %s, want %s", c.id, got.State, c.want)
@@ -405,7 +410,7 @@ func TestRecover(t *testing.T) {
 	if got := e.session(t, s2.ID); got.State != model.StateStopped {
 		t.Errorf("s2 state %s", got.State)
 	}
-	for _, id := range []int64{launching.ID, foreign.ID} {
+	for _, id := range []int64{idleForeign.ID, foreign.ID} {
 		if got := e.session(t, id); !got.State.Live() {
 			t.Errorf("session %d without tmux target touched by Recover: %s", id, got.State)
 		}

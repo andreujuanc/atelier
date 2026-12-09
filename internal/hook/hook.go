@@ -79,6 +79,11 @@ type Input struct {
 	hasPrompt, noPrompt bool
 }
 
+// maxHookSessions is how many live rows for Claudes atl did not launch a
+// sandboxed task keeps: a SessionStart through its gate that makes another
+// ends the oldest (Store.EndExtraHookSessions).
+const maxHookSessions = 16
+
 // db is the database a hook works on, and how much of it it may touch.
 type db struct {
 	st *store.Store // nil: opened per event from p.DB
@@ -654,15 +659,28 @@ func (d db) transition(ctx context.Context, event string, in Input, env func(str
 		return 0, err
 	}
 	if sess == nil {
-		if event != EventSessionStart {
-			return 0, nil // not a session atelier knows about
+		if event != EventSessionStart || in.SessionID == "" {
+			// Not a session atelier knows about; or one without an id,
+			// whose row no later event could find (nor end).
+			return 0, nil
 		}
 		task, err := d.findTask(ctx, in, env)
 		if err != nil || task == nil {
 			return 0, err
 		}
-		return task.ID, st.CreateSession(ctx, &model.Session{TaskID: task.ID, ClaudeSessionID: in.SessionID,
-			State: model.StateIdle, CreatedAt: now, LastEventAt: now, TranscriptPath: in.TranscriptPath, Harness: string(harness.Claude)})
+		// A Claude atl did not launch: its row has no name and no window
+		// (Recover ends it once stale: Store.EndStaleHookSessions).
+		if err := st.CreateSession(ctx, &model.Session{TaskID: task.ID, ClaudeSessionID: in.SessionID,
+			State: model.StateIdle, CreatedAt: now, LastEventAt: now, TranscriptPath: in.TranscriptPath, Harness: string(harness.Claude)}); err != nil {
+			return task.ID, err
+		}
+		if d.scope != 0 {
+			// The task can start any number of them: only the latest few stay live.
+			if _, err := st.EndExtraHookSessions(ctx, task.ID, maxHookSessions, now); err != nil {
+				return task.ID, err
+			}
+		}
+		return task.ID, nil
 	}
 	if err := transitionState(ctx, event, in, sess.ID, envLaunch(env, sess.ID), st, now); err != nil {
 		return sess.TaskID, err
