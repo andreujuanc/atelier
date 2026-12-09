@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -220,6 +221,86 @@ func TestStoreAgyLogin(t *testing.T) {
 	}
 	if a.agyAuthToken() != a.Paths.AgyAuthToken() {
 		t.Errorf("agyAuthToken = %q", a.agyAuthToken())
+	}
+}
+
+// TestStoreAgyLoginWriteFails: the token is written last, so a login whose
+// other files cannot all be stored never brings a new token (the one
+// stored before, if any, stays as it was), and the error says the store
+// failed; an auth dir that is a symlink is not written through.
+func TestStoreAgyLoginWriteFails(t *testing.T) {
+	a := &App{Paths: config.Paths{Workspace: t.TempDir()}}
+	auth := a.Paths.AgyAuthDir()
+	token := a.Paths.AgyAuthToken()
+	home := t.TempDir()
+	gemini := filepath.Join(home, ".gemini")
+	writeAgyLogin(t, gemini)
+	// block makes the stored project id a non-empty directory, which no
+	// file is renamed over.
+	block := func() {
+		t.Helper()
+		p := filepath.Join(auth, path.Base(agyProjectIDRel))
+		os.Remove(p)
+		if err := os.MkdirAll(filepath.Join(p, "x"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// No login stored yet: no token after the failure.
+	block()
+	if err := a.storeAgyLogin(home); err == nil || !strings.Contains(err.Error(), "store agy's login") {
+		t.Errorf("first login, write failing: %v", err)
+	}
+	if exists(token) {
+		t.Error("a token was stored for a login stored in part")
+	}
+
+	// A login stored before: its token stays.
+	if err := os.RemoveAll(auth); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.storeAgyLogin(home); err != nil {
+		t.Fatal(err)
+	}
+	newToken := strings.Replace(agyTestToken, "1//", "1//new-", 1)
+	if err := os.WriteFile(filepath.Join(gemini, agyTokenRel), []byte(newToken), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	block()
+	if err := a.storeAgyLogin(home); err == nil || !strings.Contains(err.Error(), "store agy's login") || strings.Contains(err.Error(), agySecret) {
+		t.Errorf("new login, write failing: %v", err)
+	}
+	if got := readFile(t, token); got != agyTestToken {
+		t.Errorf("token after a failed store = %q, want the old one", got)
+	}
+
+	// The auth dir a symlink: nothing written where it points.
+	if err := os.RemoveAll(auth); err != nil {
+		t.Fatal(err)
+	}
+	elsewhere := t.TempDir()
+	if err := os.Symlink(elsewhere, auth); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.storeAgyLogin(home); err == nil {
+		t.Error("stored through a symlinked auth dir")
+	}
+	if entries, _ := os.ReadDir(elsewhere); len(entries) != 0 {
+		t.Errorf("written through the symlink: %v", entries)
+	}
+
+	// Its parent a file: no auth dir.
+	if err := os.Remove(auth); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(filepath.Dir(auth)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Dir(auth), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.storeAgyLogin(home); err == nil {
+		t.Error("stored with no auth dir to store in")
 	}
 }
 

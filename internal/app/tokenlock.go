@@ -61,6 +61,9 @@ func openTokenLock(path string, create bool) (l *tokenLock, busy bool, err error
 			}
 			return nil, false, fmt.Errorf("lock %s: %w", path, err)
 		}
+		if beforeTokenLockCheck != nil {
+			beforeTokenLockCheck(path)
+		}
 		// Removed (by the login that held it) after it was opened: the
 		// lock is on a file nobody else looks at.
 		if now, err := os.Lstat(path); err == nil && os.SameFile(fi, now) {
@@ -73,6 +76,10 @@ func openTokenLock(path string, create bool) (l *tokenLock, busy bool, err error
 	}
 	return nil, true, nil
 }
+
+// beforeTokenLockCheck, if set (tests only), runs in openTokenLock between
+// the flock and the check that the file locked is still the one at path.
+var beforeTokenLockCheck func(path string)
 
 // lockTokenLogin takes the lock of a login, waiting a little for another
 // atl cleaning up after a dead one; another login running is an error.

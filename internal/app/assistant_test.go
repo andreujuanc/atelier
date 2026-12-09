@@ -604,3 +604,99 @@ func TestAssistantQuarantineStateDirElsewhere(t *testing.T) {
 		t.Error("marker left")
 	}
 }
+
+// TestAssistantQuarantineFails: next to atl, a quarantine that cannot be
+// made, or a move that fails, stops the launch (no assistant starts next
+// to what its container left) and keeps the marker, so the next launch
+// tries again; what was moved before the failure is said, and nothing is
+// lost. A missing assistant dir has nothing to move; one that is a
+// symlink is not followed.
+func TestAssistantQuarantineFails(t *testing.T) {
+	e, _, _ := assistantSandboxEnv(t)
+	ctx := context.Background()
+	e.app.Sandbox = nil
+	dir := e.app.Paths.AssistantDir()
+	out := e.app.Out.(*bytes.Buffer)
+	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	e.app.Now = func() time.Time { return at }
+	quarantine := filepath.Join(filepath.Dir(dir), "assistant-quarantine")
+	q := filepath.Join(quarantine, at.Format("20060102T150405.000000000Z"))
+	marker := e.app.assistantMarker()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.app.Paths.EnsureStateDir(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(marker, []byte("in its container\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []string{".mcp.json", "scratch.md"} {
+		if err := os.WriteFile(filepath.Join(dir, n), []byte(n+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	refused := func(what, want string) {
+		t.Helper()
+		if _, _, err := e.app.Assistant(ctx, ""); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v, want %q", what, err, want)
+		}
+		if !exists(marker) || e.app.Tmux.HasSession(ctx, AssistantSession) {
+			t.Errorf("%s: marker kept %v, assistant started %v", what, exists(marker), e.app.Tmux.HasSession(ctx, AssistantSession))
+		}
+	}
+
+	// No quarantine dir can be made: nothing moved, nothing said.
+	if err := os.WriteFile(quarantine, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	refused("quarantine a file", "not a directory")
+	if !exists(filepath.Join(dir, ".mcp.json")) || !exists(filepath.Join(dir, "scratch.md")) || out.Len() != 0 {
+		t.Errorf("moved without a quarantine dir: %q", out.String())
+	}
+	if err := os.Remove(quarantine); err != nil {
+		t.Fatal(err)
+	}
+
+	// The second move fails: the first is said, the second file stays.
+	if err := os.MkdirAll(filepath.Join(q, "scratch.md", "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	refused("a move failing", "assistant: move scratch.md of "+dir+" to "+q)
+	if readFile(t, filepath.Join(q, ".mcp.json")) != ".mcp.json\n" || exists(filepath.Join(dir, ".mcp.json")) {
+		t.Error(".mcp.json not moved before the failure")
+	}
+	if readFile(t, filepath.Join(dir, "scratch.md")) != "scratch.md\n" {
+		t.Error("scratch.md lost")
+	}
+	if o := out.String(); strings.Count(o, "warning:") != 1 || !strings.Contains(o, "moved .mcp.json of "+dir+" to "+q) || strings.Contains(o, "scratch.md") {
+		t.Errorf("output %q", o)
+	}
+
+	// The way cleared: the next launch moves the rest, and the marker goes.
+	if err := os.RemoveAll(filepath.Join(q, "scratch.md")); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := e.app.Assistant(ctx, ""); err != nil {
+		t.Fatal(err)
+	}
+	if readFile(t, filepath.Join(q, "scratch.md")) != "scratch.md\n" || exists(filepath.Join(dir, "scratch.md")) || exists(marker) {
+		t.Errorf("after the retry: scratch.md in dir %v, marker %v", exists(filepath.Join(dir, "scratch.md")), exists(marker))
+	}
+
+	// quarantineAssistant itself: a missing dir, a symlinked one.
+	gone := filepath.Join(t.TempDir(), "assistant")
+	if moved, _, err := e.app.quarantineAssistant(gone); err != nil || len(moved) != 0 {
+		t.Errorf("missing dir: %q %v", moved, err)
+	}
+	real := t.TempDir()
+	if err := os.WriteFile(filepath.Join(real, "kept"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, gone); err != nil {
+		t.Fatal(err)
+	}
+	if moved, _, err := e.app.quarantineAssistant(gone); err == nil || !strings.Contains(err.Error(), "assistant: open "+gone) || len(moved) != 0 || !exists(filepath.Join(real, "kept")) {
+		t.Errorf("symlinked dir: %q %v", moved, err)
+	}
+}

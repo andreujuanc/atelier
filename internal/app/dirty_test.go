@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -83,4 +84,27 @@ func TestDirtyTasks(t *testing.T) {
 	if _, err := e.app.DirtyTasks(cctx); err == nil {
 		t.Fatal("cancelled context: no error")
 	}
+
+	// Cancelled once the tasks are listed (cancelledAfterList: the store
+	// reads them, then the cancel shows): no git runs for them, and the
+	// result is the cancel, not a partial map.
+	bin := t.TempDir()
+	log := filepath.Join(bin, "log")
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\necho \"$@\" >> '"+log+"'\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if got, err := e.app.DirtyTasks(cancelledAfterList{ctx}); !errors.Is(err, context.Canceled) || got != nil {
+		t.Fatalf("cancelled after the list: %v, %v", got, err)
+	}
+	if exists(log) {
+		t.Errorf("git ran after the cancel: %s", readFile(t, log))
+	}
 }
+
+// cancelledAfterList is a context cancelled right after DirtyTasks listed
+// the tasks: its Done never fires, so the store's read goes through, and
+// its Err says it is cancelled, as it would from then on.
+type cancelledAfterList struct{ context.Context }
+
+func (cancelledAfterList) Err() error { return context.Canceled }
