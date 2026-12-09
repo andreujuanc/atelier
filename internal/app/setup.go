@@ -565,11 +565,11 @@ func (a *App) setupTokenItem(preferred harness.Name, atl string) SetupItem {
 		return item
 	}
 	on := auth.storedAt.Local().Format(time.DateOnly)
-	age := max(a.now().Sub(auth.storedAt), 0)
+	_, expired, expiring := a.storedTokenAge(auth.storedAt)
 	switch {
-	case age >= tokenLifetime:
-		item.State, item.Text = SetupMissing, "the token stored on "+on+" has expired (they last a year)"
-	case age >= tokenLifetime-tokenWarnBefore:
+	case expired:
+		item.State, item.Text = SetupWarn, "the token stored on "+on+" is over a year old and has probably expired"
+	case expiring:
 		item.State, item.Text = SetupWarn, "the token stored on "+on+" expires by "+
 			auth.storedAt.Add(tokenLifetime).Local().Format(time.DateOnly)
 	default:

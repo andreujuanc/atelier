@@ -614,20 +614,27 @@ func TestNewSessionReadiness(t *testing.T) {
 
 // TestExpiredTokenReady: a stored Claude Code token over a year old has
 // probably expired, but only Anthropic knows: it still counts as logged in
-// (ready: a new session takes it), and atl harness ls and the session
-// start warn instead.
+// (ready: a new session takes it), and atl harness ls, the session start,
+// the setup checklist and doctor all warn instead.
 func TestExpiredTokenReady(t *testing.T) {
 	e, fd := sandboxEnv(t)
 	ctx := context.Background()
 	t.Setenv(harness.EnvVar, "")
 	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "")
+	t.Setenv("ANTHROPIC_API_KEY", "")
 	e.task(t, "boxed", model.StatusActive, true)
 	fd.harnesses = "claude\n"
 	now := time.Now()
 	for _, c := range []struct {
-		age  time.Duration
-		warn bool
-	}{{10 * 24 * time.Hour, false}, {400 * 24 * time.Hour, true}} {
+		age   time.Duration
+		warn  bool       // the session start and atl harness ls warn
+		setup SetupState // the setup checklist's token item
+		level string     // doctor's claude token check
+	}{
+		{10 * 24 * time.Hour, false, SetupOK, "ok"},
+		{340 * 24 * time.Hour, false, SetupWarn, "warn"},
+		{400 * 24 * time.Hour, true, SetupWarn, "warn"},
+	} {
 		e.app.Now = func() time.Time { return now.Add(-c.age) }
 		if err := e.app.StoreToken(storedTestToken); err != nil {
 			t.Fatal(err)
@@ -642,6 +649,13 @@ func TestExpiredTokenReady(t *testing.T) {
 		}
 		if w := e.app.claudeTokenWarning(); (w != "") != c.warn || (c.warn && !strings.Contains(w, "harness login claude")) {
 			t.Errorf("age %v: warning %q", c.age, w)
+		}
+		// Every surface agrees: none says missing or fails while it is ready.
+		if item := e.app.setupTokenItem("", "atl"); item.State != c.setup {
+			t.Errorf("age %v: setup %+v", c.age, item)
+		}
+		if chk := e.app.checkClaudeToken(); chk.Level() != c.level {
+			t.Errorf("age %v: doctor %s %q", c.age, chk.Level(), chk.Detail)
 		}
 	}
 	var out strings.Builder

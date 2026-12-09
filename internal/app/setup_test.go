@@ -236,9 +236,11 @@ func TestSetupStatus(t *testing.T) {
 					t.Errorf("token %+v (done %v)", tok, s.Done)
 				}
 			}},
+		// Over a year old: probably expired, but it still counts as logged
+		// in (as in atl harness ls and doctor), so a warning, not missing.
 		{name: "stored token expired", sandbox: true, image: claudeOnly, token: true, tokenAge: 400 * 24 * time.Hour,
 			check: func(t *testing.T, s SetupStatus) {
-				if tok := s.Item(SetupToken); s.Done || tok.State != SetupMissing || !strings.Contains(tok.Text, "expired") {
+				if tok := s.Item(SetupToken); !s.Done || tok.State != SetupWarn || !strings.Contains(tok.Text, "probably expired") || tok.Key != "H" {
 					t.Errorf("token %+v (done %v)", tok, s.Done)
 				}
 			}},

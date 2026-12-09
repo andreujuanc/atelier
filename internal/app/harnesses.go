@@ -227,7 +227,8 @@ func (a *App) HarnessLogin(n harness.Name) (string, bool) {
 			return "stored token unreadable", false
 		case !ok:
 			return "", false
-		case a.now().Sub(st.StoredAt) >= tokenLifetime:
+		}
+		if _, expired, _ := a.storedTokenAge(st.StoredAt); expired {
 			// Over a year old: probably expired, but only Anthropic knows,
 			// so a warning (HarnessInfo.Warning, sandboxAuth), not a block.
 			return "stored token (" + st.StoredAt.Local().Format(time.DateOnly) + ", expired?)", true

@@ -38,12 +38,24 @@ var claudeAuthVars = harness.MustGet(harness.Claude).AuthEnv()
 var errNoClaudeAuth = fmt.Errorf("task sessions run in the task's own container and need a Claude Code token there (Claude Code is %w): run `atl harness login claude` "+
 	"(or set CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY where atl runs)", harness.ErrNotLoggedIn)
 
-// A token from `claude setup-token` lasts a year; doctor warns a month
-// before that.
+// A token from `claude setup-token` lasts a year; doctor and setup warn a
+// month before that (storedTokenAge).
 const (
 	tokenLifetime   = 365 * 24 * time.Hour
 	tokenWarnBefore = 30 * 24 * time.Hour
 )
+
+// storedTokenAge is how old a token stored at storedAt is (not negative if
+// the clock was set back), and whether it is tokenLifetime old or more
+// (expired) or within tokenWarnBefore of that (expiring). An expired token
+// has probably expired, but only Anthropic knows: every surface (setup,
+// doctor, atl harness ls, a session start) still counts it as logged in,
+// with a warning, and none blocks on it.
+func (a *App) storedTokenAge(storedAt time.Time) (age time.Duration, expired, expiring bool) {
+	age = max(a.now().Sub(storedAt), 0)
+	expired = age >= tokenLifetime
+	return age, expired, !expired && age >= tokenLifetime-tokenWarnBefore
+}
 
 // tokenRE is the shape of a token from `claude setup-token`: Claude Code
 // itself tells OAuth tokens by the prefix sk-ant-oat (sk-ant-oat01- today);
@@ -180,7 +192,10 @@ func (a *App) claudeTokenWarning() string {
 }
 
 func (a *App) tokenWarning(auth claudeAuth) string {
-	if !auth.stored || a.now().Sub(auth.storedAt) < tokenLifetime {
+	if !auth.stored {
+		return ""
+	}
+	if _, expired, _ := a.storedTokenAge(auth.storedAt); !expired {
 		return ""
 	}
 	return "the Claude Code token stored on " + auth.storedAt.Local().Format(time.DateOnly) +

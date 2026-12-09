@@ -309,8 +309,8 @@ func checkAgyAuth(mounts []string, stored string) Check {
 
 // checkClaudeToken says where the token of sandboxed sessions comes from:
 // atl's environment, or the file `atl token` stored it in, with its age. A
-// stored token warns within tokenWarnBefore of a year old and fails after.
-// It never shows the value.
+// stored token warns from tokenWarnBefore before a year old, and after: it
+// still counts as logged in (storedTokenAge). It never shows the value.
 func (a *App) checkClaudeToken() Check {
 	const name = "claude token"
 	auth, err := a.claudeAuth()
@@ -330,13 +330,13 @@ func (a *App) checkClaudeToken() Check {
 		}
 		return pass(name, detail)
 	}
-	age := max(a.now().Sub(auth.storedAt), 0) // not negative if the clock was set back
+	age, expired, expiring := a.storedTokenAge(auth.storedAt)
 	days := int(age / (24 * time.Hour))
 	on := auth.storedAt.Local().Format(time.DateOnly)
 	switch {
-	case age >= tokenLifetime:
-		return fail(name, fmt.Sprintf("the token stored by `atl token` on %s is %d days old and has expired (they last a year): run `atl harness login claude` again", on, days))
-	case age >= tokenLifetime-tokenWarnBefore:
+	case expired:
+		return warn(name, fmt.Sprintf("the token stored by `atl token` on %s is %d days old and has probably expired (they last a year): run `atl harness login claude` again", on, days))
+	case expiring:
 		return warn(name, fmt.Sprintf("the token stored by `atl token` on %s is %d days old and expires by %s (they last a year): run `atl harness login claude` again",
 			on, days, auth.storedAt.Add(tokenLifetime).Local().Format(time.DateOnly)))
 	}

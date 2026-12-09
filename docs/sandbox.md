@@ -326,9 +326,10 @@ task image (`docker run --rm -it --pull=never`, as your user, no mounts, only `T
 It is stored in `<workspace>/run/claude-token.json` (mode 0600), which no container sees.
 `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY` in atl's environment win over the stored token.
 
-- It lasts a year: `atl doctor` warns 30 days before, fails after. Run `atl harness login claude` again.
-  An old token still counts as logged in (only Anthropic knows whether it expired): `atl harness
-  ls` and each session start warn instead ([harness.md](harness.md#selection)).
+- It lasts a year: `atl doctor` and the TUI's setup checklist warn from 30 days before, and after.
+  Run `atl harness login claude` again. An old token still counts as logged in (only Anthropic
+  knows whether it expired): `atl harness ls` and each session start warn too, and nothing
+  blocks on it ([harness.md](harness.md#selection)).
 - Passed to each session by name (`docker exec -e`): never on a command line or in the
   container's config. A new token reaches the next session without a new container.
 - Token sessions can only make model requests: no claude.ai connectors, no Remote Control.

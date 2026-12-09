@@ -294,7 +294,9 @@ func TestDoctorClaudeToken(t *testing.T) {
 		{334 * 24 * time.Hour, "ok", "334 days old"},
 		{335 * 24 * time.Hour, "warn", "expires by " + t0.Add(tokenLifetime).Local().Format(time.DateOnly)}, // a local date
 		{364 * 24 * time.Hour, "warn", "364 days old"},
-		{365 * 24 * time.Hour, "FAIL", "has expired"},
+		// Probably expired, but it still counts as logged in: a warning.
+		{365 * 24 * time.Hour, "warn", "365 days old and has probably expired"},
+		{400 * 24 * time.Hour, "warn", "400 days old and has probably expired"},
 	} {
 		now = t0.Add(step.after)
 		c := a.checkClaudeToken()
