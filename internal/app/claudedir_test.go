@@ -41,7 +41,7 @@ func TestSeedCopyForbiddenNamesStartingWithDots(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer d.Close()
-	c := &seedCopy{forbidden: forbiddenSources(user), dst: d}
+	c := newSeedCopy(user, d)
 	if err := c.refresh(filepath.Join(user, "skills"), "skills"); err != nil {
 		t.Fatal(err)
 	}
@@ -50,6 +50,65 @@ func TestSeedCopyForbiddenNamesStartingWithDots(t *testing.T) {
 	}
 	if got := readFile(t, filepath.Join(dst, "skills", "..fine.md")); got != "fine" {
 		t.Errorf("skills/..fine.md = %q", got)
+	}
+}
+
+// TestSeedCopyFollowsSymlinksNotIntoUserDir: symlinks in a copied
+// directory are followed out of the user's Claude dir, and into it only to
+// what is copied anyway (a top-level entry that is a symlink in it, too);
+// never to anything else Claude Code keeps there (the input history, IDE
+// lock files).
+func TestSeedCopyFollowsSymlinksNotIntoUserDir(t *testing.T) {
+	user := t.TempDir()
+	outside := t.TempDir()
+	files := map[string]string{
+		filepath.Join(user, "history.jsonl"):             "SECRET-HISTORY",
+		filepath.Join(user, "ide", "1.lock"):             "SECRET-IDE-TOKEN",
+		filepath.Join(user, "skills", "own", "SKILL.md"): "own",
+		filepath.Join(user, "my-agents", "a.md"):         "agent",
+		filepath.Join(outside, "skill", "SKILL.md"):      "ext",
+	}
+	for p, s := range files {
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(s), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	links := map[string]string{
+		filepath.Join(user, "skills", "h"):   "../history.jsonl",
+		filepath.Join(user, "skills", "i"):   "../ide",
+		filepath.Join(user, "skills", "dup"): "own",
+		filepath.Join(user, "skills", "ext"): filepath.Join(outside, "skill"),
+		filepath.Join(user, "agents"):        "my-agents",
+	}
+	for p, target := range links {
+		if err := os.Symlink(target, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dst := t.TempDir()
+	d, err := nofollow.Open(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	c := newSeedCopy(user, d)
+	for _, name := range []string{"skills", "agents"} {
+		if err := c.refresh(filepath.Join(user, name), name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, p := range []string{"skills/h", "skills/i"} {
+		if _, err := os.Lstat(filepath.Join(dst, p)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s (elsewhere in the user's Claude dir) was carried over: %v", p, err)
+		}
+	}
+	for p, want := range map[string]string{"skills/ext/SKILL.md": "ext", "skills/own/SKILL.md": "own", "skills/dup/SKILL.md": "own", "agents/a.md": "agent"} {
+		if got := readFile(t, filepath.Join(dst, p)); got != want {
+			t.Errorf("%s = %q, want %q", p, got, want)
+		}
 	}
 }
 

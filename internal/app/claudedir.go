@@ -39,7 +39,9 @@ func (a *App) claudeConfigDirFor(t *model.Task) string {
 // settings that run a program for credentials (settingsDropped) and the
 // variables of the settings' env block that look secret (secretEnv) are
 // dropped from the copy of settings.json; skills,
-// agents, commands and CLAUDE.md are copied as they are.
+// agents, commands and CLAUDE.md are copied as they are. Symlinks in them
+// are followed: what they lead to is copied too, unless it is in the user's
+// Claude dir outside of these (seedCopy.carried).
 var claudeCopied = []string{"settings.json", "CLAUDE.md", "keybindings.json", "skills", "agents", "commands"}
 
 // settingsDropped are the settings that run a program to get credentials:
@@ -123,7 +125,7 @@ func (a *App) seedClaudeDirAt(dir string, trusted []string, who string) error {
 	}
 	defer d.Close()
 	if user := config.ClaudeConfigDir(); user != "" {
-		c := &seedCopy{forbidden: forbiddenSources(user), dst: d}
+		c := newSeedCopy(user, d)
 		for _, name := range claudeCopied {
 			if err := c.refresh(filepath.Join(user, name), name); err != nil {
 				a.warnf("%s: copy %s of your Claude config: %v", who, name, err)
@@ -201,30 +203,70 @@ func (a *App) pruneClaudeDir(t *model.Task) {
 	os.Remove(dir)
 }
 
-// forbiddenSources are the real paths in the user's Claude dir that are
-// never copied, even through a symlink in a copied directory: the
-// credentials, the state file and the transcripts.
-func forbiddenSources(user string) []string {
+// seedCopy copies from the user's Claude dir within the seed bounds into
+// dst, the task's Claude dir. Symlinks in what it copies are followed
+// (they are the user's: skills kept in a dotfiles repo, say), but never to
+// anything else in the user's Claude dir (carried).
+type seedCopy struct {
+	user         string   // the real path of the user's Claude dir
+	allowed      []string // the real paths of claudeCopied there, those in it
+	forbidden    []string // the credentials, the state file, the transcripts
+	dst          *nofollow.Dir
+	bytes, files int
+}
+
+// newSeedCopy returns a seedCopy from the user's Claude dir user into dst.
+func newSeedCopy(user string, dst *nofollow.Dir) *seedCopy {
 	real := user
 	if r, err := filepath.EvalSymlinks(user); err == nil {
 		real = r
 	}
-	out := []string{filepath.Join(real, ".credentials.json"), filepath.Join(real, ".claude.json"), filepath.Join(real, "projects")}
+	c := &seedCopy{user: real, dst: dst}
+	for _, name := range claudeCopied {
+		p := filepath.Join(real, name)
+		if r, err := filepath.EvalSymlinks(p); err == nil {
+			p = r
+		}
+		// One that leads to the whole dir (or above it) allows nothing in it.
+		if p != real && inPath(real, p) {
+			c.allowed = append(c.allowed, p)
+		}
+	}
+	c.forbidden = []string{filepath.Join(real, ".credentials.json"), filepath.Join(real, ".claude.json"), filepath.Join(real, "projects")}
 	if f := userStateFile(); f != "" {
 		if r, err := filepath.EvalSymlinks(f); err == nil {
 			f = r
 		}
-		out = append(out, f)
+		c.forbidden = append(c.forbidden, f)
 	}
-	return out
+	return c
 }
 
-// seedCopy copies from the user's Claude dir within the seed bounds into
-// dst, the task's Claude dir.
-type seedCopy struct {
-	forbidden    []string
-	dst          *nofollow.Dir
-	bytes, files int
+// carried reports whether real, a resolved path, is copied: never if it is,
+// or is in, a forbidden path; in the user's Claude dir, only if it is, or is
+// in, an allowed one (not the input history, IDE lock files or anything
+// else Claude Code keeps there, through a symlink in a copied directory).
+func (c *seedCopy) carried(real string) bool {
+	for _, f := range c.forbidden {
+		if inPath(f, real) {
+			return false
+		}
+	}
+	if !inPath(c.user, real) {
+		return true
+	}
+	for _, a := range c.allowed {
+		if inPath(a, real) {
+			return true
+		}
+	}
+	return false
+}
+
+// inPath reports whether path is root or in it.
+func inPath(root, path string) bool {
+	rel, err := filepath.Rel(root, path)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 // refresh replaces name (a top-level entry of the task's Claude dir) with a
@@ -248,10 +290,8 @@ func (c *seedCopy) copy(src, dst string, depth int) error {
 	if err != nil {
 		return err
 	}
-	for _, f := range c.forbidden {
-		if rel, err := filepath.Rel(f, real); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-			return nil // never carried over
-		}
+	if !c.carried(real) {
+		return nil // never carried over
 	}
 	fi, err := os.Stat(real)
 	if err != nil {

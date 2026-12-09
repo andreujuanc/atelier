@@ -370,6 +370,9 @@ In its `.claude.json` it marks onboarding done and the task dir and its ro repos
   with a password in it (`http://user:pass@proxy:3128`). So `ANTHROPIC_CUSTOM_HEADERS`, OTEL
   exporter headers or a proxy that takes a password set there do not reach the task: give
   it those another way if it needs them. Everything else copied is readable by the task.
+- Symlinks in these are followed: what they point to (a skill kept in a dotfiles repo, say)
+  is copied and readable by the task, wherever it is, except anything else in your config
+  dir (`history.jsonl`, `ide/`, `todos/` and the like).
 - Not copied: your login, `.claude.json` (account, your MCP servers), transcripts,
   plugins, scripts your settings point to (a status line script must exist in the image).
   Put MCP servers a task needs in the repo's `.mcp.json`.
