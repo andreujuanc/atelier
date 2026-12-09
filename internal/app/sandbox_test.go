@@ -321,6 +321,9 @@ type fakeDocker struct {
 	// imageHarnesses is what the image harness probe (imageHarnessProbeArgs)
 	// prints: the harness binaries in the current image.
 	imageHarnesses string
+	// endpoint is what docker context inspect prints: the CLI's endpoint;
+	// "" → none (doctor takes it for the gate's upstream).
+	endpoint string
 }
 
 // fakeContainerID is the full ID of fakeDocker's container.
@@ -340,6 +343,8 @@ func (f *fakeDocker) run(_ context.Context, args ...string) (string, error) {
 	switch args[0] {
 	case "version":
 		return "29.0.0", nil
+	case "context":
+		return f.endpoint, nil
 	case "inspect":
 		if f.label == "" {
 			return "", errors.New("docker inspect: Error: No such container: x")
@@ -1130,6 +1135,40 @@ func TestDoctorSandboxMode(t *testing.T) {
 		t.Errorf("Docker down: %s %q", c.Level(), c.Detail)
 	}
 	fd.down = false
+
+	// The docker CLI's endpoint (a context's) is another daemon than the
+	// gate's upstream: atl's containers and the tasks' would be split.
+	sock := filepath.Join(t.TempDir(), "docker.sock")
+	if err := os.WriteFile(sock, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "docker.sock")
+	if err := os.Symlink(sock, link); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DOCKER_HOST", "")
+	for endpoint, split := range map[string]bool{
+		"":                                  false,
+		"unix:///var/run/docker.sock":       false,
+		"unix:///run/user/1000/docker.sock": true,
+		"ssh://me@builder":                  true,
+	} {
+		fd.endpoint = endpoint
+		c := checks()["docker"]
+		switch {
+		case split && (c.Level() != "warn" || !strings.Contains(c.Detail, "via "+endpoint) || !strings.Contains(c.Detail, "goes to /var/run/docker.sock") ||
+			!strings.Contains(c.Detail, "docker contexts are not supported")):
+			t.Errorf("endpoint %q: %s %q; want a warning", endpoint, c.Level(), c.Detail)
+		case !split && (c.Level() != "ok" || !strings.Contains(c.Detail, "via /var/run/docker.sock")):
+			t.Errorf("endpoint %q: %s %q", endpoint, c.Level(), c.Detail)
+		}
+	}
+	t.Setenv("DOCKER_HOST", "unix://"+sock)
+	fd.endpoint = "unix://" + link // the same socket
+	if c := checks()["docker"]; c.Level() != "ok" || !strings.Contains(c.Detail, "via "+sock) {
+		t.Errorf("same socket: %s %q", c.Level(), c.Detail)
+	}
+	fd.endpoint = ""
 
 	t.Setenv("ATL_SANDBOX", "dokcer")
 	if c := checks()["sandbox"]; c.Level() != "FAIL" || !strings.Contains(c.Detail, `"dokcer": want docker`) {

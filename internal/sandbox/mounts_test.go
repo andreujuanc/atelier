@@ -49,6 +49,8 @@ func mountsEnv(t *testing.T, workspace bool) (config.Paths, string) {
 	t.Setenv("CLAUDE_CONFIG_DIR", "")
 	t.Setenv("DOCKER_HOST", "unix://"+filepath.Join(root, "docker", "docker.sock"))
 	t.Setenv("SSH_AUTH_SOCK", filepath.Join(root, "agent", "ssh.sock"))
+	t.Setenv("DOCKER_CONFIG", "")
+	t.Setenv("XDG_RUNTIME_DIR", "")
 	t.Setenv(MountsVar, "")
 	return p, home
 }
@@ -236,5 +238,52 @@ func TestROMountsGoogleLogins(t *testing.T) {
 		if got, err := ROMounts(p); err == nil || got != nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: %q, %v; want an error with %q", path, got, err, want)
 		}
+	}
+}
+
+// TestROMountsDockerConfig: no Docker CLI config (its config.json may hold
+// registry credentials) goes to every task: not ~/.docker nor
+// $DOCKER_CONFIG, nor what is in or contains them; nor a rootless daemon's
+// socket in $XDG_RUNTIME_DIR, when there is one.
+func TestROMountsDockerConfig(t *testing.T) {
+	p, home := mountsEnv(t, true)
+	dc := filepath.Join(filepath.Dir(home), "cfg", "docker")
+	rt := filepath.Join(filepath.Dir(home), "run-user")
+	for _, f := range []string{filepath.Join(home, ".docker", "config.json"), filepath.Join(dc, "config.json"), filepath.Join(rt, "docker.sock")} {
+		if err := os.MkdirAll(filepath.Dir(f), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(f, []byte("{}\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("DOCKER_CONFIG", dc)
+	t.Setenv("XDG_RUNTIME_DIR", rt)
+	for path, want := range map[string]string{
+		filepath.Join(home, ".docker"):                "is your Docker CLI config (~/.docker",
+		filepath.Join(home, ".docker", "config.json"): "lies inside your Docker CLI config (~/.docker",
+		dc:                               "is your Docker CLI config ($DOCKER_CONFIG",
+		filepath.Join(dc, "config.json"): "lies inside your Docker CLI config ($DOCKER_CONFIG",
+		filepath.Dir(dc):                 "contains your Docker CLI config ($DOCKER_CONFIG",
+		rt:                               "contains a rootless Docker daemon's socket",
+	} {
+		t.Setenv(MountsVar, path)
+		if got, err := ROMounts(p); err == nil || got != nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %q, %v; want an error with %q", path, got, err, want)
+		}
+	}
+	t.Setenv(MountsVar, home+"/.npmrc-corp")
+	if got, err := ROMounts(p); err != nil || len(got) != 1 {
+		t.Errorf("a good mount: %q, %v", got, err)
+	}
+	// No rootless daemon: $XDG_RUNTIME_DIR without a docker.sock still mounts.
+	noSock := filepath.Join(filepath.Dir(home), "run-user-nosock")
+	if err := os.MkdirAll(noSock, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_RUNTIME_DIR", noSock)
+	t.Setenv(MountsVar, noSock)
+	if got, err := ROMounts(p); err != nil || len(got) != 1 {
+		t.Errorf("$XDG_RUNTIME_DIR without docker.sock: %q, %v; want it mounted", got, err)
 	}
 }

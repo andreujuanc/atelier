@@ -143,7 +143,13 @@ func (a *App) checkSandbox(ctx context.Context) []Check {
 	if ver, err := a.checkDocker(ctx); err != nil {
 		checks = append(checks, fail("docker", err.Error()))
 	} else {
-		checks = append(checks, pass("docker", "daemon "+ver+" via "+sandbox.UpstreamSocket()))
+		if host := a.dockerEndpoint(ctx); host != "" {
+			checks = append(checks, warn("docker", "daemon "+ver+" via "+host+" (docker's current context or $DOCKER_HOST), "+
+				"but tasks' Docker API goes to "+sandbox.UpstreamSocket()+" ($DOCKER_HOST's unix socket, else /var/run/docker.sock; docker contexts are not supported): "+
+				"set DOCKER_HOST=unix://<the daemon's socket>, or run `docker context use default`"))
+		} else {
+			checks = append(checks, pass("docker", "daemon "+ver+" via "+sandbox.UpstreamSocket()))
+		}
 		tag, legacy, werr := a.WorkspaceImage(ctx)
 		switch missing, err := sandbox.ImageMissing(ctx, a.docker(), tag); {
 		case werr != nil:

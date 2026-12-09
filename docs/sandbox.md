@@ -267,7 +267,8 @@ atl refuses to start when a path is not absolute, does not exist, is not a file 
 directory, contains a comma or quote, is `/`, or overlaps what the sandbox keeps from tasks:
 the workspace, its run dir, the repos dir, the tasks dir, your Claude config dir, your git
 config (`GIT_CONFIG_GLOBAL`, `~/.gitconfig`, `~/.config/git`), your Google logins (`~/.gemini`,
-`~/.config/antigravity`, `~/.config/gcloud`), the Docker socket, the SSH agent socket, `/proc`, `/sys`, `/dev`. `atl doctor` lists each path and why it is refused.
+`~/.config/antigravity`, `~/.config/gcloud`), your Docker CLI config (`~/.docker`, `DOCKER_CONFIG`:
+registry credentials), the Docker socket (also a rootless one, `$XDG_RUNTIME_DIR/docker.sock`, when it exists), the SSH agent socket, `/proc`, `/sys`, `/dev`. `atl doctor` lists each path and why it is refused.
 
 ## Registries tasks may pull from
 

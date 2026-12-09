@@ -48,16 +48,29 @@ func guards(p config.Paths) []guard {
 	for _, s := range []string{UpstreamSocket(), "/var/run/docker.sock", "/run/docker.sock"} {
 		add(s, "the Docker socket")
 	}
+	// A rootless daemon's socket, only when there is one: else $XDG_RUNTIME_DIR
+	// (or /run/user) would be refused on every host that sets it.
+	if x := os.Getenv("XDG_RUNTIME_DIR"); filepath.IsAbs(x) {
+		s := filepath.Join(x, "docker.sock")
+		if _, err := os.Lstat(s); err == nil {
+			add(s, "a rootless Docker daemon's socket ($XDG_RUNTIME_DIR/docker.sock)")
+		}
+	}
 	add(os.Getenv("SSH_AUTH_SOCK"), "the SSH agent's socket ($SSH_AUTH_SOCK)")
 	// Git config may hold credentials (helpers, tokens in URLs).
 	add(os.Getenv("GIT_CONFIG_GLOBAL"), "atl's global git config ($GIT_CONFIG_GLOBAL, the workspace's git_config)")
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
 		add(filepath.Join(home, ".gitconfig"), "your git config (~/.gitconfig)")
 		add(filepath.Join(home, ".config", "git"), "your git config dir (~/.config/git)")
+		// The Docker CLI's config may hold registry credentials (auths).
+		add(filepath.Join(home, ".docker"), "your Docker CLI config (~/.docker: registry credentials, contexts)")
 		// Google logins: agy's (its OAuth token), the Antigravity app's, gcloud's.
 		for _, d := range GoogleLoginDirs(home) {
 			add(d.Path, d.What)
 		}
+	}
+	if d := os.Getenv("DOCKER_CONFIG"); filepath.IsAbs(d) {
+		add(d, "your Docker CLI config ($DOCKER_CONFIG: registry credentials, contexts)")
 	}
 	if x := os.Getenv("XDG_CONFIG_HOME"); filepath.IsAbs(x) {
 		add(filepath.Join(x, "git"), "your git config dir ($XDG_CONFIG_HOME/git)")

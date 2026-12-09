@@ -265,6 +265,32 @@ func (a *App) checkDocker(ctx context.Context) (version string, err error) {
 	return version, nil
 }
 
+// dockerEndpoint returns the docker CLI's endpoint (its current context's,
+// or $DOCKER_HOST) when it is not the gate's upstream socket
+// (sandbox.UpstreamSocket), else "". atl's docker calls go to the endpoint,
+// tasks' Docker API through the gate to the socket: with a context that
+// names another daemon (contexts are not supported) task containers run on
+// one daemon and what they create on the other. "" too when docker cannot
+// tell.
+func (a *App) dockerEndpoint(ctx context.Context) string {
+	host, err := a.docker()(ctx, "context", "inspect", "--format", "{{.Endpoints.docker.Host}}")
+	if err != nil || host == "" {
+		return ""
+	}
+	up := sandbox.UpstreamSocket()
+	if p, ok := strings.CutPrefix(host, "unix://"); ok {
+		if p == up {
+			return ""
+		}
+		fi, perr := os.Stat(p)
+		fu, uerr := os.Stat(up)
+		if perr == nil && uerr == nil && os.SameFile(fi, fu) {
+			return ""
+		}
+	}
+	return host
+}
+
 // dockerUnreachable is the one line that says the sandbox cannot reach the
 // Docker daemon, with docker's reason, and what to do. The sandbox is on
 // without the user asking for it, so it says why Docker is needed, and it is
