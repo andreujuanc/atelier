@@ -219,6 +219,38 @@ func TestPrecleanArgs(t *testing.T) {
 	}
 }
 
+// The strengths and polarities Check accepts are the schema's, and every
+// strength is worth something by default.
+func TestPrecleanEnums(t *testing.T) {
+	var schema struct {
+		Properties struct {
+			Occurrences struct {
+				Items struct {
+					Properties struct {
+						Strength struct{ Enum []string }
+						Polarity struct{ Enum []string }
+					}
+				}
+			}
+		}
+	}
+	if err := json.Unmarshal([]byte(PrecleanSchema), &schema); err != nil {
+		t.Fatal(err)
+	}
+	p := schema.Properties.Occurrences.Items.Properties
+	if !slices.Equal(p.Strength.Enum, Strengths) {
+		t.Errorf("schema strengths %v, Strengths %v", p.Strength.Enum, Strengths)
+	}
+	if !slices.Equal(p.Polarity.Enum, Polarities) {
+		t.Errorf("schema polarities %v, Polarities %v", p.Polarity.Enum, Polarities)
+	}
+	for _, s := range Strengths {
+		if w := Defaults().Weight(s); w <= 0 {
+			t.Errorf("Weight(%q) = %v", s, w)
+		}
+	}
+}
+
 func TestPrecleanInput(t *testing.T) {
 	ex := precleanExtract()
 	ex.Task, ex.InputHash, ex.DroppedPrompts = sampleTask(), "abc", 4

@@ -194,8 +194,8 @@ func (o *Occurrence) UnmarshalJSON(b []byte) error {
 
 // Strengths and polarities an occurrence may have.
 var (
-	Strengths  = []string{"strong", "normal", "mild"}
-	Polarities = []string{"reinforce", "contradict"}
+	Strengths  = []string{StrengthStrong, StrengthNormal, StrengthMild}
+	Polarities = []string{PolarityReinforce, PolarityContradict}
 )
 
 // Bounds of an occurrence's quote and text, in bytes, and the fewest

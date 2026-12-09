@@ -1136,7 +1136,7 @@ func (m *Model) learnDetailLines(w, h int) []string {
 	unrelated := 0
 	for _, o := range d.occs {
 		pol := dimStyle
-		if o.Polarity == "contradict" {
+		if o.Polarity == learn.PolarityContradict {
 			pol = errStyle
 		}
 		line := day(o.At) + "  " + clean(o.TaskSlug) + "  " + dimStyle.Render(clean(o.Strength)) + "  " + pol.Render(clean(o.Polarity))

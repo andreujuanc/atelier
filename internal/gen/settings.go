@@ -187,23 +187,32 @@ func loadSettings(d *nofollow.Dir) (map[string]any, error) {
 	if err := d.MkdirAll(".claude", 0o755); err != nil {
 		return nil, fmt.Errorf("gen: create .claude: %w", err)
 	}
-	root := map[string]any{}
-	data, err := d.ReadFile(settingsRel, maxSettings)
+	return readJSONObjectFile(d, settingsRel, settingsBakRel, "settings", parseSettings)
+}
+
+// readJSONObjectFile returns d's file rel decoded by parse, or {} if the
+// file is missing or empty. A file parse rejects is backed up to bak and
+// treated as empty; one that is a symlink, not a regular file, or larger
+// than maxSettings is not read and treated as missing. what names the file
+// in errors.
+func readJSONObjectFile(d *nofollow.Dir, rel, bak, what string, parse func([]byte) (map[string]any, error)) (map[string]any, error) {
+	data, err := d.ReadFile(rel, maxSettings)
 	switch {
 	case errors.Is(err, os.ErrNotExist) || errors.Is(err, nofollow.ErrSymlink) ||
 		errors.Is(err, nofollow.ErrNotRegular) || errors.Is(err, nofollow.ErrTooLarge):
 	case err != nil:
-		return nil, fmt.Errorf("gen: read settings: %w", err)
+		return nil, fmt.Errorf("gen: read %s: %w", what, err)
 	case len(bytes.TrimSpace(data)) == 0:
 	default:
-		if root, err = parseSettings(data); err != nil {
-			if err := d.WriteFile(settingsBakRel, data, 0o644); err != nil {
-				return nil, fmt.Errorf("gen: back up invalid settings: %w", err)
-			}
-			root = map[string]any{}
+		root, err := parse(data)
+		if err == nil {
+			return root, nil
+		}
+		if err := d.WriteFile(bak, data, 0o644); err != nil {
+			return nil, fmt.Errorf("gen: back up invalid %s: %w", what, err)
 		}
 	}
-	return root, nil
+	return map[string]any{}, nil
 }
 
 // saveSettings writes root as indented JSON to d's .claude/settings.json
