@@ -765,6 +765,36 @@ func TestEnsurePriorImage(t *testing.T) {
 	}
 }
 
+// TestEnsureKnownImageID: with the image's current ID in the spec
+// (Spec.ImageID), Ensure tells a container on an older image by it, without
+// asking docker for it again; the ID is not part of the hash.
+func TestEnsureKnownImageID(t *testing.T) {
+	ctx := context.Background()
+	spec := testSpec()
+	hash := spec.Hash()
+	for _, tc := range []struct {
+		name, id  string
+		busy      bool
+		want      string
+		wantStale bool
+	}{
+		{"same image", oldImage, false, "inspect", false},
+		{"image rebuilt, idle: replace", newImage, false, "inspect rm run", false},
+		{"image rebuilt, sessions running: keep", newImage, true, "inspect", true},
+	} {
+		spec.ImageID = tc.id
+		if spec.Hash() != hash {
+			t.Fatalf("%s: the image ID changed the spec's hash", tc.name)
+		}
+		// docker would answer the other ID: Ensure must not ask.
+		d := &agentDaemon{t: t, c: atlsContainer(spec, true, hash), image: "sha256:asked"}
+		_, stale, err := Ensure(ctx, d.run, spec, func(bool) bool { return tc.busy }, nil)
+		if err != nil || stale != tc.wantStale || d.verbs() != tc.want {
+			t.Errorf("%s: calls %q stale %v err %v; want %q stale %v", tc.name, d.verbs(), stale, err, tc.want, tc.wantStale)
+		}
+	}
+}
+
 // TestEnsureMakesHome: $HOME is the home dir of the user running atl,
 // which the image has only when built for that path (atelier's images put
 // it in /home/<user>; a host may have it in /var/home/<user>). Ensure runs

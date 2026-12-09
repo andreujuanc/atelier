@@ -19,6 +19,7 @@ import (
 	"github.com/andreujuanc/atelier/internal/harness"
 	"github.com/andreujuanc/atelier/internal/model"
 	"github.com/andreujuanc/atelier/internal/sandbox"
+	"github.com/andreujuanc/atelier/internal/workspace"
 )
 
 // TestSandboxAntigravityOnly: with only agy in the task image and no Claude
@@ -712,7 +713,7 @@ func TestAgyImageProbeUnknown(t *testing.T) {
 	// docker cannot say: the answer remembered for the name, with no
 	// probe; the spec is the one before.
 	fd.imageErr = errors.New("docker image inspect: context deadline exceeded")
-	spec, err = (&App{Paths: e.app.Paths, Docker: fd.run, Sandbox: e.app.Sandbox}).sandboxSpecFor(ctx, task, "task-image")
+	spec, err = (&App{Paths: e.app.Paths, Docker: fd.run, Sandbox: e.app.Sandbox}).sandboxSpec(ctx, task)
 	if err != nil || spec.Hash() != withAgy.Hash() {
 		t.Errorf("remembered by name: %v, spec changed %v", err, spec.Hash() != withAgy.Hash())
 	}
@@ -871,5 +872,84 @@ func TestSeedAgyDirTrustsRORepos(t *testing.T) {
 	}
 	if !slices.Equal(settings.Trusted, want) {
 		t.Errorf("trusted after a reseed %q, want %q", settings.Trusted, want)
+	}
+}
+
+// TestSandboxLaunchAsksImageOnce: a sandboxed launch (a new session, a
+// resume) asks docker about the task image once: its name (taskImage: no
+// call for a custom image, one for the workspace's own), then its ID and
+// whether it has agy (one docker image inspect), which selectHarness,
+// ensureContainer, sandbox.Ensure (is the container on an older image?)
+// and agyMountMissing all go by.
+func TestSandboxLaunchAsksImageOnce(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		own  bool // the workspace's own image, not a custom one
+		want int  // docker image inspect calls per launch
+	}{
+		{"custom image", false, 1},
+		{"workspace's own image", true, 2},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e, fd := sandboxEnv(t)
+			ctx := context.Background()
+			t.Setenv(harness.EnvVar, "")
+			t.Setenv("GEMINI_API_KEY", "AIzaMadeUpGeminiKey0123456789abcdef")
+			if c.own {
+				ws := filepath.Dir(e.out)
+				if err := os.WriteFile(filepath.Join(ws, workspace.File), nil, 0o644); err != nil {
+					t.Fatal(err)
+				}
+				e.app.Sandbox.Image = sandbox.DefaultImage
+				e.app.Workspace = &workspace.Applied{Workspace: &workspace.Workspace{Name: "w", Dir: ws}}
+			}
+			e.task(t, "boxed", model.StatusActive, true)
+			addAgy(t, e)
+			fd.harnesses = "agy"
+			fd.imageAgy = true
+			inspects := func() int {
+				t.Helper()
+				fd.mu.Lock()
+				defer fd.mu.Unlock()
+				n := 0
+				for _, call := range fd.calls {
+					if len(call) > 1 && call[0] == "image" && call[1] == "inspect" {
+						n++
+					}
+				}
+				fd.calls = nil
+				return n
+			}
+			// The first launch makes the container; the next ones find it.
+			s, err := e.app.NewSession(ctx, "boxed", "")
+			if err != nil || s.Harness != "antigravity" {
+				t.Fatalf("NewSession = %+v, %v", s, err)
+			}
+			e.argv(t, s.ID)
+			inspects()
+			s, err = e.app.NewSession(ctx, "boxed", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			e.argv(t, s.ID)
+			if n := inspects(); n != c.want {
+				t.Errorf("new session: %d docker image inspect calls, want %d", n, c.want)
+			}
+
+			e.tmux(t, "kill-window", "-t", s.TmuxTarget)
+			if _, err := e.app.Recover(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := e.app.Store.SetClaudeSessionID(ctx, s.ID, "conv-1", time.Time{}); err != nil {
+				t.Fatal(err)
+			}
+			inspects()
+			if n, err := e.app.Resume(ctx, "boxed"); err != nil || n != 1 {
+				t.Fatalf("Resume = %d, %v", n, err)
+			}
+			if n := inspects(); n != c.want {
+				t.Errorf("resume: %d docker image inspect calls, want %d", n, c.want)
+			}
+		})
 	}
 }

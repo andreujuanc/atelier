@@ -141,18 +141,20 @@ func (a *App) launch(ctx context.Context, t *model.Task, s *model.Session, dir, 
 		// It names the container by the ID ensureSandbox checked to be atl's
 		// own: the token goes there.
 		var container string
+		var img *launchImage
 		if selected != nil {
-			container = selected.container
+			container, img = selected.container, selected.image
 		} else {
-			if container, err = a.ensureContainer(ctx, t); err != nil {
+			img = a.newLaunchImage(t)
+			if container, err = a.ensureContainer(ctx, t, img); err != nil {
 				return "", fmt.Errorf("sandbox: %w", err)
 			}
-			if err := a.checkHarnessAvailable(ctx, t, h, container); err != nil {
+			if err := a.checkHarnessAvailable(ctx, t, h, container, img); err != nil {
 				return "", err
 			}
 		}
 		if h.Name() == harness.Antigravity {
-			if err := a.agyMountMissing(ctx, t, container); err != nil {
+			if err := a.agyMountMissing(ctx, t, container, img); err != nil {
 				return "", err
 			}
 			// Its config dir is mounted at ~/.gemini (sandboxSpecFor); its

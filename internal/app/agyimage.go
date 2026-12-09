@@ -86,6 +86,13 @@ func (e *missingImageError) Error() string {
 // conversations lost). Errors carry what docker printed on one line,
 // without control characters (the probe's container prints part of it).
 func (a *App) imageHasAgy(ctx context.Context, image, path string) (bool, error) {
+	_, has, err := a.imageAgy(ctx, image, path)
+	return has, err
+}
+
+// imageAgy is imageHasAgy that also returns the image's ID (imageID, after
+// a pull if it took one), "" when docker could not tell it.
+func (a *App) imageAgy(ctx context.Context, image, path string) (id string, has bool, err error) {
 	refKey := ""
 	if image != "" && !strings.ContainsAny(image, " \t\n|") {
 		refKey = agyImageKey("ref:"+image, path)
@@ -96,19 +103,19 @@ func (a *App) imageHasAgy(ctx context.Context, image, path string) (bool, error)
 		}
 		return a.knownAgyImage(refKey)
 	}
-	fallback := func(err error) (bool, error) {
+	fallback := func(err error) (string, bool, error) {
 		if v, ok := known(); ok {
-			return v, nil
+			return id, v, nil
 		}
-		return false, fmt.Errorf("ask whether task image %s has agy: %s", image, cleanLine(err.Error()))
+		return id, false, fmt.Errorf("ask whether task image %s has agy: %s", image, cleanLine(err.Error()))
 	}
-	missing := func(pull error) (bool, error) {
+	missing := func(pull error) (string, bool, error) {
 		if v, ok := known(); ok {
-			return v, nil
+			return "", v, nil
 		}
-		return false, &missingImageError{image: image, pull: pull}
+		return "", false, &missingImageError{image: image, pull: pull}
 	}
-	id, err := a.imageID(ctx, image)
+	id, err = a.imageID(ctx, image)
 	if sandbox.IsNoSuch(err) {
 		if sandbox.AtlImage(image) {
 			return missing(nil)
@@ -130,7 +137,7 @@ func (a *App) imageHasAgy(ctx context.Context, image, path string) (bool, error)
 				a.rememberAgyImage(map[string]bool{refKey: v})
 			}
 		}
-		return v, nil
+		return id, v, nil
 	}
 	pctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
@@ -138,7 +145,6 @@ func (a *App) imageHasAgy(ctx context.Context, image, path string) (bool, error)
 	if err != nil {
 		return fallback(err)
 	}
-	var has bool
 	switch v := strings.TrimSpace(out); v {
 	case "yes":
 		has = true
@@ -151,7 +157,7 @@ func (a *App) imageHasAgy(ctx context.Context, image, path string) (bool, error)
 		answers[refKey] = has
 	}
 	a.rememberAgyImage(answers)
-	return has, nil
+	return id, has, nil
 }
 
 // imageID returns the ID of the image named image (docker image inspect).

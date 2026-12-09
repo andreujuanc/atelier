@@ -412,7 +412,7 @@ func TestEnsureContainerDockerError(t *testing.T) {
 	e.app.Workspace = &workspace.Applied{Workspace: &workspace.Workspace{Name: "alpha", Dir: filepath.Join(wsRoot(t), "alpha")}}
 	fd.label = "idle" // a container exists
 	fd.imageErr = errors.New("docker image: Error response from daemon: permission denied")
-	if _, err := e.app.ensureContainer(ctx, task); err == nil || !strings.Contains(err.Error(), "permission denied") {
+	if _, err := e.app.ensureContainer(ctx, task, nil); err == nil || !strings.Contains(err.Error(), "permission denied") {
 		t.Fatalf("ensureContainer: %v", err)
 	}
 	for _, c := range fd.calls {

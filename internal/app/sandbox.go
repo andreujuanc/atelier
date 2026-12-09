@@ -72,15 +72,16 @@ func outsideSandbox(what string) error {
 // passed to each session by name (see sandboxArgv), and the file `atl
 // token` stores it in (Paths.ClaudeToken) is in no mount.
 func (a *App) sandboxSpec(ctx context.Context, t *model.Task) (sandbox.Spec, error) {
-	image, _, err := a.taskImage(ctx, t)
+	return a.sandboxSpecFor(ctx, t, a.newLaunchImage(t))
+}
+
+// sandboxSpecFor is sandboxSpec with the task image of a launch (img),
+// whose ID it passes on (sandbox.Spec.ImageID) once known.
+func (a *App) sandboxSpecFor(ctx context.Context, t *model.Task, img *launchImage) (sandbox.Spec, error) {
+	image, _, err := img.image(ctx)
 	if err != nil {
 		return sandbox.Spec{}, err
 	}
-	return a.sandboxSpecFor(ctx, t, image)
-}
-
-// sandboxSpecFor is sandboxSpec with the task image image (taskImage).
-func (a *App) sandboxSpecFor(ctx context.Context, t *model.Task, image string) (sandbox.Spec, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return sandbox.Spec{}, err
@@ -162,10 +163,11 @@ func (a *App) sandboxSpecFor(ctx context.Context, t *model.Task, image string) (
 	// A container of an image without it keeps the spec it had before
 	// (not replaced on upgrade) and the image's own ~/.gemini. An image
 	// docker cannot ask is an error: the spec is never guessed.
-	hasAgy, err := a.imageHasAgy(ctx, image, a.projectPath(t))
+	hasAgy, err := img.hasAgy(ctx)
 	if err != nil {
 		return sandbox.Spec{}, err
 	}
+	spec.ImageID = img.id
 	if hasAgy {
 		agy := a.Paths.AgyDir(t.Slug)
 		if err := os.MkdirAll(agy, 0o700); err != nil {
@@ -243,6 +245,54 @@ func (a *App) taskImage(ctx context.Context, t *model.Task) (image, from string,
 	}
 	image, err = a.sandboxImage(ctx)
 	return image, "default", err
+}
+
+// launchImage is the task image of one launch of a session of t, asked
+// about at most once in it, when first needed: its name (taskImage), then
+// whether it has agy with the session PATH (imageHasAgy) and its ID. Each
+// asking costs docker calls (docker image inspect), and every step of a
+// launch (selectHarness, ensureContainer, agyMountMissing) needs them: so
+// they all go by the same image, too. Errors are answers as well. Not safe
+// for concurrent use.
+type launchImage struct {
+	a *App
+	t *model.Task
+
+	named      bool
+	name, from string
+	nameErr    error
+
+	asked  bool
+	agy    bool
+	agyErr error
+	id     string // the image's ID once asked; "" when docker could not tell
+}
+
+// newLaunchImage is the task image of a launch of a session of t, not yet
+// asked about.
+func (a *App) newLaunchImage(t *model.Task) *launchImage { return &launchImage{a: a, t: t} }
+
+// image is taskImage's answer for the launch.
+func (li *launchImage) image(ctx context.Context) (name, from string, err error) {
+	if !li.named {
+		li.name, li.from, li.nameErr = li.a.taskImage(ctx, li.t)
+		li.named = true
+	}
+	return li.name, li.from, li.nameErr
+}
+
+// hasAgy is imageHasAgy's answer for the launch's image (image's error
+// when that has none); it also tells the image's ID (li.id).
+func (li *launchImage) hasAgy(ctx context.Context) (bool, error) {
+	if !li.asked {
+		name, _, err := li.image(ctx)
+		if err != nil {
+			return false, err
+		}
+		li.id, li.agy, li.agyErr = li.a.imageAgy(ctx, name, li.a.projectPath(li.t))
+		li.asked = true
+	}
+	return li.agy, li.agyErr
 }
 
 // missingImage is the one line that says image is not on the Docker
@@ -364,11 +414,15 @@ func (a *App) ensureSandbox(ctx context.Context, t *model.Task) (string, error) 
 	if err := a.checkContainerNeeds(ctx); err != nil {
 		return "", err
 	}
-	return a.ensureContainer(ctx, t)
+	return a.ensureContainer(ctx, t, nil)
 }
 
-// ensureContainer is ensureSandbox once its needs are checked.
-func (a *App) ensureContainer(ctx context.Context, t *model.Task) (string, error) {
+// ensureContainer is ensureSandbox once its needs are checked, with the
+// task image of the launch it is part of (img; nil: one of its own).
+func (a *App) ensureContainer(ctx context.Context, t *model.Task, img *launchImage) (string, error) {
+	if img == nil {
+		img = a.newLaunchImage(t)
+	}
 	runDir := a.Paths.RunDir(t.Slug)
 	if err := sandbox.MakeRunDir(runDir); err != nil {
 		return "", err
@@ -391,13 +445,13 @@ func (a *App) ensureContainer(ctx context.Context, t *model.Task) (string, error
 	if err := startGate(a.AtlBin, t.Slug, t.ID, runDir, a.gateLog(t), a.Sandbox.Mounts); err != nil {
 		return "", err
 	}
-	image, from, err := a.taskImage(ctx, t)
+	image, from, err := img.image(ctx)
 	if err != nil {
 		return "", err
 	}
 	// The spec asks the image whether it has agy (imageHasAgy), pulling it
 	// first if docker run would.
-	spec, err := a.sandboxSpecFor(ctx, t, image)
+	spec, err := a.sandboxSpecFor(ctx, t, img)
 	var noImage *missingImageError
 	if errors.As(err, &noImage) {
 		if noImage.pull != nil {

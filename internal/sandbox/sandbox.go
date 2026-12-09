@@ -192,6 +192,10 @@ type Spec struct {
 	// by one is stale for its image alone (Ensure: busy(true)). Not part of
 	// the hash.
 	PriorImages []string
+	// ImageID is the ID Image has now (ImageID), if the caller knows it
+	// already: Ensure then does not ask docker for it again. Not part of
+	// the hash.
+	ImageID string
 }
 
 // Hash identifies the spec; it is stored on the container (label
@@ -545,6 +549,15 @@ func (c AgentContainer) OlderThan(current string) bool {
 	return c.Image != "" && current != "" && current != c.Image
 }
 
+// onOldImage is OnOldImage for spec's image, by the ID spec has for it
+// (Spec.ImageID) if any.
+func (c AgentContainer) onOldImage(ctx context.Context, run Runner, spec Spec) bool {
+	if spec.ImageID != "" {
+		return c.OlderThan(spec.ImageID)
+	}
+	return c.OnOldImage(ctx, run, spec.Image)
+}
+
 // ImageID returns the ID of the image named image (docker image inspect),
 // docker's "No such" error (IsNoSuch) when it is not on the daemon.
 func ImageID(ctx context.Context, run Runner, image string) (string, error) {
@@ -686,7 +699,7 @@ func Ensure(ctx context.Context, run Runner, spec Spec, busy func(imageOnly bool
 			specStale = false // only the image's name changed: OnOldImage below
 		}
 	}
-	if specStale || c.OnOldImage(ctx, run, spec.Image) {
+	if specStale || c.onOldImage(ctx, run, spec) {
 		if c.Running && busy != nil && busy(!specStale) {
 			if !specStale {
 				if err := spec.makeHomeOnce(ctx, run, c.ID); err != nil {

@@ -135,10 +135,12 @@ func (a *App) availableHarnesses(ctx context.Context, t *model.Task, container s
 
 // selection is what selectHarness found for a new session: its harness
 // and, with the sandbox on, the full ID of the task's container, which it
-// ensured (launch then uses it as it is).
+// ensured (launch then uses it as it is), and the task image it asked
+// about (launch asks no more of docker about it).
 type selection struct {
 	harness   harness.Harness
 	container string
+	image     *launchImage
 }
 
 // preferredHarness returns the workspace's preference ($ATL_HARNESS) and
@@ -201,7 +203,8 @@ func (a *App) selectHarness(ctx context.Context, t *model.Task, explicit string)
 			return nil, fmt.Errorf("sandbox: %w", err)
 		}
 		var err error
-		if image, imageFrom, err = a.taskImage(ctx, t); err != nil {
+		img := a.newLaunchImage(t)
+		if image, imageFrom, err = img.image(ctx); err != nil {
 			return nil, fmt.Errorf("sandbox: %w", err)
 		}
 		// A default the user can be asked past (AskHarness) is not a
@@ -211,7 +214,7 @@ func (a *App) selectHarness(ctx context.Context, t *model.Task, explicit string)
 		if !committed {
 			// An image whose answer docker cannot give is left to
 			// ensureContainer to report.
-			if has, err := a.imageHasAgy(ctx, image, a.projectPath(t)); err == nil && !has {
+			if has, err := img.hasAgy(ctx); err == nil && !has {
 				claudeOnly = true
 			}
 		}
@@ -220,11 +223,11 @@ func (a *App) selectHarness(ctx context.Context, t *model.Task, explicit string)
 				return nil, fmt.Errorf("sandbox: %w", err)
 			}
 		}
-		c, err := a.ensureContainer(ctx, t)
+		c, err := a.ensureContainer(ctx, t, img)
 		if err != nil {
 			return nil, fmt.Errorf("sandbox: %w", err)
 		}
-		sel.container = c
+		sel.container, sel.image = c, img
 	}
 	avail, err := a.availableHarnesses(ctx, t, sel.container)
 	if err != nil {
@@ -316,16 +319,16 @@ func sessionHarness(s *model.Session) (harness.Harness, error) {
 }
 
 // checkHarnessAvailable returns an error unless h's binary is available in
-// t's container (its full ID), where a session of t is resumed: a session
-// is resumed only in the harness it was started in. Only a clean answer
-// that it is not there refuses: when the probe itself fails (docker
-// hiccups, a timeout) the resume goes ahead, and its window shows what
-// fails. A container that predates an image that has it (predatesImage,
-// kept for other sessions that run in it) is the case to restart the task
-// for; the workspace's own image without it (atl harness rm since) is the
-// case to re-add it. With the sandbox off a resume does not ask: atl's
-// PATH need not be the window's (launch).
-func (a *App) checkHarnessAvailable(ctx context.Context, t *model.Task, h harness.Harness, container string) error {
+// t's container (its full ID; img: the launch's task image), where a
+// session of t is resumed: a session is resumed only in the harness it was
+// started in. Only a clean answer that it is not there refuses: when the
+// probe itself fails (docker hiccups, a timeout) the resume goes ahead, and
+// its window shows what fails. A container that predates an image that has
+// it (predatesImage, kept for other sessions that run in it) is the case
+// to restart the task for; the workspace's own image without it (atl
+// harness rm since) is the case to re-add it. With the sandbox off a
+// resume does not ask: atl's PATH need not be the window's (launch).
+func (a *App) checkHarnessAvailable(ctx context.Context, t *model.Task, h harness.Harness, container string, img *launchImage) error {
 	avail, err := a.availableHarnesses(ctx, t, container)
 	if err != nil {
 		return nil
@@ -336,7 +339,7 @@ func (a *App) checkHarnessAvailable(ctx context.Context, t *model.Task, h harnes
 		}
 	}
 	msg := fmt.Sprintf("the session ran in agent harness %s, whose binary %s is no longer found in the task's container", h.Name(), h.Binary())
-	image, from, err := a.taskImage(ctx, t)
+	image, from, err := img.image(ctx)
 	if err != nil {
 		return nil // docker cannot tell: the resume goes ahead, as on a failed probe
 	}
@@ -350,23 +353,22 @@ func (a *App) checkHarnessAvailable(ctx context.Context, t *model.Task, h harnes
 	return fmt.Errorf("%s (its image); install it to resume the session", msg)
 }
 
-// agyMountMissing returns an error when t's container (its full ID) lacks
-// the task's Antigravity config dir at ~/.gemini: a container that predates
-// agy in the task image, kept for the sessions that run in it (sandbox.Ensure
-// replaces a stale container only once none runs). agy there would use the
-// container's own ~/.gemini (not the task's login, trust and conversations,
-// which a later container would not have either). When docker cannot say,
-// the launch goes ahead.
-func (a *App) agyMountMissing(ctx context.Context, t *model.Task, container string) error {
+// agyMountMissing returns an error when t's container (its full ID; img:
+// the launch's task image) lacks the task's Antigravity config dir at
+// ~/.gemini: a container that predates agy in the task image, kept for the
+// sessions that run in it (sandbox.Ensure replaces a stale container only
+// once none runs). agy there would use the container's own ~/.gemini (not
+// the task's login, trust and conversations, which a later container would
+// not have either). When docker cannot say, the launch goes ahead.
+func (a *App) agyMountMissing(ctx context.Context, t *model.Task, container string, img *launchImage) error {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return nil
 	}
-	image, _, err := a.taskImage(ctx, t)
-	if err != nil {
+	if _, _, err := img.image(ctx); err != nil {
 		return nil
 	}
-	if has, err := a.imageHasAgy(ctx, image, a.projectPath(t)); err == nil && !has {
+	if has, err := img.hasAgy(ctx); err == nil && !has {
 		return nil // no agy in the image: nothing to mount (its window fails)
 	}
 	ctx, cancel := context.WithTimeout(ctx, harnessProbeTimeout)
