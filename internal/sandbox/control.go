@@ -726,14 +726,6 @@ func controlEnv() []string {
 	return env
 }
 
-// ControlClient sends req to the gate's control socket and copies the
-// command's output to out. It returns the command's exit status; an error
-// means the gate could not be asked or did not answer to the end.
-func ControlClient(socket string, req ControlRequest, out io.Writer) (int, error) {
-	code, _, err := Ask(socket, req, nil, out, out, 0)
-	return code, err
-}
-
 // ErrGate wraps the errors of Ask that mean the gate could not be asked or
 // did not answer to the end.
 var ErrGate = errors.New("the task's gate")

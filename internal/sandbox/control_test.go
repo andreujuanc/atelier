@@ -65,7 +65,7 @@ func (l *controlLab) argv(t *testing.T) (string, bool) {
 func (l *controlLab) ask(t *testing.T, req ControlRequest) (int, string) {
 	t.Helper()
 	var out strings.Builder
-	code, err := ControlClient(l.sock, req, &out)
+	code, _, err := Ask(l.sock, req, nil, &out, &out, 0)
 	if err != nil {
 		t.Fatalf("%+v: %v", req, err)
 	}
@@ -290,8 +290,8 @@ func TestControlTaskOps(t *testing.T) {
 	}
 }
 
-func TestControlClientNeedsAGate(t *testing.T) {
-	if _, err := ControlClient(filepath.Join(t.TempDir(), "none.sock"), ControlRequest{Op: OpPush}, os.Stderr); err == nil {
+func TestAskNeedsAGate(t *testing.T) {
+	if _, _, err := Ask(filepath.Join(t.TempDir(), "none.sock"), ControlRequest{Op: OpPush}, nil, os.Stderr, os.Stderr, 0); err == nil {
 		t.Error("no error without a gate")
 	}
 }

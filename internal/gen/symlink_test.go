@@ -119,7 +119,7 @@ func TestWriteClaudeMDSymlink(t *testing.T) {
 		t.Fatal(err)
 	}
 	task := model.Task{Slug: "x", Title: "X"}
-	if err := RewriteClaudeMD(taskDir, task, nil); err != nil {
+	if err := RewriteInstructions(taskDir, "CLAUDE.md", task, nil); err != nil {
 		t.Fatal(err)
 	}
 	checkUntouched(t, victim, orig)

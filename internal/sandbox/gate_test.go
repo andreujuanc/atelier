@@ -1607,7 +1607,7 @@ func TestServeOneGatePerRunDir(t *testing.T) {
 	if !Alive(runDir) {
 		t.Fatal("the second gate took the first one's socket down")
 	}
-	if code, err := ControlClient(ControlSocketPath(runDir), ControlRequest{Op: OpFetch}, io.Discard); err != nil || code != 1 {
+	if code, _, err := Ask(ControlSocketPath(runDir), ControlRequest{Op: OpFetch}, nil, io.Discard, io.Discard, 0); err != nil || code != 1 {
 		t.Errorf("control socket of the first gate: exit %d, %v; want /bin/false's 1", code, err)
 	}
 	cancel()

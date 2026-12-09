@@ -148,8 +148,8 @@ func TestRenameTaskDirGone(t *testing.T) {
 	}
 
 	// the gen helper itself never creates the dir
-	if err := gen.RewriteClaudeMD(dir, *got, nil); err == nil || exists(dir) {
-		t.Fatalf("RewriteClaudeMD on a missing dir: %v (exists %v)", err, exists(dir))
+	if err := gen.RewriteInstructions(dir, "CLAUDE.md", *got, nil); err == nil || exists(dir) {
+		t.Fatalf("RewriteInstructions on a missing dir: %v (exists %v)", err, exists(dir))
 	}
 
 	// the dir vanishes after the checks, right before the write
