@@ -708,9 +708,14 @@ func TestSelectionSkipsHeadersAndSurvivesReload(t *testing.T) {
 		t.Fatal("expected empty list")
 	}
 	key(m, "j")
-	key(m, "d")
-	if m.mode != modeNormal {
-		t.Fatal("d without selection changed mode")
+	// every task key says so, and does nothing else
+	for _, k := range []string{"enter", "s", "S", "r", "d", "c", "p", "a", "m", "t", "D", "1", "2", "3", "4", "5"} {
+		m.setStatus("")
+		n := len(fb.calls)
+		key(m, k)
+		if m.mode != modeNormal || m.status != "no task selected" || len(fb.calls) != n || len(m.busy) != 0 {
+			t.Errorf("%s without selection: mode %d status %q calls %+v busy %v", k, m.mode, m.status, fb.calls[n:], m.busy)
+		}
 	}
 }
 
@@ -903,19 +908,42 @@ func TestStatusKeys(t *testing.T) {
 	fb := &fakeBackend{tasks: sampleTasks()}
 	m, _ := newTest(t, fb)
 	key(m, "j") // alpha (active)
+	if m.selected().Task.Slug != "alpha" || model.AllStatuses[1] != model.StatusActive {
+		t.Fatalf("selected %s; key 2 is %s", m.selected().Task.Slug, model.AllStatuses[1])
+	}
+	// the status the task has already: nothing to do
+	m.setStatus("")
+	key(m, "2")
+	if fb.count("SetStatus") != 0 || m.status != "" || len(m.busy) != 0 {
+		t.Fatalf("same status: %d calls, status %q, busy %v", fb.count("SetStatus"), m.status, m.busy)
+	}
 	for i, st := range model.AllStatuses {
 		if st == model.StatusActive {
 			continue
 		}
+		n := fb.count("SetStatus")
 		key(m, fmt.Sprint(i+1))
 		c := fb.last("SetStatus")
-		if c == nil || c.args[0] != "alpha" || c.args[1] != st {
-			t.Fatalf("key %d: %+v", i+1, c)
+		if fb.count("SetStatus") != n+1 || c.args[0] != "alpha" || c.args[1] != st {
+			t.Fatalf("key %d: %d calls, last %+v", i+1, fb.count("SetStatus")-n, c)
+		}
+		if want := "alpha → " + string(st); m.status != want || m.statusErr {
+			t.Fatalf("key %d: status %q, want %q", i+1, m.status, want)
 		}
 		key(m, "2") // back to active
 	}
 	if m.selected().Task.Slug != "alpha" {
 		t.Fatal("selection lost")
+	}
+	// a busy task refuses every status key
+	m.busy[1] = "pr alpha"
+	n := fb.count("SetStatus")
+	for i := range model.AllStatuses {
+		m.setStatus("")
+		key(m, fmt.Sprint(i+1))
+		if fb.count("SetStatus") != n || m.status != "busy: pr alpha…" || m.busy[1] != "pr alpha" {
+			t.Fatalf("key %d while busy: %d calls, status %q, busy %v", i+1, fb.count("SetStatus")-n, m.status, m.busy)
+		}
 	}
 }
 
@@ -1619,6 +1647,32 @@ func TestAddRepoClosedTask(t *testing.T) {
 	}
 }
 
+// TestClosedTaskRefusals: d/c on a done or cancelled task say it is
+// already closed, and S that it has no container; none checks the task,
+// opens a dialog or marks it busy.
+func TestClosedTaskRefusals(t *testing.T) {
+	fb := &fakeBackend{tasks: []app.TaskView{tv(1, "old", model.StatusDone), tv(2, "gone", model.StatusCancelled)}}
+	m, _ := newTest(t, fb)
+	for _, tc := range []struct{ slug, key, want string }{
+		{"old", "d", "done: task old is already done"},
+		{"old", "c", "cancel: task old is already done"},
+		{"old", "S", "restart: task old is done; only open tasks have a container"},
+		{"gone", "d", "done: task gone is already cancelled"},
+		{"gone", "c", "cancel: task gone is already cancelled"},
+		{"gone", "S", "restart: task gone is cancelled; only open tasks have a container"},
+	} {
+		selectSlug(t, m, tc.slug)
+		n := len(fb.calls)
+		key(m, tc.key)
+		if m.mode != modeNormal || !m.statusErr || m.status != tc.want {
+			t.Errorf("%s on %s: mode %d err %v status %q, want %q", tc.key, tc.slug, m.mode, m.statusErr, m.status, tc.want)
+		}
+		if len(fb.calls) != n || m.confirm != nil || m.ask != nil || len(m.busy) != 0 {
+			t.Errorf("%s on %s: calls %+v, confirm %v, ask %v, busy %v", tc.key, tc.slug, fb.calls[n:], m.confirm, m.ask, m.busy)
+		}
+	}
+}
+
 func TestTicks(t *testing.T) {
 	fb := &fakeBackend{tasks: sampleTasks()}
 	m, sched := newTest(t, fb)
@@ -1725,6 +1779,14 @@ func TestSmallSizes(t *testing.T) {
 		fb.tasks = append(fb.tasks, tv(int64(10+i), fmt.Sprintf("task-with-a-rather-long-slug-%d", i), model.StatusActive,
 			model.Session{ID: int64(i), State: model.StateWaiting, LastEventAt: t0}))
 	}
+	// enter opens the session picker on any task
+	fb.choices = map[string][]app.SessionChoice{}
+	for _, task := range fb.tasks {
+		fb.choices[task.Task.Slug] = []app.SessionChoice{
+			choice(7, model.StateWaiting, true, "Fix the login redirect on a rather long title", "now add a test", 2*time.Minute),
+			choice(5, model.StateEnded, false, "Refactor the session store", "run the tests again", 3*time.Hour),
+		}
+	}
 	m, _ := newTest(t, fb)
 	sizes := [][2]int{{0, 0}, {1, 1}, {10, 5}, {30, 10}, {39, 12}, {40, 3}, {80, 24}, {200, 60}}
 	check := func(w, h int) {
@@ -1752,6 +1814,18 @@ func TestSmallSizes(t *testing.T) {
 		key(m, "d")
 		check(s[0], s[1])
 		key(m, "enter") // unticked: the hint
+		check(s[0], s[1])
+		key(m, "esc")
+		key(m, "t") // rename
+		if m.mode != modeRename {
+			t.Fatalf("%dx%d: t opened mode %d", s[0], s[1], m.mode)
+		}
+		check(s[0], s[1])
+		key(m, "esc")
+		runOpen(t, m, press(m, "enter")) // the session picker
+		if m.mode != modeSessions {
+			t.Fatalf("%dx%d: enter opened mode %d", s[0], s[1], m.mode)
+		}
 		check(s[0], s[1])
 		key(m, "esc")
 	}
@@ -3425,9 +3499,11 @@ func TestChoiceRowSnippetFits(t *testing.T) {
 	p := newSessionPicker(1, "x", []app.SessionChoice{c})
 	for w := 0; w < 12; w++ {
 		for h := 0; h < 8; h++ {
-			if got := p.lines(w, h, now); h > 0 && w > 0 && len(got) != h {
+			got := p.lines(w, h, now)
+			if h > 0 && w > 0 && len(got) != h {
 				t.Fatalf("lines(%d,%d) = %d lines", w, h, len(got))
 			}
+			fits(t, strings.Join(got, "\n"), w, 0, fmt.Sprintf("lines(%d,%d)", w, h))
 		}
 	}
 }
