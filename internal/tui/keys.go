@@ -111,7 +111,7 @@ func (p *picker) paste(s string) {
 // paste routes a bracketed paste to the selector's input that has the
 // keyboard, if any.
 func (m *WorkspacePicker) paste(msg tea.PasteMsg) tea.Cmd {
-	if m.creating {
+	if m.creating || m.preparing != "" {
 		return nil
 	}
 	var cmd tea.Cmd
