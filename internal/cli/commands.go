@@ -1017,8 +1017,12 @@ func (c *cli) statuslineCmd() *cobra.Command {
 		Short:              "Claude Code status line: the task title (internal)",
 		Hidden:             true,
 		DisableFlagParsing: true,
-		RunE: func(*cobra.Command, []string) error {
-			hook.StatusLineMain()
+		RunE: func(_ *cobra.Command, a []string) error {
+			// a may hold the root's -w (`atl -w ws statusline`):
+			// StatusLineMain takes it, as on main.go's fast path.
+			if code := hook.StatusLineMain(a); code != 0 {
+				return exitCodeError{code}
+			}
 			return nil
 		},
 	}
@@ -1380,6 +1384,8 @@ func (c *cli) hookCmd() *cobra.Command {
 		Hidden:             true,
 		DisableFlagParsing: true,
 		RunE: func(_ *cobra.Command, a []string) error {
+			// a may hold the root's -w (`atl -w ws hook <event>`):
+			// hook.Main takes it, as on main.go's fast path.
 			if code := hook.Main(a); code != 0 {
 				return exitCodeError{code}
 			}

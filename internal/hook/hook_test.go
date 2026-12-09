@@ -27,7 +27,7 @@ func TestMain(m *testing.M) {
 	case "1":
 		os.Exit(Main(strings.Fields(os.Getenv("ATL_HOOK_TEST_ARGS"))))
 	case "statusline":
-		os.Exit(StatusLineMain())
+		os.Exit(StatusLineMain(strings.Fields(os.Getenv("ATL_HOOK_TEST_ARGS"))))
 	case "noop": // the bare start of a re-exec (see checkLatency)
 		os.Exit(0)
 	}

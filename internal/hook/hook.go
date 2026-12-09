@@ -150,7 +150,9 @@ const (
 	dbBusyTimeout = 500 * time.Millisecond
 )
 
-// Main runs `atl hook <args...>`: args[0] is the event name. It reads the
+// Main runs `atl hook <args...>`: args[0] is the event name, after an
+// optional --harness flag (harnessArg); -w/--workspace flags anywhere
+// before a "--" set $ATL_WORKSPACE for the run (workspaceArg). It reads the
 // hook JSON from stdin and returns the process exit code: 2 only when the
 // ro guard blocks a tool call, 0 otherwise. Errors are appended to
 // Paths.HookLog(). The only stdout output is the SessionStart task context
@@ -163,12 +165,21 @@ func Main(args []string) int {
 }
 
 func run(args []string, stdin io.Reader, stdout, stderr io.Writer, env func(string) string) int {
+	wsName, args, wsErr := workspaceArg(args)
+	if wsErr == nil {
+		defer setWorkspace(wsName)()
+	}
 	h, args, err := harnessArg(args)
+	if err == nil && wsErr != nil {
+		err = wsErr
+	}
 	if err != nil {
-		// No harness to answer in the format of: log, and print nothing,
-		// but for a PreToolUse: only Antigravity's hooks name a harness,
-		// and agy blocks the tool call of a PreToolUse that prints no
-		// decision, so it gets agy's allow.
+		// A bad --harness (no harness to answer in the format of) or a -w
+		// without its value: log, and print nothing, but for a PreToolUse
+		// of Antigravity or of no known harness: only Antigravity's hooks
+		// name a harness, and agy blocks the tool call of a PreToolUse
+		// that prints no decision, so it gets agy's allow. Never exit 2,
+		// which blocks Claude Code's tool call.
 		var p config.Paths
 		if env(sandbox.InEnv) == "" {
 			var ws *workspace.Applied
@@ -176,7 +187,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, env func(stri
 			defer ws.Undo()
 		}
 		logError(p, stderr, firstArg(args), "", err)
-		if firstArg(args) == EventPreToolUse {
+		if h != harness.Claude && firstArg(args) == EventPreToolUse {
 			writeAgyDecision(stdout, false, "")
 		}
 		return 0

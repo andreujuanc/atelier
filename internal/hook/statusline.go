@@ -53,10 +53,29 @@ type statusInput struct {
 	Cwds      []string // cwd, workspace.current_dir, workspace.project_dir (non-empty, in that order)
 }
 
-// StatusLineMain runs `atl statusline` with the process's stdio and
-// environment and returns the exit code (always 0).
-func StatusLineMain() int {
-	return runStatusLine(os.Stdin, os.Stdout, os.Stderr, os.Getenv)
+// StatusLineMain runs `atl statusline <args...>` with the process's stdio
+// and environment and returns the exit code (always 0). Its only flag is
+// -w/--workspace, as for Main (workspaceArg); other args are ignored.
+func StatusLineMain(args []string) int {
+	return statusLineArgs(args, os.Stdin, os.Stdout, os.Stderr, os.Getenv)
+}
+
+// statusLineArgs is runStatusLine for the arguments args: a -w without
+// its value is logged and prints nothing.
+func statusLineArgs(args []string, stdin io.Reader, stdout, stderr io.Writer, env func(string) string) int {
+	ws, _, err := workspaceArg(args)
+	if err != nil {
+		var p config.Paths
+		if env(sandbox.InEnv) == "" {
+			var a *workspace.Applied
+			p, a, _ = workspace.HookPaths()
+			defer a.Undo()
+		}
+		logError(p, stderr, EventStatusLine, "", err)
+		return 0
+	}
+	defer setWorkspace(ws)()
+	return runStatusLine(stdin, stdout, stderr, env)
 }
 
 func runStatusLine(stdin io.Reader, stdout, stderr io.Writer, env func(string) string) (code int) {

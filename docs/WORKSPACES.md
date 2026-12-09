@@ -239,7 +239,13 @@ All workspaces share one Docker daemon, the host's ports and possibly canonical 
   `ATL_WORKSPACE` unset (a Claude started in a task dir from a shell atl did not set up)
   they apply the workspace the current directory is in, as the CLI does
   (`workspace.HookPaths`); outside any workspace they fall back to the XDG paths, and no
-  hook ever creates the database there (or anywhere).
+  hook ever creates the database there (or anywhere). A `-w`/`--workspace` on a hook or
+  status line command line, before or after `hook`/`statusline` (`atl hook -w ws <event>`
+  on the fast path, `atl -w ws hook <event>` through cobra, which hands the root's flags
+  on), is taken off the arguments by `hook.workspaceArg`, from `hook.Main` and
+  `hook.StatusLineMain` on both paths, and sets `$ATL_WORKSPACE` for the run. A `-w`
+  without its value is logged and exits 0, as a bad `--harness` does (agy's PreToolUse
+  still prints its allow).
 - Doctor without a workspace: the four tool checks and a failing `workspace` check, nothing
   that needs paths. With one: a `workspace` line (name, dir, how selected) and one line
   per setting (`$VAR = value (source)`, contexts by size, unset ones as unset).
