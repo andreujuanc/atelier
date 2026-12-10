@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -198,7 +199,7 @@ func (a *App) rewriteOwnInstructions(t *model.Task) error {
 // refreshROLinks brings the links to t's ro repos up to date after a repo
 // was added or removed, if there are any (syncROLinks: agy launches make
 // them). Failures are warnings: the next agy launch makes them again.
-func (a *App) refreshROLinks(t *model.Task) {
+func (a *App) refreshROLinks(ctx context.Context, t *model.Task) {
 	d, err := nofollow.Open(a.Paths.TaskDir(t.Slug))
 	if err != nil {
 		return
@@ -206,7 +207,7 @@ func (a *App) refreshROLinks(t *model.Task) {
 	defer d.Close()
 	if _, err := d.Lstat(roLinksDir); err == nil {
 		if err := a.syncROLinks(t); err != nil {
-			a.warnf("task %s: links to the ro repos not updated: %v", t.Slug, err)
+			a.warnf(ctx, "task %s: links to the ro repos not updated: %v", t.Slug, err)
 		}
 	}
 }

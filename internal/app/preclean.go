@@ -164,7 +164,7 @@ func (a *App) preclean(ctx context.Context, ref string, ls *learnerSession) ([]P
 	if len(todo) == 0 {
 		return out, nil
 	}
-	fmt.Fprintf(a.out(), "learn: pre-clean of %d task(s) with %s (effort %s), %d at a time\n",
+	fmt.Fprintf(a.out(ctx), "learn: pre-clean of %d task(s) with %s (effort %s), %d at a time\n",
 		len(todo), l.ModelName(l.PrecleanModel), l.PrecleanEffort, cfg.Parallelism)
 	run, err := ls.get()
 	if err != nil {
@@ -192,7 +192,7 @@ func (a *App) precleanTask(ctx context.Context, run learnerRun, call learn.Call,
 		pt.Status, pt.Err = PrecleanFailed, err
 		// What it had is for another input, prompt, model or effort.
 		if derr := a.Store.DeleteLearnDigest(context.WithoutCancel(ctx), pt.TaskID); derr != nil {
-			a.warnf("learn: task %s: drop its old pre-clean: %v", pt.Task.Slug, derr)
+			a.warnf(ctx, "learn: task %s: drop its old pre-clean: %v", pt.Task.Slug, derr)
 		}
 	}
 	var res learn.PrecleanResult
@@ -306,9 +306,9 @@ var errNoAgyLearnAuth = errors.New("atl learn's analysis agent is Antigravity, w
 // learner login and are not passed: they need a credentials file, which
 // task containers get from the [sandbox] mounts, and the learner mounts
 // none of those.
-func (a *App) learnerAuth(agent harness.Name) (map[string]string, error) {
+func (a *App) learnerAuth(ctx context.Context, agent harness.Name) (map[string]string, error) {
 	if agent != harness.Antigravity {
-		return a.sandboxAuth()
+		return a.sandboxAuth(ctx)
 	}
 	vars := map[string]string{}
 	if key := os.Getenv("GEMINI_API_KEY"); key != "" {
@@ -354,7 +354,7 @@ func (a *App) startLearner(ctx context.Context, agent harness.Name) (learnerRun,
 	if _, err := a.checkDocker(ctx); err != nil {
 		return nil, nil, err
 	}
-	auth, err := a.learnerAuth(agent)
+	auth, err := a.learnerAuth(ctx, agent)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -370,7 +370,7 @@ func (a *App) startLearner(ctx context.Context, agent harness.Name) (learnerRun,
 			err = errors.Join(err, a.removeAgentContainer(ctx, a.learnerID()))
 		}
 		if err != nil {
-			a.warnf("learn: remove the learner's container %s: %v", sandbox.ContainerName(a.learnerID()), err)
+			a.warnf(ctx, "learn: remove the learner's container %s: %v", sandbox.ContainerName(a.learnerID()), err)
 		}
 	}
 	spec, err := a.learnerSpec(ctx, agent)

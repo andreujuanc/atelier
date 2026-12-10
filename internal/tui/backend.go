@@ -4,6 +4,7 @@ package tui
 
 import (
 	"context"
+	"io"
 	"os/exec"
 
 	"github.com/andreujuanc/atelier/internal/app"
@@ -36,9 +37,10 @@ type Backend interface {
 	Resume(ctx context.Context, ref string) (int, error)
 	// PlanStatus finds what moving the task to a status does
 	// (app.PlanStatus); it changes nothing. ChangeStatus carries the plan
-	// out (app.ChangeStatus).
+	// out (app.ChangeStatus), telling its steps and warnings to out
+	// (app.WithOut).
 	PlanStatus(ctx context.Context, ref string, to model.Status) (*app.StatusPlan, error)
-	ChangeStatus(ctx context.Context, p *app.StatusPlan, force bool) error
+	ChangeStatus(ctx context.Context, p *app.StatusPlan, force bool, out io.Writer) error
 	PR(ctx context.Context, ref string) ([]app.PRResult, error)
 	Recover(ctx context.Context) (int, error)
 	// LockWorktrees locks the open tasks' worktrees that are not, and
@@ -136,6 +138,10 @@ func (b appBackend) List(ctx context.Context) ([]app.TaskView, error) { return b
 func (b appBackend) ProjectNames() ([]string, error) { return project.List(b.Paths) }
 
 func (b appBackend) TaskDir(slug string) string { return b.Paths.TaskDir(slug) }
+
+func (b appBackend) ChangeStatus(ctx context.Context, p *app.StatusPlan, force bool, out io.Writer) error {
+	return b.App.ChangeStatus(app.WithOut(ctx, out), p, force)
+}
 
 func (b appBackend) SetupStatus(ctx context.Context) (app.SetupStatus, error) {
 	return b.App.SetupStatus(ctx), nil

@@ -98,9 +98,9 @@ func (a *App) RestartTask(ctx context.Context, ref string, force bool) (RestartR
 	}
 	if err == nil && n == 0 {
 		if res.Removed {
-			fmt.Fprintf(a.out(), "removed the container of %s (no live session); its next session starts in a new one\n", t.Slug)
+			fmt.Fprintf(a.out(ctx), "removed the container of %s (no live session); its next session starts in a new one\n", t.Slug)
 		} else {
-			fmt.Fprintf(a.out(), "%s has no container nor live session: nothing to restart\n", t.Slug)
+			fmt.Fprintf(a.out(ctx), "%s has no container nor live session: nothing to restart\n", t.Slug)
 		}
 	}
 	return res, err
@@ -226,7 +226,7 @@ func (a *App) restartTask(ctx context.Context, t *model.Task, force bool, verb s
 	if err != nil {
 		return n, true, fmt.Errorf("task %s: resume its sessions (r resumes them, or atl resume): %w", t.Slug, err)
 	}
-	fmt.Fprintf(a.out(), "restarted %d session(s) of %s\n", n, t.Slug)
+	fmt.Fprintf(a.out(ctx), "restarted %d session(s) of %s\n", n, t.Slug)
 	return n, true, nil
 }
 
@@ -661,7 +661,7 @@ func (a *App) claimForResume(ctx context.Context, t *model.Task, id int64) (mode
 		}
 		if s.ClaudeSessionID == "" {
 			err := a.Store.SetSessionState(ctx, id, model.StateEnded, a.now())
-			a.warnf("session %s of %s had not reported its conversation: ended, not resumed", sessionName(*s), t.Slug)
+			a.warnf(ctx, "session %s of %s had not reported its conversation: ended, not resumed", sessionName(*s), t.Slug)
 			return "", false, err
 		}
 		claimed, err := a.Store.ClaimFrom(ctx, id, from, a.now())

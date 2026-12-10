@@ -111,16 +111,17 @@ func RunContext(parent context.Context, a *app.App) error {
 	p := tea.NewProgram(m, tea.WithContext(ctx))
 
 	// Progress and warnings from the app would corrupt the screen: route
-	// them, in order, to the status line instead. Once the program has
-	// stopped they go to the previous writer.
+	// them, in order, to the status line instead, and those of a status
+	// change to its task's panel (sendOut). Once the program has stopped
+	// they go to the previous writer.
 	old := a.Out
 	fallback := old
 	if fallback == nil {
 		fallback = io.Discard
 	}
-	send, flush, stop := orderedSend(func(s string) { p.Send(warnMsg(s)) }, fallback)
-	a.Out = &lineWriter{send: send}
-	m.flushOut = flush
+	send, flush, stop := orderedSend(p.Send, fallback)
+	a.Out = &lineWriter{send: func(s string) { send(warnMsg(s), s) }}
+	m.sendOut, m.flushOut = send, flush
 
 	_, err = p.Run()
 	stop()
@@ -140,15 +141,17 @@ func RunContext(parent context.Context, a *app.App) error {
 	return err
 }
 
-// orderedSend returns send, which hands lines to deliver one at a time and
-// in order from a single goroutine, flush, which returns once every line
-// sent before it has been delivered (or stop was called), and stop. Lines
-// still queued when stop is called, and those sent after it, are written
-// to fallback instead, in order, and send then never blocks; deliver must
-// return once the consumer is gone (tea.Program.Send does after the
-// program stops).
-func orderedSend(deliver func(string), fallback io.Writer) (send func(string), flush func(), stop func()) {
+// orderedSend returns send, which hands messages to deliver one at a time
+// and in order from a single goroutine, flush, which returns once every
+// message sent before it has been delivered (or stop was called), and
+// stop. Each message comes with its text, line: the lines of the messages
+// still queued when stop is called, and of those sent after it, are
+// written to fallback instead, in order, and send then never blocks;
+// deliver must return once the consumer is gone (tea.Program.Send does
+// after the program stops).
+func orderedSend(deliver func(tea.Msg), fallback io.Writer) (send func(msg tea.Msg, line string), flush func(), stop func()) {
 	type item struct {
+		msg     tea.Msg
 		line    string
 		barrier chan struct{} // non-nil: a flush marker, closed when reached
 	}
@@ -188,15 +191,15 @@ func orderedSend(deliver func(string), fallback io.Writer) (send func(string), f
 			if it.barrier != nil {
 				close(it.barrier)
 			} else {
-				deliver(it.line)
+				deliver(it.msg)
 			}
 		}
 	}()
-	send = func(s string) {
+	send = func(msg tea.Msg, line string) {
 		mu.Lock()
 		defer mu.Unlock()
-		if !put(item{line: s}) {
-			fmt.Fprintln(fallback, s)
+		if !put(item{msg: msg, line: line}) {
+			fmt.Fprintln(fallback, line)
 		}
 	}
 	flush = func() {
@@ -388,8 +391,8 @@ func (b *trackedBackend) PlanStatus(ctx context.Context, ref string, to model.St
 	return tracked(b, func() (*app.StatusPlan, error) { return b.Backend.PlanStatus(ctx, ref, to) })
 }
 
-func (b *trackedBackend) ChangeStatus(ctx context.Context, p *app.StatusPlan, force bool) error {
-	return b.call(func() error { return b.Backend.ChangeStatus(ctx, p, force) })
+func (b *trackedBackend) ChangeStatus(ctx context.Context, p *app.StatusPlan, force bool, out io.Writer) error {
+	return b.call(func() error { return b.Backend.ChangeStatus(ctx, p, force, out) })
 }
 
 func (b *trackedBackend) PR(ctx context.Context, ref string) ([]app.PRResult, error) {

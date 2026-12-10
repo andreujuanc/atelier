@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -143,7 +144,7 @@ func TestPruneClaudeDirPastUnreadableDir(t *testing.T) {
 	}
 	t.Cleanup(func() { os.Chmod(locked, 0o700) })
 
-	a.pruneClaudeDir(task)
+	a.pruneClaudeDir(context.Background(), task)
 	if _, err := os.Lstat(link); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("symlink left in projects/: %v", err)
 	}
@@ -184,7 +185,7 @@ func TestPruneClaudeDirKeepsHistory(t *testing.T) {
 		if err := os.WriteFile(other, []byte("{}"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		a.pruneClaudeDir(task)
+		a.pruneClaudeDir(context.Background(), task)
 		_, err := os.Lstat(hist)
 		if c.link && !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("%s: symlinked history.jsonl kept: %v", c.slug, err)

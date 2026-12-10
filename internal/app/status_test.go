@@ -109,7 +109,8 @@ func TestPlanStatus(t *testing.T) {
 
 // TestClose: a close ends the task's sessions and deletes its worktrees,
 // its branch in each rw repo, its task dir and, of its Claude dir, all but
-// the transcripts; its port offset is free again.
+// the transcripts; its port offset is free again. Its steps go to the
+// writer WithOut gave it, not to App.Out.
 func TestClose(t *testing.T) {
 	e := newTaskEnv(t)
 	ctx := context.Background()
@@ -141,7 +142,8 @@ func TestClose(t *testing.T) {
 	}
 	e.app.Out.(*bytes.Buffer).Reset()
 
-	if err := e.app.setStatus(ctx, task.Slug, model.StatusDone, false); err != nil {
+	var steps bytes.Buffer
+	if err := e.app.setStatus(WithOut(ctx, &steps), task.Slug, model.StatusDone, false); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := e.app.Store.GetTask(ctx, task.ID); got.Status != model.StatusDone {
@@ -167,8 +169,8 @@ func TestClose(t *testing.T) {
 	if entries, err := os.ReadDir(claude); err != nil || len(entries) != 1 || !exists(transcript) {
 		t.Errorf("Claude dir: %v, %v", entries, err)
 	}
-	if out := e.outString(); out != "x: end its sessions\nx: delete its worktrees and branch atl/x\nx: delete its task dir\n" {
-		t.Errorf("output %q", out)
+	if out := e.outString(); steps.String() != "x: end its sessions\nx: delete its worktrees and branch atl/x\nx: delete its task dir\n" || out != "" {
+		t.Errorf("steps %q, App.Out %q", steps.String(), out)
 	}
 	other, err := e.app.NewTask(ctx, NewTaskOpts{Title: "next", NoFetch: true, Repos: []RepoArg{{"docs", model.ModeRO}}})
 	if err != nil {

@@ -225,11 +225,11 @@ func (a *App) pinOrigins(ctx context.Context, t *model.Task) error {
 // with the sandbox on or off (a task may have written the clone's config
 // either way, and the plan is for the sandbox to be the only mode).
 func (a *App) fetchOrigin(ctx context.Context, name, dir string) error {
-	o, err := a.remoteOrigin(ctx, name, dir, "fetch", a.out())
+	o, err := a.remoteOrigin(ctx, name, dir, "fetch", a.out(ctx))
 	if err == nil {
 		err = gitx.FetchOrigin(ctx, dir, o, nil)
 	}
-	return a.noteRefusal(name, "git fetch", err)
+	return a.noteRefusal(ctx, name, "git fetch", err)
 }
 
 // addWorktree is gitx.AddWorktree for repo name (canonical clone at repo),
@@ -239,7 +239,7 @@ func (a *App) addWorktree(ctx context.Context, name, repo, wt, branch, start, lo
 	if err == nil {
 		err = gitx.AddWorktree(ctx, repo, wt, branch, start, o, lock)
 	}
-	return a.noteRefusal(name, "git worktree add", err)
+	return a.noteRefusal(ctx, name, "git worktree add", err)
 }
 
 // addBranchWorktree is gitx.AddBranchWorktree for repo name (canonical
@@ -249,20 +249,20 @@ func (a *App) addBranchWorktree(ctx context.Context, name, repo, wt, branch, loc
 	if err == nil {
 		err = gitx.AddBranchWorktree(ctx, repo, wt, branch, o, lock)
 	}
-	return a.noteRefusal(name, "git worktree add", err)
+	return a.noteRefusal(ctx, name, "git worktree add", err)
 }
 
 // noteRefusal makes sure the user hears of a git command atl refused to run
 // (err is a *gitx.RefusedError: a setting in the repo's own config would
 // have made git run a program or go elsewhere): a warning on Out, and a
 // line in Paths.RefusalLog, which no task container sees. It returns err.
-func (a *App) noteRefusal(repo, what string, err error) error {
+func (a *App) noteRefusal(ctx context.Context, repo, what string, err error) error {
 	var re *gitx.RefusedError
 	if !errors.As(err, &re) {
 		return err
 	}
 	log := a.Paths.RefusalLog()
-	a.warnf("repo %s: atl did not run %s: %s; `atl doctor` lists such settings (logged in %s)", repo, what, re.Hazard, log)
+	a.warnf(ctx, "repo %s: atl did not run %s: %s; `atl doctor` lists such settings (logged in %s)", repo, what, re.Hazard, log)
 	line := fmt.Sprintf("%s repo %s: refused %s in %s: %s\n", a.now().UTC().Format(time.RFC3339), repo, what, re.Dir, re.Hazard)
 	if err := a.Paths.EnsureStateDir(); err == nil {
 		if f, err := os.OpenFile(log, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600); err == nil {

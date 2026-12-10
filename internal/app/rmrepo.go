@@ -84,7 +84,7 @@ func (a *App) removeRepoLocked(ctx context.Context, id int64, name string, force
 		for _, w := range removed {
 			a.cleanupBranch(ctx, w.name, w.repo, t.Branch)
 			if ok, _ := gitx.RefExists(ctx, w.repo, "refs/remotes/origin/"+t.Branch); ok {
-				fmt.Fprintf(a.out(), "origin of %s still has branch %s: atl add of %s to %s refuses to take it over\n",
+				fmt.Fprintf(a.out(ctx), "origin of %s still has branch %s: atl add of %s to %s refuses to take it over\n",
 					w.name, t.Branch, w.name, t.Slug)
 			}
 		}
@@ -94,9 +94,9 @@ func (a *App) removeRepoLocked(ctx context.Context, id int64, name string, force
 	// above).
 	nt := *t
 	nt.Repos = slices.DeleteFunc(slices.Clone(t.Repos), func(x model.TaskRepo) bool { return x.Name == name })
-	a.writeRepoFiles(&nt, name, "removed")
+	a.writeRepoFiles(ctx, &nt, name, "removed")
 	if err := a.Store.RemoveTaskRepo(ctx, t.ID, name); err != nil {
-		a.writeRepoFiles(t, name, "not removed")
+		a.writeRepoFiles(ctx, t, name, "not removed")
 		switch {
 		case errors.Is(err, store.ErrNotFound):
 			return nil, fmt.Errorf("task %s no longer has repo %s", t.Slug, name)
@@ -110,7 +110,7 @@ func (a *App) removeRepoLocked(ctx context.Context, id int64, name string, force
 	} else {
 		t = &nt
 	}
-	fmt.Fprintf(a.out(), "removed %s (%s) from %s\n", name, r.Mode, t.Slug)
+	fmt.Fprintf(a.out(ctx), "removed %s (%s) from %s\n", name, r.Mode, t.Slug)
 	return t, nil
 }
 
@@ -120,11 +120,11 @@ func (a *App) removeRepoLocked(ctx context.Context, id int64, name string, force
 // (rewriteOwnInstructions) and the links to the ro repos (refreshROLinks).
 // As for atl rename, none of them is created, nor the task dir: the next
 // launch writes what is missing. Failures are warnings.
-func (a *App) writeRepoFiles(t *model.Task, name, what string) {
+func (a *App) writeRepoFiles(ctx context.Context, t *model.Task, name, what string) {
 	if err := a.rewriteOwnInstructions(t); err != nil {
-		a.warnf("repo %s %s but the task's instructions not updated: %v", name, what, err)
+		a.warnf(ctx, "repo %s %s but the task's instructions not updated: %v", name, what, err)
 	}
-	a.refreshROLinks(t)
+	a.refreshROLinks(ctx, t)
 }
 
 // checkRemoveNames refuses what task t itself refuses of removing names

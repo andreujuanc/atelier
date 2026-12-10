@@ -573,11 +573,42 @@ func (m *Model) infoLines(t *app.TaskView, w int) []string {
 	if d := clean(firstLine(task.Description)); d != "" {
 		kv("desc", d)
 	}
+	if c := m.changes[task.ID]; c != nil {
+		out = append(out, m.changeLines(c, w)...)
+	}
 
 	add(rule("Repos", w))
 	out = append(out, m.repoLines(task, w)...)
 	add(rule("Sessions", w))
 	out = append(out, m.sessionLines(t.Sessions, w)...)
+	return out
+}
+
+// changeLines renders c, a task's last status change, at width w for the
+// details pane: the steps and warnings it told, then a spinner while it
+// runs, else how it ended (its error whole).
+func (m *Model) changeLines(c *statusChange, w int) []string {
+	out := []string{rule("Status → "+string(c.to), w)}
+	add := func(s string, st lipgloss.Style) {
+		for _, l := range wrapText(clean(s), max(w-1, 1), max(w-1, 1), st) {
+			out = append(out, " "+l)
+		}
+	}
+	for _, l := range c.lines {
+		st := dimStyle
+		if strings.HasPrefix(l, "warning:") {
+			st = warnStyle
+		}
+		add(l, st)
+	}
+	switch {
+	case !c.done:
+		add(m.spinner()+" changing…", keyStyle)
+	case c.err != nil:
+		add("✗ "+c.err.Error(), errStyle)
+	default:
+		add("✓ changed", okStyle)
+	}
 	return out
 }
 
@@ -798,25 +829,21 @@ func (m *Model) statusLine(w int) string {
 // confirmWrap is the widest the confirm dialog's text runs.
 const confirmWrap = 72
 
-// lines renders the confirm dialog's text (width w, height h).
+// lines renders the confirm dialog's text (width w, height h): its box
+// and the hint under it stay at the bottom; a text too long for the rest
+// scrolls (scroll, kept in range here), a line saying where it is.
 func (c *confirmState) lines(w, h int) []string {
 	if w <= 0 || h <= 0 {
 		return nil
 	}
 	wrap := func(s string, st lipgloss.Style) []string { return wrapText(s, min(w, confirmWrap), w, st) }
 	var blocks [][]string
-	tick, dirty := "Confirm", "There is work that is not committed or not pushed. It will be deleted."
+	dirty := "There is work that is not committed or not pushed. It will be deleted."
 	if c.rm != nil {
 		head, what := c.rm.removeText()
 		blocks = append(blocks, wrap(head, titleStyle), wrap(what, lipgloss.NewStyle()))
-		tick, dirty = "Remove it", "There are uncommitted changes. They will be deleted."
-		if len(c.rm.repos) > 1 {
-			tick = "Remove them"
-		}
+		dirty = "There are uncommitted changes. They will be deleted."
 	} else {
-		if c.dirty {
-			tick = "Delete these changes"
-		}
 		var what []string
 		for _, l := range c.plan.Lines() {
 			what = append(what, wrap("• "+clean(l), lipgloss.NewStyle())...)
@@ -829,19 +856,29 @@ func (c *confirmState) lines(w, h int) []string {
 	if c.dirty {
 		blocks = append(blocks, wrap(dirty, errStyle.Bold(true)))
 	}
-	last := []string{trunc(checkbox(c.ticked, tick), w)}
-	if c.unticked {
-		last = append(last, wrap("Tick the box with space to confirm.", markStyle)...)
+	var foot []string
+	if tick := c.tick(); tick != "" {
+		foot = append(foot, trunc(checkbox(c.ticked, tick), w))
+		if c.unticked {
+			foot = append(foot, wrap("Tick the box with space to confirm.", markStyle)...)
+		}
 	}
-	blocks = append(blocks, last)
-	out := joinBlocks(blocks, true)
-	if len(out) > h {
-		out = joinBlocks(blocks, false)
+	blocks = append(blocks, foot)
+	for _, sep := range []bool{true, false} {
+		if out := joinBlocks(blocks, sep); len(out) <= h {
+			return out
+		}
 	}
-	if len(out) > h {
-		out = out[len(out)-h:] // keep the box visible on very short terminals
+	text := joinBlocks(blocks[:len(blocks)-1], false)
+	room := h - len(foot) - 1 // the line that says where the text is
+	if room < 1 {
+		out := append(text, foot...)
+		return out[len(out)-h:]
 	}
-	return out
+	c.scroll = max(min(c.scroll, len(text)-room), 0)
+	end := c.scroll + room
+	at := dimStyle.Render(trunc(fmt.Sprintf("↑/↓ %d-%d of %d", c.scroll+1, end, len(text)), w))
+	return append(append(text[c.scroll:end:end], at), foot...)
 }
 
 // joinBlocks joins a dialog's blocks of lines, the empty ones skipped,
@@ -1044,7 +1081,10 @@ func (m *Model) helpLine(w int) string {
 		items = []helpItem{{"", "new title for " + clean(m.renameSlug) + " (slug, branch and dirs stay)"},
 			{"enter", "save"}, {"esc", "cancel"}}
 	case modeConfirm:
-		items = []helpItem{{"space", "tick/untick"}, {"enter", "confirm (box ticked)"}, {"esc/n", "cancel"}}
+		items = []helpItem{{"enter", "confirm"}, {"esc/n", "cancel"}}
+		if m.confirm != nil && m.confirm.tick() != "" {
+			items = []helpItem{{"space", "tick/untick"}, {"enter", "confirm (box ticked)"}, {"esc/n", "cancel"}}
+		}
 	case modeRestart:
 		items = []helpItem{{"space", "tick/untick"}, {"enter", "force restart (box ticked)"}, {"esc/n", "cancel"}}
 	case modeLearnings:

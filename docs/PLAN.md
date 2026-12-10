@@ -582,7 +582,8 @@ Task reference `<task>` = slug, numeric id, or unique slug prefix. Exit codes: 0
 - Repo picker (new-task form and `a`): list of `App.AvailableRepos`, type to filter, space cycles none→rw→ro (on a repo already in the task: only ro, toggling an upgrade to rw), enter confirms, esc clears filter then cancels; project repos preselected.
 - Keys: `n` new (form: title, project, repos via picker, description, backlog toggle), `enter` open (`App.OpenOrChoose`;
   attach cmd → tea.ExecProcess; choices → session picker), `s` new session, `r` resume, `d` done / `c` cancel (close), `p` pr, `D` diff (ExecProcess `$PAGER`), `1-5` set status (`AllStatuses` order; `PlanStatus`, a confirm dialog when it stops or deletes anything, with a
-  "Delete these changes" tick box when the close loses work, then `ChangeStatus`), `a` add or remove repos of the selected task (picker; space cycles),
+  "Delete these changes" tick box when the close loses work, then `ChangeStatus` in the background: its steps and warnings
+  (`app.WithOut`), then how it ended, in the details pane), `a` add or remove repos of the selected task (picker; space cycles),
   `m` notes editor (below), `t` rename (single-line input prefilled with the title: enter → `App.Rename` (async, task busy),
   esc cancels; empty/too long → error shown, input stays open; CharLimit = model.MaxTitleLen; submitted as prefilled (the
   input's value right after SetValue, i.e. a legacy over-long title as cut by CharLimit) or normalising to the current

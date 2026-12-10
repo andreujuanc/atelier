@@ -136,7 +136,7 @@ func (a *App) sandboxSpecFor(ctx context.Context, t *model.Task, img *launchImag
 		}
 		git := filepath.Join(repo, ".git")
 		if fi, err := os.Stat(git); err != nil || !fi.IsDir() {
-			a.warnf("repo %s: %s is not a directory; git will not work for it in the task container", r.Name, git)
+			a.warnf(ctx, "repo %s: %s is not a directory; git will not work for it in the task container", r.Name, git)
 			continue
 		}
 		same(git, false)
@@ -209,11 +209,11 @@ const composeVar = "COMPOSE_PROJECT_NAME"
 // project (or of a repo, whose directory name compose would take) would
 // otherwise collide on every name. A project that sets the variable gets
 // one warning per atl process.
-func (a *App) composeEnv(t *model.Task, env map[string]string) {
+func (a *App) composeEnv(ctx context.Context, t *model.Task, env map[string]string) {
 	ns := sandbox.ComposeProject(a.sandboxID(t))
 	if v, ok := env[composeVar]; ok && v != ns {
 		if _, warned := a.composeWarned.LoadOrStore(t.Project, true); !warned {
-			a.warnf("project %s sets %s=%s; sandboxed tasks use their own (%s for task %s): the Docker gate allows names only in it",
+			a.warnf(ctx, "project %s sets %s=%s; sandboxed tasks use their own (%s for task %s): the Docker gate allows names only in it",
 				t.Project, composeVar, v, ns, t.Slug)
 		}
 	}
@@ -227,7 +227,7 @@ func (a *App) composeEnv(t *model.Task, env map[string]string) {
 // made or replaced on a guess.
 func (a *App) taskImage(ctx context.Context, t *model.Task) (image, from string, err error) {
 	if pr, err := a.taskProject(t); err != nil {
-		a.warnf("%v; using the default task image", err)
+		a.warnf(ctx, "%v; using the default task image", err)
 	} else if pr != nil && pr.Image != "" {
 		return pr.Image, "project " + t.Project, nil
 	}
@@ -431,7 +431,7 @@ func (a *App) ensureContainer(ctx context.Context, t *model.Task, img *launchIma
 	// Other tasks' containers mount the clones' .git too: a prune there
 	// must keep this task's worktrees.
 	if err := a.worktreeProblems([]model.Task{*t}, true); err != nil {
-		a.warnf("%v", err)
+		a.warnf(ctx, "%v", err)
 	}
 	startGate := a.StartGate
 	if startGate == nil {
@@ -481,7 +481,7 @@ func (a *App) ensureContainer(ctx context.Context, t *model.Task, img *launchIma
 		}
 		return a.docker()(ctx, args...)
 	}
-	container, stale, err := a.ensureAgentContainer(ctx, run, spec, busy, func() error { return a.seedClaudeDir(t) },
+	container, stale, err := a.ensureAgentContainer(ctx, run, spec, busy, func() error { return a.seedClaudeDir(ctx, t) },
 		func() error { return missingImage(spec.Image, from) }, "task container")
 	if err != nil {
 		return "", err
@@ -490,7 +490,7 @@ func (a *App) ensureContainer(ctx context.Context, t *model.Task, img *launchIma
 		a.CleanImages(ctx)
 	}
 	if stale {
-		a.warnf("task %s: its container predates a change (repos, a rebuilt image, atl paths or environment, an Antigravity login, or $%s); it is replaced at a later session start once nothing runs in it, or now (restarting its sessions) with %s",
+		a.warnf(ctx, "task %s: its container predates a change (repos, a rebuilt image, atl paths or environment, an Antigravity login, or $%s); it is replaced at a later session start once nothing runs in it, or now (restarting its sessions) with %s",
 			t.Slug, sandbox.MountsVar, a.restartHint(t))
 	}
 	return container, nil
@@ -603,7 +603,7 @@ func (a *App) killSessionProcs(ctx context.Context, t *model.Task, id int64) {
 		_, err = a.docker()(ctx, sandbox.KillSessionArgs(c.ID, id)...)
 	}
 	if err != nil && !noContainer(err) {
-		a.warnf("task %s: end what session %d left running in its container: %v", t.Slug, id, err)
+		a.warnf(ctx, "task %s: end what session %d left running in its container: %v", t.Slug, id, err)
 	}
 }
 

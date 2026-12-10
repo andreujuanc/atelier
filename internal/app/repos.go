@@ -260,7 +260,7 @@ func (a *App) addRepoLocked(ctx context.Context, id int64, name string, mode mod
 	}
 
 	// Rewrite what the task's sessions are told so it lists the new repo.
-	a.writeRepoFiles(t, name, "added")
+	a.writeRepoFiles(ctx, t, name, "added")
 	msg := fmt.Sprintf("added %s (%s) to %s", name, mode, t.Slug)
 	if upgrade {
 		msg = fmt.Sprintf("upgraded %s to rw in %s", name, t.Slug)
@@ -268,7 +268,7 @@ func (a *App) addRepoLocked(ctx context.Context, id int64, name string, mode mod
 	if mode == model.ModeRW {
 		msg += ": worktree at " + wt
 	}
-	fmt.Fprintln(a.out(), msg)
+	fmt.Fprintln(a.out(ctx), msg)
 	// No session can have started since the addNeedsRestart check above:
 	// the caller holds the launch lock exclusive (lockLaunches).
 	return t, nil
@@ -320,7 +320,7 @@ func (a *App) undoWorktree(ctx context.Context, name, wt, branch string, removeW
 	repo := a.Paths.RepoPath(name)
 	if removeWT {
 		if err := gitx.RemoveWorktree(bg, repo, wt, true); err != nil {
-			a.warnf("rollback: remove worktree %s: %v", wt, err)
+			a.warnf(ctx, "rollback: remove worktree %s: %v", wt, err)
 		}
 	}
 	if !deleteBranch {
@@ -328,7 +328,7 @@ func (a *App) undoWorktree(ctx context.Context, name, wt, branch string, removeW
 	}
 	if _, err := gitx.RevParse(bg, repo, "refs/heads/"+branch); err == nil {
 		if derr := gitx.DeleteBranch(bg, repo, branch); derr != nil {
-			a.warnf("rollback: delete branch %s in %s: %v", branch, name, derr)
+			a.warnf(ctx, "rollback: delete branch %s in %s: %v", branch, name, derr)
 		}
 	}
 }
@@ -409,7 +409,7 @@ func (a *App) undoKilledAdd(ctx context.Context, t *model.Task, name string, mod
 	if dirty, err := gitx.IsDirty(ctx, wt); err != nil || dirty {
 		return nil
 	}
-	fmt.Fprintf(a.out(), "repo %s: removing %s and branch %s, left by an add that did not finish\n", name, wt, t.Branch)
+	fmt.Fprintf(a.out(ctx), "repo %s: removing %s and branch %s, left by an add that did not finish\n", name, wt, t.Branch)
 	if err := gitx.RemoveWorktree(ctx, repo, wt, false); err != nil {
 		return fmt.Errorf("repo %s: remove the worktree an unfinished add left: %w", name, err)
 	}

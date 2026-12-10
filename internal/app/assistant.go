@@ -106,13 +106,13 @@ func (a *App) Assistant(ctx context.Context, taskRef string) (attach *exec.Cmd, 
 			if !alive {
 				return nil, "", fmt.Errorf("assistant: %w", err)
 			}
-			a.warnf("assistant: %v (attaching to the assistant that runs)", err)
+			a.warnf(ctx, "assistant: %v (attaching to the assistant that runs)", err)
 		}
 	}
 	if alive {
 		if len(prompt) > 0 {
 			if err := a.Tmux.SetBuffer(ctx, prompt[0]); err != nil {
-				a.warnf("assistant: %v", err)
+				a.warnf(ctx, "assistant: %v", err)
 			} else {
 				hint = fmt.Sprintf("assistant already running: press %s ] to paste %q",
 					a.Tmux.PrefixKey(ctx), prompt[0])
@@ -139,7 +139,7 @@ func (a *App) Assistant(ctx context.Context, taskRef string) (attach *exec.Cmd, 
 		// As for a task session (see launch): the token by name, from the
 		// window's own environment (SecretEnv); docker exec once the
 		// terminal is attached (the caller attaches right away).
-		if auth, err = a.sandboxAuth(); err != nil {
+		if auth, err = a.sandboxAuth(ctx); err != nil {
 			return nil, "", fmt.Errorf("assistant: %w", err)
 		}
 		argv = sandbox.WindowArgv(true, a.sandboxArgv(container, dir, env, auth, argv))
@@ -268,7 +268,7 @@ func (a *App) ensureAssistantSandbox(ctx context.Context, busy bool) (string, er
 		return "", err
 	}
 	seed := func() error {
-		return a.seedClaudeDirAt(a.Paths.AssistantClaudeDir(), []string{a.Paths.AssistantDir()}, "the assistant")
+		return a.seedClaudeDirAt(ctx, a.Paths.AssistantClaudeDir(), []string{a.Paths.AssistantDir()}, "the assistant")
 	}
 	container, stale, err := a.ensureAgentContainer(ctx, a.docker(), spec, func(bool) bool { return busy }, seed,
 		func() error { return assistantImageMissing(spec.Image) }, "the assistant's container")
@@ -276,7 +276,7 @@ func (a *App) ensureAssistantSandbox(ctx context.Context, busy bool) (string, er
 		return "", err
 	}
 	if stale {
-		a.warnf("the assistant's container predates a change (image, paths, $HOME, $LANG, $LC_ALL, $TZ or $ATL_CONTEXT); it is replaced once the assistant is closed")
+		a.warnf(ctx, "the assistant's container predates a change (image, paths, $HOME, $LANG, $LC_ALL, $TZ or $ATL_CONTEXT); it is replaced once the assistant is closed")
 	}
 	return container, nil
 }
@@ -461,7 +461,7 @@ func (a *App) leaveAssistantContainer(ctx context.Context, dir string) error {
 	sandbox.Stop(a.Paths.AssistantRunDir())
 	moved, q, err := a.quarantineAssistant(dir)
 	if len(moved) > 0 {
-		a.warnf("assistant: moved %s of %s to %s: its container could have written them, and next to atl they would act on the host",
+		a.warnf(ctx, "assistant: moved %s of %s to %s: its container could have written them, and next to atl they would act on the host",
 			strings.Join(moved, ", "), dir, q)
 	}
 	if err != nil {

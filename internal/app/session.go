@@ -117,7 +117,7 @@ func (a *App) activate(ctx context.Context, t *model.Task) error {
 		return err
 	}
 	t.Status = model.StatusActive
-	fmt.Fprintf(a.out(), "task %s moved from backlog to active\n", t.Slug)
+	fmt.Fprintf(a.out(ctx), "task %s moved from backlog to active\n", t.Slug)
 	return nil
 }
 
@@ -155,7 +155,7 @@ func (a *App) launch(ctx context.Context, t *model.Task, s *model.Session, dir, 
 	if err != nil {
 		return "", err
 	}
-	if err := a.prepareTaskDir(t, h); err != nil {
+	if err := a.prepareTaskDir(ctx, t, h); err != nil {
 		return "", fmt.Errorf("prepare task dir: %w", err)
 	}
 	// Its settings as atelier.toml has them now: an edit (atl harness
@@ -164,7 +164,7 @@ func (a *App) launch(ctx context.Context, t *model.Task, s *model.Session, dir, 
 	if err != nil {
 		return "", err
 	}
-	env := a.launchEnv(t, s, settings.Env)
+	env := a.launchEnv(ctx, t, s, settings.Env)
 	ro := a.roPaths(t)
 	if h.Name() == harness.Antigravity {
 		// agy runs its commands in the first of its workspace dirs in
@@ -186,7 +186,7 @@ func (a *App) launch(ctx context.Context, t *model.Task, s *model.Session, dir, 
 	var auth map[string]string
 	if a.Sandbox != nil && h.Name() == harness.Claude {
 		// Before the container starts: without a token nothing is started.
-		if auth, err = a.sandboxAuth(); err != nil {
+		if auth, err = a.sandboxAuth(ctx); err != nil {
 			return "", fmt.Errorf("sandbox: %w", err)
 		}
 	}
@@ -426,7 +426,7 @@ func (a *App) resumeClaimed(ctx context.Context, t *model.Task, id int64, dir st
 	// after the launch so that, when the dead window was the tmux session's
 	// only one, the tmux session survives.
 	if kerr := a.killSessionWindows(bg, id, win); kerr != nil {
-		a.warnf("session %d: kill old windows: %v", id, kerr)
+		a.warnf(ctx, "session %d: kill old windows: %v", id, kerr)
 	}
 	if err := a.Store.SetSessionLaunch(bg, id, win, s.Name); err != nil {
 		return "", fmt.Errorf("record window %s: %w", win, err)
@@ -457,7 +457,7 @@ func (a *App) Open(ctx context.Context, ref, harnessName string) (*exec.Cmd, err
 	}
 	ignored := func(why string) {
 		if harnessName != "" {
-			a.warnf("--harness ignored: task %s %s (--new starts a new session)", t.Slug, why)
+			a.warnf(ctx, "--harness ignored: task %s %s (--new starts a new session)", t.Slug, why)
 		}
 	}
 	live, err := a.hasLiveWindow(ctx, t, name)
@@ -475,7 +475,7 @@ func (a *App) Open(ctx context.Context, ref, harnessName string) (*exec.Cmd, err
 	for _, s := range sessions {
 		if s.State == model.StateStopped && s.ClaudeSessionID != "" {
 			if _, err := a.resumeStopped(ctx, t); err != nil {
-				fmt.Fprintf(a.out(), "warning: %v\n", err)
+				fmt.Fprintf(a.out(ctx), "warning: %v\n", err)
 			}
 			break
 		}

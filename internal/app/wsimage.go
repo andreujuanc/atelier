@@ -139,7 +139,7 @@ func (a *App) CleanImages(ctx context.Context) {
 	out, err := a.docker()(ctx, "image", "ls", "--no-trunc", "--quiet", "--filter", "dangling=true",
 		"--filter", "label="+image.TaskLayerLabel+"=1", "--filter", "label="+image.WorkspaceLabel+"="+a.imageSuffix())
 	if err != nil {
-		a.warnf("list the old task images of workspace %s: %s", a.appliedWorkspace(), cleanLine(err.Error()))
+		a.warnf(ctx, "list the old task images of workspace %s: %s", a.appliedWorkspace(), cleanLine(err.Error()))
 		return
 	}
 	cands := strings.Fields(out)
@@ -148,13 +148,13 @@ func (a *App) CleanImages(ctx context.Context) {
 	}
 	used, err := a.imagesInUse(ctx)
 	if err != nil {
-		a.warnf("old task images of workspace %s are kept: cannot tell which ones containers use: %s", a.appliedWorkspace(), cleanLine(err.Error()))
+		a.warnf(ctx, "old task images of workspace %s are kept: cannot tell which ones containers use: %s", a.appliedWorkspace(), cleanLine(err.Error()))
 		return
 	}
 	for _, id := range unusedImages(cands, used) {
 		_, err := a.docker()(ctx, "image", "rm", id)
 		if err != nil && !sandbox.IsNoSuch(err) && !strings.Contains(strings.ToLower(err.Error()), "conflict") {
-			a.warnf("remove an old task image of workspace %s (%.19s): %s", a.appliedWorkspace(), id, cleanLine(err.Error()))
+			a.warnf(ctx, "remove an old task image of workspace %s (%.19s): %s", a.appliedWorkspace(), id, cleanLine(err.Error()))
 		}
 	}
 }

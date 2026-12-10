@@ -127,12 +127,13 @@ func TestReopenKeepsWork(t *testing.T) {
 
 	task, head := closedAsOld("kept branch", false)
 	e.app.Out.(*bytes.Buffer).Reset()
-	if err := e.app.setStatus(ctx, task.Slug, model.StatusReview, false); err != nil {
+	var steps bytes.Buffer
+	if err := e.app.setStatus(WithOut(ctx, &steps), task.Slug, model.StatusReview, false); err != nil {
 		t.Fatal(err)
 	}
 	reopened(t, e, task.Slug, model.StatusReview, head)
-	if out := e.app.Out.(*bytes.Buffer).String(); !strings.Contains(out, "repo api: branch atl/kept-branch is still there") {
-		t.Errorf("output: %q", out)
+	if out := steps.String(); !strings.Contains(out, "repo api: branch atl/kept-branch is still there") || e.outString() != "" {
+		t.Errorf("steps %q, App.Out %q", out, e.outString())
 	}
 
 	task, head = closedAsOld("kept worktree", true)

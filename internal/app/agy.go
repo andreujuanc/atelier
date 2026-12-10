@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -124,11 +125,11 @@ func userAgyDir() string {
 
 // prepareAgy writes what an Antigravity window of t needs in the task dir
 // (.agents/hooks.json) and in its config dir (seedAgyDir).
-func (a *App) prepareAgy(t *model.Task) error {
+func (a *App) prepareAgy(ctx context.Context, t *model.Task) error {
 	if err := gen.WriteAgyHooks(a.Paths.TaskDir(t.Slug), a.hookBin()); err != nil {
 		return err
 	}
-	return a.seedAgyDir(t)
+	return a.seedAgyDir(ctx, t)
 }
 
 // seedAgyDir prepares agy's config dir for a window of t. With the sandbox
@@ -150,7 +151,7 @@ func (a *App) prepareAgy(t *model.Task) error {
 // agy asks there whether to trust the task dir (as Claude Code does on the
 // host), so that hooks a task wrote into its .agents/hooks.json while it
 // was sandboxed never run on the host unasked.
-func (a *App) seedAgyDir(t *model.Task) error {
+func (a *App) seedAgyDir(ctx context.Context, t *model.Task) error {
 	taskDir := a.Paths.TaskDir(t.Slug)
 	if a.Sandbox == nil {
 		return nil
@@ -178,7 +179,7 @@ func (a *App) seedAgyDir(t *model.Task) error {
 	userSettings, err := a.userAgySettings(user)
 	if err != nil {
 		// The task keeps the copy it has.
-		a.warnf("%s: copy the settings of your Antigravity config: %v", who, err)
+		a.warnf(ctx, "%s: copy the settings of your Antigravity config: %v", who, err)
 	} else if err := mergeUserAgySettings(d, settings, userSettings); err != nil {
 		return fmt.Errorf("%s: Antigravity config dir: %w", who, err)
 	}
@@ -226,9 +227,9 @@ func (a *App) seedAgyDir(t *model.Task) error {
 			return fmt.Errorf("%s: Antigravity onboarding: %w", who, err)
 		}
 	}
-	a.seedAgyUser(d, user, who)
+	a.seedAgyUser(ctx, d, user, who)
 	if err := a.seedAgyProject(d); err != nil {
-		a.warnf("%s: copy the project files of Antigravity's login: %v", who, err)
+		a.warnf(ctx, "%s: copy the project files of Antigravity's login: %v", who, err)
 	}
 	return nil
 }

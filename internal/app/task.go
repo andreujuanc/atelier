@@ -95,8 +95,10 @@ func (a *App) repoInfos(t *model.Task) []gen.RepoInfo {
 	return out
 }
 
-func (a *App) warnf(format string, args ...any) {
-	fmt.Fprintf(a.out(), "warning: "+format+"\n", args...)
+// warnf tells a warning where a call made with ctx tells its progress
+// (out).
+func (a *App) warnf(ctx context.Context, format string, args ...any) {
+	fmt.Fprintf(a.out(ctx), "warning: "+format+"\n", args...)
 }
 
 // mergeRepos combines the project's repos with opts.Repos: a --repo with the
@@ -362,13 +364,13 @@ func (a *App) taskBase(ctx context.Context, r *model.TaskRepo, base string, fetc
 			return err
 		}
 		if warn {
-			a.warnf("repo %s has no origin remote; branching from local %s (%s)", r.Name, branch, textutil.ShortSHA(commit))
+			a.warnf(ctx, "repo %s has no origin remote; branching from local %s (%s)", r.Name, branch, textutil.ShortSHA(commit))
 		}
 		r.BaseBranch, r.BaseCommit, r.BaseLocal = branch, commit, true
 		return nil
 	}
 	if fetch {
-		fmt.Fprintf(a.out(), "fetching %s...\n", r.Name)
+		fmt.Fprintf(a.out(ctx), "fetching %s...\n", r.Name)
 		if err := a.fetchOrigin(ctx, r.Name, path); err != nil {
 			return fmt.Errorf("repo %s: %w", r.Name, err)
 		}
@@ -394,7 +396,7 @@ func (a *App) populateTaskDir(ctx context.Context, t *model.Task) error {
 	}
 	if _, err := a.buildTaskDir(ctx, t, plan, false); err != nil {
 		if rerr := a.Store.DeleteTask(context.WithoutCancel(ctx), t.ID); rerr != nil {
-			a.warnf("rollback: delete task row %s: %v", t.Slug, rerr)
+			a.warnf(ctx, "rollback: delete task row %s: %v", t.Slug, rerr)
 		}
 		return err
 	}
@@ -433,7 +435,7 @@ func (a *App) buildTaskDir(ctx context.Context, t *model.Task, plan []rwCheckout
 		}
 		if madeDir {
 			if rerr := os.RemoveAll(dir); rerr != nil {
-				a.warnf("rollback: remove %s: %v", dir, rerr)
+				a.warnf(ctx, "rollback: remove %s: %v", dir, rerr)
 			}
 		}
 	}
@@ -577,7 +579,7 @@ func (a *App) Rename(ctx context.Context, ref, title string) (*model.Task, error
 	}
 	if t.Status.Open() {
 		if err := a.rewriteClaudeMD(ctx, t.ID); err != nil {
-			a.warnf("task %s renamed but CLAUDE.md not updated: %v", t.Slug, err)
+			a.warnf(ctx, "task %s renamed but CLAUDE.md not updated: %v", t.Slug, err)
 		}
 	}
 	return t, nil
@@ -666,7 +668,7 @@ func (a *App) closeWorktrees(ctx context.Context, t *model.Task, force bool, s r
 			if !force {
 				return nil, fmt.Errorf("task %s: repo %s: %w (use --force to %s and leave it alone)", t.Slug, r.Name, cerr, s.op)
 			}
-			a.warnf("repo %s: %v; left alone", r.Name, cerr)
+			a.warnf(ctx, "repo %s: %v; left alone", r.Name, cerr)
 			continue
 		}
 		wts = append(wts, closeWorktree{name: r.Name, repo: a.Paths.RepoPath(r.Name), path: p, missing: missing})
@@ -685,7 +687,7 @@ func (a *App) closeWorktrees(ctx context.Context, t *model.Task, force bool, s r
 					return nil, fmt.Errorf("task %s: repo %s: %s has no .git and its HEAD cannot be checked for commits "+
 						"on no branch: %w (use --force to %s and leave it alone)", t.Slug, w.name, w.path, err, s.op)
 				}
-				a.warnf("repo %s: %s has no .git and its HEAD cannot be checked: %v; left alone", w.name, w.path, err)
+				a.warnf(ctx, "repo %s: %s has no .git and its HEAD cannot be checked: %v; left alone", w.name, w.path, err)
 				continue
 			}
 			if n > 0 {
@@ -705,7 +707,7 @@ func (a *App) closeWorktrees(ctx context.Context, t *model.Task, force bool, s r
 			if !force {
 				return nil, fmt.Errorf("task %s: repo %s: %w (use --force to remove anyway)", t.Slug, w.name, err)
 			}
-			a.warnf("repo %s: %v", w.name, err)
+			a.warnf(ctx, "repo %s: %v", w.name, err)
 			continue
 		}
 		if n > 0 {
@@ -749,9 +751,9 @@ func (a *App) removeWorktrees(ctx context.Context, t *model.Task, wts []closeWor
 			// Its registrations go, which frees the branch; what is left
 			// in it is kept unless force, as what git cannot vouch for.
 			if err := gitx.RemoveLeftover(w.repo, w.path, force); err != nil {
-				a.warnf("repo %s: %v%s", w.name, err, notOursHint(err))
+				a.warnf(ctx, "repo %s: %v%s", w.name, err, notOursHint(err))
 			} else if !force {
-				a.warnf("repo %s: %s is not a worktree any more (no .git: a removal that stopped part way?); "+
+				a.warnf(ctx, "repo %s: %s is not a worktree any more (no .git: a removal that stopped part way?); "+
 					"kept what is in it, delete it yourself", w.name, w.path)
 			}
 			removed = append(removed, w)
@@ -763,7 +765,7 @@ func (a *App) removeWorktrees(ctx context.Context, t *model.Task, wts []closeWor
 			if !force {
 				return nil, fmt.Errorf("task %s: repo %s: %w (use --force to %s and leave it alone)", t.Slug, w.name, err, op)
 			}
-			a.warnf("repo %s: %v; left alone", w.name, err)
+			a.warnf(ctx, "repo %s: %v; left alone", w.name, err)
 			continue
 		}
 		if err := gitx.RemoveWorktree(ctx, w.repo, w.path, force); err != nil {
@@ -772,13 +774,13 @@ func (a *App) removeWorktrees(ctx context.Context, t *model.Task, wts []closeWor
 				if !force {
 					return nil, fmt.Errorf("task %s: repo %s: %w%s, then %s again", t.Slug, w.name, err, notOursHint(err), op)
 				}
-				a.warnf("repo %s: left its worktree: %v%s", w.name, err, notOursHint(err))
+				a.warnf(ctx, "repo %s: left its worktree: %v%s", w.name, err, notOursHint(err))
 				continue
 			}
 			if !force {
 				return nil, fmt.Errorf("task %s: repo %s: %w", t.Slug, w.name, err)
 			}
-			a.warnf("remove worktree %s: %v", w.path, err)
+			a.warnf(ctx, "remove worktree %s: %v", w.path, err)
 			continue
 		}
 		removed = append(removed, w)
@@ -810,7 +812,7 @@ var beforeBranchDelete func(repo, branch string)
 func (a *App) cleanupBranch(ctx context.Context, name, repo, branch string) {
 	ok, err := gitx.RefExists(ctx, repo, "refs/heads/"+branch)
 	if err != nil {
-		a.warnf("branch %s in %s: %v", branch, name, err)
+		a.warnf(ctx, "branch %s in %s: %v", branch, name, err)
 		return
 	}
 	if !ok {
@@ -818,24 +820,24 @@ func (a *App) cleanupBranch(ctx context.Context, name, repo, branch string) {
 	}
 	tip, err := gitx.RevParse(ctx, repo, "refs/heads/"+branch)
 	if err != nil {
-		a.warnf("kept branch %s in %s: %v", branch, name, err)
+		a.warnf(ctx, "kept branch %s in %s: %v", branch, name, err)
 		return
 	}
 	n, err := gitx.UniqueCommitsAt(ctx, repo, branch, tip)
 	if err != nil {
-		a.warnf("kept branch %s in %s: %v", branch, name, err)
+		a.warnf(ctx, "kept branch %s in %s: %v", branch, name, err)
 		return
 	}
 	if n > 0 {
-		fmt.Fprintf(a.out(), "kept branch %s in %s (%d unpushed commit(s))\n", branch, name, n)
+		fmt.Fprintf(a.out(ctx), "kept branch %s in %s (%d unpushed commit(s))\n", branch, name, n)
 		return
 	}
 	if beforeBranchDelete != nil {
 		beforeBranchDelete(repo, branch)
 	}
 	if err := gitx.DeleteBranchIfAt(ctx, repo, branch, tip); err != nil {
-		a.warnf("delete branch %s in %s: %v", branch, name, err)
+		a.warnf(ctx, "delete branch %s in %s: %v", branch, name, err)
 		return
 	}
-	fmt.Fprintf(a.out(), "deleted branch %s in %s\n", branch, name)
+	fmt.Fprintf(a.out(ctx), "deleted branch %s in %s\n", branch, name)
 }

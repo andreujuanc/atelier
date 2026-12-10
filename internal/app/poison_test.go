@@ -329,7 +329,7 @@ func TestRefusalLogClock(t *testing.T) {
 	at := time.Date(2001, 2, 3, 4, 5, 6, 0, time.FixedZone("x", 3600))
 	a := &App{Paths: config.Paths{StateDir: filepath.Join(t.TempDir(), "state")}, Now: func() time.Time { return at }}
 	refused := &gitx.RefusedError{Dir: "/r", Hazard: gitx.Hazard{Key: "core.fsmonitor", Value: "x"}}
-	if err := a.noteRefusal("api", "git fetch", refused); err != refused {
+	if err := a.noteRefusal(context.Background(), "api", "git fetch", refused); err != refused {
 		t.Fatalf("noteRefusal: %v", err)
 	}
 	log, err := os.ReadFile(a.Paths.RefusalLog())

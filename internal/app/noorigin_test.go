@@ -294,16 +294,17 @@ func TestReopenNoOrigin(t *testing.T) {
 		t.Fatal("test setup")
 	}
 	e.app.Out.(*bytes.Buffer).Reset()
-	if err := e.app.setStatus(ctx, task.Slug, model.StatusActive, false); err != nil {
+	var steps bytes.Buffer
+	if err := e.app.setStatus(WithOut(ctx, &steps), task.Slug, model.StatusActive, false); err != nil {
 		t.Fatal(err)
 	}
 	got := reopened(t, e, task.Slug, model.StatusActive, tip)
 	if r := got.Repos[0]; r.BaseBranch != "work" || r.BaseCommit != tip || !r.BaseLocal {
 		t.Errorf("base not recorded: %+v", r)
 	}
-	o := e.app.Out.(*bytes.Buffer).String()
-	if want := "warning: repo api has no origin remote; branching from local work (" + tip[:8] + ")"; !strings.Contains(o, want) || strings.Contains(o, "fetch") {
-		t.Errorf("output: %q", o)
+	o := steps.String()
+	if want := "warning: repo api has no origin remote; branching from local work (" + tip[:8] + ")"; !strings.Contains(o, want) || strings.Contains(o, "fetch") || e.outString() != "" {
+		t.Errorf("steps %q, App.Out %q", o, e.outString())
 	}
 }
 

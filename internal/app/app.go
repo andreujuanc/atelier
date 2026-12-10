@@ -31,7 +31,7 @@ type App struct {
 	Paths  config.Paths
 	Store  *store.Store
 	Tmux   *tmux.Client
-	Out    io.Writer        // progress/warnings
+	Out    io.Writer        // progress/warnings (but a call's WithOut)
 	Now    func() time.Time // nil → time.Now
 	AtlBin string           // for hook commands
 
@@ -154,7 +154,21 @@ func (a *App) Close() error {
 	return a.Store.Close()
 }
 
-func (a *App) out() io.Writer {
+type outKey struct{}
+
+// WithOut returns ctx with w taking, in place of App.Out, the progress and
+// warnings of the calls made with it (out): the TUI gives a status change
+// (ChangeStatus) its own, to show them with the task.
+func WithOut(ctx context.Context, w io.Writer) context.Context {
+	return context.WithValue(ctx, outKey{}, w)
+}
+
+// out is where a call made with ctx tells its progress and warnings: the
+// writer WithOut put in ctx, else App.Out (io.Discard if nil).
+func (a *App) out(ctx context.Context) io.Writer {
+	if w, ok := ctx.Value(outKey{}).(io.Writer); ok {
+		return w
+	}
 	if a.Out == nil {
 		return io.Discard
 	}
@@ -174,7 +188,7 @@ func (a *App) now() time.Time {
 // missing. For Antigravity: .agents/hooks.json likewise (gen.WriteAgyHooks),
 // its config dir seeded (seedAgyDir), and AGENTS.md, with CLAUDE.md's
 // contents, only if missing.
-func (a *App) prepareTaskDir(t *model.Task, h harness.Harness) error {
+func (a *App) prepareTaskDir(ctx context.Context, t *model.Task, h harness.Harness) error {
 	dir := a.Paths.TaskDir(t.Slug)
 	switch h.Name() {
 	case harness.Claude:
@@ -182,7 +196,7 @@ func (a *App) prepareTaskDir(t *model.Task, h harness.Harness) error {
 			return err
 		}
 	case harness.Antigravity:
-		if err := a.prepareAgy(t); err != nil {
+		if err := a.prepareAgy(ctx, t); err != nil {
 			return err
 		}
 		if err := a.syncROLinks(t); err != nil {
@@ -211,12 +225,12 @@ func (a *App) prepareTaskDir(t *model.Task, h harness.Harness) error {
 // ATL_PORT_OFFSET and
 // ATL_TASK_DIR; with the sandbox on, also by COMPOSE_PROJECT_NAME (see
 // composeEnv).
-func (a *App) launchEnv(t *model.Task, s *model.Session, harnessEnv map[string]string) map[string]string {
+func (a *App) launchEnv(ctx context.Context, t *model.Task, s *model.Session, harnessEnv map[string]string) map[string]string {
 	env := map[string]string{}
 	pr, err := a.taskProject(t)
 	if err != nil {
 		// err already names the project: `project "x": ...`.
-		a.warnf("%v; launching without project env", err)
+		a.warnf(ctx, "%v; launching without project env", err)
 	}
 	if pr != nil {
 		for k, v := range pr.Env {
@@ -225,7 +239,7 @@ func (a *App) launchEnv(t *model.Task, s *model.Session, harnessEnv map[string]s
 	}
 	maps.Copy(env, harnessEnv)
 	if a.Sandbox != nil {
-		a.composeEnv(t, env)
+		a.composeEnv(ctx, t, env)
 	}
 	env["ATL_TASK"] = t.Slug
 	env["ATL_SESSION"] = strconv.FormatInt(s.ID, 10)

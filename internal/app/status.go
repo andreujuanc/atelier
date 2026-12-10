@@ -376,9 +376,10 @@ func (a *App) ChangeStatus(ctx context.Context, p *StatusPlan, force bool) error
 	return nil
 }
 
-// progress tells of a step of a status change of task t.
-func (a *App) progress(t *model.Task, step string) {
-	fmt.Fprintf(a.out(), "%s: %s\n", t.Slug, step)
+// progress tells of a step of a status change of task t made with ctx
+// (out).
+func (a *App) progress(ctx context.Context, t *model.Task, step string) {
+	fmt.Fprintf(a.out(ctx), "%s: %s\n", t.Slug, step)
 }
 
 // park moves open task t to backlog: its sessions end, resumable
@@ -387,7 +388,7 @@ func (a *App) park(ctx context.Context, t *model.Task) error {
 	if err := outsideSandbox("move a task to backlog"); err != nil {
 		return err
 	}
-	a.progress(t, "end its sessions")
+	a.progress(ctx, t, "end its sessions")
 	if err := a.endSessions(ctx, t); err != nil {
 		return err
 	}
@@ -414,7 +415,7 @@ func (a *App) closeTask(ctx context.Context, t *model.Task, to model.Status, del
 	if err := outsideSandbox("close a task"); err != nil {
 		return err
 	}
-	a.progress(t, "end its sessions")
+	a.progress(ctx, t, "end its sessions")
 	if err := a.endSessions(ctx, t); err != nil {
 		return err
 	}
@@ -430,7 +431,7 @@ func (a *App) closeTask(ctx context.Context, t *model.Task, to model.Status, del
 	if err := a.removeSandbox(ctx, t); err != nil {
 		return err
 	}
-	a.progress(t, "delete its worktrees and branch "+t.Branch)
+	a.progress(ctx, t, "delete its worktrees and branch "+t.Branch)
 	for _, r := range t.Repos {
 		if r.Mode != model.ModeRW {
 			continue
@@ -453,7 +454,7 @@ func (a *App) closeTask(ctx context.Context, t *model.Task, to model.Status, del
 			}
 		}
 	}
-	a.progress(t, "delete its task dir")
+	a.progress(ctx, t, "delete its task dir")
 	if err := a.removeTaskDir(t); err != nil {
 		return err
 	}
@@ -462,12 +463,12 @@ func (a *App) closeTask(ctx context.Context, t *model.Task, to model.Status, del
 	}
 	sessions, err := a.Store.ListSessions(ctx, t.ID)
 	if err != nil {
-		a.warnf("task %s: %v", t.Slug, err)
+		a.warnf(ctx, "task %s: %v", t.Slug, err)
 	}
 	for _, s := range sessions {
 		if s.State != model.StateEnded {
 			if _, err := a.Store.SetStateIf(ctx, s.ID, s.State, model.StateEnded, a.now()); err != nil {
-				a.warnf("session %s: %v", sessionName(s), err)
+				a.warnf(ctx, "session %s: %v", sessionName(s), err)
 			}
 		}
 	}
@@ -517,7 +518,7 @@ func (a *App) removeSandbox(ctx context.Context, t *model.Task) error {
 	if !a.onDocker(t) {
 		return nil
 	}
-	a.progress(t, "remove what it has on Docker")
+	a.progress(ctx, t, "remove what it has on Docker")
 	runDir := a.Paths.RunDir(t.Slug)
 	if err := sandbox.StopAndWait(runDir, 15*time.Second); err != nil {
 		return fmt.Errorf("stop its gate: %w", err)
@@ -540,13 +541,13 @@ func (a *App) removeSandbox(ctx context.Context, t *model.Task) error {
 // Antigravity sessions cannot be told, that dir is kept whole. Failures
 // are warnings.
 func (a *App) pruneConfigDirs(ctx context.Context, t *model.Task) {
-	a.pruneClaudeDir(t)
+	a.pruneClaudeDir(ctx, t)
 	ids, err := a.agyConversationIDs(ctx, t)
 	if err != nil {
-		a.warnf("task %s: cannot tell its Antigravity conversations (%v); kept %s whole", t.Slug, err, a.Paths.AgyDir(t.Slug))
+		a.warnf(ctx, "task %s: cannot tell its Antigravity conversations (%v); kept %s whole", t.Slug, err, a.Paths.AgyDir(t.Slug))
 		return
 	}
-	a.pruneAgyDir(t, ids)
+	a.pruneAgyDir(ctx, t, ids)
 }
 
 // removeTaskDir deletes task t's dir and everything in it, following no
@@ -653,7 +654,7 @@ func (a *App) reopenPlan(ctx context.Context, t *model.Task) (plan []rwCheckout,
 			return nil, nil, fmt.Errorf("repo %s: %w", r.Name, err)
 		}
 		if tip != "" {
-			fmt.Fprintf(a.out(), "repo %s: branch %s is still there (%s); the task goes on from it\n", r.Name, t.Branch, textutil.ShortSHA(tip))
+			fmt.Fprintf(a.out(ctx), "repo %s: branch %s is still there (%s); the task goes on from it\n", r.Name, t.Branch, textutil.ShortSHA(tip))
 			plan = append(plan, rwCheckout{Repo: *r, Existing: true})
 			continue
 		}

@@ -87,7 +87,7 @@ func (a *App) prReview(ctx context.Context, id int64) error {
 	}
 	switch {
 	case !t.Status.Open():
-		a.warnf("task %s is %s: its status is left as it is (set it with atl status to reopen it)", t.Slug, t.Status)
+		a.warnf(ctx, "task %s is %s: its status is left as it is (set it with atl status to reopen it)", t.Slug, t.Status)
 		return nil
 	case t.Status == model.StatusReview:
 		return nil
@@ -112,13 +112,13 @@ func (a *App) prRepo(ctx context.Context, t *model.Task, r model.TaskRepo, body 
 	}
 	// The remote check runs in the canonical clone, as push and fetch do.
 	clone := a.Paths.RepoPath(r.Name)
-	origin, err := a.remoteOrigin(ctx, r.Name, clone, "open a pull request", a.out())
+	origin, err := a.remoteOrigin(ctx, r.Name, clone, "open a pull request", a.out(ctx))
 	if err != nil {
 		return skip(err.Error())
 	}
 	pushed, err := gitx.RemoteBranchExists(ctx, clone, origin, t.Branch)
 	if err != nil {
-		return skip(a.noteRefusal(r.Name, "git ls-remote", err).Error())
+		return skip(a.noteRefusal(ctx, r.Name, "git ls-remote", err).Error())
 	}
 	if !pushed {
 		return skip("push " + t.Branch + " first")

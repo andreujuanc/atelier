@@ -209,7 +209,7 @@ func TestSandboxStoredToken(t *testing.T) {
 	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "")
 	const key = "sk-ant-api03-made-up-key-0123456789abcdefghij"
 	t.Setenv("ANTHROPIC_API_KEY", key)
-	auth, err := e.app.sandboxAuth()
+	auth, err := e.app.sandboxAuth(ctx)
 	if err != nil || len(auth) != 1 || auth["ANTHROPIC_API_KEY"] != key {
 		t.Errorf("an API key in the environment: %v, %v", len(auth), err)
 	}
@@ -350,7 +350,7 @@ func TestTokenDates(t *testing.T) {
 		t.Errorf("doctor: %q", c.Detail)
 	}
 	a.Out.(*bytes.Buffer).Reset()
-	if _, err := a.sandboxAuth(); err != nil {
+	if _, err := a.sandboxAuth(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if out := a.Out.(*bytes.Buffer).String(); !strings.Contains(out, "stored on 2026-01-11 ") {

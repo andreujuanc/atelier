@@ -108,7 +108,7 @@ func TestSandboxAntigravityOnly(t *testing.T) {
 	if err := os.WriteFile(settingsFile, []byte(`{"trustedWorkspaces":["/elsewhere","`+dir+`"],"theme":"dark"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.app.seedAgyDir(task); err != nil {
+	if err := e.app.seedAgyDir(ctx, task); err != nil {
 		t.Fatal(err)
 	}
 	if got := readFile(t, settingsFile); !strings.Contains(got, `"theme": "dark"`) || strings.Count(got, dir) != 1 || !strings.Contains(got, "/elsewhere") {
@@ -234,7 +234,7 @@ func TestSeedAgyProvider(t *testing.T) {
 	}
 	seed := func() {
 		t.Helper()
-		if err := e.app.seedAgyDir(task); err != nil {
+		if err := e.app.seedAgyDir(context.Background(), task); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -331,7 +331,7 @@ func TestSeedAgyDirSymlinks(t *testing.T) {
 		t.Fatal(err)
 	}
 	victim = filepath.Join(outside, "settings.json")
-	if err := e.app.seedAgyDir(task); err == nil {
+	if err := e.app.seedAgyDir(context.Background(), task); err == nil {
 		t.Error("seeded through a symlinked antigravity-cli")
 	}
 	check("antigravity-cli")
@@ -345,7 +345,7 @@ func TestSeedAgyDirSymlinks(t *testing.T) {
 	if err := os.Symlink(victim, settings); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.app.seedAgyDir(task); err != nil {
+	if err := e.app.seedAgyDir(context.Background(), task); err != nil {
 		t.Fatal(err)
 	}
 	check("settings.json")
@@ -359,7 +359,7 @@ func TestSeedAgyDirSymlinks(t *testing.T) {
 	if err := os.Symlink(victim, onboarding); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.app.seedAgyDir(task); err != nil {
+	if err := e.app.seedAgyDir(context.Background(), task); err != nil {
 		t.Fatal(err)
 	}
 	check("onboarding.json")
@@ -391,7 +391,7 @@ func TestSeedAgyOnboarding(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if err := e.app.seedAgyDir(task); err != nil {
+		if err := e.app.seedAgyDir(context.Background(), task); err != nil {
 			t.Fatal(err)
 		}
 		want := c.after
@@ -882,7 +882,7 @@ func TestSeedAgyDirTrustsRORepos(t *testing.T) {
 	a := &App{Paths: config.Paths{Workspace: root, StateDir: filepath.Join(root, "state")}, Out: &out, Sandbox: &sandbox.Config{}}
 	task := &model.Task{Slug: "boxed", Repos: []model.TaskRepo{
 		{Name: "api", Mode: model.ModeRW}, {Name: "docs", Mode: model.ModeRO}, {Name: "specs", Mode: model.ModeRO}}}
-	if err := a.seedAgyDir(task); err != nil {
+	if err := a.seedAgyDir(context.Background(), task); err != nil {
 		t.Fatal(err)
 	}
 	var settings struct {
@@ -899,7 +899,7 @@ func TestSeedAgyDirTrustsRORepos(t *testing.T) {
 		t.Errorf("trusted %q, want %q", settings.Trusted, want)
 	}
 	// Seeding again adds nothing twice.
-	if err := a.seedAgyDir(task); err != nil {
+	if err := a.seedAgyDir(context.Background(), task); err != nil {
 		t.Fatal(err)
 	}
 	if err := json.Unmarshal([]byte(readFile(t, filepath.Join(a.Paths.AgyDir("boxed"), filepath.FromSlash(agySettingsRel)))), &settings); err != nil {

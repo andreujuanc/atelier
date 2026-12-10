@@ -1629,11 +1629,11 @@ func TestSandboxComposeProject(t *testing.T) {
 	// Sandbox off: the project's.
 	e.app.Sandbox = nil
 	e.app.Out.(*bytes.Buffer).Reset()
-	if env := e.app.launchEnv(task, &model.Session{ID: 9}, nil); env["COMPOSE_PROJECT_NAME"] != "shop" {
+	if env := e.app.launchEnv(ctx, task, &model.Session{ID: 9}, nil); env["COMPOSE_PROJECT_NAME"] != "shop" {
 		t.Errorf("without the sandbox: COMPOSE_PROJECT_NAME=%q, want the project's", env["COMPOSE_PROJECT_NAME"])
 	}
 	task.Project = ""
-	if env := e.app.launchEnv(task, &model.Session{ID: 9}, nil); env["COMPOSE_PROJECT_NAME"] != "" {
+	if env := e.app.launchEnv(ctx, task, &model.Session{ID: 9}, nil); env["COMPOSE_PROJECT_NAME"] != "" {
 		t.Errorf("without the sandbox or a project: COMPOSE_PROJECT_NAME=%q", env["COMPOSE_PROJECT_NAME"])
 	}
 	if out := e.app.Out.(*bytes.Buffer).String(); out != "" {

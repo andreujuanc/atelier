@@ -236,7 +236,7 @@ func (a *App) checkPortOffsets(ctx context.Context) Check {
 func (a *App) otherPortOffsets(ctx context.Context) []int {
 	others := a.otherWorkspaceTasks(ctx)
 	for _, w := range others.Warnings {
-		a.warnf("%s", w)
+		a.warnf(ctx, "%s", w)
 	}
 	var offs []int
 	for _, t := range others.Tasks {
