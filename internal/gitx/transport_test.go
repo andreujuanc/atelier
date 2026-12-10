@@ -320,7 +320,7 @@ func TestAddWorktreeWithLFS(t *testing.T) {
 	n := 0
 	add := func() error {
 		n++
-		return AddWorktree(ctx, f.repo, filepath.Join(f.root, fmt.Sprintf("wt%d", n)), fmt.Sprintf("atl/%d", n), base, to(f.origin))
+		return AddWorktree(ctx, f.repo, filepath.Join(f.root, fmt.Sprintf("wt%d", n)), fmt.Sprintf("atl/%d", n), base, to(f.origin), testLock)
 	}
 	if err := add(); err != nil {
 		t.Fatal(err)

@@ -484,7 +484,7 @@ func (a *App) buildTaskDir(ctx context.Context, t *model.Task, plan []rwCheckout
 		}
 		name := c.Repo.Name
 		wt := a.Paths.WorktreePath(t.Slug, name)
-		createdBranch, err := a.addTaskWorktree(ctx, name, wt, t.Branch, c.Start, c.Existing)
+		createdBranch, err := a.addTaskWorktree(ctx, t, name, wt, c.Start, c.Existing)
 		if err != nil {
 			return nil, fmt.Errorf("repo %s: %w", name, err)
 		}

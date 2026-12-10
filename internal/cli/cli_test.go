@@ -610,3 +610,35 @@ func TestDoctorPrintsNoControlCharacters(t *testing.T) {
 		t.Errorf("doctor printed control characters: %q", out)
 	}
 }
+
+// TestLockPassWarnings: a command that starts work warns of a worktree
+// whose registration git lost, with how to repair it (atl ls does not),
+// and atl repair repairs it, printing its repo.
+func TestLockPassWarnings(t *testing.T) {
+	root := setup(t)
+	if code, _, errs := atl(t, "new", "Lost", "--repo", "api", "--no-fetch"); code != 0 {
+		t.Fatalf("new: %d %s", code, errs)
+	}
+	repo, wt := filepath.Join(root, "repos", "api"), filepath.Join(root, "tasks", "lost", "api")
+	git(t, repo, "worktree", "unlock", wt)
+	if err := os.Rename(wt, wt+".hidden"); err != nil {
+		t.Fatal(err)
+	}
+	git(t, repo, "worktree", "prune")
+	if err := os.Rename(wt+".hidden", wt); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, errs := atl(t, "ls"); code != 0 || errs != "" {
+		t.Fatalf("ls: %d %q", code, errs)
+	}
+	code, _, errs := atl(t, "resume", "lost")
+	if code != 0 || !strings.HasPrefix(errs, "atl: warning: task lost, repo api: ") || !strings.HasSuffix(errs, " repair lost`\n") {
+		t.Fatalf("resume: %d %q", code, errs)
+	}
+	if code, out, errs := atl(t, "repair", "lost"); code != 0 || out != "api\n" {
+		t.Fatalf("repair: %d %q %s", code, out, errs)
+	}
+	if code, _, errs := atl(t, "resume", "lost"); code != 0 || errs != "" {
+		t.Fatalf("resume after the repair: %d %q", code, errs)
+	}
+}

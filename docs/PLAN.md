@@ -528,6 +528,7 @@ Task reference `<task>` = slug, numeric id, or unique slug prefix. Exit codes: 0
 | `atl open <task> [--session ID \| --new] [--harness NAME]` | `App.Open` (no flags), `App.OpenSession` (`--session`) or `App.OpenNew` (`--new`), then run attach cmd with stdio attached. `--session` excludes `--new` and `--harness` (the harness of a new session) (usage error) |
 | `atl session <task> [--harness NAME]` | new session (does not attach; prints window) |
 | `atl resume <task>` | `App.Resume`; prints count |
+| `atl repair <task>` | `App.RepairWorktrees`: registers again, on `atl/<slug>` and locked, the rw worktrees whose registration git lost (`gitx.RepairWorktree`; files untouched, index read from the branch); prints the repos repaired. `atl new`, `open`, `session` and `resume` first run `App.LockWorktrees` (locks the open tasks' unlocked worktrees; what is wrong, lost registrations included, are warnings on stderr), as does the TUI at start; doctor's `worktrees` check finds the same problems (`worktreeProblems`, `gitx.CheckWorktreeLock`) and reports unlocked worktrees instead of locking them |
 | `atl status <task> <status>` | `App.SetStatus` |
 | `atl rename <task> <new title...>` | `App.Rename` (words joined with spaces, like `atl note`); prints the new title. Empty/whitespace-only, control characters or over 200 runes → usage error (exit 2; `atl new` rejects an over-long title the same way) |
 | `atl note <task> <text...> [--author user\|assistant\|agent]` | `App.AppendNote`: appends `- YYYY-MM-DD [author] text` to the notes; prints `note added` |

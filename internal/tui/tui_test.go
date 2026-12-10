@@ -62,7 +62,8 @@ type fakeBackend struct {
 	assistHint string
 	dirty      map[int64]bool // DirtyTasks' result
 	dirtyErr   error
-	dirtyHang  bool // DirtyTasks blocks until its context is done
+	dirtyHang  bool  // DirtyTasks blocks until its context is done
+	lockErr    error // LockWorktrees' result (not recorded)
 	// choices are OpenOrChoose's sessions per slug (none: it attaches).
 	choices map[string][]app.SessionChoice
 	openErr error
@@ -301,6 +302,8 @@ func (f *fakeBackend) Recover(ctx context.Context) (int, error) {
 	f.rec("Recover")
 	return 0, nil
 }
+
+func (f *fakeBackend) LockWorktrees(ctx context.Context) error { return f.lockErr }
 
 func (f *fakeBackend) DirtyTasks(ctx context.Context) (map[int64]bool, error) {
 	f.rec("DirtyTasks")
@@ -4401,4 +4404,14 @@ func TestRefreshErrorsShownOnce(t *testing.T) {
 	fb.listErr = errors.New("disk I/O error")
 	tick()
 	wantStatus("list error after success", "list: disk I/O error", true)
+}
+
+// TestLockPassAtStart: the TUI runs the worktree lock pass at start and
+// shows what it finds wrong.
+func TestLockPassAtStart(t *testing.T) {
+	fb := &fakeBackend{tasks: sampleTasks(), lockErr: errors.New("task beta, repo api: lost; repair it with `atl repair beta`")}
+	m, _ := newTest(t, fb)
+	if m.status != fb.lockErr.Error() || !m.statusErr {
+		t.Fatalf("status %q, err %v", m.status, m.statusErr)
+	}
 }

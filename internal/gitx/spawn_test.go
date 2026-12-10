@@ -60,7 +60,7 @@ func TestGitRunsOnce(t *testing.T) {
 		}
 		count := logGit(t)
 		wt := filepath.Join(f.root, "wt")
-		if err := AddWorktree(ctx, f.repo, wt, "atl/x", base, to(f.origin)); err != nil {
+		if err := AddWorktree(ctx, f.repo, wt, "atl/x", base, to(f.origin), testLock); err != nil {
 			t.Fatal(err)
 		}
 		if n := count("rev-parse", "--show-ref-format"); n != 1 {
@@ -151,7 +151,7 @@ func TestAddWorktreeCopiesCheckoutSettings(t *testing.T) {
 	}
 
 	wt := filepath.Join(f.root, "wt")
-	if err := AddWorktree(ctx, f.repo, wt, "atl/x", base, to(f.origin)); err != nil {
+	if err := AddWorktree(ctx, f.repo, wt, "atl/x", base, to(f.origin), testLock); err != nil {
 		t.Fatal(err)
 	}
 	// core.autocrlf true, the last value: CRLF.

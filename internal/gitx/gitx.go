@@ -514,8 +514,9 @@ func RevParse(ctx context.Context, repo, rev string) (string, error) {
 	return run(ctx, repo, "rev-parse", "--verify", rev+"^{commit}")
 }
 
-// AddWorktree creates a new worktree at path on a new branch starting at startPoint.
-// A relative path is resolved against the current directory, not repo.
+// AddWorktree creates a new worktree at path on a new branch starting at
+// startPoint, locked with reason lock (see LockWorktree). A relative path
+// is resolved against the current directory, not repo.
 //
 // The checkout runs the filters .gitattributes and the config name, and the
 // config's are the task's: it is refused while the repo's own config has
@@ -523,8 +524,8 @@ func RevParse(ctx context.Context, repo, rev string) (string, error) {
 // reads the repo's config itself and downloads: its credential helpers,
 // askpass and ssh command are the user's own here (as for a push), and the
 // LFS server must be the pinned origin's (see lfsHazards).
-func AddWorktree(ctx context.Context, repo, path, branch, startPoint string, origin Origin) error {
-	return addWorktree(ctx, repo, path, branch, origin, func(cfg []string) error {
+func AddWorktree(ctx context.Context, repo, path, branch, startPoint string, origin Origin, lock string) error {
+	return addWorktree(ctx, repo, path, branch, origin, lock, func(cfg []string) error {
 		// As `git worktree add -b` does it.
 		_, err := run(ctx, repo, append(cfg, "branch", "--quiet", branch, startPoint)...)
 		return err
@@ -532,32 +533,44 @@ func AddWorktree(ctx context.Context, repo, path, branch, startPoint string, ori
 }
 
 // AddBranchWorktree creates a new worktree at path on the existing local
-// branch, with the checks of AddWorktree. A branch that another worktree
-// has checked out, or is rebasing or bisecting, is refused, as git does.
-func AddBranchWorktree(ctx context.Context, repo, path, branch string, origin Origin) error {
-	return addWorktree(ctx, repo, path, branch, origin, func([]string) error {
-		inUse := func() error {
-			return &Error{Args: []string{"worktree", "add", path, branch}, ExitCode: 128,
-				Stderr: fmt.Sprintf("fatal: '%s' is already used by a worktree", branch)}
+// branch, with the checks of AddWorktree, locked with reason lock. A
+// branch that another worktree has checked out, or is rebasing or
+// bisecting, is refused, as git does.
+func AddBranchWorktree(ctx context.Context, repo, path, branch string, origin Origin, lock string) error {
+	return addWorktree(ctx, repo, path, branch, origin, lock, func([]string) error {
+		return checkBranchFree(ctx, repo, path, branch)
+	})
+}
+
+// checkBranchFree refuses branch, as git does, while a worktree of repo
+// other than the one at path has it checked out, or is rebasing or
+// bisecting it.
+func checkBranchFree(ctx context.Context, repo, path, branch string) error {
+	inUse := func() error {
+		return &Error{Args: []string{"worktree", "add", path, branch}, ExitCode: 128,
+			Stderr: fmt.Sprintf("fatal: '%s' is already used by a worktree", branch)}
+	}
+	out, err := run(ctx, repo, "worktree", "list", "--porcelain", "-z")
+	if err != nil {
+		return err
+	}
+	var at string
+	for _, f := range strings.Split(out, "\x00") {
+		if p, ok := strings.CutPrefix(f, "worktree "); ok {
+			at = p
 		}
-		out, err := run(ctx, repo, "worktree", "list", "--porcelain", "-z")
-		if err != nil {
-			return err
-		}
-		for _, f := range strings.Split(out, "\x00") {
-			if f == "branch refs/heads/"+branch {
-				return inUse()
-			}
-		}
-		busy, err := rebasingOrBisecting(repo, branch)
-		if err != nil {
-			return err
-		}
-		if busy {
+		if f == "branch refs/heads/"+branch && !samePath(at, path) {
 			return inUse()
 		}
-		return nil
-	})
+	}
+	busy, err := rebasingOrBisecting(repo, branch)
+	if err != nil {
+		return err
+	}
+	if busy {
+		return inUse()
+	}
+	return nil
 }
 
 // rebasingOrBisecting reports whether a worktree of repo (its main one or
@@ -599,8 +612,9 @@ func rebasingOrBisecting(repo, branch string) (bool, error) {
 // after the checks of AddWorktree and once branch (made ready by the
 // caller's) can be checked out: it makes the worktree dir, registers it in
 // repo (<repo>/.git/worktrees/<id>: gitdir, commondir, HEAD, and for a
-// reftable repo the worktree's own ref store; locked while it is made) and
-// checks out there the commit branch names (see checkout).
+// reftable repo the worktree's own ref store; locked while it is made),
+// checks out there the commit branch names (see checkout) and locks it
+// with reason lock.
 //
 // git worktree add is not run: when it fails after it made the
 // registration dir, it deletes that dir and the worktree by path (an lstat,
@@ -611,7 +625,7 @@ func rebasingOrBisecting(repo, branch string) (bool, error) {
 // Here the registration is made, and a failed add undone, through file
 // descriptors (package nofollow, RemoveWorktree); a worktree dir that was
 // there (empty) is kept, emptied.
-func addWorktree(ctx context.Context, repo, path, branch string, origin Origin, prepare func(cfg []string) error) error {
+func addWorktree(ctx context.Context, repo, path, branch string, origin Origin, lock string, prepare func(cfg []string) error) error {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return fmt.Errorf("add worktree %s: %w", path, err)
@@ -639,8 +653,7 @@ func addWorktree(ctx context.Context, repo, path, branch string, origin Origin, 
 	if err := prepare(cfg); err != nil {
 		return err
 	}
-	ref := "refs/heads/" + branch
-	commit, reftable, err := branchCommit(ctx, repo, ref)
+	commit, reftable, err := branchCommit(ctx, repo, "refs/heads/"+branch)
 	if err != nil {
 		return err
 	}
@@ -653,21 +666,14 @@ func addWorktree(ctx context.Context, repo, path, branch string, origin Origin, 
 	} else if !errors.Is(err, os.ErrExist) {
 		return fmt.Errorf("add worktree %s: %w", abs, err)
 	}
-	id, err := register(gitDir, abs, branch, reftable)
-	if err == nil {
-		err = linkWorktree(gitDir, abs, id)
-	}
-	if err == nil && reftable {
-		// Into the worktree's own (reftable) ref store; no program runs.
-		_, err = run(ctx, abs, "symbolic-ref", "HEAD", ref)
-	}
+	id, err := register(ctx, gitDir, abs, branch, reftable)
 	if err == nil {
 		err = checkout(ctx, repo, abs, commit, origin, cfg, func(index []byte) error {
 			return gitDir.WriteFile("worktrees/"+id+"/index", index, 0o644)
 		})
 	}
 	if err == nil {
-		err = gitDir.Remove("worktrees/" + id + "/locked")
+		err = gitDir.WriteFile("worktrees/"+id+"/locked", []byte(lock+"\n"), 0o644)
 	}
 	if err != nil {
 		// Undone as git would, without following a symlink: the
@@ -795,13 +801,15 @@ func usesReftable(ctx context.Context, repo string) (bool, error) {
 	return out == "reftable", nil
 }
 
-// register makes the registration of a new worktree at path, on branch, in
-// gitDir (a repo's own git dir): worktrees/<id>, id the first free of
-// path's base name, and that name with 1, 2, ... after it, as git names
-// it. It is locked ("initializing") until the worktree is checked out. In
-// a reftable repo the worktree gets its own empty ref store, laid out as
-// git lays it out (HEAD and refs/heads stubs), HEAD set afterwards.
-func register(gitDir *nofollow.Dir, path, branch string, reftable bool) (id string, err error) {
+// register makes the registration of a new worktree at path (an existing
+// directory), on branch, in gitDir (a repo's own git dir): worktrees/<id>,
+// id the first free of path's base name, and that name with 1, 2, ...
+// after it, as git names it; then the worktree's .git points there
+// (linkWorktree). It is locked ("initializing") until the caller has the
+// worktree ready. In a reftable repo the worktree gets its own ref store,
+// laid out as git lays it out (HEAD and refs/heads stubs), its HEAD set
+// once linked. It returns id even when it fails after making it.
+func register(ctx context.Context, gitDir *nofollow.Dir, path, branch string, reftable bool) (id string, err error) {
 	if err := gitDir.MkdirAll("worktrees", 0o755); err != nil {
 		return "", fmt.Errorf("add worktree %s: %w", path, err)
 	}
@@ -850,6 +858,15 @@ func register(gitDir *nofollow.Dir, path, branch string, reftable bool) (id stri
 			return id, fmt.Errorf("add worktree %s: %w", path, err)
 		}
 	}
+	if err := linkWorktree(gitDir, path, id); err != nil {
+		return id, err
+	}
+	if reftable {
+		// Into the worktree's own (reftable) ref store; no program runs.
+		if _, err := run(ctx, path, "symbolic-ref", "HEAD", "refs/heads/"+branch); err != nil {
+			return id, err
+		}
+	}
 	return id, nil
 }
 
@@ -881,8 +898,9 @@ func linkWorktree(gitDir *nofollow.Dir, path, id string) error {
 // reads files through the repo's filters, so it is IsDirty's instead. A
 // locked worktree is removed too, after the same checks, and so is a
 // missing one's registration (git worktree prune would keep it): atl
-// removes only its tasks' own worktrees, and a git killed while it added
-// one leaves it locked ("initializing"), its branch taken.
+// removes only its tasks' own worktrees, which it locks (AddWorktree,
+// LockWorktree), and a git killed while it added one leaves it locked
+// ("initializing"), its branch taken.
 //
 // git deletes nothing here: `git worktree remove` and `git worktree prune`
 // delete a directory by path, an lstat and then an opendir per entry, and

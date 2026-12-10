@@ -463,6 +463,7 @@ func TestDoneLockedWorktree(t *testing.T) {
 				t.Fatal(err)
 			}
 			wt := e.app.Paths.WorktreePath("x", "api")
+			git(t, e.canonical("api"), "worktree", "unlock", wt)
 			git(t, e.canonical("api"), "worktree", "lock", "--reason", "initializing", wt)
 			if gone {
 				if err := os.RemoveAll(wt); err != nil {

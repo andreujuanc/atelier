@@ -54,7 +54,7 @@ func (c *cli) newCmd() *cobra.Command {
 				return err
 			}
 			o.Base = b
-			ap, err := c.App()
+			ap, err := c.workApp(cmd.Context())
 			if err != nil {
 				return err
 			}
@@ -561,7 +561,7 @@ func (c *cli) openCmd() *cobra.Command {
 			if hasSession && cmd.Flags().Changed("harness") {
 				return usagef("--harness is for a new session; --session resumes one in the harness it ran in")
 			}
-			ap, err := c.App()
+			ap, err := c.workApp(cmd.Context())
 			if err != nil {
 				return err
 			}
@@ -642,7 +642,7 @@ func (c *cli) sessionCmd() *cobra.Command {
 		Short: "Start a new session in the task (does not attach); prints window name and id",
 		Args:  args(cobra.ExactArgs(1)),
 		RunE: func(cmd *cobra.Command, a []string) error {
-			ap, err := c.App()
+			ap, err := c.workApp(cmd.Context())
 			if err != nil {
 				return err
 			}
@@ -786,12 +786,31 @@ func (c *cli) resumeCmd() *cobra.Command {
 		Short: "Recreate the task's tmux session and resume its stopped sessions; prints the count",
 		Args:  args(cobra.ExactArgs(1)),
 		RunE: func(cmd *cobra.Command, a []string) error {
-			ap, err := c.App()
+			ap, err := c.workApp(cmd.Context())
 			if err != nil {
 				return err
 			}
 			n, err := ap.Resume(cmd.Context(), a[0])
 			fmt.Fprintln(c.stdout, n)
+			return err
+		},
+	}
+}
+
+func (c *cli) repairCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "repair <task>",
+		Short: "Register the task's worktrees again in their clones where git lost their registration (their files are not touched); prints the repos repaired",
+		Args:  args(cobra.ExactArgs(1)),
+		RunE: func(cmd *cobra.Command, a []string) error {
+			ap, err := c.App()
+			if err != nil {
+				return err
+			}
+			repaired, err := ap.RepairWorktrees(cmd.Context(), a[0])
+			for _, r := range repaired {
+				fmt.Fprintln(c.stdout, r)
+			}
 			return err
 		},
 	}

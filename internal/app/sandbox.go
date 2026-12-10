@@ -444,6 +444,11 @@ func (a *App) ensureContainer(ctx context.Context, t *model.Task, img *launchIma
 	if err := a.pinOrigins(ctx, t); err != nil {
 		return "", err
 	}
+	// Other tasks' containers mount the clones' .git too: a prune there
+	// must keep this task's worktrees.
+	if err := a.worktreeProblems([]model.Task{*t}, true); err != nil {
+		a.warnf("%v", err)
+	}
 	startGate := a.StartGate
 	if startGate == nil {
 		startGate = sandbox.Start

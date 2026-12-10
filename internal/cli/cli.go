@@ -78,6 +78,19 @@ func (c *cli) App() (*app.App, error) {
 	return a, nil
 }
 
+// workApp is App for a command that starts work in a task: it first runs
+// the lock pass (App.LockWorktrees), whose findings are warnings.
+func (c *cli) workApp(ctx context.Context) (*app.App, error) {
+	a, err := c.App()
+	if err != nil {
+		return nil, err
+	}
+	if err := a.LockWorktrees(ctx); err != nil {
+		fmt.Fprintf(c.stderr, "atl: warning: %s\n", strings.ReplaceAll(err.Error(), "\n", "\natl: warning: "))
+	}
+	return a, nil
+}
+
 // openApp returns the App, creating it on first use, without recovery (the
 // TUI runs its own Recover at start and every few seconds).
 func (c *cli) openApp() (*app.App, error) {
@@ -346,7 +359,7 @@ func (c *cli) rootCmd() *cobra.Command {
 	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return usageError{err} })
 	root.AddCommand(
 		c.newCmd(), c.addCmd(), c.rmCmd(), c.restartCmd(), c.reposCmd(), c.lsCmd(), c.openCmd(), c.sessionCmd(), c.resumeCmd(), c.statusCmd(), c.renameCmd(),
-		c.diffCmd(), c.prCmd(), c.finishCmd("done"), c.finishCmd("cancel"), c.doctorCmd(), c.hookCmd(), c.statuslineCmd(), c.gateCmd(),
+		c.diffCmd(), c.prCmd(), c.finishCmd("done"), c.finishCmd("cancel"), c.doctorCmd(), c.repairCmd(), c.hookCmd(), c.statuslineCmd(), c.gateCmd(),
 		c.remoteCmd(true), c.remoteCmd(false), c.tokenCmd(), c.harnessCmd(),
 		c.showCmd(), c.transcriptCmd(), c.noteCmd(), c.notesCmd(), c.learnCmd(), c.learningsCmd(), c.assistantCmd(), c.workspaceCmd(),
 		c.imageCmd(), c.versionCmd(), c.updateCmd(),

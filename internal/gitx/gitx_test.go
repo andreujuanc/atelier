@@ -152,7 +152,7 @@ func (f fixture) addWorktree(t *testing.T, ctx context.Context, name string) (wt
 		t.Fatal(err)
 	}
 	wt = filepath.Join(f.root, "wt-"+name)
-	if err := AddWorktree(ctx, f.repo, wt, "atl/"+name, base, to(f.origin)); err != nil {
+	if err := AddWorktree(ctx, f.repo, wt, "atl/"+name, base, to(f.origin), testLock); err != nil {
 		t.Fatal(err)
 	}
 	return wt, base
@@ -343,7 +343,7 @@ func TestAddWorktree(t *testing.T) {
 		t.Fatalf("atl/x = %s, want %s", got, base)
 	}
 
-	err = AddWorktree(ctx, f.repo, filepath.Join(f.root, "wt-dup"), "atl/x", base, to(f.origin))
+	err = AddWorktree(ctx, f.repo, filepath.Join(f.root, "wt-dup"), "atl/x", base, to(f.origin), testLock)
 	if err == nil || !strings.Contains(err.Error(), "already exists") {
 		t.Fatalf("duplicate branch err = %v", err)
 	}
@@ -357,7 +357,7 @@ func TestAddBranchWorktree(t *testing.T) {
 		t.Fatal(err)
 	}
 	again := filepath.Join(f.root, "wt-again")
-	if err := AddBranchWorktree(ctx, f.repo, again, "atl/y", to(f.origin)); err != nil {
+	if err := AddBranchWorktree(ctx, f.repo, again, "atl/y", to(f.origin), testLock); err != nil {
 		t.Fatal(err)
 	}
 	if br, err := CurrentBranch(ctx, again); err != nil || br != "atl/y" {
@@ -367,7 +367,7 @@ func TestAddBranchWorktree(t *testing.T) {
 		t.Fatalf("head = %q, %v; want %s", head, err, base)
 	}
 	// A branch checked out in another worktree is refused.
-	if err := AddBranchWorktree(ctx, f.repo, filepath.Join(f.root, "wt-twice"), "atl/y", to(f.origin)); err == nil {
+	if err := AddBranchWorktree(ctx, f.repo, filepath.Join(f.root, "wt-twice"), "atl/y", to(f.origin), testLock); err == nil {
 		t.Fatal("checked out atl/y in a second worktree")
 	}
 }
@@ -405,7 +405,7 @@ func TestWorktreePathWithSpaces(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(wt), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := AddWorktree(ctx, f.repo, wt, "atl/sp", base, to(f.origin)); err != nil {
+	if err := AddWorktree(ctx, f.repo, wt, "atl/sp", base, to(f.origin), testLock); err != nil {
 		t.Fatal(err)
 	}
 	if !IsRepo(t.Context(), wt) {
@@ -430,7 +430,7 @@ func TestWorktreeRelativePath(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Chdir(f.root)
-	if err := AddWorktree(ctx, f.repo, "rel-wt", "atl/rel", base, to(f.origin)); err != nil {
+	if err := AddWorktree(ctx, f.repo, "rel-wt", "atl/rel", base, to(f.origin), testLock); err != nil {
 		t.Fatal(err)
 	}
 	abs := filepath.Join(f.root, "rel-wt")
@@ -1333,10 +1333,11 @@ func TestIntegrationBranch(t *testing.T) {
 	})
 }
 
-// TestRemoveLockedWorktree: a git killed while it added a worktree leaves
-// it locked ("initializing"). RemoveWorktree removes it anyway, its dir
-// there or gone (prune keeps a locked one), still refusing changes without
-// force; then the branch is free and the path can be added again.
+// TestRemoveLockedWorktree: a task's worktree is locked (AddWorktree), as
+// is one a git killed while adding it left ("initializing").
+// RemoveWorktree removes it anyway, its dir there or gone (prune keeps a
+// locked one), still refusing changes without force; then the branch is
+// free and the path can be added again.
 func TestRemoveLockedWorktree(t *testing.T) {
 	ctx := context.Background()
 	f := newFixture(t)
@@ -1346,10 +1347,7 @@ func TestRemoveLockedWorktree(t *testing.T) {
 	}
 	for _, gone := range []bool{false, true} {
 		wt := filepath.Join(f.root, "locked")
-		if err := AddWorktree(ctx, f.repo, wt, "atl/locked", base, to(f.origin)); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := run(ctx, f.repo, "worktree", "lock", "--reason", "initializing", wt); err != nil {
+		if err := AddWorktree(ctx, f.repo, wt, "atl/locked", base, to(f.origin), testLock); err != nil {
 			t.Fatal(err)
 		}
 		if !gone {

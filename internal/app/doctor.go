@@ -100,6 +100,7 @@ func (a *App) Doctor(ctx context.Context) []Check {
 		a.checkReposDir(),
 		a.checkDB(ctx),
 		a.checkPortOffsets(ctx),
+		a.checkWorktrees(ctx),
 		a.checkStateDir(),
 	)
 	checks = append(checks, a.checkTmuxServer(ctx)...)

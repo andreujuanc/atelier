@@ -350,7 +350,7 @@ func TestRemoveRepoRecovers(t *testing.T) {
 
 	// Killed after the branch went too: only the row is left.
 	lib, lwt := e.canonical("lib"), e.app.Paths.WorktreePath(task.Slug, "lib")
-	git(t, lib, "worktree", "remove", lwt)
+	git(t, lib, "worktree", "remove", "-f", "-f", lwt) // it is locked
 	git(t, lib, "branch", "-D", task.Branch)
 
 	// The row cannot be deleted: CLAUDE.md lists lib again.

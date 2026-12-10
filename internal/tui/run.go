@@ -404,6 +404,10 @@ func (b *trackedBackend) Recover(ctx context.Context) (int, error) {
 	return tracked(b, func() (int, error) { return b.Backend.Recover(ctx) })
 }
 
+func (b *trackedBackend) LockWorktrees(ctx context.Context) error {
+	return b.call(func() error { return b.Backend.LockWorktrees(ctx) })
+}
+
 func (b *trackedBackend) ProjectNames() ([]string, error) {
 	return tracked(b, func() ([]string, error) { return b.Backend.ProjectNames() })
 }

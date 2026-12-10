@@ -69,6 +69,7 @@ atl ls [--status S] [--json]
 atl open <task>            # ensure tmux session, attach
 atl session <task>         # new Claude session in task
 atl resume <task>
+atl repair <task>          # register worktrees again whose git registration was lost
 atl status <task> <status>
 atl diff <task>            # git diff per rw repo, paged
 atl pr <task>              # gh pr create per rw repo that has commits; status → review

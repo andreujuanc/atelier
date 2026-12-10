@@ -224,7 +224,7 @@ func (a *App) addRepoLocked(ctx context.Context, id int64, name string, mode mod
 		if err := os.MkdirAll(a.Paths.TaskDir(t.Slug), 0o755); err != nil {
 			return nil, fmt.Errorf("create task dir: %w", err)
 		}
-		if createdBranch, err = a.addTaskWorktree(ctx, name, wt, t.Branch, tr.BaseCommit, false); err != nil {
+		if createdBranch, err = a.addTaskWorktree(ctx, t, name, wt, tr.BaseCommit, false); err != nil {
 			return nil, fmt.Errorf("repo %s: %w", name, err)
 		}
 		if afterWorktreeAdd != nil {
@@ -285,24 +285,25 @@ func (a *App) addRepoLocked(ctx context.Context, id int64, name string, mode mod
 // worktree's creation and the repo's insert.
 var afterWorktreeAdd func(wt string)
 
-// addTaskWorktree adds worktree wt of rw repo name on the task branch:
-// the existing local branch (existing) or a new one at start. It reports
-// whether it created the branch. On failure it undoes only what it
-// verifiably created: git may create the branch (and worktree) before
-// failing, e.g. when the checkout fails; "already exists" means git
-// refused up front and whatever is there belongs to someone else. If it
-// cannot tell whether the branch exists beforehand, it adds nothing: a
-// branch that is there would otherwise be deleted as its own.
-func (a *App) addTaskWorktree(ctx context.Context, name, wt, branch, start string, existing bool) (createdBranch bool, err error) {
-	repo := a.Paths.RepoPath(name)
+// addTaskWorktree adds worktree wt of rw repo name of task t on the task
+// branch: the existing local branch (existing) or a new one at start,
+// locked (worktreeLock). It reports whether it created the branch. On
+// failure it undoes only what it verifiably created: git may create the
+// branch (and worktree) before failing, e.g. when the checkout fails;
+// "already exists" means git refused up front and whatever is there
+// belongs to someone else. If it cannot tell whether the branch exists
+// beforehand, it adds nothing: a branch that is there would otherwise be
+// deleted as its own.
+func (a *App) addTaskWorktree(ctx context.Context, t *model.Task, name, wt, start string, existing bool) (createdBranch bool, err error) {
+	repo, branch := a.Paths.RepoPath(name), t.Branch
 	branchExisted, err := gitx.RefExists(ctx, repo, "refs/heads/"+branch)
 	if err != nil {
 		return false, err
 	}
 	if existing {
-		err = a.addBranchWorktree(ctx, name, repo, wt, branch)
+		err = a.addBranchWorktree(ctx, name, repo, wt, branch, worktreeLock(t))
 	} else {
-		err = a.addWorktree(ctx, name, repo, wt, branch, start)
+		err = a.addWorktree(ctx, name, repo, wt, branch, start, worktreeLock(t))
 	}
 	if err == nil {
 		return !branchExisted, nil

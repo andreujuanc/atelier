@@ -234,20 +234,20 @@ func (a *App) fetchOrigin(ctx context.Context, name, dir string) error {
 
 // addWorktree is gitx.AddWorktree for repo name (canonical clone at repo),
 // with its pinned origin.
-func (a *App) addWorktree(ctx context.Context, name, repo, wt, branch, start string) error {
+func (a *App) addWorktree(ctx context.Context, name, repo, wt, branch, start, lock string) error {
 	o, _, err := a.pinOrigin(ctx, name, repo, true)
 	if err == nil {
-		err = gitx.AddWorktree(ctx, repo, wt, branch, start, o)
+		err = gitx.AddWorktree(ctx, repo, wt, branch, start, o, lock)
 	}
 	return a.noteRefusal(name, "git worktree add", err)
 }
 
 // addBranchWorktree is gitx.AddBranchWorktree for repo name (canonical
 // clone at repo), with its pinned origin.
-func (a *App) addBranchWorktree(ctx context.Context, name, repo, wt, branch string) error {
+func (a *App) addBranchWorktree(ctx context.Context, name, repo, wt, branch, lock string) error {
 	o, _, err := a.pinOrigin(ctx, name, repo, true)
 	if err == nil {
-		err = gitx.AddBranchWorktree(ctx, repo, wt, branch, o)
+		err = gitx.AddBranchWorktree(ctx, repo, wt, branch, o, lock)
 	}
 	return a.noteRefusal(name, "git worktree add", err)
 }

@@ -110,6 +110,10 @@ type (
 		n   int
 		err error
 	}
+	// lockMsg ends the worktree lock pass (LockWorktrees).
+	lockMsg struct {
+		err error
+	}
 	dirtyMsg struct {
 		dirty map[int64]bool
 		err   error
@@ -440,11 +444,12 @@ func New(ctx context.Context, be Backend) *Model {
 	}
 }
 
-// Init loads tasks, projects and runs Recover, and starts the tickers.
-// The dirty check is a single chain: each result arms the next tick.
+// Init loads tasks, projects and runs Recover and the worktree lock pass,
+// and starts the tickers. The dirty check is a single chain: each result
+// arms the next tick.
 func (m *Model) Init() tea.Cmd {
 	m.listing, m.recovering, m.dirtying = true, true, true
-	return tea.Batch(m.listCmd(), m.recoverCmd(), m.projectsCmd(), m.dirtyCmd(),
+	return tea.Batch(m.listCmd(), m.recoverCmd(), m.lockCmd(), m.projectsCmd(), m.dirtyCmd(),
 		m.after(listEvery, listTickMsg{}), m.after(recoverEvery, recoverTickMsg{}),
 		m.updateCheckCmd(), m.countCmd(), m.setupCmd(), m.after(setupEvery, setupTickMsg{}),
 		tea.RequestBackgroundColor)
@@ -466,6 +471,11 @@ func (m *Model) recoverCmd() tea.Cmd {
 		n, err := be.Recover(ctx)
 		return recoverMsg{n, err}
 	}
+}
+
+func (m *Model) lockCmd() tea.Cmd {
+	be, ctx := m.be, m.ctx
+	return func() tea.Msg { return lockMsg{be.LockWorktrees(ctx)} }
 }
 
 func (m *Model) dirtyCmd() tea.Cmd {
@@ -951,6 +961,11 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 		return m.detailLoaded(msg)
 	case recoverMsg:
 		return m.recovered(msg)
+	case lockMsg:
+		if msg.err != nil {
+			m.setErr(msg.err)
+		}
+		return nil
 	case dirtyMsg:
 		return m.dirtyChecked(msg)
 	case projectsMsg:

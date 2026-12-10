@@ -39,6 +39,9 @@ type Backend interface {
 	Cancel(ctx context.Context, ref string, force bool) (*model.Task, error)
 	PR(ctx context.Context, ref string) ([]app.PRResult, error)
 	Recover(ctx context.Context) (int, error)
+	// LockWorktrees locks the open tasks' worktrees that are not, and
+	// returns what is wrong with them (app.LockWorktrees).
+	LockWorktrees(ctx context.Context) error
 	// DirtyTasks maps open task ids to true when any of their rw worktrees
 	// has uncommitted changes.
 	DirtyTasks(ctx context.Context) (map[int64]bool, error)

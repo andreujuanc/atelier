@@ -292,6 +292,7 @@ atl show <task> [--json | --notes]   # repos (dirty, ahead, pushed), sessions, n
 atl open <task> [--session ID | --new] [--harness NAME]   # attach (resume or start a session)
 atl session <task> [--harness NAME]  # start another session (NAME: claude, antigravity)
 atl resume <task>                    # relaunch stopped sessions (after a crash/reboot)
+atl repair <task>                    # register worktrees again whose git registration was lost
 atl restart <task>... | --stale [--force-restart]   # onto a new container (rebuilt image); resumes live sessions
 atl status <task> <backlog|active|review|done|cancelled>   # reopening a closed task restores it
 atl rename <task> <new title...>

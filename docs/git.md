@@ -43,6 +43,24 @@ write the clone's git dir, and so move its branches and its `HEAD` (see
 [sandbox.md](sandbox.md#what-the-sandbox-does-not-do-yet)). Check the commit the warning names
 before you trust the new task's starting point.
 
+## Worktree locks
+
+A task container mounts the clone's `.git` but not the other tasks' worktrees, so a
+`git worktree prune` or `git gc` run there would delete their registrations. atl makes each
+task worktree locked (as `git worktree lock --reason "atl task <slug>"`), and locks the open
+tasks' worktrees that are not (made by an older atl) when the TUI starts, on `atl new`,
+`open`, `session` and `resume`, and when it starts a task's container. Its own removals
+delete the lock with the worktree. `atl doctor` reports the ones not locked, and locks none.
+
+A worktree whose registration was lost anyway (git there fails, or acts on the worktree that
+took its name since) is reported then, and by `atl doctor`, with the command that repairs it:
+
+```sh
+atl repair <task>   # register its worktrees again on atl/<slug>; prints the repos repaired
+```
+
+The repair keeps the worktree's files as they are; what was staged is unstaged.
+
 ## Commits, push and fetch
 
 Commits work in the task container. Your git config is not given to it; only `user.name` and
