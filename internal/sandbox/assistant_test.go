@@ -23,11 +23,11 @@ func TestCheckAssistantArgs(t *testing.T) {
 		{"ls"}, {"ls", "--status", "all", "--json"}, {"show", "alpha", "--json"}, {"show", "alpha", "--notes"},
 		{"transcript", "alpha", "--tail", "30"}, {"repos"}, {"repos", "--help"}, {"diff", "alpha"},
 		{"new", "Fix", "login", "--project", "shop", "--repo", "api:rw", "-m", "why"}, {"new", "x", "-p", "shop"},
-		{"add", "alpha", "docs:ro"}, {"status", "alpha", "review"}, {"session", "alpha"}, {"resume", "alpha"},
+		{"add", "alpha", "docs:ro"}, {"session", "alpha"}, {"resume", "alpha"},
 		{"pr", "alpha"}, {"note", "alpha", "waiting", "on", "review", "--author", "assistant"},
 		{"note", "alpha", "x", "--author=assistant"}, {"note", "--author", "assistant", "alpha", "x"},
 		{"notes", "alpha"}, {"notes", "alpha", "--set"}, {"notes", "alpha", "--clear"}, {"rename", "alpha", "New", "title"},
-		{"doctor"}, {"help"}, {"help", "open"}, {"help", "done"}, {"ls", "-h"}, {"ls", "--help"}, {"status", "alpha", "backlog"},
+		{"doctor"}, {"help"}, {"help", "open"}, {"help", "status"}, {"ls", "-h"}, {"ls", "--help"},
 		// Learnings: read only.
 		{"learnings"}, {"learnings", "--json"}, {"learnings", "--all", "--json"}, {"learnings", "ls"}, {"learnings", "ls", "--all", "--json"},
 		{"learnings", "--json", "ls"}, {"learnings", "show", "3"}, {"learnings", "show", "3", "--json"}, {"learnings", "show", "--json", "3"},
@@ -43,14 +43,10 @@ func TestCheckAssistantArgs(t *testing.T) {
 	}{
 		{nil, "TUI"},
 		{[]string{"open", "alpha"}, "select the task and press Enter"},
-		// Closing a task removes its worktrees: the user's.
-		{[]string{"done", "alpha"}, "removes the task's worktrees"},
-		{[]string{"cancel", "alpha"}, "removes the task's worktrees"},
-		{[]string{"done", "--help"}, "removes the task's worktrees"},
-		// So is closing it with atl status; reopening it is refused by atl
-		// itself (the gate's --for-assistant).
-		{[]string{"status", "alpha", "done"}, "closing a task is the user's"},
-		{[]string{"status", "alpha", "cancelled"}, "closing a task is the user's"},
+		// A task's status is the user's to change.
+		{[]string{"status", "alpha", "review"}, "a task's status is the user's"},
+		{[]string{"status", "alpha", "done"}, "a task's status is the user's"},
+		{[]string{"status", "--help"}, "a task's status is the user's"},
 		{[]string{"status", "alpha", "active", "--for-assistant=false"}, "the gate sets it"},
 		{[]string{"ls", "--for-assistant"}, "the gate sets it"},
 		{[]string{"assistant"}, "does not run for the assistant"},
@@ -109,17 +105,15 @@ func TestCheckAssistantArgs(t *testing.T) {
 		{[]string{"--workspace=/home/you/atelier/workspaces/beta", "ls"}, "--workspace"},
 		{[]string{"note", "alpha", "x", "--", "-w", "beta"}, "--workspace"},
 		{[]string{"new", "x", "-m", "--", "-w", "beta"}, "--workspace"},
-		{[]string{"done", "alpha", "-hw", "beta"}, "--workspace"},
+		{[]string{"status", "alpha", "-hw", "beta"}, "--workspace"},
 		// --force discards uncommitted work.
-		{[]string{"done", "alpha", "--force"}, "--force"},
-		{[]string{"done", "--force", "alpha"}, "--force"},
-		{[]string{"done", "alpha", "--force=true"}, "--force"},
-		{[]string{"done", "alpha", "--force=false"}, "--force"},
-		{[]string{"done", "alpha", "-f"}, "--force"},
-		{[]string{"cancel", "alpha", "-f"}, "--force"},
-		{[]string{"cancel", "alpha", "-hf"}, "--force"},
-		{[]string{"cancel", "-f", "alpha"}, "--force"},
-		{[]string{"cancel", "alpha", "--force"}, "--force"},
+		{[]string{"status", "alpha", "done", "--force"}, "--force"},
+		{[]string{"status", "--force", "alpha", "done"}, "--force"},
+		{[]string{"status", "alpha", "done", "--force=true"}, "--force"},
+		{[]string{"status", "alpha", "done", "--force=false"}, "--force"},
+		{[]string{"rm", "alpha", "api", "-f"}, "--force"},
+		{[]string{"rm", "alpha", "api", "-hf"}, "--force"},
+		{[]string{"rm", "-f", "alpha", "api"}, "--force"},
 		{[]string{"note", "alpha", "a\x00b"}, "not valid text"},
 		// The assistant's notes are its own.
 		{[]string{"note", "alpha", "x", "--author", "user"}, "--author user"},
@@ -254,7 +248,7 @@ func TestControlAtlForTheAssistant(t *testing.T) {
 
 	// Refused: nothing runs, exit 2, the reason on stderr.
 	for _, args := range [][]string{{"open", "alpha"}, {"token"}, {"ls", "-w", "beta"}, {"ls", "--workspace=beta"},
-		{"done", "alpha", "--force"}, {"cancel", "alpha", "-f"}, {"gate", "--assistant"}, {}} {
+		{"status", "alpha", "done"}, {"rm", "alpha", "api", "-f"}, {"gate", "--assistant"}, {}} {
 		code, ran, out, errs := ask(args, "")
 		if code != 2 || ran || out != "" || !strings.HasPrefix(errs, "atelier gate: ") {
 			t.Errorf("%q: %d %v %q %q", args, code, ran, out, errs)

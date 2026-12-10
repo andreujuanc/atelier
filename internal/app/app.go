@@ -63,6 +63,12 @@ type App struct {
 	// the caller preselects (harness.Options.Ask). Off, the default is
 	// used: there is nobody to ask.
 	AskHarness bool
+	// ForAssistant: the assistant runs this command (its gate passes atl
+	// --for-assistant; with the sandbox off it runs atl itself), and the
+	// assistant changes no task's status: `atl status` is refused, a session
+	// in a backlog task is refused rather than moving it to active, and atl
+	// pr leaves the status as it is.
+	ForAssistant bool
 
 	// Workspace is the workspace the CLI applied (nil when none was, as
 	// in a task container); WorkspaceErr why none could be (doctor reports

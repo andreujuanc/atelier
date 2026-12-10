@@ -415,14 +415,14 @@ func TestWorktreeSwappedForAnotherRepo(t *testing.T) {
 		if err := e.app.Diff(ctx, task.Slug, io.Discard, false); err == nil || !strings.Contains(err.Error(), "not a worktree of") {
 			t.Errorf("%s: diff = %v", swap.name, err)
 		}
-		if _, err := e.app.Done(ctx, task.Slug, false); err == nil || !strings.Contains(err.Error(), "not a worktree of") {
+		if err := e.app.setStatus(ctx, task.Slug, model.StatusDone, false); err == nil || !strings.Contains(err.Error(), "not a worktree of") {
 			t.Errorf("%s: done = %v; want a refusal", swap.name, err)
 		}
 	}
-	// With --force the task closes and the path is left alone: secret's
-	// main worktree is not removed.
-	if _, err := e.app.Done(ctx, task.Slug, true); err != nil {
-		t.Fatal(err)
+	// --force does not close it either: secret's main worktree is not
+	// removed.
+	if err := e.app.setStatus(ctx, task.Slug, model.StatusDone, true); err == nil || !strings.Contains(err.Error(), "not a worktree of") {
+		t.Fatalf("forced done = %v; want a refusal", err)
 	}
 	if !exists(filepath.Join(e.canonical("secret"), "README")) {
 		t.Error("secret's checkout was removed")

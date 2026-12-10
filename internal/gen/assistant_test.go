@@ -61,13 +61,14 @@ func TestAssistantClaudeMD(t *testing.T) {
 		"When greeted with \"Let's talk about task <slug>.\", immediately gather status",
 		"`atl show <slug> --json` (includes the notes), `atl transcript <slug> --tail 30`",
 		"goal, done, pending, blockers, suggested next step",
-		"ask what the user", "resume it, add a repo, save a note, finish it",
+		"ask what the user", "resume it, add a repo, save a note)",
 		"ALWAYS ask for explicit confirmation",
 		"state the exact command",
 		"atl ls [--status", "atl show <task> [--json]", "atl transcript <task> [--session ID] [--tail N]",
 		"atl show <task> --notes", "atl notes <task>", "atl note <task> <text> --author assistant", "atl notes <task> --set",
 		"atl repos", "atl new ", "atl add ",
-		"atl status ", "atl rename <task> <new title...>", "atl session ", "atl resume ", "atl diff ", "atl pr ", "atl done ", "atl cancel ",
+		"atl rename <task> <new title...>", "atl session ", "atl resume ", "atl diff ", "atl pr ",
+		"you never run `atl status`", "(keys 1-5, `d` done, `c` cancel)", "`atl status <task> <backlog|active|review|done|cancelled>` in a terminal",
 		"atl show X --json", "atl show X --notes", "atl transcript X --tail 30",
 		"git log", "goal, what was done, what is pending, blockers, suggested next step",
 		"run `atl ls` and ask",
@@ -83,7 +84,7 @@ func TestAssistantClaudeMD(t *testing.T) {
 	}
 	// rename is a state-changing command: in the confirm rule and listed
 	// under "Changes state", not under the read-only commands.
-	if !strings.Contains(md, "`status`, `rename`, `session`") {
+	if !strings.Contains(md, "`add`,\n  `rename`, `session`") {
 		t.Error("confirm rule lacks rename")
 	}
 	ro, changes, ok := strings.Cut(md, "Changes state (ALWAYS confirm first):")
@@ -110,7 +111,7 @@ func TestAssistantClaudeMD(t *testing.T) {
 		!strings.Contains(changes, "get their yes first") || !strings.Contains(changes, "use `atl note` instead") {
 		t.Error("notes write commands not described under the state-changing commands")
 	}
-	if !strings.Contains(md, "`cancel`, `note`, `notes --set`,\n  `notes --clear`)") {
+	if !strings.Contains(md, "`note`, `notes --set`, `notes --clear`)") {
 		t.Error("confirm rule lacks notes --set / --clear")
 	}
 	// always regenerated
@@ -154,7 +155,7 @@ func TestAssistantSettings(t *testing.T) {
 			t.Errorf("allow lacks %s", want)
 		}
 	}
-	for _, want := range []string{"Bash(atl done *)", "Bash(atl note *)", "Bash(atl notes *)", "Bash(atl new *)", "Bash(atl open *)", "Bash(atl rename *)", "Bash(atl status *)"} {
+	for _, want := range []string{"Bash(atl note *)", "Bash(atl notes *)", "Bash(atl new *)", "Bash(atl open *)", "Bash(atl rename *)"} {
 		if !contains(strList(t, perms["ask"]), want) {
 			t.Errorf("ask lacks %s", want)
 		}
@@ -166,6 +167,9 @@ func TestAssistantSettings(t *testing.T) {
 				t.Errorf("allow has state-changing rule %s", r)
 			}
 		}
+	}
+	if !contains(strList(t, perms["deny"]), "Bash(atl status *)") || contains(strList(t, perms["ask"]), "Bash(atl status *)") {
+		t.Error("atl status is not denied")
 	}
 	hooks := m["hooks"].(map[string]any)
 	if len(hooks) != 2 {
@@ -362,12 +366,12 @@ func TestAssistantSettingsInvalidPermissions(t *testing.T) {
 }
 
 func TestRetiredAssistantRules(t *testing.T) {
-	for _, want := range []string{"Bash(atl ls:*)", "Bash(atl --help:*)", "Bash(atl --help *)", "Bash(atl help:*)", "Bash(atl open:*)", "Bash(atl note:*)", "Bash(atl repos *)", "Bash(atl repos:*)"} {
+	for _, want := range []string{"Bash(atl ls:*)", "Bash(atl --help:*)", "Bash(atl --help *)", "Bash(atl help:*)", "Bash(atl open:*)", "Bash(atl note:*)", "Bash(atl repos *)", "Bash(atl repos:*)", "Bash(atl done *)", "Bash(atl cancel *)", "Bash(atl status:*)"} {
 		if !contains(retiredAssistantRules, want) {
 			t.Errorf("retired lacks %s", want)
 		}
 	}
-	if len(retiredAssistantRules) != len(assistantAllow)+len(assistantAsk)-6+len(retiredAtlHelp)+len(retiredRepos) { // Read, Grep, Glob, atl repos, atl learnings, atl learnings ls
+	if len(retiredAssistantRules) != len(assistantAllow)+len(assistantAsk)-6+len(retiredAtlHelp)+len(retiredRepos)+len(retiredStatus) { // Read, Grep, Glob, atl repos, atl learnings, atl learnings ls
 		t.Errorf("retired = %v", retiredAssistantRules)
 	}
 	for _, l := range [][]string{assistantAllow, assistantAsk, assistantDeny} {
@@ -407,20 +411,16 @@ func TestAssistantClaudeMDInContainer(t *testing.T) {
 	}
 	for _, want := range []string{"container of your own", "no repos", "no worktrees", "`atl diff`", "no Docker",
 		"`atl open <task>` in a terminal; you cannot run it", "select it and press Enter",
-		"`atl done` and `atl cancel` do not run here", "(`d` done, `c` cancel)",
-		"`atl done`, `atl cancel`, `atl status` to `done`/`cancelled` or on a closed task, `--workspace` (`-w`)",
-		"`atl status <task> <backlog|active|review>`", "reopening a closed one (which removes its containers)",
+		"you never run `atl status`", "(keys 1-5, `d` done, `c` cancel)",
+		"`atl status`, `--workspace` (`-w`) and `--force` (`-f`)",
 		"keeps the text it replaces in a history file"} {
 		if !strings.Contains(box, want) {
 			t.Errorf("container text lacks %q", want)
 		}
 	}
-	if strings.Contains(box, "only changes the status") || strings.Contains(box, "<backlog|active|review|done|cancelled>") {
-		t.Error("container text offers atl status to close or reopen a task")
-	}
 	if strings.Contains(box, "`resume`, `open`, `pr`") || strings.Contains(box, "glance at `git log`") ||
-		strings.Contains(box, "- `atl done <task>` — finish") || strings.Contains(box, "`pr`, `done`, `cancel`") {
-		t.Error("container text offers atl open, done/cancel or git in worktrees")
+		strings.Contains(box, "`status`,") {
+		t.Error("container text offers atl open, atl status or git in worktrees")
 	}
 	dir := filepath.Join(t.TempDir(), "assistant")
 	if err := WriteAssistantFiles(dir, "/run/atl/bin/atl", true); err != nil {

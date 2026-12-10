@@ -23,7 +23,7 @@ A terminal tool that groups Claude Code sessions by task. Each task has its own 
 
 ## Concepts
 - Repo: a canonical clone in $ATL_REPOS/<name> (the workspace's repos dir; no default, it must be set). Never edited directly.
-- Project: named group of repos + optional setup/teardown scripts. Config: <workspace>/config/projects/<name>.toml
+- Project: named group of repos, env and image. Config: <workspace>/config/projects/<name>.toml
 - Task: title, slug, status (backlog | active | review | done | cancelled), project, repos each with mode rw|ro, branch name `atl/<slug>`, port offset, created/updated.
 - Session: belongs to a task. claude_session_id, tmux target, state (running | waiting | idle | ended | stopped), last_event_at.
 
@@ -55,8 +55,8 @@ Every hook runs `atl hook <event>`, which reads the hook JSON from stdin (sessio
 - Attach: if inside tmux → switch-client, else → attach.
 
 ## Projects / scripts / ports
-- Project toml: repos list (default modes), setup (command run in each rw worktree after creation), teardown (run before worktree removal), env.
-- Each task gets a unique port offset (0, 100, 200...). Exported to scripts and written into CLAUDE.md as ATL_PORT_OFFSET so docker compose files can use ${ATL_PORT_OFFSET}.
+- Project toml: repos list (default modes), env, image.
+- Each task gets a unique port offset (0, 100, 200...). Exported to sessions and written into CLAUDE.md as ATL_PORT_OFFSET so docker compose files can use ${ATL_PORT_OFFSET}.
 
 ## Crash recovery
 On any atl start: sessions whose tmux window no longer exists → state=stopped. `atl resume <task>` recreates the tmux session and resumes every non-ended session with `claude --resume`.
@@ -64,24 +64,22 @@ On any atl start: sessions whose tmux window no longer exists → state=stopped.
 ## CLI (every TUI action must also exist as CLI, for scripting from sway/fuzzel)
 atl new <title> --project P [--repo name:rw|ro ...] [--backlog]
 atl add <task> <repo>[:rw|ro]...    # add repos to an open task
-atl rm <task> <repo>... [--force]   # remove repos; rw: teardown, remove worktree and branch (refuse if uncommitted unless --force; always refuse commits no other ref has)
+atl rm <task> <repo>... [--force]   # remove repos; rw: remove worktree and branch (refuse if uncommitted unless --force; always refuse commits no other ref has)
 atl ls [--status S] [--json]
 atl open <task>            # ensure tmux session, attach
 atl session <task>         # new Claude session in task
 atl resume <task>
 atl repair <task>          # register worktrees again whose git registration was lost
-atl status <task> <status>
+atl status <task> <status> [--yes] [--force]   # backlog: end sessions, remove Docker objects; done/cancelled (close): delete worktrees, branch, task dir, Docker objects (uncommitted or unpushed work only with --force); out of done/cancelled: anew from the base
 atl diff <task>            # git diff per rw repo, paged
 atl pr <task>              # gh pr create per rw repo that has commits; status → review
-atl done <task> [--force]  # teardown, remove worktrees (refuse if uncommitted unless --force; always refuse if HEAD has commits on no ref), kill tmux, status=done
-atl cancel <task> [--force]
 atl hook <event>           # internal
 atl doctor                 # check git, tmux, claude, gh, dirs, DB
 
 ## TUI (`atl` with no args)
 - Left: tasks grouped by status. Right: selected task's repos (rw/ro, dirty?) and sessions with state + age.
 - Highlight sessions in `waiting` state.
-- Keys: n new, enter open, s new session, r resume, a add or remove repos (picker: space cycles), d done, c cancel, p pr, D diff, 1-5 set status, / filter, q quit.
+- Keys: n new, enter open, s new session, r resume, a add or remove repos (picker: space cycles), d close as done, c close as cancelled, p pr, D diff, 1-5 set status, / filter, q quit.
 - Refresh from DB every 1s (hooks write there).
 
 ## Milestones

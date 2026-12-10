@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"slices"
 
@@ -131,39 +130,10 @@ func replaceSymlinkAt(links *nofollow.Dir, name, target string) error {
 	return err
 }
 
-// removeROLinks removes the task dir's roLinksDir when it holds nothing but
-// symlinks (what syncROLinks makes); anything else there is left (a
-// warning). A missing one is no error.
-func removeROLinks(taskDir string) error {
-	links, err := nofollow.Open(filepath.Join(taskDir, roLinksDir))
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	defer links.Close()
-	names, err := links.ReadDirNames(".")
-	if err != nil {
-		return err
-	}
-	for _, n := range names {
-		if fi, err := links.Lstat(n); err != nil || fi.Mode()&fs.ModeSymlink == 0 {
-			return fmt.Errorf("left %s: it holds more than atl's links to the ro repos", links.Path())
-		}
-	}
-	for _, n := range names {
-		if err := links.Remove(n); err != nil {
-			return err
-		}
-	}
-	return os.Remove(links.Path())
-}
-
 // maxInstructions bounds the instructions file ownsInstructions reads.
 const maxInstructions = 1 << 20
 
-// ownsInstructions reports whether atl may rewrite or remove the
+// ownsInstructions reports whether atl may rewrite the
 // instructions file name in the task dir open at d: CLAUDE.md whenever it
 // is a file or a symlink (atelier owns it; a symlink is replaced, never
 // written through), not a dir or anything else there, which atl could

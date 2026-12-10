@@ -384,16 +384,12 @@ func (b *trackedBackend) Resume(ctx context.Context, ref string) (int, error) {
 	return tracked(b, func() (int, error) { return b.Backend.Resume(ctx, ref) })
 }
 
-func (b *trackedBackend) SetStatus(ctx context.Context, ref string, st model.Status) error {
-	return b.call(func() error { return b.Backend.SetStatus(ctx, ref, st) })
+func (b *trackedBackend) PlanStatus(ctx context.Context, ref string, to model.Status) (*app.StatusPlan, error) {
+	return tracked(b, func() (*app.StatusPlan, error) { return b.Backend.PlanStatus(ctx, ref, to) })
 }
 
-func (b *trackedBackend) Done(ctx context.Context, ref string, force bool) (*model.Task, error) {
-	return tracked(b, func() (*model.Task, error) { return b.Backend.Done(ctx, ref, force) })
-}
-
-func (b *trackedBackend) Cancel(ctx context.Context, ref string, force bool) (*model.Task, error) {
-	return tracked(b, func() (*model.Task, error) { return b.Backend.Cancel(ctx, ref, force) })
+func (b *trackedBackend) ChangeStatus(ctx context.Context, p *app.StatusPlan, force bool) error {
+	return b.call(func() error { return b.Backend.ChangeStatus(ctx, p, force) })
 }
 
 func (b *trackedBackend) PR(ctx context.Context, ref string) ([]app.PRResult, error) {

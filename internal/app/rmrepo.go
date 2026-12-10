@@ -14,8 +14,8 @@ import (
 
 // RemoveOpts are the options of RemoveRepos.
 type RemoveOpts struct {
-	// Force discards uncommitted changes in rw worktrees and goes on past a
-	// failed teardown, as done's --force. It never discards commits.
+	// Force discards uncommitted changes in rw worktrees. It never discards
+	// commits.
 	Force bool
 	// ForceRestart restarts the task's sessions even while things run in
 	// it, which ends them.
@@ -38,16 +38,14 @@ func rmScope(name string) rwScope {
 
 // removeRepoLocked removes repo name from the open task with id, the
 // reverse of addRepoLocked, its caller (RemoveRepos) holding the same
-// locks. An ro repo only leaves the task. An rw repo is checked as done
-// checks its worktrees, and more: refused, even with force, when its
+// locks. An ro repo only leaves the task. An rw repo is checked first:
+// refused, even with force, when its
 // worktree's HEAD has commits on no ref (closeWorktrees) or the task
 // branch has commits no other branch or remote-tracking ref has
 // (checkBranchPushed: removing the repo would strand them, and keep the
 // branch, which a later atl add of the repo would refuse to take over);
-// refused for uncommitted changes unless force. Then the project's
-// teardown runs in its worktree (a failure is an error, or with force a
-// warning), the worktree goes and the task branch is deleted as done
-// deletes it (cleanupBranch).
+// refused for uncommitted changes unless force. Then the worktree goes and
+// the task branch is deleted (cleanupBranch).
 //
 // The repo's row goes last, after CLAUDE.md (and, as far as atl wrote
 // them, AGENTS.md and the links to the ro repos) were rewritten without
@@ -79,14 +77,7 @@ func (a *App) removeRepoLocked(ctx context.Context, id int64, name string, force
 		return nil, fmt.Errorf("task %s has running sessions that would go on seeing repo %s: %w", t.Slug, name, errRestartNeeded)
 	}
 	if r.Mode == model.ModeRW {
-		scope := rmScope(name)
-		if err := a.runTeardown(ctx, t, force, scope.only); err != nil {
-			if !force {
-				return nil, fmt.Errorf("task %s: repo %s: teardown: %w (use --force to continue anyway)", t.Slug, name, err)
-			}
-			a.warnf("teardown of %s in task %s: %v", name, t.Slug, err)
-		}
-		removed, err := a.removeWorktrees(ctx, t, wts, force, scope.op)
+		removed, err := a.removeWorktrees(ctx, t, wts, force, rmScope(name).op)
 		if err != nil {
 			return nil, err
 		}
@@ -146,7 +137,7 @@ func checkRemoveNames(t *model.Task, names []string) error {
 		}
 	}
 	if len(names) >= len(t.Repos) {
-		return fmt.Errorf("task %s would have no repo left (a task keeps at least one); close it with atl done or atl cancel instead", t.Slug)
+		return fmt.Errorf("task %s would have no repo left (a task keeps at least one); close it with atl status %s done (or cancelled) instead", t.Slug, t.Slug)
 	}
 	return nil
 }

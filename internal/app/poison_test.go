@@ -225,7 +225,7 @@ func testPoisonedRepoApp(t *testing.T, refusing bool) {
 			return nil
 		}, ""},
 		{"Done without force (changes)", func() error {
-			if _, err := e.app.Done(ctx, task.Slug, false); err == nil || !strings.Contains(err.Error(), "uncommitted changes") {
+			if err := e.app.setStatus(ctx, task.Slug, model.StatusDone, false); err == nil || !strings.Contains(err.Error(), "uncommitted file") {
 				return errors.New("done without force: " + errorString(err))
 			}
 			return nil
@@ -234,23 +234,23 @@ func testPoisonedRepoApp(t *testing.T, refusing bool) {
 			if other == nil {
 				return nil
 			}
-			_, err := e.app.Cancel(ctx, other.Slug, false)
+			err := e.app.setStatus(ctx, other.Slug, model.StatusCancelled, false)
 			return err
 		}, ""},
-		{"Done --force", func() error { _, err := e.app.Done(ctx, task.Slug, true); return err }, ""},
-		// The pushed branch was deleted: it is made again from origin's.
+		{"Done --force", func() error { err := e.app.setStatus(ctx, task.Slug, model.StatusDone, true); return err }, ""},
+		// The branch was deleted: it starts again from the base, fetched.
 		{"Reopen (fetch, worktree add)", func() error {
-			return e.app.SetStatus(ctx, task.Slug, model.StatusActive)
+			return e.app.setStatus(ctx, task.Slug, model.StatusActive, false)
 		}, "filter.evil."},
 	}
 	// With refusing: Diff refuses (filter); fetches are fine (pushInsteadOf
 	// only rewrites push URLs, but -c cannot remove it: every transport
-	// refuses), so Fetch, Push, PR and the fetch of AddRepos/NewTask refuse
-	// with the URL rule.
+	// refuses), so Fetch, Push, PR and the fetch of AddRepos, NewTask and the
+	// reopen refuse with the URL rule.
 	if refusing {
 		for i := range ops {
 			switch ops[i].name {
-			case "Fetch", "Push", "AddRepos (fetch, worktree add)", "NewTask (fetch, worktree add)":
+			case "Fetch", "Push", "AddRepos (fetch, worktree add)", "NewTask (fetch, worktree add)", "Reopen (fetch, worktree add)":
 				ops[i].refuse = "url."
 			case "PR":
 				ops[i].refuse = "url."

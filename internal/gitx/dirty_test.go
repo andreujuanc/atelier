@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -279,5 +280,45 @@ func TestIsDirtyIndexWithoutStatData(t *testing.T) {
 	writeFile(t, filepath.Join(wt, "README.md"), "changed\n")
 	if dirty, err := IsDirty(ctx, wt); err != nil || !dirty {
 		t.Fatalf("IsDirty after a change = %v, %v", dirty, err)
+	}
+}
+
+// TestUncommittedFiles: each path with uncommitted changes counts once,
+// staged or not, and so does each untracked file, however deep; ignored
+// files do not.
+func TestUncommittedFiles(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	wt, _ := f.addWorktree(t, ctx, "d")
+	count := func(want int) {
+		t.Helper()
+		if got, err := UncommittedFiles(ctx, wt); err != nil || got != want {
+			t.Fatalf("UncommittedFiles = %d, %v; want %d", got, err, want)
+		}
+	}
+	count(0)
+	commitFile(t, wt, "gone", "x\n", "gone")
+	writeFile(t, filepath.Join(wt, "README.md"), "staged\n")
+	git(t, wt, "add", "README.md")
+	writeFile(t, filepath.Join(wt, "README.md"), "and changed again\n")
+	writeFile(t, filepath.Join(wt, "added"), "x")
+	git(t, wt, "add", "added")
+	os.Remove(filepath.Join(wt, "gone"))
+	for _, p := range []string{"new", "d/a", "d/e/b"} {
+		writeFile(t, filepath.Join(wt, p), "x")
+	}
+	exclude := git(t, wt, "rev-parse", "--path-format=absolute", "--git-path", "info/exclude")
+	writeFile(t, exclude, "node_modules/\n")
+	writeFile(t, filepath.Join(wt, "node_modules", "m", "index.js"), "x")
+	count(6)
+}
+
+// TestEachEntryStderr: a git that fails has its whole stderr in the error,
+// read once it has exited.
+func TestEachEntryStderr(t *testing.T) {
+	err := eachEntry(context.Background(), t.TempDir(), []string{"ls-files", "-z"}, func(string) bool { return true })
+	var ge *Error
+	if !errors.As(err, &ge) || !strings.Contains(ge.Stderr, "not a git repository") {
+		t.Fatalf("error %v", err)
 	}
 }

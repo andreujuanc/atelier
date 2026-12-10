@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -1354,5 +1355,48 @@ func TestBuildImagesScript(t *testing.T) {
 	if err != nil || len(calls) != 1 || calls[0] != "build --target base -t mybase "+root ||
 		!strings.Contains(out, "next: "+BuildImage+" --agents <list> --base mybase") {
 		t.Errorf("ATL_BASE_IMAGE=mybase: %q %q %v", calls, out, err)
+	}
+}
+
+// TestRunning: the running containers of a sandbox are its task container
+// and those it created through its gate, by name.
+func TestRunning(t *testing.T) {
+	s := &script{}
+	s.answer("ps --filter label=atelier.agent=t-abc123", "atl-t-abc123\n", nil)
+	s.answer("ps --filter label=atelier.task=t-abc123", "t-abc123-db-1\nt-abc123-web-1\n", nil)
+	got, err := Running(context.Background(), s.run, "t-abc123")
+	if want := []string{"atl-t-abc123", "t-abc123-db-1", "t-abc123-web-1"}; err != nil || !slices.Equal(got, want) {
+		t.Fatalf("Running = %q, %v; want %q", got, err, want)
+	}
+	s.answer("ps --filter label=atelier.agent=t-abc123", "", errors.New("docker ps: daemon down"))
+	if _, err := Running(context.Background(), s.run, "t-abc123"); err == nil {
+		t.Fatal("Running without a daemon")
+	}
+}
+
+// TestTagged: what carries each sandbox's atelier.task label, counted by
+// kind; an image listed under two tags counts once, by its label.
+func TestTagged(t *testing.T) {
+	img1, img2 := "sha256:"+strings.Repeat("a", 64), "sha256:"+strings.Repeat("b", 64)
+	s := &script{}
+	s.answer("ps -a --filter label=atelier.task", "t-abc123\nt-abc123\nu-def456\n", nil)
+	s.answer("network ls --filter label=atelier.task", "t-abc123\n", nil)
+	s.answer("volume ls --filter label=atelier.task", "u-def456\n", nil)
+	s.answer("image ls -q --no-trunc --filter label=atelier.task", img2+"\n"+img1+"\n"+img2+"\n", nil)
+	s.answer("image inspect", "t-abc123\nt-abc123\n", nil)
+	got, err := Tagged(context.Background(), s.run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"t-abc123": "2 containers, 1 network, 2 images", "u-def456": "1 container, 1 volume"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("Tagged = %q, want %q", got, want)
+	}
+	if last := s.calls[len(s.calls)-1]; last != `image inspect --format {{index .Config.Labels "atelier.task"}} `+img1+" "+img2 {
+		t.Errorf("image inspect call %q", last)
+	}
+	s.answer("volume ls --filter label=atelier.task", "", errors.New("docker volume: daemon down"))
+	if _, err := Tagged(context.Background(), s.run); err == nil {
+		t.Fatal("Tagged without a daemon")
 	}
 }

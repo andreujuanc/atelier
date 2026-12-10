@@ -41,7 +41,7 @@ func (p originPin) valid() bool {
 // pin`.
 //
 // This is trust on first use. atl never clones a repo, so the first moment
-// it can look is when a task needs it: ensureSandbox pins every repo of a
+// it can look is when a task needs it: ensureContainer pins every repo of a
 // task before the task's container starts, so before any sandboxed agent
 // of that task can touch the repo's config. The pin is per repo, as clones
 // are shared between tasks: a later task never inherits a URL an earlier

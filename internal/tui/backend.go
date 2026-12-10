@@ -34,9 +34,11 @@ type Backend interface {
 	OpenNew(ctx context.Context, ref, harness string) (*exec.Cmd, error)
 	NewSession(ctx context.Context, ref, harness string) (*model.Session, error)
 	Resume(ctx context.Context, ref string) (int, error)
-	SetStatus(ctx context.Context, ref string, st model.Status) error
-	Done(ctx context.Context, ref string, force bool) (*model.Task, error)
-	Cancel(ctx context.Context, ref string, force bool) (*model.Task, error)
+	// PlanStatus finds what moving the task to a status does
+	// (app.PlanStatus); it changes nothing. ChangeStatus carries the plan
+	// out (app.ChangeStatus).
+	PlanStatus(ctx context.Context, ref string, to model.Status) (*app.StatusPlan, error)
+	ChangeStatus(ctx context.Context, p *app.StatusPlan, force bool) error
 	PR(ctx context.Context, ref string) ([]app.PRResult, error)
 	Recover(ctx context.Context) (int, error)
 	// LockWorktrees locks the open tasks' worktrees that are not, and

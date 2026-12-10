@@ -132,7 +132,7 @@ func TestAssistant(t *testing.T) {
 	if n, err := e.app.Recover(ctx); n != 0 || err != nil {
 		t.Fatalf("Recover = %d, %v", n, err)
 	}
-	if _, err := e.app.Done(ctx, "alpha", false); err != nil {
+	if err := e.app.setStatus(ctx, "alpha", model.StatusDone, false); err != nil {
 		t.Fatal(err)
 	}
 	if e.app.Tmux.HasSession(ctx, "atl-alpha") {

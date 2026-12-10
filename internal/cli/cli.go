@@ -19,6 +19,7 @@ import (
 
 	"github.com/andreujuanc/atelier/internal/app"
 	"github.com/andreujuanc/atelier/internal/config"
+	"github.com/andreujuanc/atelier/internal/model"
 	"github.com/andreujuanc/atelier/internal/sandbox"
 	"github.com/andreujuanc/atelier/internal/workspace"
 )
@@ -103,6 +104,7 @@ func (c *cli) openApp() (*app.App, error) {
 			return nil, err
 		}
 		a.Workspace = c.ws
+		a.ForAssistant = c.forAssistant || hostWriter() == model.AuthorAssistant
 		a.LookPath = lookPath
 		c.app = a
 	}
@@ -359,7 +361,7 @@ func (c *cli) rootCmd() *cobra.Command {
 	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return usageError{err} })
 	root.AddCommand(
 		c.newCmd(), c.addCmd(), c.rmCmd(), c.restartCmd(), c.reposCmd(), c.lsCmd(), c.openCmd(), c.sessionCmd(), c.resumeCmd(), c.statusCmd(), c.renameCmd(),
-		c.diffCmd(), c.prCmd(), c.finishCmd("done"), c.finishCmd("cancel"), c.doctorCmd(), c.repairCmd(), c.hookCmd(), c.statuslineCmd(), c.gateCmd(),
+		c.diffCmd(), c.prCmd(), c.doctorCmd(), c.repairCmd(), c.hookCmd(), c.statuslineCmd(), c.gateCmd(),
 		c.remoteCmd(true), c.remoteCmd(false), c.tokenCmd(), c.harnessCmd(),
 		c.showCmd(), c.transcriptCmd(), c.noteCmd(), c.notesCmd(), c.learnCmd(), c.learningsCmd(), c.assistantCmd(), c.workspaceCmd(),
 		c.imageCmd(), c.versionCmd(), c.updateCmd(),

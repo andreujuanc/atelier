@@ -234,6 +234,10 @@ INSERT INTO instance (id, token) VALUES (1, lower(hex(randomblob(6))));`,
 	// very same term, see liveState) and the tasks by status.
 	`CREATE INDEX sessions_live ON sessions(id) WHERE state IN ('running', 'waiting', 'idle');
 CREATE INDEX tasks_status ON tasks(status);`,
+	// v17: no change to the schema. A development build of atl had its own
+	// v17, which added a table port_holds that nothing here reads: a
+	// database of it opens as current, the table left unused.
+	`DROP TABLE IF EXISTS port_holds;`,
 }
 
 // maxSessionTranscripts caps the session_transcripts rows of one session

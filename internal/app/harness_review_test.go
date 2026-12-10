@@ -104,17 +104,11 @@ func TestAgyROLinks(t *testing.T) {
 	if err := e.app.syncROLinks(task); err != nil {
 		t.Fatal(err)
 	}
-	e.crash(t)
-	e.app.removeTaskDir("t")
-	if exists(links) {
-		t.Error(".atl-ro left after close")
-	}
 }
 
 // TestUserInstructionsKept: in a task that never ran Antigravity, the
 // user's own AGENTS.md and a .agents/hooks.json without atelier's
-// definition are neither rewritten (rename, add) nor removed or re-encoded
-// (close); atl's own AGENTS.md is rewritten and removed.
+// definition are not rewritten (rename, add); atl's own AGENTS.md is.
 func TestUserInstructionsKept(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
@@ -146,19 +140,11 @@ func TestUserInstructionsKept(t *testing.T) {
 	if !strings.Contains(readFile(t, filepath.Join(dir, "CLAUDE.md")), "New title") {
 		t.Error("CLAUDE.md not rewritten")
 	}
-	e.crash(t)
-	e.app.removeTaskDir("plain")
-	if got := readFile(t, agents); got != mine {
-		t.Errorf("user's AGENTS.md after close: %q", got)
-	}
 	if got := readFile(t, hooks); got != myHooks {
-		t.Errorf("user's hooks.json after close: %q", got)
-	}
-	if exists(filepath.Join(dir, "CLAUDE.md")) {
-		t.Error("CLAUDE.md left after close")
+		t.Errorf("user's hooks.json rewritten: %q", got)
 	}
 
-	// atl's own AGENTS.md: rewritten on rename, removed on close.
+	// atl's own AGENTS.md: rewritten on rename.
 	other := e.task(t, "gen", model.StatusActive, true)
 	if err := gen.WriteInstructions(e.app.Paths.TaskDir("gen"), "AGENTS.md", *other, nil); err != nil {
 		t.Fatal(err)
@@ -169,10 +155,6 @@ func TestUserInstructionsKept(t *testing.T) {
 	genAgents := filepath.Join(e.app.Paths.TaskDir("gen"), "AGENTS.md")
 	if !strings.Contains(readFile(t, genAgents), "Renamed") {
 		t.Error("atl's AGENTS.md not rewritten")
-	}
-	e.app.removeTaskDir("gen")
-	if exists(genAgents) {
-		t.Error("atl's AGENTS.md left after close")
 	}
 }
 

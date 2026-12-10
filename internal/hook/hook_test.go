@@ -266,7 +266,7 @@ func TestTransitions(t *testing.T) {
 		{"session end", model.StateIdle, EventSessionEnd, Input{Source: "exit"}, model.StateEnded, true},
 		{"session end from running", model.StateRunning, EventSessionEnd, Input{}, model.StateEnded, true},
 		// A SessionEnd that comes after atl stopped the session itself (a
-		// failed done put the sessions it ended back to stopped; a restart;
+		// close stopped its sessions; a restart;
 		// Recover) is its Claude being killed: the session stays resumable.
 		{"late session end leaves stopped", model.StateStopped, EventSessionEnd, Input{}, model.StateStopped, true},
 		// So does any other event: a turn its Claude was finishing when atl

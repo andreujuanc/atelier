@@ -854,3 +854,36 @@ func TestPruneAgyDir(t *testing.T) {
 		t.Error("an empty agy dir was left")
 	}
 }
+
+// TestCloseKeepsAgyDirUnknownConversations: when the task's Antigravity
+// conversations cannot be told (the database fails), a closed task's
+// Antigravity dir is left whole rather than pruned as if it had none, and
+// a warning says so.
+func TestCloseKeepsAgyDirUnknownConversations(t *testing.T) {
+	e := newTaskEnv(t)
+	ctx := context.Background()
+	e.addRepo(t, "api", "main")
+	task, err := e.app.NewTask(ctx, NewTaskOpts{Title: "agy", Repos: []RepoArg{{"api", model.ModeRW}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := filepath.Join(e.app.Paths.AgyDir(task.Slug), "antigravity-cli", "brain", "c1", ".system_generated", "logs", "transcript_full.jsonl")
+	if err := os.MkdirAll(filepath.Dir(log), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(log, []byte("conversation"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := &model.Session{TaskID: task.ID, State: model.StateEnded, Harness: string(harness.Antigravity), ClaudeSessionID: "c1"}
+	if err := e.app.Store.CreateSession(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	e.app.Store.Close() // agyConversationIDs fails
+	e.app.pruneConfigDirs(ctx, task)
+	if readFile(t, log) != "conversation" {
+		t.Fatal("the conversation log was deleted")
+	}
+	if out := e.outString(); !strings.Contains(out, "cannot tell its Antigravity conversations") {
+		t.Errorf("output: %q", out)
+	}
+}

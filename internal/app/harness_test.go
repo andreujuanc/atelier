@@ -15,6 +15,7 @@ import (
 
 	"github.com/andreujuanc/atelier/internal/harness"
 	"github.com/andreujuanc/atelier/internal/model"
+	"github.com/andreujuanc/atelier/internal/tmux"
 	"github.com/andreujuanc/atelier/internal/workspace"
 )
 
@@ -289,6 +290,10 @@ func TestResumeUsesRecordedHarness(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(winBin, "agy"), []byte("#!/bin/sh\nexit 127\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	// The window dies at once, but atl tags it right after tmux made it: on
+	// a loaded machine the tag could come first. atl's tmux tags only once
+	// the window is gone, as it is on an idle one.
+	tagAfterExit(t)
 	n, err := e.app.Resume(ctx, "t")
 	if n != 0 || err == nil || !strings.Contains(err.Error(), "exited before it could be tagged") {
 		t.Fatalf("Resume without agy = %d, %v", n, err)
@@ -296,6 +301,40 @@ func TestResumeUsesRecordedHarness(t *testing.T) {
 	if st := e.session(t, s.ID).State; st != model.StateStopped {
 		t.Errorf("state %s, want stopped", st)
 	}
+}
+
+// tagAfterExit puts a tmux in front of the real one on PATH (atl's tmux
+// client looks it up there on each call) that, before it tags a window
+// (set-option of tmux.TagOption), waits up to 10 s for the window to be
+// gone: a window whose command fails at once is then never tagged, however
+// loaded the machine.
+func tagAfterExit(t *testing.T) {
+	t.Helper()
+	real, err := exec.LookPath("tmux")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	script := `#!/bin/sh
+tag= prev= target= sock=
+for a do
+	case $a in ` + tmux.TagOption + `) tag=1 ;; esac
+	case $prev in -t) target=$a ;; -L) sock=$a ;; esac
+	prev=$a
+done
+if [ -n "$tag" ]; then
+	i=0
+	while [ $i -lt 1000 ] && '` + real + `' -L "$sock" list-panes -t "$target" >/dev/null 2>&1; do
+		sleep 0.01
+		i=$((i + 1))
+	done
+fi
+exec '` + real + `' "$@"
+`
+	if err := os.WriteFile(filepath.Join(dir, "tmux"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
 // TestHarnessOnProjectPath: with the sandbox off, a new session finds a

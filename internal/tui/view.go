@@ -795,32 +795,39 @@ func (m *Model) statusLine(w int) string {
 	return trunc(s, w)
 }
 
-// confirmWrap is the widest the done/cancel dialog's text runs.
+// confirmWrap is the widest the confirm dialog's text runs.
 const confirmWrap = 72
 
-// lines renders the done/cancel dialog's text (width w, height h).
+// lines renders the confirm dialog's text (width w, height h).
 func (c *confirmState) lines(w, h int) []string {
 	if w <= 0 || h <= 0 {
 		return nil
 	}
 	wrap := func(s string, st lipgloss.Style) []string { return wrapText(s, min(w, confirmWrap), w, st) }
-	head := "Mark " + clean(c.slug) + " done?"
-	what := "This deletes the task's worktrees and its task dir. Files that are not committed " +
-		"cannot be recovered. Commits stay on the task branch."
-	tick := "Delete them"
-	switch {
-	case c.rm != nil:
-		head, what = c.rm.removeText()
-		tick = "Remove it"
+	var blocks [][]string
+	tick, dirty := "Confirm", "There is work that is not committed or not pushed. It will be deleted."
+	if c.rm != nil {
+		head, what := c.rm.removeText()
+		blocks = append(blocks, wrap(head, titleStyle), wrap(what, lipgloss.NewStyle()))
+		tick, dirty = "Remove it", "There are uncommitted changes. They will be deleted."
 		if len(c.rm.repos) > 1 {
 			tick = "Remove them"
 		}
-	case c.verb == "cancel":
-		head = "Cancel " + clean(c.slug) + "?"
+	} else {
+		if c.dirty {
+			tick = "Delete these changes"
+		}
+		var what []string
+		for _, l := range c.plan.Lines() {
+			what = append(what, wrap("• "+clean(l), lipgloss.NewStyle())...)
+		}
+		for _, l := range c.plan.RepoLines() {
+			what = append(what, trunc(l, w)) // repo names are checked: no clean, which would collapse the padding
+		}
+		blocks = append(blocks, wrap(clean(c.plan.Question()), titleStyle), what)
 	}
-	blocks := [][]string{wrap(head, titleStyle), wrap(what, lipgloss.NewStyle())}
 	if c.dirty {
-		blocks = append(blocks, wrap("There are uncommitted changes. They will be deleted.", errStyle.Bold(true)))
+		blocks = append(blocks, wrap(dirty, errStyle.Bold(true)))
 	}
 	last := []string{trunc(checkbox(c.ticked, tick), w)}
 	if c.unticked {
@@ -1187,15 +1194,12 @@ func dialogWidth(want, w int) int {
 
 func (c *confirmState) dialog(w, h int) *dialog {
 	iw := dialogWidth(confirmWrap, w)
-	title := "Done"
-	switch {
-	case c.rm != nil:
+	title := "Status"
+	if c.rm != nil {
 		title = "Remove repo"
 		if len(c.rm.repos) > 1 {
 			title = "Remove repos"
 		}
-	case c.verb == "cancel":
-		title = "Cancel task"
 	}
 	return box(title, c.lines(iw, max(h-2, 1)), iw, errColor)
 }

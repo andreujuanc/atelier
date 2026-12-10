@@ -2,6 +2,7 @@ package gitx
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/sha1"
 	"crypto/sha256"
@@ -41,39 +42,84 @@ import (
 // whose stat data changed but whose content did not reads as dirty: a
 // conservative answer.
 func IsDirty(ctx context.Context, worktree string) (bool, error) {
-	return isDirty(ctx, worktree, 0)
+	dirty := false
+	err := uncommitted(ctx, worktree, 0, false, func() bool {
+		dirty = true
+		return false
+	})
+	return dirty, err
+}
+
+// UncommittedFiles returns how many paths of the worktree have uncommitted
+// changes, found as IsDirty finds them: each untracked file that git does
+// not ignore counts (the files it ignores are not listed), a path staged
+// and changed again counts once, and a submodule with changes counts as
+// one. Only the count is kept, however many files there are.
+func UncommittedFiles(ctx context.Context, worktree string) (int, error) {
+	n := 0
+	err := uncommitted(ctx, worktree, 0, true, func() bool {
+		n++
+		return true
+	})
+	return n, err
 }
 
 // maxSubmoduleDepth bounds the recursion into nested submodules.
 const maxSubmoduleDepth = 8
 
-func isDirty(ctx context.Context, worktree string, depth int) (bool, error) {
+// uncommitted calls found once for each path of the worktree with
+// uncommitted changes (see IsDirty), until found returns false. Untracked
+// files are listed one by one if files, else a directory of them is one.
+func uncommitted(ctx context.Context, worktree string, depth int, files bool, found func() bool) error {
+	// The paths found staged or changed: one can be untracked too (a
+	// deletion staged with git rm --cached).
+	seen := map[string]bool{}
+	more := true
+	report := func(path string) bool {
+		if !seen[path] {
+			seen[path] = true
+			more = found()
+		}
+		return more
+	}
 	// The index against HEAD: staged changes.
 	unborn := false
-	if _, err := run(ctx, worktree, "diff-index", "--cached", "--quiet", "--ignore-submodules=none", "HEAD", "--"); err != nil {
-		var ge *Error
-		if errors.As(err, &ge) && ge.ExitCode == 1 && ge.Stderr == "" {
-			return true, nil
-		}
+	staged, err := output(ctx, worktree, "", "diff-index", "--cached", "--name-only", "-z", "--ignore-submodules=none", "HEAD", "--")
+	if err != nil {
 		if _, herr := run(ctx, worktree, "rev-parse", "--verify", "--quiet", "HEAD"); herr == nil {
-			return false, err
+			return err
 		}
 		unborn = true // no commit yet: anything in the index is staged
 	}
-	// Untracked files (directories as one entry).
-	out, err := run(ctx, worktree, "ls-files", "-z", "--others", "--exclude-standard", "--directory", "--no-empty-directory")
-	if err != nil {
-		return false, err
+	for _, p := range strings.Split(staged, "\x00") {
+		if p != "" && !report(p) {
+			return nil
+		}
 	}
-	if out != "" {
-		return true, nil
+	args := []string{"ls-files", "-z", "--others", "--exclude-standard"}
+	if !files {
+		args = append(args, "--directory", "--no-empty-directory")
+	}
+	err = eachEntry(ctx, worktree, args, func(p string) bool {
+		if !seen[p] {
+			more = found()
+		}
+		return more
+	})
+	if err != nil || !more {
+		return err
 	}
 	ix, err := readIndex(ctx, worktree)
 	if err != nil {
-		return false, err
+		return err
 	}
-	if unborn && len(ix.entries) > 0 {
-		return true, nil
+	if unborn {
+		for _, e := range ix.entries {
+			if !report(e.path) {
+				return nil
+			}
+		}
+		return nil
 	}
 	// The worktree's files are the task's: they are looked at through
 	// package nofollow, so a symlink in place of a directory on the way to a
@@ -82,7 +128,7 @@ func isDirty(ctx context.Context, worktree string, depth int) (bool, error) {
 	// on.
 	d, err := nofollow.Open(worktree)
 	if err != nil {
-		return false, err
+		return err
 	}
 	defer d.Close()
 	// core.filemode is read only for a file whose executable bit differs from
@@ -93,25 +139,60 @@ func isDirty(ctx context.Context, worktree string, depth int) (bool, error) {
 	})
 	for i := range ix.entries {
 		e := &ix.entries[i]
-		if e.stage != 0 || e.flags&ceIntentToAdd != 0 {
-			return true, nil // unmerged, or added with -N
-		}
-		if e.flags&(ceValid|ceSkipWorktree) != 0 {
-			continue // assume-unchanged or outside the sparse checkout: git does not look either
-		}
-		if e.mode == modeGitlink {
-			dirty, err := submoduleDirty(ctx, d, e.path, e.oid, depth)
-			if err != nil || dirty {
-				return dirty, err
-			}
+		if seen[e.path] {
 			continue
 		}
-		changed, err := ix.changed(e, d, fileMode)
-		if err != nil || changed {
-			return changed, err
+		changed := false
+		switch {
+		case e.stage != 0 || e.flags&ceIntentToAdd != 0:
+			changed = true // unmerged, or added with -N
+		case e.flags&(ceValid|ceSkipWorktree) != 0:
+			// assume-unchanged or outside the sparse checkout: git does not look either
+		case e.mode == modeGitlink:
+			changed, err = submoduleDirty(ctx, d, e.path, e.oid, depth)
+		default:
+			changed, err = ix.changed(e, d, fileMode)
+		}
+		if err != nil {
+			return err
+		}
+		if changed && !report(e.path) {
+			return nil
 		}
 	}
-	return false, nil
+	return nil
+}
+
+// eachEntry runs git in dir with args and calls fn with each NUL-ended
+// entry of its output as it comes, until fn returns false, which stops
+// git: the output is never held whole.
+func eachEntry(ctx context.Context, dir string, args []string, fn func(string) bool) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cmd := command(ctx, dir, args...)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		return wrap(ctx, args, "", err)
+	}
+	r := bufio.NewReader(out)
+	for {
+		e, err := r.ReadString(0)
+		if err != nil {
+			break
+		}
+		if !fn(strings.TrimSuffix(e, "\x00")) {
+			cancel()
+			cmd.Wait()
+			return nil
+		}
+	}
+	err = cmd.Wait() // stderr is whole only once git has exited
+	return wrap(ctx, args, stderr.String(), err)
 }
 
 // submoduleDirty compares a submodule's checkout at rel in the worktree d
@@ -140,7 +221,12 @@ func submoduleDirty(ctx context.Context, d *nofollow.Dir, rel, oid string, depth
 	if depth >= maxSubmoduleDepth {
 		return true, nil // conservative
 	}
-	return isDirty(ctx, path, depth+1)
+	dirty := false
+	err = uncommitted(ctx, path, depth+1, false, func() bool {
+		dirty = true
+		return false
+	})
+	return dirty, err
 }
 
 // populated reports whether the submodule directory path is checked out

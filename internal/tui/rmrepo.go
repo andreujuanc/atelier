@@ -80,7 +80,7 @@ func (m *Model) applyPicker(t *app.TaskView, p *picker) tea.Cmd {
 	q := rmReq{id: t.Task.ID, slug: slug, add: add, repos: rm, dir: m.be.TaskDir(slug), branch: t.Task.Branch}
 	for _, r := range rm {
 		if r.Mode == model.ModeRW {
-			m.showConfirm(&confirmState{verb: "remove", id: q.id, slug: slug, rm: &q})
+			m.showConfirm(&confirmState{id: q.id, slug: slug, rm: &q})
 			return nil
 		}
 	}
@@ -166,7 +166,7 @@ func (m *Model) rmDone(msg rmDoneMsg) tea.Cmd {
 			// never for commits (no other refusal is offered a force).
 			next := q
 			next.repos = dirty
-			m.showConfirm(&confirmState{verb: "remove", id: q.id, slug: q.slug, rm: &next, dirty: true})
+			m.showConfirm(&confirmState{id: q.id, slug: q.slug, rm: &next, dirty: true})
 		}
 	default:
 		m.setStatus("remove from " + q.slug + ": nothing removed")
@@ -224,11 +224,11 @@ func (q *rmReq) removeText() (head, what string) {
 	switch len(rw) {
 	case 0:
 	case 1:
-		parts = append(parts, "This runs the project's teardown in "+rw[0]+", then deletes its worktree "+paths[0]+
+		parts = append(parts, "This deletes the worktree "+paths[0]+" of "+rw[0]+
 			" and branch "+clean(q.branch)+" in its clone"+refused)
 	default:
-		parts = append(parts, "This runs the project's teardown in "+strings.Join(rw, ", ")+", then deletes their worktrees "+
-			strings.Join(paths, ", ")+" and branch "+clean(q.branch)+" in each clone"+refused)
+		parts = append(parts, "This deletes the worktrees "+strings.Join(paths, ", ")+" of "+strings.Join(rw, ", ")+
+			" and branch "+clean(q.branch)+" in each clone"+refused)
 	}
 	if len(ro) > 0 {
 		parts = append(parts, "Read-only "+strings.Join(ro, ", ")+": nothing on disk is deleted.")

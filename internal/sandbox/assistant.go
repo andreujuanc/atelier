@@ -37,11 +37,11 @@ func AssistantID(assistantDir string) string { return ID(assistantSlug, assistan
 func InAssistant() bool { return Inside() && os.Getenv(AssistantEnv) != "" }
 
 // AssistantCommands are the atl commands the assistant's gate runs for it,
-// in its workspace (see CheckAssistantArgs). Not done and cancel: they
-// remove a task's worktrees, which the user does from the TUI or a terminal.
-// Of learnings, only the read-only subcommands (assistantSubcommands).
+// in its workspace (see CheckAssistantArgs). Not status: a task's status is
+// the user's to change, from the TUI or a terminal. Of learnings, only the
+// read-only subcommands (assistantSubcommands).
 var AssistantCommands = []string{
-	"ls", "show", "transcript", "repos", "diff", "new", "add", "status", "session", "resume",
+	"ls", "show", "transcript", "repos", "diff", "new", "add", "session", "resume",
 	"pr", "note", "notes", "rename", "doctor", "help", "learnings",
 }
 
@@ -56,11 +56,10 @@ var assistantSubcommands = map[string][]string{
 
 // ForAssistantFlag is the hidden global atl flag (--for-assistant) that the
 // assistant's gate puts right after the command of every command line it
-// runs, and that no request may carry (CheckAssistantArgs): with it, atl
-// status only moves an open task between open statuses (no closing, no
-// reopening, see app.SetOpenStatus), and atl notes --set and --clear first
-// keep the notes they replace in a file only atl sees
-// (app.ReplaceNotesKept).
+// runs, and that no request may carry (CheckAssistantArgs): with it, no
+// command changes a task's status (app.App.ForAssistant), and atl notes
+// --set and --clear first keep the notes they replace in a file only atl
+// sees (app.ReplaceNotesKept).
 const ForAssistantFlag = "for-assistant"
 
 // MaxAssistantArgs bounds the arguments of one OpAtl request.
@@ -82,12 +81,10 @@ var ErrAssistantOpen = errors.New("atl open attaches a terminal and does not run
 //     group of short flags, --workspace, --workspace=<x>): the gate picks
 //     the workspace, its own;
 //   - any spelling of --force (-f, in a group too, --force, --force=<x>):
-//     no command the assistant may run has it (done and cancel, where it
-//     discards uncommitted work, are the user's);
-//   - done and cancel: they remove the task's worktrees;
-//   - status with done or cancelled among its arguments (closing a task is
-//     the user's; atl itself, run with ForAssistantFlag, also refuses to
-//     close or reopen one);
+//     no command the assistant may run has it (atl status and atl rm, where
+//     it discards uncommitted work, are the user's);
+//   - status: a task's status is the user's to change (atl itself, run
+//     with ForAssistantFlag, changes no status either);
 //   - any spelling of ForAssistantFlag: the gate adds it, the requester
 //     may not turn it off;
 //   - --author with any value but assistant (--author <x>, --author=<x>),
@@ -159,14 +156,11 @@ func CheckAssistantArgs(args []string) error {
 	switch {
 	case sub == "open":
 		return ErrAssistantOpen
-	case sub == "done" || sub == "cancel":
-		return errors.New("atl " + sub + " removes the task's worktrees and does not run for the assistant: " +
-			"ask the user to close the task in the atl TUI (d done, c cancel) or with atl " + sub + " <task> in a terminal")
 	case strings.HasPrefix(sub, "-"):
 		return fmt.Errorf("flag %s before the command is not accepted: put the command first (help: atl help <command>, or atl <command> --help)", sub)
-	case sub == "status" && (slices.Contains(args[1:], "done") || slices.Contains(args[1:], "cancelled")):
-		return errors.New("atl status done/cancelled does not run for the assistant (closing a task is the user's): " +
-			"ask the user to close it in the atl TUI (d done, c cancel) or with atl done/cancel <task> in a terminal")
+	case sub == "status":
+		return errors.New("atl status does not run for the assistant (a task's status is the user's to change): " +
+			"ask the user to set it in the atl TUI (keys 1-5, d done, c cancel) or with atl status <task> <status> in a terminal")
 	case sub == "repos":
 		for _, a := range args[1:] {
 			if !strings.HasPrefix(a, "-") {

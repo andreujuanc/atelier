@@ -792,7 +792,7 @@ func TestGateChecksWhatItForwards(t *testing.T) {
 // deletes the volume through the gate right after the gate checked it for
 // the create; were the delete let through first, the daemon would create a
 // fresh volume of that name for the container, without the task's label,
-// and atl done would never remove it. The delete waits for the create
+// and a close would never remove it. The delete waits for the create
 // instead, and still happens.
 func TestGateVolumeDeleteWaitsForCreate(t *testing.T) {
 	c := newGate(t)

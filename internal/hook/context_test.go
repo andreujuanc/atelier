@@ -664,7 +664,7 @@ func TestCheatSheet(t *testing.T) {
 	host := "\n\natl in this session (no need for `atl help`):\n" + common +
 		"- `atl show shop-checkout-fix` / `atl diff shop-checkout-fix` / `atl transcript shop-checkout-fix [--session ID]` — inspect the task\n" +
 		"- Only when the user asks (they end or change the task and its sessions): `atl pr shop-checkout-fix`, " +
-		"`atl done shop-checkout-fix`, `atl cancel shop-checkout-fix`, `atl status shop-checkout-fix <backlog|active|review|done|cancelled>`, " +
+		"`atl status shop-checkout-fix <backlog|active|review|done|cancelled>`, " +
 		"`atl add shop-checkout-fix <repo>[:rw|ro]...`, `atl rename shop-checkout-fix <new title...>`\n"
 	for _, notes := range []string{"", "- 2026-04-01 [user] hi"} {
 		section := ""

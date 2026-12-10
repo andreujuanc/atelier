@@ -736,7 +736,7 @@ svg.dw{overflow:visible;font-family:var(--mono)}
         <div class="lab"><i>L0</i>Host &amp; workspace</div>
         <h3>One static binary on a Linux host</h3>
         <p><code>atl</code> is a single static Go binary — a Bubble Tea TUI, SQLite via modernc, no cgo. A <b>workspace</b> is one directory (<code>~/atelier/workspaces/&lt;name&gt;</code>) holding its tasks, database, projects and settings, with <b>its own tmux server</b>.</p>
-        <dl class="kv"><div><dt>Requires</dt><dd>Linux, tmux ≥ 3.2, git, Docker (rootful; your user in the docker group), <code>gh</code> for PRs</dd></div><div><dt>Not required</dt><dd>Go (builds in Docker) · a host <code>claude</code> (agents run from the task image)</dd></div><div><dt>Projects</dt><dd>Named sets of repos + setup/teardown scripts, env, image — <code>config/projects/&lt;name&gt;.toml</code></dd></div></dl>
+        <dl class="kv"><div><dt>Requires</dt><dd>Linux, tmux ≥ 3.2, git, Docker (rootful; your user in the docker group), <code>gh</code> for PRs</dd></div><div><dt>Not required</dt><dd>Go (builds in Docker) · a host <code>claude</code> (agents run from the task image)</dd></div><div><dt>Projects</dt><dd>Named sets of repos + env, image — <code>config/projects/&lt;name&gt;.toml</code></dd></div></dl>
       </article>
       <article class="xn" data-l="1">
         <div class="lab"><i>L1</i>The gate</div>
@@ -754,7 +754,7 @@ svg.dw{overflow:visible;font-family:var(--mono)}
         <div class="lab"><i>L3</i>Worktrees</div>
         <h3>Branch <code style="font-size:.9em">atl/&lt;slug&gt;</code> in every rw repo</h3>
         <p>A task gets its own <b>git worktrees</b>: one per read-write repo, all on <code>atl/&lt;slug&gt;</code>. Read-only repos are given to the agent read-only, and <b>every write to them is blocked by a hook</b>.</p>
-        <dl class="kv"><div><dt>Ship</dt><dd><code>atl pr &lt;task&gt;</code> opens a PR per rw repo (via gh) and moves the task to review</dd></div><div><dt>Clean up</dt><dd><code>atl done</code> removes worktrees, Docker objects and fully pushed branches — and refuses to lose unpushed work</dd></div></dl>
+        <dl class="kv"><div><dt>Ship</dt><dd><code>atl pr &lt;task&gt;</code> opens a PR per rw repo (via gh) and moves the task to review</dd></div><div><dt>Clean up</dt><dd><code>atl status &lt;task&gt; done</code> deletes worktrees, the branch and Docker objects — and counts the uncommitted and unpushed work first, deleting it only with <code>--force</code></dd></div></dl>
       </article>
       <article class="xn" data-l="4">
         <div class="lab"><i>L4</i>tmux</div>
@@ -794,10 +794,10 @@ svg.dw{overflow:visible;font-family:var(--mono)}
     <thead><tr><th scope="col">Item</th><th scope="col">Component</th><th scope="col">Specification</th><th scope="col">Key · CLI</th></tr></thead>
     <tbody>
       <tr><td>01</td><td class="c">Harnesses</td><td>Runs Claude Code or Google's Antigravity CLI (<code>agy</code>) — the agent's real TUI, in tmux.</td><td class="r"><code>--harness agy</code></td></tr>
-      <tr><td>02</td><td class="c">Projects</td><td>Named sets of repos plus setup/teardown scripts, env and image, in <code>config/projects/&lt;name&gt;.toml</code>.</td><td class="r"><code>atl new "Fix login" --project shop</code></td></tr>
+      <tr><td>02</td><td class="c">Projects</td><td>Named sets of repos plus env and image, in <code>config/projects/&lt;name&gt;.toml</code>.</td><td class="r"><code>atl new "Fix login" --project shop</code></td></tr>
       <tr><td>03</td><td class="c">Workspaces</td><td>One directory with tasks, database, projects, settings and its own tmux server.</td><td class="r"><kbd>w</kbd><code>switch</code></td></tr>
       <tr><td>04</td><td class="c">Pull requests</td><td>Opens a PR per read-write repo via <code>gh</code> and moves the task to review.</td><td class="r"><kbd>p</kbd><code>atl pr</code></td></tr>
-      <tr><td>05</td><td class="c">Safe cleanup</td><td>Removes worktrees, Docker objects and fully pushed branches. Refuses to lose unpushed work.</td><td class="r"><kbd>d</kbd><code>atl done</code></td></tr>
+      <tr><td>05</td><td class="c">Safe cleanup</td><td>Closing deletes worktrees, the branch and Docker objects. It counts uncommitted and unpushed work first, and deletes it only when you say so.</td><td class="r"><kbd>d</kbd><code>atl status &lt;task&gt; done</code></td></tr>
       <tr><td>06</td><td class="c">Crash recovery</td><td>Relaunches stopped sessions after a crash or reboot.</td><td class="r"><kbd>r</kbd><code>atl resume</code></td></tr>
       <tr><td>07</td><td class="c">The assistant</td><td>An atelier-aware Claude in its own container per workspace.</td><td class="r"><kbd>A</kbd><code>atl assistant</code></td></tr>
       <tr><td>08</td><td class="c">Learnings</td><td>Reads what you told your agents across tasks, groups it into proposed learnings and scores them. You accept or reject; accepted ones are injected into future tasks' context.</td><td class="r"><kbd>L</kbd><code>atl learn</code></td></tr>
@@ -878,7 +878,7 @@ svg.dw{overflow:visible;font-family:var(--mono)}
     <aside class="tuiside rv">
       <span class="lab">Key schedule</span>
       <ul>
-        <li><kbd>n</kbd>new task</li><li><kbd>enter</kbd>open (attach to tmux)</li><li><kbd>s</kbd>new session</li><li><kbd>D</kbd>diff</li><li><kbd>p</kbd>open PRs</li><li><kbd>d</kbd>done</li><li><kbd>A</kbd>assistant</li><li><kbd>L</kbd>learnings</li><li><kbd>1–5</kbd>set status</li><li><kbd>Ctrl-q</kbd>back to atl, agent keeps running</li>
+        <li><kbd>n</kbd>new task</li><li><kbd>enter</kbd>open (attach to tmux)</li><li><kbd>s</kbd>new session</li><li><kbd>D</kbd>diff</li><li><kbd>p</kbd>open PRs</li><li><kbd>d</kbd>close as done</li><li><kbd>A</kbd>assistant</li><li><kbd>L</kbd>learnings</li><li><kbd>1–5</kbd>set status</li><li><kbd>Ctrl-q</kbd>back to atl, agent keeps running</li>
       </ul>
       <p>Left: tasks grouped by status. Right: the selected task's repos (rw/ro, dirty, ahead) and sessions with state and age. <span style="color:var(--amber)">Waiting</span> sessions are highlighted.</p>
     </aside>
@@ -960,7 +960,7 @@ svg.dw{overflow:visible;font-family:var(--mono)}
   <div class="wrap merge-in">
     <p class="lab">General assembly · every task returns to <code>main</code></p>
     <h2 id="merge-h">Fork freely.<span>Merge to datum.</span></h2>
-    <p class="merge-lede">Open a task per idea, let the agents work in parallel, and bring each one home as its own PR — <code>atl pr</code>, then <code>atl done</code>.</p>
+    <p class="merge-lede">Open a task per idea, let the agents work in parallel, and bring each one home as its own PR — <code>atl pr</code>, then <code>atl status &lt;task&gt; done</code>.</p>
     <div class="ctas">
       <a class="btn pri" href="#install"><span class="cta-label">Build your studio</span> <span class="ar" aria-hidden="true">↑</span></a>
       <a class="btn" href="https://github.com/andreujuanc/atelier/tree/main/docs">Read the docs <span class="ar" aria-hidden="true">↗</span></a>
@@ -1398,7 +1398,7 @@ document.querySelectorAll('[data-cloud]').forEach(p=>{
     {g:'backlog',slug:'dark-mode',title:'Dark mode',proj:'shop',repos:[['web','rw','atl/dark-mode','','']],sess:[],note:'later'},
     {g:'backlog',slug:'docs-pass',title:'Docs pass',proj:'',repos:[['docs','rw','atl/docs-pass','','']],sess:[],note:''}
   ];
-  const KEYS={n:['new task','atl new'],Enter:['open — attach to the task\'s tmux session','atl open'],s:['new session','atl session'],r:['resume stopped sessions','atl resume'],a:['add or remove repos','atl add / atl rm'],m:['notes','atl notes'],t:['rename','atl rename'],d:['done — worktrees, Docker objects, pushed branches','atl done'],c:['cancel','atl cancel'],p:['open PRs','atl pr'],D:['diff','atl diff'],A:['the assistant','atl assistant'],L:['review learnings','atl learnings'],l:['run atl learn','atl learn'],'/':['filter',''],w:['switch workspace',''],U:['update — verified signed release','atl update'],g:['get started',''],I:['build image','atl image build'],T:['token','atl harness login claude'],'?':['help',''],q:['quit','']};
+  const KEYS={n:['new task','atl new'],Enter:['open — attach to the task\'s tmux session','atl open'],s:['new session','atl session'],r:['resume stopped sessions','atl resume'],a:['add or remove repos','atl add / atl rm'],m:['notes','atl notes'],t:['rename','atl rename'],d:['close as done — worktrees, branch, Docker objects','atl status',4],c:['close as cancelled','atl status',5],p:['open PRs','atl pr'],D:['diff','atl diff'],A:['the assistant','atl assistant'],L:['review learnings','atl learnings'],l:['run atl learn','atl learn'],'/':['filter',''],w:['switch workspace',''],U:['update — verified signed release','atl update'],g:['get started',''],I:['build image','atl image build'],T:['token','atl harness login claude'],'?':['help',''],q:['quit','']};
   for(let k=1;k<=5;k++)KEYS[String(k)]=['set status','atl status'];
   const HINT=[['n','new'],['enter','open'],['s','session'],['r','resume'],['D','diff'],['p','PRs'],['d','done'],['A','assistant'],['L','learnings'],['/','filter'],['?','help'],['q','quit']];
   const list=document.getElementById('tlist'),det=document.getElementById('tdet'),msg=document.getElementById('tmsg'),kb=document.getElementById('tkb'),term=document.getElementById('term');
@@ -1438,7 +1438,7 @@ document.querySelectorAll('[data-cloud]').forEach(p=>{
     const m=KEYS[k];if(!m)return;
     e.preventDefault();
     const slug=DATA[sel].slug;
-    const cli=m[1]?(m[1]+(['atl new','atl learn','atl learnings','atl update','atl image build','atl harness login claude'].includes(m[1])?'':' '+slug)+(m[1]==='atl status'?' '+['backlog','active','review','done','cancelled'][+k-1]:'')):'';
+    const cli=m[1]?(m[1]+(['atl new','atl learn','atl learnings','atl update','atl image build','atl harness login claude'].includes(m[1])?'':' '+slug)+(m[1]==='atl status'?' '+['backlog','active','review','done','cancelled'][(m[2]||+k)-1]:'')):'';
     msg.innerHTML=`› <b style="color:var(--wh)">${k==='Enter'?'enter':k}</b>  ${m[0]}${cli?`   <em>≡</em> <span style="color:var(--wh)">${cli}</span>`:''}`;
     kb.querySelectorAll('span').forEach(s=>s.classList.toggle('fl',s.dataset.k===(k==='Enter'?'enter':k)));
     clearTimeout(ft);ft=setTimeout(()=>kb.querySelectorAll('.fl').forEach(s=>s.classList.remove('fl')),900);
@@ -1455,7 +1455,7 @@ document.querySelectorAll('[data-cloud]').forEach(p=>{
     ['atl session fix-login --harness agy','start another session, in Antigravity'],
     ['atl diff fix-login','each rw repo vs the commit it branched from'],
     ['atl pr fix-login','a PR per rw repo via gh; status → review'],
-    ['atl done fix-login','remove worktrees, Docker objects, fully pushed branches'],
+    ['atl status fix-login done','close: delete worktrees, branch, Docker objects'],
     ['atl learn','group what you told your agents into proposed learnings'],
     ['atl update','install the latest release — only if the signature verifies']
   ];

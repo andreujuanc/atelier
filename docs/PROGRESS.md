@@ -171,3 +171,8 @@ Decisions:
 - The release job holds the signing key and runs no third-party action; every workflow's actions (GitHub's and docker's) are pinned by commit, QEMU and BuildKit images by digest.
 - The base is reused while its stage is unchanged: a release does not make every user pull ~600 MB and rebuild. Upstream updates (Debian, Node.js) need a change to the stage.
 - Task containers keep the image they were made from (the spec names the image, not its ID); a rebuild reaches a task once its container is replaced (docs/sandbox.md, Lifecycle).
+
+## Status changes
+
+- `atl status` is the only status command (`atl done`/`atl cancel` are gone): plan (`App.PlanStatus`: sessions, containers, per rw repo counts of uncommitted files and unpushed commits) → confirm (`--yes` off a terminal) → `App.ChangeStatus`. A close deletes worktrees, branch, task dir and Docker objects (work that would be lost only with `--force`); backlog ends sessions and removes Docker objects; a reopen starts anew from the base at a free port offset. The assistant changes no status.
+- Project `setup`/`teardown` scripts are gone (the keys still parse, ignored). `atl doctor` lists Docker leftovers of backlog and closed tasks.

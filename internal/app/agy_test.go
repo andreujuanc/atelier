@@ -124,14 +124,10 @@ func TestSandboxAntigravityOnly(t *testing.T) {
 		t.Errorf("sessions %+v", ss)
 	}
 
-	// Closing the task removes agy's config dir, and the hooks file.
-	e.app.removeSandbox(ctx, task)
+	// A closed task keeps no agy config dir without conversations.
+	e.app.pruneConfigDirs(ctx, task)
 	if exists(agy) {
-		t.Error("agy's config dir outlived the task's sandbox")
-	}
-	e.app.removeTaskDir("boxed")
-	if exists(filepath.Join(dir, ".agents")) || exists(filepath.Join(dir, "AGENTS.md")) {
-		t.Error(".agents or AGENTS.md left in the task dir")
+		t.Error("agy's config dir outlived the task")
 	}
 }
 
@@ -210,7 +206,9 @@ func TestSandboxOffNoUserAgyTrust(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.crash(t)
-	e.app.removeTaskDir(task.Slug)
+	if err := e.app.removeTaskDir(task); err != nil {
+		t.Fatal(err)
+	}
 	if got := readFile(t, file); got != mine {
 		t.Errorf("user's agy settings changed: %s", got)
 	}

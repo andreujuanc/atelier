@@ -47,7 +47,7 @@ func TestTaskStatusSetsFollowModel(t *testing.T) {
 			t.Errorf("%s: AddTaskRepo = %v, want ErrTaskClosed", st, err)
 		}
 
-		err = s.ReopenTask(ctx, task.ID, model.StatusActive, nil)
+		err = s.ReopenTask(ctx, task.ID, model.StatusActive, task.PortOffset, nil)
 		if st.Open() && !errors.Is(err, ErrTaskOpen) {
 			t.Errorf("%s: ReopenTask = %v, want ErrTaskOpen", st, err)
 		} else if !st.Open() && err != nil {

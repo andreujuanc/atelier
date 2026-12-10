@@ -36,7 +36,7 @@ func (a *App) AvailableRepos(ctx context.Context) ([]string, error) {
 }
 
 // taskLockWait is how long lockTask waits for another operation on the
-// same task (atl add or rm, done/cancel, a CLAUDE.md rewrite) to finish, and
+// same task (atl add or rm, a status change, a CLAUDE.md rewrite) to finish, and
 // lockLaunches for the task's launches.
 const taskLockWait = 30 * time.Second
 
@@ -171,9 +171,7 @@ func lockFile(ctx context.Context, path string, how int, wait time.Duration, bus
 // repo with no origin starts from a local branch); ro needs nothing on
 // disk. The repo is then recorded (a failed insert, e.g. because the task
 // was closed meanwhile, undoes the worktree and, if this call created it,
-// the branch), CLAUDE.md is regenerated and the project's setup script
-// runs in the new worktree (a failure is a warning). It returns the
-// updated task.
+// the branch) and CLAUDE.md is regenerated. It returns the updated task.
 //
 // Adding a repo the task has as ro again as rw upgrades it: the worktree is
 // created as above and the same repo row becomes rw. Any other repeat is an
@@ -263,11 +261,6 @@ func (a *App) addRepoLocked(ctx context.Context, id int64, name string, mode mod
 
 	// Rewrite what the task's sessions are told so it lists the new repo.
 	a.writeRepoFiles(t, name, "added")
-	if mode == model.ModeRW {
-		if err := a.runSetup(ctx, t, func(x model.TaskRepo) bool { return x.Name == name }); err != nil {
-			a.warnf("setup for %s in task %s failed (repo kept): %v", name, t.Slug, err)
-		}
-	}
 	msg := fmt.Sprintf("added %s (%s) to %s", name, mode, t.Slug)
 	if upgrade {
 		msg = fmt.Sprintf("upgraded %s to rw in %s", name, t.Slug)

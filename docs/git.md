@@ -30,7 +30,7 @@ instead, with a warning naming the branch and commit:
 | `auto`, `default` or `production` | the branch the canonical clone has checked out (a detached `HEAD` is an error) |
 | any other name | the local branch `<name>` (`refs/heads/<name>`); must exist |
 
-The same goes for `atl add` and for a reopen that has to start the task branch again.
+The same goes for `atl add` and for a reopen.
 `atl push`, `atl fetch` and `atl pr` fail for such a repo until it gets an origin
 (`git remote add origin <url>`) and you accept it on the host with `atl repos pin <repo>`.
 Until then an origin in its config is refused by `atl new`, `add`, reopen, push, fetch and
@@ -86,7 +86,8 @@ fails (push from your shell instead).
 
 Run on the host. Per rw repo with pushed commits: `gh pr create --repo <origin's GitHub
 repo> --base <the repo's base branch>`, then the task moves to `review`; a done or cancelled
-task keeps its status (atl says so), and the assistant cannot run it on one. Push first.
+task keeps its status (atl says so). Run by the assistant, it leaves the status as it is, and
+refuses a closed task. Push first.
 
 - The PR opens in the pinned origin's repository: with a fork as `origin`, in the fork.
 - An ssh alias (`git@github-work:org/api.git`) counts as github.com when `ssh -G` resolves it
@@ -165,10 +166,10 @@ The repo's own config is not read there, except its `remote.origin.fetch` refspe
 `remote.origin.prune`, `pruneTags` and `tagOpt` from no config at all: set `fetch.prune`
 globally, or run `git fetch --prune` in the repo yourself.
 
-Worktree checks: before running git or a project script in a worktree, atl checks that it is
-a real directory (not a symlink) and a worktree of that repo's canonical clone. If not, the
-command fails for that repo; `atl done`/`cancel` refuse (with `--force`, close the task and
-leave the path alone). Push, fetch and the PR remote check run in the canonical clone.
+Worktree checks: before running git in a worktree, atl checks that it is a real directory
+(not a symlink) and a worktree of that repo's canonical clone. If not, the command fails for
+that repo, and closing the task stops, naming the repo and the path, even with `--force`.
+Push, fetch and the PR remote check run in the canonical clone.
 
 Limits:
 

@@ -697,7 +697,7 @@ func TestGetListSetStatus(t *testing.T) {
 	if len(views) != 1 || len(views[0].Sessions) != 1 || views[0].RepoStatus != nil {
 		t.Fatalf("list = %+v", views)
 	}
-	if err := e.app.SetStatus(ctx, "view", model.StatusReview); err != nil {
+	if err := e.app.setStatus(ctx, "view", model.StatusReview, false); err != nil {
 		t.Fatal(err)
 	}
 	if views, _ := e.app.List(ctx, model.StatusActive); len(views) != 0 {
@@ -706,502 +706,8 @@ func TestGetListSetStatus(t *testing.T) {
 	if views, _ := e.app.List(ctx, model.StatusReview); len(views) != 1 {
 		t.Fatal("not in review")
 	}
-	if err := e.app.SetStatus(ctx, "nope", model.StatusReview); !errors.Is(err, store.ErrNotFound) {
+	if err := e.app.setStatus(ctx, "nope", model.StatusReview, false); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("unknown task: %v", err)
-	}
-}
-
-func TestDone(t *testing.T) {
-	e := newTaskEnv(t)
-	ctx := context.Background()
-	e.addRepo(t, "api", "main")
-	e.addRepo(t, "docs", "main")
-	task, err := e.app.NewTask(ctx, NewTaskOpts{Title: "finish me",
-		Repos: []RepoArg{{"api", model.ModeRW}, {"docs", model.ModeRO}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var ids []int64
-	for _, st := range []model.SessionState{model.StateIdle, model.StateStopped, model.StateEnded, model.StateWaiting} {
-		s := &model.Session{TaskID: task.ID, State: st}
-		if err := e.app.Store.CreateSession(ctx, s); err != nil {
-			t.Fatal(err)
-		}
-		ids = append(ids, s.ID)
-	}
-	tmuxOK := false
-	if _, err := exec.LookPath("tmux"); err == nil {
-		out, err := exec.Command("tmux", "-L", e.sock, "-f", os.DevNull, "new-session", "-d", "-s",
-			tmux.SessionName(task.Slug), "sleep", "300").CombinedOutput()
-		if err != nil {
-			t.Fatalf("tmux: %v: %s", err, out)
-		}
-		tmuxOK = true
-	}
-
-	wt := e.app.Paths.WorktreePath(task.Slug, "api")
-	if err := os.WriteFile(filepath.Join(wt, "wip"), []byte("x"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	_, err = e.app.Done(ctx, task.Slug, false)
-	if err == nil || !strings.Contains(err.Error(), "api") || !strings.Contains(err.Error(), "--force") {
-		t.Fatalf("dirty Done err = %v", err)
-	}
-	if !exists(wt) {
-		t.Fatal("refused Done removed the worktree")
-	}
-	if tmuxOK && !e.app.Tmux.HasSession(ctx, tmux.SessionName(task.Slug)) {
-		t.Fatal("refused Done killed tmux")
-	}
-
-	if _, err := e.app.Done(ctx, task.Slug, true); err != nil {
-		t.Fatal(err)
-	}
-	if exists(e.app.Paths.TaskDir(task.Slug)) {
-		t.Fatal("task dir left")
-	}
-	if n := worktreeCount(t, e.canonical("api")); n != 1 {
-		t.Fatalf("%d worktrees after done", n)
-	}
-	// No commits of its own → the branch is deleted (only in rw repos).
-	assertNoBranch(t, e.canonical("api"), "atl/finish-me")
-	if out := e.app.Out.(*bytes.Buffer).String(); !strings.Contains(out, "deleted branch atl/finish-me in api\n") ||
-		strings.Contains(out, " in docs") {
-		t.Fatalf("output: %q", out)
-	}
-	if !exists(e.canonical("docs")) {
-		t.Fatal("ro repo removed")
-	}
-	if tmuxOK && e.app.Tmux.HasSession(ctx, tmux.SessionName(task.Slug)) {
-		t.Fatal("tmux session still alive")
-	}
-	for _, id := range ids {
-		s, err := e.app.Store.GetSession(ctx, id)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if s.State != model.StateEnded {
-			t.Fatalf("session %d is %s", id, s.State)
-		}
-	}
-	got, _ := e.app.Store.GetTask(ctx, task.ID)
-	if got.Status != model.StatusDone {
-		t.Fatalf("status %s", got.Status)
-	}
-	if _, err := e.app.Done(ctx, task.Slug, true); err == nil || !strings.Contains(err.Error(), "already done") {
-		t.Fatalf("second Done: %v", err)
-	}
-	if _, err := e.app.Cancel(ctx, task.Slug, false); err == nil {
-		t.Fatal("Cancel of a done task succeeded")
-	}
-}
-
-// A worktree dir deleted by hand does not block Done, and its metadata is
-// pruned so the branch (no commits of its own) can be deleted.
-func TestDoneMissingWorktree(t *testing.T) {
-	e := newTaskEnv(t)
-	ctx := context.Background()
-	e.addRepo(t, "api", "main")
-	task, err := e.app.NewTask(ctx, NewTaskOpts{Title: "gone", NoFetch: true, Repos: []RepoArg{{"api", model.ModeRW}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.RemoveAll(e.app.Paths.WorktreePath(task.Slug, "api")); err != nil {
-		t.Fatal(err)
-	}
-	got, err := e.app.Done(ctx, task.Slug, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.Slug != task.Slug || got.Status != model.StatusDone {
-		t.Fatalf("Done returned %s %s", got.Slug, got.Status)
-	}
-	api := e.canonical("api")
-	if n := worktreeCount(t, api); n != 1 {
-		t.Fatalf("%d worktrees after done", n)
-	}
-	assertNoBranch(t, api, "atl/gone")
-}
-
-// A worktree dir left without its .git (a removal that stopped part way,
-// as an older atl's did on files it could not delete) does not block Done:
-// it is pruned, the branch is deleted, and what is left in it is kept
-// (with a warning) unless force.
-func TestDoneLeftoverWorktree(t *testing.T) {
-	for _, force := range []bool{false, true} {
-		t.Run(fmt.Sprint("force=", force), func(t *testing.T) {
-			e := newTaskEnv(t)
-			ctx := context.Background()
-			e.addRepo(t, "api", "main")
-			task, err := e.app.NewTask(ctx, NewTaskOpts{Title: "half", NoFetch: true, Repos: []RepoArg{{"api", model.ModeRW}}})
-			if err != nil {
-				t.Fatal(err)
-			}
-			wt := e.app.Paths.WorktreePath(task.Slug, "api")
-			if err := os.Remove(filepath.Join(wt, ".git")); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(wt, "left.txt"), []byte("x\n"), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			got, err := e.app.Done(ctx, task.Slug, force)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got.Status != model.StatusDone {
-				t.Fatalf("status %s", got.Status)
-			}
-			api := e.canonical("api")
-			if n := worktreeCount(t, api); n != 1 {
-				t.Fatalf("%d worktrees after done", n)
-			}
-			assertNoBranch(t, api, "atl/half")
-			out := e.app.Out.(*bytes.Buffer).String()
-			if force {
-				if exists(wt) {
-					t.Fatal("leftover kept with force")
-				}
-			} else if !exists(filepath.Join(wt, "left.txt")) || !strings.Contains(out, "not a worktree any more") {
-				t.Fatalf("leftover not kept with a warning: %q", out)
-			}
-		})
-	}
-}
-
-// A leftover whose registered HEAD is detached with commits on no branch
-// is not pruned, even with force: pruning would lose them. Done is refused
-// with the commit to put on a branch, and once it is, goes through.
-func TestDoneLeftoverDetachedHead(t *testing.T) {
-	e := newTaskEnv(t)
-	ctx := context.Background()
-	e.addRepo(t, "api", "main")
-	task, err := e.app.NewTask(ctx, NewTaskOpts{Title: "lost", NoFetch: true, Repos: []RepoArg{{"api", model.ModeRW}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	wt := e.app.Paths.WorktreePath(task.Slug, "api")
-	git(t, wt, "checkout", "-q", "--detach")
-	head := e.commitIn(t, task.Slug, "api", "only-here.txt")
-	if err := os.Remove(filepath.Join(wt, ".git")); err != nil {
-		t.Fatal(err)
-	}
-	api := e.canonical("api")
-	for _, force := range []bool{false, true} {
-		_, err := e.app.Done(ctx, task.Slug, force)
-		if err == nil || !strings.Contains(err.Error(), "not on any branch") || !strings.Contains(err.Error(), head) {
-			t.Fatalf("Done force=%v: %v, want a refusal naming %s", force, err, head)
-		}
-		got, err := e.app.Store.GetTask(ctx, task.ID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !got.Status.Open() {
-			t.Fatalf("force=%v: status %s", force, got.Status)
-		}
-		if n := worktreeCount(t, api); n != 2 {
-			t.Fatalf("force=%v: %d worktrees, want the leftover still registered", force, n)
-		}
-	}
-	git(t, api, "branch", "rescued", head)
-	if _, err := e.app.Done(ctx, task.Slug, false); err != nil {
-		t.Fatal(err)
-	}
-	if n := worktreeCount(t, api); n != 1 {
-		t.Fatalf("%d worktrees after done", n)
-	}
-}
-
-// A directory in a worktree that the user may not empty (node_modules
-// made by root in a container) fails Done before anything of the worktree
-// is removed: the task stays open, its worktree whole, and a second Done,
-// once that is fixed, closes it.
-func TestDoneNotEmptiable(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root may empty any directory")
-	}
-	e := newTaskEnv(t)
-	ctx := context.Background()
-	e.addRepo(t, "api", "main")
-	task, err := e.app.NewTask(ctx, NewTaskOpts{Title: "rooted", NoFetch: true, Repos: []RepoArg{{"api", model.ModeRW}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	wt := e.app.Paths.WorktreePath(task.Slug, "api")
-	// Ignored, as node_modules is: not a change that blocks Done.
-	excl := strings.TrimSpace(git(t, wt, "rev-parse", "--git-path", "info/exclude"))
-	if !filepath.IsAbs(excl) {
-		excl = filepath.Join(wt, excl)
-	}
-	if err := os.MkdirAll(filepath.Dir(excl), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(excl, []byte("node_modules/\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	mods := filepath.Join(wt, "node_modules", "pkg")
-	if err := os.MkdirAll(mods, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(mods, "index.js"), []byte("x\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(mods, 0o555); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.Chmod(mods, 0o755) })
-	_, err = e.app.Done(ctx, task.Slug, false)
-	if err == nil || !strings.Contains(err.Error(), mods) || !strings.Contains(err.Error(), "sudo") {
-		t.Fatalf("Done: %v, want an error naming %s", err, mods)
-	}
-	got, err := e.app.Store.GetTask(ctx, task.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !got.Status.Open() {
-		t.Fatalf("status %s after the failed Done", got.Status)
-	}
-	if err := gitx.CheckWorktree(ctx, wt, e.canonical("api")); err != nil {
-		t.Fatalf("worktree after the failed Done: %v", err)
-	}
-	if d, err := gitx.IsDirty(ctx, wt); err != nil || d {
-		t.Fatalf("worktree dirty after the failed Done: %v %v", d, err)
-	}
-	if err := os.Chmod(mods, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := e.app.Done(ctx, task.Slug, false); err != nil {
-		t.Fatal(err)
-	}
-	if exists(wt) {
-		t.Fatal("worktree left after the second Done")
-	}
-}
-
-func assertNoBranch(t *testing.T, repo, branch string) {
-	t.Helper()
-	if err := exec.Command("git", "-C", repo, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch).Run(); err == nil {
-		t.Fatalf("branch %s still exists in %s", branch, repo)
-	}
-}
-
-// commitIn commits a new file in the task's worktree for repo.
-func (e *taskEnv) commitIn(t *testing.T, slug, repo, file string) string {
-	t.Helper()
-	wt := e.app.Paths.WorktreePath(slug, repo)
-	if err := os.WriteFile(filepath.Join(wt, file), []byte(file+"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	git(t, wt, "add", file)
-	git(t, wt, "commit", "-q", "-m", "add "+file)
-	return git(t, wt, "rev-parse", "HEAD")
-}
-
-// Done/Cancel delete the task branch only when every commit on it is
-// reachable from another local branch or a remote-tracking ref.
-func TestFinishBranchCleanup(t *testing.T) {
-	cases := []struct {
-		name    string
-		cancel  bool
-		prepare func(t *testing.T, e *taskEnv, slug string)
-		kept    bool
-	}{
-		{name: "no commits", prepare: func(*testing.T, *taskEnv, string) {}},
-		{name: "pushed", prepare: func(t *testing.T, e *taskEnv, slug string) {
-			e.commitIn(t, slug, "api", "f")
-			wt := e.app.Paths.WorktreePath(slug, "api")
-			// Plain push to the URL (no tracking ref), then fetch creates
-			// refs/remotes/origin/atl/<slug>.
-			git(t, wt, "push", "-q", e.origin("api"), "atl/"+slug)
-			git(t, e.canonical("api"), "fetch", "-q", "origin")
-			git(t, e.canonical("api"), "rev-parse", "--verify", "refs/remotes/origin/atl/"+slug)
-		}},
-		{name: "unpushed", kept: true, prepare: func(t *testing.T, e *taskEnv, slug string) {
-			e.commitIn(t, slug, "api", "f")
-		}},
-		{name: "in other branch", prepare: func(t *testing.T, e *taskEnv, slug string) {
-			sha := e.commitIn(t, slug, "api", "f")
-			git(t, e.canonical("api"), "branch", "other", sha)
-		}},
-		{name: "alias symref", kept: true, prepare: func(t *testing.T, e *taskEnv, slug string) {
-			e.commitIn(t, slug, "api", "f")
-			git(t, e.canonical("api"), "symbolic-ref", "refs/heads/alias", "refs/heads/atl/"+slug)
-		}},
-		{name: "cancel no commits", cancel: true, prepare: func(*testing.T, *taskEnv, string) {}},
-		{name: "cancel unpushed", cancel: true, kept: true, prepare: func(t *testing.T, e *taskEnv, slug string) {
-			e.commitIn(t, slug, "api", "f")
-		}},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			e := newTaskEnv(t)
-			ctx := context.Background()
-			e.addRepo(t, "api", "main")
-			task, err := e.app.NewTask(ctx, NewTaskOpts{Title: "br", Repos: []RepoArg{{"api", model.ModeRW}}})
-			if err != nil {
-				t.Fatal(err)
-			}
-			c.prepare(t, e, task.Slug)
-			e.app.Out.(*bytes.Buffer).Reset()
-			if c.cancel {
-				_, err = e.app.Cancel(ctx, task.Slug, false)
-			} else {
-				_, err = e.app.Done(ctx, task.Slug, false)
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			out := e.app.Out.(*bytes.Buffer).String()
-			if c.kept {
-				git(t, e.canonical("api"), "rev-parse", "--verify", "refs/heads/atl/br")
-				if !strings.Contains(out, "kept branch atl/br in api (1 unpushed commit(s))") {
-					t.Fatalf("output: %q", out)
-				}
-			} else {
-				assertNoBranch(t, e.canonical("api"), "atl/br")
-				if !strings.Contains(out, "deleted branch atl/br in api") {
-					t.Fatalf("output: %q", out)
-				}
-			}
-		})
-	}
-}
-
-// A branch that moves between the unique-commit check and the delete is kept
-// (compare-and-delete against the tip read before the check).
-func TestFinishBranchMovedBeforeDelete(t *testing.T) {
-	e := newTaskEnv(t)
-	ctx := context.Background()
-	e.addRepo(t, "api", "main")
-	task, err := e.app.NewTask(ctx, NewTaskOpts{Title: "race", Repos: []RepoArg{{"api", model.ModeRW}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	canon := e.canonical("api")
-	var moved string
-	beforeBranchDelete = func(repo, branch string) {
-		// A new commit on the branch, made from the canonical repo.
-		tree := git(t, repo, "rev-parse", "refs/heads/"+branch+"^{tree}")
-		moved = git(t, repo, "commit-tree", "-p", "refs/heads/"+branch, "-m", "late", tree)
-		git(t, repo, "update-ref", "refs/heads/"+branch, moved)
-	}
-	t.Cleanup(func() { beforeBranchDelete = nil })
-	e.app.Out.(*bytes.Buffer).Reset()
-	if _, err := e.app.Done(ctx, task.Slug, false); err != nil {
-		t.Fatal(err)
-	}
-	if got := git(t, canon, "rev-parse", "refs/heads/atl/race"); got != moved {
-		t.Fatalf("branch tip %s, want %s", got, moved)
-	}
-	out := e.app.Out.(*bytes.Buffer).String()
-	if !strings.Contains(out, "warning: delete branch atl/race in api:") || strings.Contains(out, "deleted branch") {
-		t.Fatalf("output: %q", out)
-	}
-}
-
-// TestFinishInterruptedAfterRemovalRunsToEnd: an interrupt (ctx cancelled)
-// once the close is removing things does not cut it short: the branch is
-// still cleaned up and the task closed, not left open without its
-// worktrees.
-func TestFinishInterruptedAfterRemovalRunsToEnd(t *testing.T) {
-	e := newTaskEnv(t)
-	e.addRepo(t, "api", "main")
-	task, err := e.app.NewTask(context.Background(), NewTaskOpts{Title: "late int", Repos: []RepoArg{{"api", model.ModeRW}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	beforeBranchDelete = func(string, string) { cancel() }
-	t.Cleanup(func() { beforeBranchDelete = nil })
-	got, err := e.app.Done(ctx, task.Slug, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.Status != model.StatusDone {
-		t.Fatalf("status %s", got.Status)
-	}
-	st, err := e.app.Store.GetTaskBySlug(context.Background(), task.Slug)
-	if err != nil || st.Status != model.StatusDone {
-		t.Fatalf("stored task %+v, %v", st, err)
-	}
-	assertNoBranch(t, e.canonical("api"), "atl/late-int")
-	if exists(e.app.Paths.WorktreePath(task.Slug, "api")) {
-		t.Fatal("worktree not removed")
-	}
-}
-
-// --force discards a dirty worktree but still protects unpushed commits.
-func TestDoneForceKeepsUnpushedBranch(t *testing.T) {
-	e := newTaskEnv(t)
-	ctx := context.Background()
-	e.addRepo(t, "api", "main")
-	e.addRepo(t, "web", "main")
-	task, err := e.app.NewTask(ctx, NewTaskOpts{Title: "forced",
-		Repos: []RepoArg{{"api", model.ModeRW}, {"web", model.ModeRW}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	e.commitIn(t, task.Slug, "api", "f")
-	e.commitIn(t, task.Slug, "api", "g")
-	wt := e.app.Paths.WorktreePath(task.Slug, "api")
-	if err := os.WriteFile(filepath.Join(wt, "wip"), []byte("x"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := e.app.Done(ctx, task.Slug, false); err == nil {
-		t.Fatal("dirty Done succeeded")
-	}
-	if _, err := e.app.Done(ctx, task.Slug, true); err != nil {
-		t.Fatal(err)
-	}
-	if exists(wt) || worktreeCount(t, e.canonical("api")) != 1 {
-		t.Fatal("worktree not removed")
-	}
-	git(t, e.canonical("api"), "rev-parse", "--verify", "refs/heads/atl/forced")
-	assertNoBranch(t, e.canonical("web"), "atl/forced")
-	out := e.app.Out.(*bytes.Buffer).String()
-	if !strings.Contains(out, "kept branch atl/forced in api (2 unpushed commit(s))") ||
-		!strings.Contains(out, "deleted branch atl/forced in web") {
-		t.Fatalf("output: %q", out)
-	}
-}
-
-func TestCancelLeavesNonEmptyDir(t *testing.T) {
-	e := newTaskEnv(t)
-	ctx := context.Background()
-	e.addRepo(t, "api", "main")
-	task, err := e.app.NewTask(ctx, NewTaskOpts{Title: "drop", Repos: []RepoArg{{"api", model.ModeRW}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir := e.app.Paths.TaskDir(task.Slug)
-	notes := filepath.Join(dir, "notes.txt")
-	if err := os.WriteFile(notes, nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	// Committed work in the worktree is not "dirty".
-	wt := e.app.Paths.WorktreePath(task.Slug, "api")
-	if err := os.WriteFile(filepath.Join(wt, "feature"), nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	git(t, wt, "add", "feature")
-	git(t, wt, "commit", "-q", "-m", "feature")
-
-	if _, err := e.app.Cancel(ctx, task.Slug, false); err != nil {
-		t.Fatal(err)
-	}
-	if !exists(notes) || exists(wt) || exists(filepath.Join(dir, "CLAUDE.md")) || exists(filepath.Join(dir, ".claude")) {
-		t.Fatal("unexpected task dir contents after cancel")
-	}
-	if out := e.app.Out.(*bytes.Buffer).String(); !strings.Contains(out, "left "+dir+" (not empty)") {
-		t.Fatalf("warning missing: %q", out)
-	}
-	got, _ := e.app.Store.GetTask(ctx, task.ID)
-	if got.Status != model.StatusCancelled {
-		t.Fatalf("status %s", got.Status)
-	}
-	git(t, e.canonical("api"), "rev-parse", "--verify", "refs/heads/atl/drop") // unpushed commit
-	if out := e.app.Out.(*bytes.Buffer).String(); !strings.Contains(out, "kept branch atl/drop in api (1 unpushed commit(s))") {
-		t.Fatalf("output: %q", out)
 	}
 }
 
@@ -1347,34 +853,6 @@ func TestTmuxVersionCheck(t *testing.T) {
 	}
 }
 
-// Commits only a detached HEAD reaches block Done/Cancel, even with --force,
-// before anything is torn down.
-func TestFinishRefusesOrphanCommits(t *testing.T) {
-	e := newTaskEnv(t)
-	ctx := context.Background()
-	e.addRepo(t, "api", "main")
-	task, err := e.app.NewTask(ctx, NewTaskOpts{Title: "detached", Repos: []RepoArg{{"api", model.ModeRW}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	wt := e.app.Paths.WorktreePath(task.Slug, "api")
-	git(t, wt, "checkout", "-q", "--detach")
-	e.commitIn(t, task.Slug, "api", "f")
-	for _, force := range []bool{false, true} {
-		_, err := e.app.Cancel(ctx, task.Slug, force)
-		if err == nil || !strings.Contains(err.Error(), "api: HEAD has 1 commit(s) not on any branch") {
-			t.Fatalf("force=%v: err = %v", force, err)
-		}
-		if !exists(wt) {
-			t.Fatal("refused Cancel removed the worktree")
-		}
-	}
-	git(t, wt, "branch", "keep")
-	if _, err := e.app.Cancel(ctx, task.Slug, false); err != nil {
-		t.Fatal(err)
-	}
-}
-
 // A failed check whether the task branch exists (here: ctx cancelled) is
 // not "it did not exist": the worktree is not attempted, and the kept
 // branch, with its unpushed commit, is not deleted as if this call had
@@ -1388,9 +866,10 @@ func TestBuildTaskDirKeepsBranchOnFailedProbe(t *testing.T) {
 		t.Fatal(err)
 	}
 	kept := e.commitIn(t, task.Slug, "api", "work")
-	if _, err := e.app.Done(ctx, task.Slug, false); err != nil {
+	if err := e.app.setStatus(ctx, task.Slug, model.StatusDone, true); err != nil {
 		t.Fatal(err)
 	}
+	git(t, e.canonical("api"), "branch", "atl/kept", kept) // as an older atl's close kept it
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
 	plan := []rwCheckout{{Repo: task.Repos[0], Existing: true}}
@@ -1498,4 +977,45 @@ func TestDoctorRepoConfigsPins(t *testing.T) {
 			t.Errorf("git read the origin of api, pinned to its URLs: %s", line[strings.Index(line, "-C "):])
 		}
 	}
+}
+
+func (e *taskEnv) writeProject(t *testing.T, name, body string) {
+	t.Helper()
+	pf := e.app.Paths.ProjectFile(name)
+	if err := os.MkdirAll(filepath.Dir(pf), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(pf, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (e *taskEnv) outString() string { return e.app.Out.(*bytes.Buffer).String() }
+
+func readFile(t *testing.T, p string) string {
+	t.Helper()
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func assertNoBranch(t *testing.T, repo, branch string) {
+	t.Helper()
+	if err := exec.Command("git", "-C", repo, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch).Run(); err == nil {
+		t.Fatalf("branch %s still exists in %s", branch, repo)
+	}
+}
+
+// commitIn commits a new file in the task's worktree for repo.
+func (e *taskEnv) commitIn(t *testing.T, slug, repo, file string) string {
+	t.Helper()
+	wt := e.app.Paths.WorktreePath(slug, repo)
+	if err := os.WriteFile(filepath.Join(wt, file), []byte(file+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git(t, wt, "add", file)
+	git(t, wt, "commit", "-q", "-m", "add "+file)
+	return git(t, wt, "rev-parse", "HEAD")
 }

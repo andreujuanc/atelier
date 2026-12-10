@@ -176,7 +176,7 @@ func (a *App) preferredHarness() (name, what string) {
 // *harness.ChoiceError preselecting the workspace's default; else the
 // default ($ATL_HARNESS), else the only one ready. With the sandbox on
 // "installed" is in the task's container, which this starts
-// (ensureSandbox) if needed; an unknown choice or preference is refused
+// (ensureContainer) if needed; an unknown choice or preference is refused
 // before that. None installed, or a choice or preference not installed,
 // is an error that says where atl looked and what to do: restart the
 // task when its container predates an image that has it

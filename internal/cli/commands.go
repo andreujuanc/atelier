@@ -169,12 +169,12 @@ func (c *cli) rmCmd() *cobra.Command {
 	var force, forceRestart bool
 	cmd := &cobra.Command{
 		Use:   "rm <task> <repo>... [--force] [--force-restart]",
-		Short: "Remove repos from an open task (rw: teardown, worktree, branch if fully pushed), restarting its sessions; prints slug, repo and mode",
-		Long: "Remove repos from an open task; prints slug, repo and mode per repo removed. An rw repo is torn down\n" +
-			"(the project's teardown), its worktree removed and its task branch deleted. Refused, even with --force:\n" +
-			"a worktree whose HEAD has commits on no branch, a task branch with commits no other branch or\n" +
-			"remote-tracking ref has (push them first). --force discards uncommitted changes and goes on past a\n" +
-			"failed teardown. A task keeps at least one repo: close it (atl done, atl cancel) instead.\n\n" +
+		Short: "Remove repos from an open task (rw: worktree, branch if fully pushed), restarting its sessions; prints slug, repo and mode",
+		Long: "Remove repos from an open task; prints slug, repo and mode per repo removed. An rw repo has its\n" +
+			"worktree removed and its task branch deleted. Refused, even with --force: a worktree whose HEAD has\n" +
+			"commits on no branch, a task branch with commits no other branch or remote-tracking ref has (push them\n" +
+			"first). --force discards uncommitted changes. A task keeps at least one repo: close it\n" +
+			"(atl status <task> done) instead.\n\n" +
 			"Running sessions would go on seeing a repo removed under them (sandboxed: their container keeps its\n" +
 			"mounts; ro: the agent got it at launch), so when the task has any, atl closes them, removes the repos and\n" +
 			"resumes the same conversations in a new container. While things run in the task it refuses and changes\n" +
@@ -209,7 +209,7 @@ func (c *cli) rmCmd() *cobra.Command {
 			return errors.Join(append(errs, err)...) // the repos that failed, then the resume's error
 		},
 	}
-	cmd.Flags().BoolVarP(&force, "force", "f", false, "discard uncommitted changes (never commits) and continue past a failed teardown")
+	cmd.Flags().BoolVarP(&force, "force", "f", false, "discard uncommitted changes (never commits)")
 	cmd.Flags().BoolVar(&forceRestart, "force-restart", false, "restart the task's sessions even while things run in it (ends them)")
 	return cmd
 }
@@ -314,8 +314,8 @@ func (c *cli) restartTasks(ctx context.Context, ap *app.App, slugs []string, for
 // catchHangup catches SIGHUP until the returned stop is called: for the
 // commands that kill tmux windows they may be run from, where this
 // process gets its SIGHUP and would die halfway. Caught, not ignored: an
-// ignored signal stays ignored in what atl starts (teardown and its
-// background processes).
+// ignored signal stays ignored in what atl starts (the processes of the
+// sessions a restart resumes, say).
 func catchHangup() (stop func()) {
 	hup := make(chan os.Signal, 1)
 	signal.Notify(hup, syscall.SIGHUP)
@@ -817,10 +817,12 @@ func (c *cli) repairCmd() *cobra.Command {
 }
 
 func (c *cli) statusCmd() *cobra.Command {
-	return &cobra.Command{
-		Use:   "status <task> <backlog|active|review|done|cancelled>",
-		Short: "Set a task's status; a done or cancelled task set to an open status is reopened (task dir, worktrees, CLAUDE.md, setup)",
-		Args:  args(cobra.ExactArgs(2)),
+	var yes, force bool
+	cmd := &cobra.Command{
+		Use: "status <task> <backlog|active|review|done|cancelled> [--yes] [--force]",
+		Short: "Set a task's status: backlog ends its sessions and removes what it has on Docker; done or cancelled close it, " +
+			"deleting all of it but its record and transcripts; out of done or cancelled it starts anew",
+		Args: args(cobra.ExactArgs(2)),
 		RunE: func(cmd *cobra.Command, a []string) error {
 			st, err := model.ParseStatus(a[1])
 			if err != nil {
@@ -830,12 +832,47 @@ func (c *cli) statusCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if c.forAssistant {
-				return ap.SetOpenStatus(cmd.Context(), a[0], st)
+			ctx := cmd.Context()
+			p, err := ap.PlanStatus(ctx, a[0], st)
+			if err != nil {
+				return err
 			}
-			return ap.SetStatus(cmd.Context(), a[0], st)
+			show := func() {
+				for _, l := range p.Lines() {
+					fmt.Fprintln(c.stderr, "  "+l)
+				}
+				for _, l := range p.RepoLines() {
+					fmt.Fprintln(c.stderr, l)
+				}
+			}
+			switch {
+			case p.NeedsForce() && !force:
+				show()
+				return fmt.Errorf("closing task %s deletes uncommitted changes or unpushed commits: pass --force to delete them", p.Task.Slug)
+			case !p.Confirm() || yes:
+			case !promptable(cmd.InOrStdin(), c.stderr):
+				show()
+				return fmt.Errorf("task %s → %s needs confirming, and stdin is not a terminal: pass --yes", p.Task.Slug, st)
+			default:
+				show()
+				if !confirm(ctx, bufio.NewReader(cmd.InOrStdin()), c.stderr, p.Question()) {
+					return fmt.Errorf("task %s stays %s", p.Task.Slug, p.Task.Status)
+				}
+			}
+			// Its sessions end with its tmux session: run from a window
+			// of it, this process gets its SIGHUP.
+			defer catchHangup()()
+			if err := ap.ChangeStatus(ctx, p, force); err != nil {
+				return err
+			}
+			fmt.Fprintf(c.stdout, "%s\t%s\n", p.Task.Slug, st)
+			return nil
 		},
 	}
+	f := cmd.Flags()
+	f.BoolVarP(&yes, "yes", "y", false, "do not ask before ending sessions or closing the task (needed when stdin is not a terminal)")
+	f.BoolVar(&force, "force", false, "close the task even though that deletes uncommitted changes and unpushed commits")
+	return cmd
 }
 
 func (c *cli) renameCmd() *cobra.Command {
@@ -957,11 +994,7 @@ func (c *cli) prCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			pr := ap.PR
-			if c.forAssistant {
-				pr = ap.PROpen
-			}
-			res, err := pr(cmd.Context(), a[0])
+			res, err := ap.PR(cmd.Context(), a[0])
 			ghFailed := false
 			for _, r := range res {
 				fmt.Fprintf(c.stdout, "%s\t%s\n", r.Repo, r)
@@ -976,41 +1009,6 @@ func (c *cli) prCmd() *cobra.Command {
 			return err
 		},
 	}
-}
-
-func (c *cli) finishCmd(verb string) *cobra.Command {
-	var force bool
-	short := "Finish a task: kill tmux, remove worktrees and the branches with nothing unpushed, status done"
-	if verb == "cancel" {
-		short = "Cancel a task: kill tmux, remove worktrees and the branches with nothing unpushed, status cancelled"
-	}
-	cmd := &cobra.Command{
-		Use:   verb + " <task> [--force]",
-		Short: short,
-		Args:  args(cobra.ExactArgs(1)),
-		RunE: func(cmd *cobra.Command, a []string) error {
-			ap, err := c.App()
-			if err != nil {
-				return err
-			}
-			finish := ap.Done
-			if verb == "cancel" {
-				finish = ap.Cancel
-			}
-			// Closing kills the task's tmux session: run from a window
-			// of it, this process gets its SIGHUP and would die with the
-			// task half closed (worktrees left, status still open).
-			defer catchHangup()()
-			t, err := finish(cmd.Context(), a[0], force)
-			if err != nil {
-				return err
-			}
-			fmt.Fprintf(c.stdout, "%s\t%s\n", t.Slug, t.Status)
-			return nil
-		},
-	}
-	cmd.Flags().BoolVarP(&force, "force", "f", false, "discard uncommitted changes and continue past errors")
-	return cmd
 }
 
 func (c *cli) doctorCmd() *cobra.Command {

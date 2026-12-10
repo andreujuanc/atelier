@@ -58,16 +58,16 @@ Other containers on Docker's default bridge, other tasks' included, are reachabl
 
 ## Lifecycle
 
-- Created on the task's first session, or for the project's setup; reused by later ones
-  (installed tools persist); restarted after a reboot; removed by `atl done`/`atl cancel`.
+- Created on the task's first session; reused by later ones (installed tools persist);
+  restarted after a reboot; removed when the task moves to backlog or is closed.
 - Replaced when the task's repos, image, mounts or environment change, at the next session
-  start (or project script) while no other session runs in it. A rebuilt image (`atl image
-  build`, with or without `--update`) counts: the container's image ID (`docker inspect`) is
-  compared with the one its image name has now, so containers made by any atl version are
-  caught; so does a workspace's move from the shared `atelier-task` to its own image. Every
-  rebuild makes them stale, so when the image is all that changed the container is replaced
-  only once nothing at all runs in it (the check `atl restart` makes: a dev server
-  a closed session left running counts). One kept gets a warning naming `atl restart <task>`.
+  start while no other session runs in it. A rebuilt image (`atl image build`, with or
+  without `--update`) counts: the container's image ID (`docker inspect`) is compared with
+  the one its image name has now, so containers made by any atl version are caught; so does
+  a workspace's move from the shared `atelier-task` to its own image. Every rebuild makes
+  them stale, so when the image is all that changed the container is replaced only once
+  nothing at all runs in it (the check `atl restart` makes: a dev server a closed session
+  left running counts). One kept gets a warning naming `atl restart <task>`.
 - `atl restart <task>... [--force-restart]` (TUI `S`, which asks first) moves tasks onto a
   new container now: live sessions are closed, the container removed and the same
   conversations resumed, each in its own harness; a task with no live session only loses its
@@ -95,30 +95,25 @@ Other containers on Docker's default bridge, other tasks' included, are reachabl
   Background work Claude ends without starting a turn (one you stop from its task list)
   may still show until its next turn: force it then.
   Removing a repo (`atl rm`, TUI `a`) restarts live sessions the same way (the container keeps
-  the repo's mount until it is replaced). With no live session, the next session start or
-  project script replaces the container, whose spec no longer has the repo.
+  the repo's mount until it is replaced). With no live session, the next session start
+  replaces the container, whose spec no longer has the repo.
 - When a session ends, what it left running in the container (a background dev server) is
   killed. What should outlive a session belongs in a `docker compose` service.
 - atl only touches a container named like the task's if it carries atl's `atelier.agent`
   label and no `atelier.task` label. Anything else under that name makes the session start
   fail; remove or rename it yourself.
 
-## Project setup and teardown
+## Backlog and close
 
-A project's `setup` and `teardown` run in the task's container (`docker exec`), as your user,
-in each rw worktree, with the project's `[env]` and the `ATL_*` variables, not atl's
-environment; `docker` in them goes through the gate. Their values are not on the `docker exec`
-command line (visible to every local user in `ps`), but for `PATH`, `SHELL` and those the
-docker client reads itself (`HOME`, `DOCKER_*`, the proxy variables). atl starts the container first if
-needed: for `setup` when the task is created or reopened or a repo is added (a container that
-cannot start is a warning, as a failed setup is), for `teardown` on `atl done`/`atl cancel`
-(one that cannot start fails the close; `--force` closes without the teardown). What a script
-leaves running ends when it exits, or when it is interrupted.
+Moving a task to backlog or closing it (see [tasks.md](tasks.md#status)) removes everything
+that carries the task's Docker tag `atelier.task=<id>`: its containers, the images it built
+(pulled images stay), networks and volumes (their data included), and its gate. A compose
+project a session started needs no `docker compose down -v`. Docker not answering fails the
+change, and the task keeps its status: run it again once Docker answers. With the sandbox
+off, a task that ran while it was on is cleaned up the same way.
 
-At close atl removes the task's containers, the images it built (pulled images stay),
-networks and volumes: a teardown needs no `docker compose down -v`. Scripts that need host
-tools or credentials (a CLI only the host has, your SSH agent, git credentials) do not work
-with the sandbox on. With `ATL_SANDBOX=off` they run on the host, with atl's environment.
+`atl doctor` lists what a closed task, or a backlog task none of whose sessions runs, still
+has on Docker (an older atl left it, say), with the `docker` commands that list it.
 
 ## Image and tools
 

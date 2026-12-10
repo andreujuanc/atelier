@@ -46,12 +46,12 @@ func TestDirtyTasks(t *testing.T) {
 	touch("mixed", "web")
 	closed := mk("closed", RepoArg{"api", model.ModeRW})
 	touch("closed", "api")
-	if err := e.app.SetStatus(ctx, "closed", model.StatusDone); err != nil {
+	if err := e.app.setStatus(ctx, "closed", model.StatusDone, true); err != nil {
 		t.Fatal(err)
 	}
 	review := mk("review", RepoArg{"web", model.ModeRW})
 	touch("review", "web")
-	if err := e.app.SetStatus(ctx, "review", model.StatusReview); err != nil {
+	if err := e.app.setStatus(ctx, "review", model.StatusReview, false); err != nil {
 		t.Fatal(err)
 	}
 	// a dirty canonical clone of a ro repo does not make a task dirty

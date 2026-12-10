@@ -18,6 +18,7 @@ import (
 	"github.com/andreujuanc/atelier/internal/gitx"
 	"github.com/andreujuanc/atelier/internal/harness"
 	"github.com/andreujuanc/atelier/internal/hook"
+	"github.com/andreujuanc/atelier/internal/model"
 	"github.com/andreujuanc/atelier/internal/sandbox"
 	"github.com/andreujuanc/atelier/internal/store"
 	"github.com/andreujuanc/atelier/internal/tmux"
@@ -152,6 +153,7 @@ func (a *App) checkSandbox(ctx context.Context) []Check {
 		} else {
 			checks = append(checks, pass("docker", "daemon "+ver+" via "+sandbox.UpstreamSocket()))
 		}
+		checks = append(checks, a.checkDockerLeftovers(ctx))
 		// When WorkspaceImage cannot tell, its error is docker's on an image
 		// inspect that ImageMissing would only repeat.
 		if tag, legacy, err := a.WorkspaceImage(ctx); err != nil {
@@ -666,4 +668,59 @@ func (a *App) checkAtlBinary() Check {
 		return fail(name, err.Error())
 	}
 	return pass(name, bin+": a static Linux binary (copied into each task's container)")
+}
+
+// checkDockerLeftovers lists what the backlog and closed tasks of this
+// workspace still have on Docker (sandbox.Tagged, by their Docker tag):
+// such a task runs nothing there, so it is left over (Docker did not answer
+// when the task moved, or an older atl closed it). A backlog task with live
+// sessions (an older atl let one run) is in use, not left over: a session
+// start or a restart moves it to active.
+func (a *App) checkDockerLeftovers(ctx context.Context) Check {
+	const name = "docker leftovers"
+	tasks, err := a.idleParkedAndClosed(ctx)
+	if err != nil {
+		return warn(name, fmt.Sprintf("cannot read this workspace's tasks: %v", err))
+	}
+	tagged, err := sandbox.Tagged(ctx, a.docker())
+	if err != nil {
+		return warn(name, fmt.Sprintf("cannot list what carries a task's Docker tag: %v", err))
+	}
+	var left []string
+	for i := range tasks {
+		t := &tasks[i]
+		id := a.sandboxID(t)
+		if what, ok := tagged[id]; ok {
+			left = append(left, fmt.Sprintf("%s (%s): %s with the task's Docker tag %s=%s", t.Slug, t.Status, what, sandbox.LabelTask, id))
+		}
+	}
+	if len(left) == 0 {
+		return pass(name, "no backlog or closed task has anything on Docker")
+	}
+	return warn(name, strings.Join(left, "; ")+"; docker ps -a, network ls, volume ls and image ls with --filter label=<the tag> list them, to remove")
+}
+
+// idleParkedAndClosed returns, read read-only, the closed tasks and the
+// backlog tasks with no live session.
+func (a *App) idleParkedAndClosed(ctx context.Context) ([]model.Task, error) {
+	st, err := store.OpenReadOnly(a.Paths.DB, readOnlyBusy)
+	if err != nil {
+		return nil, err
+	}
+	defer st.Close()
+	tasks, err := st.ListTasks(ctx, model.StatusBacklog, model.StatusDone, model.StatusCancelled)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]int64, len(tasks))
+	for i, t := range tasks {
+		ids[i] = t.ID
+	}
+	sessions, err := st.ListSessionsByTask(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(tasks, func(t model.Task) bool {
+		return slices.ContainsFunc(sessions[t.ID], func(s model.Session) bool { return s.State.Live() })
+	}), nil
 }

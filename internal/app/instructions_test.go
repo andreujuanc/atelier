@@ -52,7 +52,7 @@ func TestOwnsInstructionsClaudeMD(t *testing.T) {
 }
 
 // A dir in place of CLAUDE.md is not atl's: a rename leaves it (no
-// warning) and still rewrites atl's AGENTS.md; closing leaves it as it is.
+// warning) and still rewrites atl's AGENTS.md.
 func TestClaudeMDDirLeftAlone(t *testing.T) {
 	e := newTaskEnv(t)
 	ctx := context.Background()
@@ -88,11 +88,6 @@ func TestClaudeMDDirLeftAlone(t *testing.T) {
 		t.Errorf("AGENTS.md not rewritten:\n%s", md)
 	}
 
-	out.Reset()
-	e.app.removeTaskDir(task.Slug)
-	if w := out.String(); strings.Contains(w, "CLAUDE.md") {
-		t.Errorf("close warned about CLAUDE.md: %q", w)
-	}
 	if got := readFile(t, mine); got != "the user's\n" {
 		t.Errorf("%s = %q", mine, got)
 	}

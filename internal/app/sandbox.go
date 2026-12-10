@@ -2,11 +2,8 @@ package app
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -19,7 +16,6 @@ import (
 	"github.com/andreujuanc/atelier/internal/harness"
 	"github.com/andreujuanc/atelier/internal/hook"
 	"github.com/andreujuanc/atelier/internal/model"
-	"github.com/andreujuanc/atelier/internal/project"
 	"github.com/andreujuanc/atelier/internal/sandbox"
 	"github.com/andreujuanc/atelier/internal/tmux"
 )
@@ -405,30 +401,18 @@ func fileExists(path string) bool {
 	return err == nil
 }
 
-// ensureSandbox makes the task's gate and container run, creating them if
-// needed, and returns the container's full ID. A container that predates a
-// change to the task's repos is replaced when no session runs in it;
-// otherwise it is kept and a warning says so. A container that has the
-// task container's name but is not atl's own (sandbox.Agent) is an error,
-// and left alone. A new container gets its Claude dir seeded first
-// (seedClaudeDir). Without a Docker daemon (checked first) or an atl
-// binary that runs in the container (a static Linux one, see checkAtlBin)
-// nothing is started. A session's harness needs more (Claude Code a token:
-// claudeAuth), which its launch checks: which harness runs is asked of the
-// container (selectHarness).
-func (a *App) ensureSandbox(ctx context.Context, t *model.Task) (string, error) {
-	if err := a.checkContainerNeeds(ctx); err != nil {
-		return "", err
-	}
-	return a.ensureContainer(ctx, t, nil)
-}
-
-// ensureContainer is ensureSandbox once its needs are checked, with the
-// task image of the launch it is part of (img; nil: one of its own).
+// ensureContainer makes the task's gate and container run, creating them
+// if needed, and returns the container's full ID; img is the task image of
+// the launch it is part of. A container that predates a change to the
+// task's repos is replaced when no session runs in it; otherwise it is
+// kept and a warning says so. A container that has the task container's
+// name but is not atl's own (sandbox.Agent) is an error, and left alone. A
+// new container gets its Claude dir seeded first (seedClaudeDir). The
+// caller has checked for a Docker daemon and an atl binary that runs in
+// the container (checkContainerNeeds). A session's harness needs more
+// (Claude Code a token: claudeAuth), which its launch checks: which
+// harness runs is asked of the container (selectHarness).
 func (a *App) ensureContainer(ctx context.Context, t *model.Task, img *launchImage) (string, error) {
-	if img == nil {
-		img = a.newLaunchImage(t)
-	}
 	runDir := a.Paths.RunDir(t.Slug)
 	if err := sandbox.MakeRunDir(runDir); err != nil {
 		return "", err
@@ -600,43 +584,6 @@ func (a *App) gateLog(t *model.Task) string {
 	return filepath.Join(a.Paths.StateDir, "gate-"+t.Slug+".log")
 }
 
-// removeSandbox removes the task's container, everything the task created
-// through its gate, the gate and the run dir, empties the task's Claude
-// dir but for its transcripts (pruneClaudeDir) and its Antigravity config
-// dir but for its conversation logs (pruneAgyDir). It runs for any task that
-// has a run dir, so a task started while the sandbox was on is cleaned up
-// after it was switched off. Failures are warnings: they never keep a task
-// open.
-func (a *App) removeSandbox(ctx context.Context, t *model.Task) {
-	runDir := a.Paths.RunDir(t.Slug)
-	if a.Sandbox == nil && !fileExists(runDir) && !fileExists(a.Paths.ClaudeDir(t.Slug)) && !fileExists(a.Paths.AgyDir(t.Slug)) {
-		return
-	}
-	// The conversations of its agy sessions: their transcripts are kept.
-	agyIDs, err := a.agyConversationIDs(ctx, t)
-	if err != nil {
-		a.warnf("task %s: its Antigravity conversations: %v; their transcripts are not kept", t.Slug, err)
-	}
-	// The containers go first: then nothing writes to the config dirs.
-	defer a.pruneAgyDir(t, agyIDs)
-	defer a.pruneClaudeDir(t)
-	// The gate before them: a container of the task with the gate's socket
-	// could otherwise create another after Cleanup has listed them, which
-	// would outlive the task (and the removal of its worktrees, mounted).
-	if err := sandbox.StopAndWait(runDir, 15*time.Second); err != nil {
-		a.warnf("task %s: stop its gate: %v", t.Slug, err)
-	}
-	if err := sandbox.Cleanup(ctx, a.docker(), a.sandboxID(t)); err != nil {
-		a.warnf("task %s: clean up its containers: %v", t.Slug, err)
-	}
-	if err := os.RemoveAll(runDir); err != nil {
-		a.warnf("%v", err)
-	}
-	if err := os.Remove(a.gateLog(t)); err != nil && !errors.Is(err, os.ErrNotExist) {
-		a.warnf("%v", err)
-	}
-}
-
 // killSessionProcs ends what session id started in the task's container
 // (sandbox.KillSessionArgs): its window is gone, and dockerd keeps what a
 // dead docker exec client started running, so Claude would go on there with
@@ -658,88 +605,6 @@ func (a *App) killSessionProcs(ctx context.Context, t *model.Task, id int64) {
 	if err != nil && !noContainer(err) {
 		a.warnf("task %s: end what session %d left running in its container: %v", t.Slug, id, err)
 	}
-}
-
-// scriptContainer returns the full ID of the task container the project's
-// setup and teardown scripts run in (ensureSandbox: started, or
-// created, if it is not running, or was made from another spec), or "" when
-// the sandbox is off: they then run here. The task controls the worktree
-// they run in (a compose file, a Makefile, npm's lifecycle scripts): on the
-// host they would run its code outside the sandbox, with the Docker socket.
-func (a *App) scriptContainer(ctx context.Context, t *model.Task) (string, error) {
-	if a.Sandbox == nil {
-		return "", nil
-	}
-	c, err := a.ensureSandbox(ctx, t)
-	if err != nil {
-		return "", fmt.Errorf("cannot start the task's container to run it in: %w", err)
-	}
-	return c, nil
-}
-
-// runInContainer runs script in the task's container (by its full ID) with
-// docker exec (sandbox.ScriptArgs): as the user sessions run as, in dir,
-// with vars over the container's own environment and nothing of atl's.
-// vars go by name (scriptExecEnv): a project's [env] is not on the docker
-// client's command line, which ps shows every local user for the whole run.
-// Its output and exit status are the script's, as with project.RunScript.
-// On a cancelled ctx the script's processes in the container end first
-// (sandbox.KillScriptArgs), then the docker client: dockerd keeps running
-// what a dead client started.
-func (a *App) runInContainer(ctx context.Context, t *model.Task, container, dir string, vars map[string]string, script string, out io.Writer) error {
-	if strings.TrimSpace(script) == "" {
-		return nil
-	}
-	b := make([]byte, 8)
-	if _, err := rand.Read(b); err != nil {
-		return err
-	}
-	run := hex.EncodeToString(b)
-	var killErr error // set in kill; read after project.Run, which waits for it
-	kill := func() {
-		kctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-		defer cancel()
-		if _, err := a.docker()(kctx, sandbox.KillScriptArgs(container, run)...); err != nil && !noContainer(err) {
-			killErr = err
-		}
-	}
-	keys, env := scriptExecEnv(vars)
-	argv := append([]string{"docker"}, sandbox.ScriptArgs(container, sandboxUser(), dir, keys, run, script)...)
-	err := project.Run(ctx, argv, "", env, out, kill)
-	if killErr != nil {
-		a.warnf("task %s: end the interrupted script in its container: %v", t.Slug, killErr)
-	}
-	return err
-}
-
-// scriptExecEnv splits a script's vars for sandbox.ScriptArgs: keys, its
-// envKeys, and env, the docker client's environment (atl's with vars over
-// it), from which docker exec takes the values of the variables keys names.
-// Those the docker client itself reads (dockerClientVar) would change where
-// and how it runs if they were in its environment: they go by value
-// (NAME=VALUE in keys), and so do tmux.PaneVars, as in sandboxArgv.
-func scriptExecEnv(vars map[string]string) (keys, env []string) {
-	env = os.Environ()
-	for k, v := range vars {
-		if dockerClientVar(k) || slices.Contains(tmux.PaneVars, k) {
-			keys = append(keys, k+"="+v)
-			continue
-		}
-		keys = append(keys, k)
-		env = append(env, k+"="+v) // the last wins (os/exec)
-	}
-	return keys, env
-}
-
-// dockerClientVar reports whether the docker CLI reads variable k (its own
-// DOCKER_*, HOME for its config, the proxy and TLS variables of Go's
-// net/http and crypto/tls, GODEBUG) or the dynamic loader does (LD_*).
-func dockerClientVar(k string) bool {
-	switch strings.ToUpper(k) {
-	case "HOME", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR", "GODEBUG":
-		return true
-	}
-	return strings.HasPrefix(k, "DOCKER_") || strings.HasPrefix(k, "LD_")
 }
 
 // noContainer reports whether a docker exec failed because the container is

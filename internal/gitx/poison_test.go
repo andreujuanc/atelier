@@ -359,6 +359,18 @@ var gitxCalls = []struct {
 		}
 		return nil
 	}},
+	{"UncommittedFiles", func(ctx context.Context, p *poisoned) error {
+		for dir, dirty := range map[string]bool{p.wt: true, p.clean: false, p.sub: true} {
+			n, err := UncommittedFiles(ctx, dir)
+			if err != nil {
+				return err
+			}
+			if (n > 0) != dirty {
+				return fmt.Errorf("UncommittedFiles(%s) = %d", dir, n)
+			}
+		}
+		return nil
+	}},
 	{"Diff", func(ctx context.Context, p *poisoned) error {
 		var out bytes.Buffer
 		err := Diff(ctx, p.wt, "origin/main", true, &out)

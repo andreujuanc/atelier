@@ -31,24 +31,17 @@ const prFooter = "Created by atelier"
 // is on origin; if any PR was created (or already existed) the task moves
 // to review, if it is still open (checked under the per-task lock): a
 // closed task keeps its status, with a warning (setting it would skip what
-// reopening does). atelier never pushes: a repo whose branch is not on
-// origin is skipped with reason "push <branch> first". Per-repo failures
-// (including gh's) are reported as skipped results, never abort the other
-// repos.
-func (a *App) PR(ctx context.Context, ref string) ([]PRResult, error) { return a.pr(ctx, ref, false) }
-
-// PROpen is PR for the assistant's gate (atl pr run for the assistant): a
-// task that is not open is refused before anything is created.
-func (a *App) PROpen(ctx context.Context, ref string) ([]PRResult, error) {
-	return a.pr(ctx, ref, true)
-}
-
-func (a *App) pr(ctx context.Context, ref string, openOnly bool) ([]PRResult, error) {
+// reopening does). For the assistant (ForAssistant) a task that is not
+// open is refused before anything is created, and the status is left as
+// it is. atelier never pushes: a repo whose branch is not on origin is
+// skipped with reason "push <branch> first". Per-repo failures (including
+// gh's) are reported as skipped results, never abort the other repos.
+func (a *App) PR(ctx context.Context, ref string) ([]PRResult, error) {
 	t, err := a.Store.ResolveTask(ctx, ref)
 	if err != nil {
 		return nil, err
 	}
-	if openOnly && !t.Status.Open() {
+	if a.ForAssistant && !t.Status.Open() {
 		return nil, fmt.Errorf("task %s is %s: atl pr runs for the assistant on open tasks only (ask the user to run it in a terminal)", t.Slug, t.Status)
 	}
 	body := prFooter
@@ -71,7 +64,7 @@ func (a *App) pr(ctx context.Context, ref string, openOnly bool) ([]PRResult, er
 		}
 		res = append(res, pr)
 	}
-	if created > 0 {
+	if created > 0 && !a.ForAssistant {
 		// Record PRs already opened even if interrupted afterwards.
 		if err := a.prReview(context.WithoutCancel(ctx), t.ID); err != nil {
 			return res, err

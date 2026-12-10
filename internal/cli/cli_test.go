@@ -216,18 +216,15 @@ func TestFlow(t *testing.T) {
 	if code, _, _ := atl(t, "frobnicate"); code != 2 {
 		t.Fatalf("unknown command: %d", code)
 	}
-	if code, _, errs := atl(t, "done", "nope"); code != 1 || !strings.HasPrefix(errs, "atl: ") {
+	if code, _, errs := atl(t, "status", "nope", "done", "--yes"); code != 1 || !strings.HasPrefix(errs, "atl: ") {
 		t.Fatalf("done unknown: %d %s", code, errs)
 	}
 
-	if code, out, errs := atl(t, "done", "fix-the-login"); code != 0 || out != "fix-the-login\tdone\n" {
+	if code, out, errs := atl(t, "status", "fix-the-login", "done", "--yes"); code != 0 || out != "fix-the-login\tdone\n" {
 		t.Fatalf("done: %d %q %s", code, out, errs)
 	}
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
 		t.Fatalf("task dir still there: %v", err)
-	}
-	if code, _, errs := atl(t, "done", "fix-the-login"); code != 1 || !strings.Contains(errs, "already done") {
-		t.Fatalf("done twice: %d %s", code, errs)
 	}
 
 	_, out, _ = atl(t, "ls")
@@ -243,7 +240,7 @@ func TestFlow(t *testing.T) {
 		t.Fatalf("done list: %v %s", err, out)
 	}
 
-	if code, out, _ := atl(t, "cancel", "second"); code != 0 || out != "second\tcancelled\n" {
+	if code, out, _ := atl(t, "status", "second", "cancelled", "--yes"); code != 0 || out != "second\tcancelled\n" {
 		t.Fatalf("cancel: %d %q", code, out)
 	}
 	_, out, _ = atl(t, "ls", "--json")
@@ -258,10 +255,9 @@ func TestRootAndDoctor(t *testing.T) {
 	if code != 0 || !strings.Contains(out, "Usage:") {
 		t.Fatalf("root: %d %s", code, out)
 	}
-	// done and cancel delete a task branch that has nothing unpushed
-	// (docs/tasks.md); the help must not say branches are kept.
-	if strings.Contains(out, "branches kept") || !strings.Contains(out, "remove worktrees and the branches with nothing unpushed") {
-		t.Errorf("root help on done/cancel branches:\n%s", out)
+	// Closing a task deletes all of it but its record (docs/tasks.md).
+	if !strings.Contains(out, "done or cancelled close it, deleting all of it but its record and transcripts") {
+		t.Errorf("root help on closing:\n%s", out)
 	}
 	code, out, _ = atl(t, "doctor")
 	if !strings.Contains(out, "repos dir") || !strings.Contains(out, "database") {

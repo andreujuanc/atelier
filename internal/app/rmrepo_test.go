@@ -106,24 +106,15 @@ func TestRemoveRepoRO(t *testing.T) {
 	}
 }
 
-// An rw repo: its teardown runs (only its own), its worktree goes and its
-// branch (no commits of its own) is deleted; the other repos stay. Adding
-// it again makes a new worktree on a new branch.
+// An rw repo: its worktree goes and its branch (no commits of its own) is
+// deleted; the other repos stay. Adding it again makes a new worktree on a
+// new branch.
 func TestRemoveRepoRW(t *testing.T) {
 	e := newTaskEnv(t)
 	ctx := context.Background()
 	e.addRepo(t, "api", "main")
 	e.addRepo(t, "web", "main")
-	marker := filepath.Join(e.root, "marker")
-	e.writeProject(t, "shop", `
-teardown = 'echo "$ATL_REPO" >> "$MARKER"'
-[[repos]]
-name = "api"
-[[repos]]
-name = "web"
-[env]
-MARKER = "`+marker+`"
-`)
+	e.writeProject(t, "shop", "[[repos]]\nname = \"api\"\n[[repos]]\nname = \"web\"\n")
 	task, err := e.app.NewTask(ctx, NewTaskOpts{Title: "Two", NoFetch: true, Project: "shop"})
 	if err != nil {
 		t.Fatal(err)
@@ -139,9 +130,6 @@ MARKER = "`+marker+`"
 	assertNoBranch(t, web, task.Branch)
 	if !exists(e.app.Paths.WorktreePath(task.Slug, "api")) {
 		t.Fatal("api's worktree removed")
-	}
-	if got := readFile(t, marker); got != "web\n" {
-		t.Fatalf("teardown ran in %q", got)
 	}
 	if names := taskRepoNames(t, e, task.ID); !slices.Equal(names, []string{"api"}) {
 		t.Fatalf("repos %v", names)
@@ -303,7 +291,7 @@ func TestRemoveRepoRefusals(t *testing.T) {
 	if _, err := addOneRepo(ctx, e.app, task.Slug, RepoArg{"docs", model.ModeRO}, true); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.app.Done(ctx, task.Slug, false); err != nil {
+	if err := e.app.setStatus(ctx, task.Slug, model.StatusDone, false); err != nil {
 		t.Fatal(err)
 	}
 	for _, f := range []func() error{

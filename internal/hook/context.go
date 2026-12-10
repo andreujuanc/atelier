@@ -72,13 +72,13 @@ const cheatSandboxed = "\natl in this session (complete list, no need for `atl h
 const cheatHost = "\natl in this session (no need for `atl help`):\n" + cheatCommon +
 	"- `atl show <slug>` / `atl diff <slug>` / `atl transcript <slug> [--session ID]` — inspect the task\n" +
 	"- Only when the user asks (they end or change the task and its sessions): " +
-	"`atl pr <slug>`, `atl done <slug>`, `atl cancel <slug>`, " +
+	"`atl pr <slug>`, " +
 	"`atl status <slug> <backlog|active|review|done|cancelled>`, `atl add <slug> <repo>[:rw|ro]...`, " +
 	"`atl rename <slug> <new title...>`\n"
 
 // cheatHostSlugs is how many times cheatHost names the slug (a test
 // checks it).
-const cheatHostSlugs = 11
+const cheatHostSlugs = 9
 
 // cheatSheet is the atl cheat sheet of the start context (with a blank
 // line before it), right before the notes: cheatSandboxed or cheatHost

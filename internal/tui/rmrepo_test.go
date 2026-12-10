@@ -90,7 +90,7 @@ func TestPickerRemoveRWConfirm(t *testing.T) {
 	pickSpace(t, m, "api")
 	key(m, "enter")
 	v := plainView(m)
-	for _, want := range []string{"Remove repo", "Remove api(rw) from beta?", "deletes its worktree", "/tasks/beta/api",
+	for _, want := range []string{"Remove repo", "Remove api(rw) from beta?", "deletes the worktree", "/tasks/beta/api",
 		"branch atl/beta", "[ ] Remove it"} {
 		if !strings.Contains(v, want) {
 			t.Fatalf("dialog lacks %q:\n%s", want, v)

@@ -32,7 +32,8 @@ const AssistantStartEvent = "AssistantStart"
 // `atl show <task> --notes` (or --json) under the `atl show` allow rule.
 // Ask rules win over allow rules, also over a user's global ones. The
 // changes of `atl learnings` (accept, reject, edit, rm) are denied: deciding
-// on learnings is the user's (its gate refuses them too).
+// on learnings is the user's (its gate refuses them too), as is a task's
+// status: `atl status` is denied.
 var (
 	assistantAllow = []string{
 		"Bash(atl ls *)", "Bash(atl show *)", "Bash(atl transcript *)",
@@ -41,8 +42,8 @@ var (
 		"Read", "Grep", "Glob",
 	}
 	assistantAsk = []string{
-		"Bash(atl new *)", "Bash(atl add *)", "Bash(atl status *)", "Bash(atl session *)",
-		"Bash(atl resume *)", "Bash(atl pr *)", "Bash(atl done *)", "Bash(atl cancel *)",
+		"Bash(atl new *)", "Bash(atl add *)", "Bash(atl session *)",
+		"Bash(atl resume *)", "Bash(atl pr *)",
 		"Bash(atl note *)", "Bash(atl notes *)", "Bash(atl open *)", "Bash(atl rename *)",
 	}
 	assistantDeny = []string{
@@ -52,11 +53,12 @@ var (
 		"Bash(git cherry-pick *)", "Bash(git branch -D *)", "Bash(git branch -d *)",
 		"Bash(sed -i *)", "Bash(rm *)", "Bash(mv *)", "Bash(cp *)", "Bash(tee *)",
 		"Bash(atl learnings accept *)", "Bash(atl learnings reject *)", "Bash(atl learnings edit *)", "Bash(atl learnings rm *)",
+		"Bash(atl status *)",
 	}
 	// retiredAssistantRules lists allow/ask rules earlier atelier versions
 	// wrote that are no longer wanted; they are removed on rewrite. Earlier
 	// versions spelled Bash rules "Bash(atl ls:*)".
-	retiredAssistantRules = append(append(colonForms(assistantAllow, assistantAsk), retiredAtlHelp...), retiredRepos...)
+	retiredAssistantRules = append(append(append(colonForms(assistantAllow, assistantAsk), retiredAtlHelp...), retiredRepos...), retiredStatus...)
 	// retiredAtlHelp allowed "atl --help <anything>" without asking: cobra
 	// takes the argument after a leading flag as its value and runs what
 	// follows (`atl --help --help=false done X`). Help is `atl help`.
@@ -65,6 +67,9 @@ var (
 	// too, which accepts a changed origin URL: only the bare `atl repos` (the
 	// list) is allowed now.
 	retiredRepos = []string{"Bash(atl repos *)", "Bash(atl repos:*)"}
+	// retiredStatus asked before the assistant closed a task or changed its
+	// status: a task's status is the user's (atl status is denied).
+	retiredStatus = []string{"Bash(atl done *)", "Bash(atl cancel *)", "Bash(atl done:*)", "Bash(atl cancel:*)", "Bash(atl status:*)"}
 )
 
 // colonForms returns the legacy "Bash(cmd:*)" spelling of every
@@ -206,7 +211,7 @@ func AssistantClaudeMD(inContainer bool) string {
 		"## Your role: task management ONLY",
 		"",
 		"Your ONLY job is managing atelier tasks with `atl` commands: status and catch-up summaries, notes,",
-		"which repos a task has, creating/renaming/finishing/cancelling tasks, resuming sessions, PRs.",
+		"which repos a task has, creating and renaming tasks, resuming sessions, PRs.",
 		"",
 		"You do NOT do code work. Do NOT read source code in depth, review code, propose code changes, debug,",
 		"or offer to implement anything. You run in your own folder: any code you touched here would not be in",
@@ -223,14 +228,13 @@ func AssistantClaudeMD(inContainer bool) string {
 		"When greeted with \"Let's talk about task <slug>.\", immediately gather status (no need to ask):",
 		"`atl show <slug> --json` (includes the notes), `atl transcript <slug> --tail 30`. Then reply with a short",
 		"catch-up, one line each: goal, done, pending, blockers, suggested next step. Then ask what the user",
-		"wants to do with the task (e.g. resume it, add a repo, save a note, finish it).",
+		"wants to do with the task (e.g. resume it, add a repo, save a note).",
 		"",
 		"## Rules",
 		"",
 		"- Reading is free: run the read-only commands below whenever useful.",
 		"- ALWAYS ask for explicit confirmation before any command that changes state (`atl new`, `add`,",
-		"  `status`, `rename`, `session`, `resume`, `open`, `pr`, `done`, `cancel`, `note`, `notes --set`,",
-		"  `notes --clear`).",
+		"  `rename`, `session`, `resume`, `open`, `pr`, `note`, `notes --set`, `notes --clear`).",
 		"  First state the exact command you want to run, wait for the user's yes, then run it.",
 		"- Never edit files in repos, worktrees or task dirs, by any means (no Edit/Write tools, no shell",
 		"  redirects, `sed -i`, `git commit`, `git checkout`, ...). Edits outside this directory are blocked by",
@@ -274,17 +278,16 @@ func AssistantClaudeMD(inContainer bool) string {
 		"  branch) for feature work, `default` (or `production`) for a production patch from origin's default branch, or a branch name.",
 		"- `atl add <task> <repo>[:rw|ro]...` — add repos to an open task. Live sessions are restarted (closed and resumed)",
 		"  so they see them; it refuses while things run in the task unless `--force-restart` (which ends them: ask first).",
-		"- `atl status <task> <backlog|active|review|done|cancelled>` — set the status; a done or cancelled task set",
-		"  to an open status is reopened (worktrees made again, its containers, networks and volumes removed).",
+		"- A task's status is the user's to change: you never run `atl status`. When a task looks finished, or",
+		"  should move, tell the user to set it in the atl TUI (keys 1-5, `d` done, `c` cancel) or with",
+		"  `atl status <task> <backlog|active|review|done|cancelled>` in a terminal.",
 		"- `atl rename <task> <new title...>` — change the task's title only; the slug, branch `atl/<slug>`, tmux",
 		"  session and dirs keep the original name (refer to the task by its slug afterwards too).",
 		"- `atl session <task>` — start a new Claude session in the task (not attached).",
 		"- `atl resume <task>` — resume the task's stopped Claude sessions.",
 		"- `atl open <task>` — start/resume the task's session and attach the terminal (better done by the user",
 		"  from the atelier TUI).",
-		"- `atl pr <task>` — open GitHub PRs for pushed branches; status → review.",
-		"- `atl done <task>` — finish: kill its tmux session, remove worktrees, status done.",
-		"- `atl cancel <task>` — same as done, status cancelled.",
+		"- `atl pr <task>` — open GitHub PRs for pushed branches.",
 		"",
 		"## \"What's the status of X?\" / \"Where did I leave off?\"",
 		"",
@@ -310,8 +313,7 @@ func AssistantClaudeMD(inContainer bool) string {
 // inContainerMD are the passages of the assistant's CLAUDE.md that differ
 // when it runs in its own container (the sandbox on), as [text next to atl,
 // text in the container]: there it has no repos, worktrees or task dirs,
-// and `atl` runs through its gate, which refuses `atl open`, `atl done`,
-// `atl cancel`, `atl status` to a closed status or on a closed task,
+// and `atl` runs through its gate, which refuses `atl open`, `atl status`,
 // --workspace and --force.
 var inContainerMD = [][2]string{
 	{"or offer to implement anything. You run in your own folder: any code you touched here would not be in\n" +
@@ -324,28 +326,18 @@ var inContainerMD = [][2]string{
 		"`atl open <task>`). The task session sees the task's worktrees.\n",
 		"session and tell them how to get there: in the atl TUI select the task and press Enter (or run\n" +
 			"`atl open <task>` in a terminal; you cannot run it). The task session sees the task's worktrees.\n"},
-	{"  `status`, `rename`, `session`, `resume`, `open`, `pr`, `done`, `cancel`, `note`, `notes --set`,\n",
-		"  `status`, `rename`, `session`, `resume`, `pr`, `note`, `notes --set`,\n"},
+	{"  `rename`, `session`, `resume`, `open`, `pr`, `note`, `notes --set`, `notes --clear`).\n",
+		"  `rename`, `session`, `resume`, `pr`, `note`, `notes --set`, `notes --clear`).\n"},
 	{"- Git in worktrees is read-only: `git log`, `git diff`, `git status`, `git show` only.\n",
 		"- There are no worktrees here: for a task's changes run `atl diff <task>`, for its git state\n" +
 			"  `atl show <task>`.\n" +
 			"- `atl` here asks atelier (where it runs, outside your container) to run the command for this\n" +
 			"  workspace only: the commands below and `--help`. It refuses everything else, `atl open`,\n" +
-			"  `atl done`, `atl cancel`, `atl status` to `done`/`cancelled` or on a closed task, `--workspace` (`-w`)\n" +
-			"  and `--force` (`-f`); do not try to work around that.\n"},
+			"  `atl status`, `--workspace` (`-w`) and `--force` (`-f`); do not try to work around that.\n"},
 	{"- `atl open <task>` — start/resume the task's session and attach the terminal (better done by the user\n" +
 		"  from the atelier TUI).\n",
 		"- `atl open <task>` does not run here (it attaches a terminal): tell the user to open the task in the\n" +
 			"  atl TUI (select it and press Enter) or to run `atl open <task>` in a terminal.\n"},
-	{"- `atl done <task>` — finish: kill its tmux session, remove worktrees, status done.\n" +
-		"- `atl cancel <task>` — same as done, status cancelled.\n",
-		"- `atl done` and `atl cancel` do not run here (they remove the task's worktrees): when a task looks\n" +
-			"  finished, tell the user to close it in the atl TUI (`d` done, `c` cancel) or with `atl done <task>`\n" +
-			"  in a terminal.\n"},
-	{"- `atl status <task> <backlog|active|review|done|cancelled>` — set the status; a done or cancelled task set\n" +
-		"  to an open status is reopened (worktrees made again, its containers, networks and volumes removed).\n",
-		"- `atl status <task> <backlog|active|review>` — move an open task between open statuses. Closing a task\n" +
-			"  (`done`, `cancelled`) and reopening a closed one (which removes its containers) are the user's: refused here.\n"},
 	{"  `atl notes X --set <<'EOF'` … `EOF`. It overwrites what the user wrote: only when the user asks,\n",
 		"  `atl notes X --set <<'EOF'` … `EOF` (atelier keeps the text it replaces in a history file the user can\n" +
 			"  read). It overwrites what the user wrote: only when the user asks,\n"},

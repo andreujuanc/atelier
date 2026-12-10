@@ -175,18 +175,15 @@ func TestSandboxEndsWhatADeadWindowLeft(t *testing.T) {
 	}
 }
 
-// TestSandboxEndsWhatEndedSessionsLeft: wherever atl records a session as
-// ended, what the session left running in the task container goes too: a
-// stopped session that Resume ends (it has no Claude id to resume), and the
-// sessions atl done ends when its teardown then fails and the task, and its
-// container, stay. (The SessionEnd hook's own path is the gate's, see
+// TestSandboxEndsWhatEndedSessionsLeft: a stopped session that Resume ends
+// (it has no Claude id to resume) has what it left running in the task
+// container end too. (The SessionEnd hook's own path is the gate's, see
 // sandbox.Gate.EndSession.)
 func TestSandboxEndsWhatEndedSessionsLeft(t *testing.T) {
 	e := newTaskEnv(t)
 	ctx := context.Background()
 	e.addRepo(t, "api", "main")
-	e.writeProject(t, "shop", "teardown = 'exit 4'\n[[repos]]\nname = \"api\"\n")
-	task, err := e.app.NewTask(ctx, NewTaskOpts{Title: "boxed", Project: "shop"})
+	task, err := e.app.NewTask(ctx, NewTaskOpts{Title: "boxed", Repos: []RepoArg{{"api", model.ModeRW}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -213,27 +210,13 @@ func TestSandboxEndsWhatEndedSessionsLeft(t *testing.T) {
 	if s, _ := e.app.Store.GetSession(ctx, stopped.ID); s.State != model.StateEnded || kills(stopped.ID) != 1 {
 		t.Errorf("Resume ended session %d (%s): %d kills, want 1", stopped.ID, s.State, kills(stopped.ID))
 	}
-
-	idle := &model.Session{TaskID: task.ID, State: model.StateIdle}
-	if err := e.app.Store.CreateSession(ctx, idle); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := e.app.Done(ctx, task.Slug, false); err == nil || !strings.Contains(err.Error(), "teardown") {
-		t.Fatalf("Done = %v; want the teardown to fail", err)
-	}
-	if s, _ := e.app.Store.GetSession(ctx, idle.ID); s.State != model.StateEnded || kills(idle.ID) != 1 {
-		t.Errorf("Done ended session %d (%s): %d kills, want 1", idle.ID, s.State, kills(idle.ID))
-	}
-	if kills(stopped.ID) != 1 {
-		t.Errorf("an already ended session was ended again")
-	}
 }
 
 // TestSandboxLeavesAContainerNotItsOwn: a container that has the task
 // container's name but not atl's labels (here: a task's, with atelier.agent
 // from its image) is not adopted: the session fails with one line naming
 // it, before a window or the token goes anywhere, and nothing of atl's
-// starts, removes or runs anything in it, atl done included.
+// starts, removes or runs anything in it; a close is refused, naming it.
 func TestSandboxLeavesAContainerNotItsOwn(t *testing.T) {
 	e, fd := sandboxEnv(t)
 	ctx := context.Background()
@@ -248,8 +231,8 @@ func TestSandboxLeavesAContainerNotItsOwn(t *testing.T) {
 		t.Errorf("a window was started: %v", tags)
 	}
 	e.app.killSessionProcs(ctx, task, 1)
-	if _, err := e.app.Done(ctx, "boxed", true); err != nil {
-		t.Fatal(err)
+	if err := e.app.setStatus(ctx, "boxed", model.StatusDone, true); err == nil || !strings.Contains(err.Error(), sandbox.ContainerName(id)) {
+		t.Fatalf("close = %v; want a refusal naming the container", err)
 	}
 	for _, c := range fd.changes() {
 		if !slices.Contains([]string{"inspect", "image", "ps", "network", "volume"}, c[0]) {
@@ -276,13 +259,17 @@ func TestCloseStopsTheGateFirst(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer l.Close()
+	p, err := e.app.PlanStatus(ctx, "boxed", model.StatusDone) // lists the running containers
+	if err != nil {
+		t.Fatal(err)
+	}
 	listed, aliveThen := false, false
 	fd.onPs = func() {
 		if !listed {
 			listed, aliveThen = true, sandbox.Alive(runDir)
 		}
 	}
-	if _, err := e.app.Done(ctx, "boxed", true); err != nil {
+	if err := e.app.ChangeStatus(ctx, p, true); err != nil {
 		t.Fatal(err)
 	}
 	if !listed || aliveThen {
@@ -512,11 +499,10 @@ func TestSandboxSessionRunsInTaskContainer(t *testing.T) {
 	e, fd := sandboxEnv(t)
 	ctx := context.Background()
 	p := e.app.Paths
-	for _, d := range []string{filepath.Join(p.RepoPath("api"), ".git"), p.RepoPath("docs")} {
-		if err := os.MkdirAll(d, 0o755); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.MkdirAll(p.RepoPath("docs"), 0o755); err != nil {
+		t.Fatal(err)
 	}
+	git(t, t.TempDir(), "init", "-q", p.RepoPath("api"))
 	task := e.task(t, "boxed", model.StatusActive, true,
 		model.TaskRepo{Name: "api", Mode: model.ModeRW}, model.TaskRepo{Name: "docs", Mode: model.ModeRO})
 	dir := p.TaskDir("boxed")
@@ -631,7 +617,7 @@ func TestSandboxSessionRunsInTaskContainer(t *testing.T) {
 	if err := os.Symlink("/etc/passwd", evil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.app.Done(ctx, "boxed", true); err != nil {
+	if err := e.app.setStatus(ctx, "boxed", model.StatusDone, true); err != nil {
 		t.Fatal(err)
 	}
 	if entries, err := os.ReadDir(claude); err != nil || len(entries) != 1 || entries[0].Name() != "projects" || !exists(transcript) {
@@ -1452,8 +1438,8 @@ func TestSandboxSeedsClaudeDir(t *testing.T) {
 		t.Errorf("state after an ro repo was added: %+v", st3)
 	}
 
-	// Closing the task with no transcripts removes the dir altogether.
-	e.app.removeSandbox(ctx, task)
+	// A closed task with no transcripts keeps no Claude dir.
+	e.app.pruneConfigDirs(ctx, task)
 	if exists(dir) {
 		t.Errorf("Claude dir left: %s", dir)
 	}
@@ -1689,4 +1675,14 @@ func TestSandboxMakesHome(t *testing.T) {
 	if len(root) < 4 || !slices.Equal(root[:4], []string{"exec", "-u", "0", fakeContainerID}) || len(root) < 9 || root[8] != owner || !slices.Contains(root, e.app.Paths.TaskDir("boxed")) {
 		t.Fatalf("home made with %q (calls %q); want, after docker run, as root in the new container, for %s, with the mount points", root, verbs, owner)
 	}
+}
+
+// ensureSandbox makes task t's gate and container run, as a session's
+// launch does (checkContainerNeeds, then ensureContainer with an image of
+// its own).
+func (a *App) ensureSandbox(ctx context.Context, t *model.Task) (string, error) {
+	if err := a.checkContainerNeeds(ctx); err != nil {
+		return "", err
+	}
+	return a.ensureContainer(ctx, t, a.newLaunchImage(t))
 }

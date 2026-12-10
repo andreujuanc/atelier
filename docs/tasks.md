@@ -81,44 +81,84 @@ atl show <task> --notes                    # print (read-only spelling)
 Limits: 64 KiB; control characters other than newline and tab are dropped. Notes work on
 closed tasks.
 
-## Closing: done and cancel
+## Status
 
-`atl done` / `atl cancel` (TUI `d` / `c`) run the project's teardown (in the task's
-container, see [sandbox.md](sandbox.md#project-setup-and-teardown)), remove each worktree,
-the task dir (with what atl generated there: `CLAUDE.md`, `.claude/`, and, as far as atl
-wrote them, `AGENTS.md`, its hook definition in `.agents/hooks.json` and the `.atl-ro`
-links), the task's Antigravity config dir (login and conversations), the task's container
-and everything the task created on Docker (containers, the images it built, networks,
-volumes), and kill its tmux session.
+A task's status is one of backlog, active, review, done and cancelled. `atl status <task>
+<status> [--yes] [--force]` (TUI `1`–`5`, `d` done, `c` cancel) changes it. Done and
+cancelled are closed; moving a task to one of them closes it.
 
-Branches: `atl/<slug>` is deleted only if every commit on it is reachable from another local
-branch or remote-tracking ref (local refs only; no fetch). Otherwise it is kept and
-reported: `kept branch atl/<slug> in <repo> (N unpushed commit(s))`.
+| change | what atl does |
+|---|---|
+| active ↔ review, backlog → active or review, done ↔ cancelled | only the status changes |
+| active or review → backlog | ends its sessions (they can be resumed) and removes what it has on Docker; its worktrees, branch and task dir stay |
+| open → done or cancelled (close) | deletes all of the task but its record and its sessions' transcripts (below) |
+| done or cancelled → open (reopen) | makes the task anew (below) |
 
-- `--force` discards uncommitted changes. It never discards unpushed commits.
-- Refused even with `--force`: a worktree whose HEAD has commits no branch, remote-tracking
-  ref or tag reaches (detached HEAD, rebase in progress). Put them on a branch first.
+Starting a session in a backlog task moves it to active. The assistant changes no task's
+status: its gate refuses `atl status`, it cannot start a session in a backlog task, and its
+`atl pr` leaves the status as it is.
 
-TUI dialog: says what will be deleted. To confirm, tick `[ ] Delete them` with `space`, then
-`enter`; `esc` or `n` cancels. If it says a worktree has uncommitted changes, confirming
-discards them (as `--force`). Changes that appear after the dialog opened make the close
-refuse, and the dialog comes back saying so.
+atl first shows what the change stops or deletes, and asks to confirm when it stops or
+deletes anything: a close always, a move to backlog when sessions or containers run. The CLI
+prints it on stderr and asks there; with stdin not a terminal it needs `--yes`. Declined,
+nothing changes and `atl status` exits 1.
+
+## Closing
+
+A close shows the sessions it ends, the task's Docker tag (`atelier.task=<id>`) whose
+containers, volumes, networks and built images it removes, and a line per rw repo with what
+deleting its worktree and branch loses, as counts:
+
+```
+api   12 uncommitted files · 3 unpushed commits
+web   nothing uncommitted or unpushed
+```
+
+Uncommitted files are the worktree's files with changes, untracked ones included; files git
+ignores are not counted (they go with the worktree). Unpushed commits are the commits of
+`atl/<slug>` no other branch or remote-tracking ref has (local refs only; no fetch), and those
+only the worktree's HEAD reaches (detached HEAD, rebase in progress). If any repo loses
+something, the close needs `--force` (TUI: tick `[ ] Delete these changes`).
+
+Then, in this order: the task's sessions are stopped; what each repo loses is counted again
+(work that appeared since the confirmation stops the close, and nothing is deleted: `atl
+resume` resumes the sessions); what the task has on Docker is removed; each rw worktree is
+removed and `atl/<slug>` deleted; the task dir goes, with what atl generated there; the
+task's Claude dir is emptied but for its transcripts, and its Antigravity dir but for its
+conversation logs (kept whole when atl cannot tell its conversations); its port offset is
+free again; the status is set last, and then the sessions are ended.
+
+A worktree git cannot check (not a directory, no `.git`, its registration lost, another
+repo's) stops the close, even with `--force`, naming the repo and its path; an empty
+directory with no `.git` (what a close killed while it deleted the worktree leaves)
+counts as gone, and the close removes it. Any failure
+(Docker not answering, say) leaves the task with the status it had; run the same command
+again and it goes on from where it stopped.
 
 The task's Claude dir keeps its transcripts after closing; delete
 `<workspace>/run/claude/<hash>` yourself when no longer needed.
 
+## Reopening
+
+Setting a done or cancelled task to `backlog`, `active` or `review` makes it anew: each rw
+repo gets a new `atl/<slug>` from the repo's base (a repo with no origin is not fetched and
+starts from a local branch, see [git.md](git.md#repos-with-no-origin)), the task dir,
+`CLAUDE.md` and settings come back, and the task gets a free port offset. Its next session
+starts a new container. Nothing is resumed automatically. A worktree or branch a reopen
+killed part way left is taken over. If a step fails, the task stays closed and what was made
+is removed.
+
 ## Removing a repo
 
 `atl rm <task> <repo>... [--force] [--force-restart]` (TUI `a`) is the reverse of `atl add`,
-on open tasks only. An ro repo just leaves the task. An rw repo gets done's checks and
-cleanup, for that repo alone: its teardown runs, its worktree is removed and `atl/<slug>` is
-deleted there. Then `CLAUDE.md` (and, as far as atl wrote them, `AGENTS.md` and the `.atl-ro`
+on open tasks only. An ro repo just leaves the task. An rw repo has its worktree removed
+and `atl/<slug>` deleted there. Then `CLAUDE.md` (and, as far as atl wrote them, `AGENTS.md` and the `.atl-ro`
 links) is rewritten without it, and its row goes last.
 
-- Refused even with `--force`: a worktree whose HEAD has commits no ref reaches (as done),
-  and a task branch with commits no other branch or remote-tracking ref has (unlike done,
-  which keeps the branch): push them first. So the branch is always deleted.
-- `--force` discards uncommitted changes and goes on past a failed teardown.
+- Refused even with `--force`: a worktree whose HEAD has commits no ref reaches, and a task
+  branch with commits no other branch or remote-tracking ref has: push them first. So the
+  branch is always deleted.
+- `--force` discards uncommitted changes.
 - A task keeps at least one repo (`atl new` makes none without): removing its last one is
   refused; close the task instead.
 - Live sessions are restarted around it, as for `atl add` (sandboxed: their container keeps
@@ -134,21 +174,6 @@ nothing, and removing every repo is refused there. Only ro repos going: no quest
 repo going: one dialog says which worktrees and branch are deleted; tick `[ ] Remove it`
 with `space`, then `enter`. A refusal for uncommitted changes asks again, saying they will be
 deleted (confirming forces); any other refusal is only shown.
-
-## Status and reopening
-
-`atl status <task> done|cancelled` (TUI `4`/`5`) only changes the status; no cleanup.
-
-Setting a done or cancelled task back to `backlog`, `active` or `review` reopens it. First
-what is left of its sandbox is removed: its container and every container, network and volume
-the task created (volume data included), its gate, and its Claude dir except transcripts; its
-project's setup or next session starts a new container. Then the task dir, `CLAUDE.md` and settings come back,
-each rw worktree is recreated on `atl/<slug>` (from the kept local branch, else
-`origin/atl/<slug>`, else a new branch from the base, with a warning; a repo with no origin is
-not fetched and starts from a local branch, see [git.md](git.md#repos-with-no-origin)), and the project's
-setup runs. The task gets its old port offset back. Nothing is resumed automatically. If a
-step fails, the task stays closed and what was made is removed (a removed sandbox stays so).
-The assistant can do neither: its gate refuses closing and reopening.
 
 ## show and transcript
 

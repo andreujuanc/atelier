@@ -280,7 +280,7 @@ func TestReopenNoOrigin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.app.Done(ctx, task.Slug, false); err != nil {
+	if err := e.app.setStatus(ctx, task.Slug, model.StatusDone, false); err != nil {
 		t.Fatal(err)
 	}
 	if branchExists(e.canonical("api"), "atl/lost") {
@@ -294,7 +294,7 @@ func TestReopenNoOrigin(t *testing.T) {
 		t.Fatal("test setup")
 	}
 	e.app.Out.(*bytes.Buffer).Reset()
-	if err := e.app.SetStatus(ctx, task.Slug, model.StatusActive); err != nil {
+	if err := e.app.setStatus(ctx, task.Slug, model.StatusActive, false); err != nil {
 		t.Fatal(err)
 	}
 	got := reopened(t, e, task.Slug, model.StatusActive, tip)
@@ -302,7 +302,7 @@ func TestReopenNoOrigin(t *testing.T) {
 		t.Errorf("base not recorded: %+v", r)
 	}
 	o := e.app.Out.(*bytes.Buffer).String()
-	if want := "warning: repo api: branch atl/lost is gone and the repo has no origin remote; it starts again from local work (" + tip[:8] + "), without the task's earlier commits"; !strings.Contains(o, want) || strings.Contains(o, "fetch") {
+	if want := "warning: repo api has no origin remote; branching from local work (" + tip[:8] + ")"; !strings.Contains(o, want) || strings.Contains(o, "fetch") {
 		t.Errorf("output: %q", o)
 	}
 }
@@ -384,10 +384,10 @@ func TestNoOriginPinRefusesNewOrigin(t *testing.T) {
 		t.Errorf("doctor does not report the new origin: %+v", e.app.Doctor(ctx))
 	}
 	// A reopen that makes the worktree again is refused too.
-	if _, err := e.app.Done(ctx, task.Slug, false); err != nil {
+	if err := e.app.setStatus(ctx, task.Slug, model.StatusDone, false); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.app.SetStatus(ctx, task.Slug, model.StatusActive); err == nil || !strings.Contains(err.Error(), want) {
+	if err := e.app.setStatus(ctx, task.Slug, model.StatusActive, false); err == nil || !strings.Contains(err.Error(), want) {
 		t.Fatalf("reopen: %v", err)
 	}
 	if pin, ok, err := e.app.loadPin("solo"); err != nil || !ok || !pin.None {
@@ -401,7 +401,7 @@ func TestNoOriginPinRefusesNewOrigin(t *testing.T) {
 	if err != nil || !had || old.String() != "none" || !now.Equal(gitx.Origin{URLs: []string{bare}}) {
 		t.Fatalf("repin: %v %v %v %v", old, had, now, err)
 	}
-	if err := e.app.SetStatus(ctx, task.Slug, model.StatusActive); err != nil {
+	if err := e.app.setStatus(ctx, task.Slug, model.StatusActive, false); err != nil {
 		t.Fatal(err)
 	}
 	sha := e.commitIn(t, task.Slug, "solo", "change")

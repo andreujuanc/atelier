@@ -72,7 +72,7 @@ func TestRename(t *testing.T) {
 	}
 
 	// any status: closed tasks can be renamed too
-	if code, _, errs := atl(t, "cancel", "fix-login", "--force"); code != 0 {
+	if code, _, errs := atl(t, "status", "fix-login", "cancelled", "--yes", "--force"); code != 0 {
 		t.Fatalf("cancel: %d %s", code, errs)
 	}
 	if code, out, errs := atl(t, "rename", "fix-login", "Abandoned login fix"); code != 0 || out != "Abandoned login fix\n" {

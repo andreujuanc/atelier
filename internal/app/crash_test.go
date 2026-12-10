@@ -114,9 +114,9 @@ func TestCrashHelper(t *testing.T) {
 	case "add": // task repo
 		_, err = addOneRepo(ctx, a, op[1], RepoArg{Name: op[2], Mode: model.ModeRW}, true)
 	case "done":
-		_, err = a.Done(ctx, op[1], false)
+		err = a.setStatus(ctx, op[1], model.StatusDone, false)
 	case "reopen":
-		err = a.SetStatus(ctx, op[1], model.StatusActive)
+		err = a.setStatus(ctx, op[1], model.StatusActive, false)
 	default:
 		t.Fatalf("unknown op %q", op[0])
 	}
@@ -251,16 +251,15 @@ func worktreeAddCall(name string) string {
 func worktreeCheckoutCall(name string) string { return `*"/` + name + ` "*" checkout-index "*` }
 
 // atl removes a worktree itself (gitx.RemoveWorktree), after git calls in
-// it. worktreeCheckCall matches the check of rw repo name's worktree (the
-// 2nd one of atl done is right before its removal), worktreeLastCall the
-// call that ends its dirty check (the 3rd is the last before its removal),
-// branchCheckCall the first of the branch clean-up in repo name (once
-// every worktree is removed).
+// it. worktreeCheckCall matches the check of rw repo name's worktree (a
+// close checks it when it plans and again once the sessions are stopped);
+// branchCheckCall the check whether the task branch is in repo name's
+// clone (in the plan, in that second count, then right before the branch
+// is deleted, after the removal of its worktree).
 func worktreeCheckCall(name string) string {
 	return `*"/` + name + ` rev-parse --path-format=absolute "*`
 }
-func worktreeLastCall(name string) string { return `*"/` + name + ` rev-parse --git-path "*` }
-func branchCheckCall(name string) string  { return `*"/repos/` + name + ` show-ref "*` }
+func branchCheckCall(name string) string { return `*"/repos/` + name + ` show-ref "*` }
 
 // assertClosedClean fails unless task slug is closed and nothing of it is
 // left on disk: no task dir, no worktree or branch in the clones of repos.
@@ -324,7 +323,7 @@ func TestKilledNewTask(t *testing.T) {
 			e.addRepo(t, "api", "main")
 			e.addRepo(t, "web", "main")
 			crashRun(t, e.app, kill, "new", "x", "api", "web")
-			if _, err := e.app.Cancel(ctx, "x", false); err != nil {
+			if err := e.app.setStatus(ctx, "x", model.StatusCancelled, false); err != nil {
 				t.Fatal(err)
 			}
 			assertClosedClean(t, e, "x", "api", "web")
@@ -376,7 +375,7 @@ func TestKilledAddRepo(t *testing.T) {
 				t.Fatalf("add again: %+v, %v", res, err)
 			}
 			assertOpenWhole(t, e, "x", "api", "web")
-			if _, err := e.app.Done(ctx, "x", false); err != nil {
+			if err := e.app.setStatus(ctx, "x", model.StatusDone, false); err != nil {
 				t.Fatal(err)
 			}
 			assertClosedClean(t, e, "x", "api", "web")
@@ -384,16 +383,16 @@ func TestKilledAddRepo(t *testing.T) {
 	}
 }
 
-// TestKilledDone: atl done killed while it removes the worktrees leaves the
-// task open with some of them gone. atl done again closes it.
-func TestKilledDone(t *testing.T) {
+// TestKilledClose: a close killed before or while it removes the worktrees
+// leaves the task open with some of them gone. Closing again closes it.
+func TestKilledClose(t *testing.T) {
 	for _, c := range []struct {
 		kill     killPoint
 		api, web bool // the worktrees left
 	}{
-		{killPoint{Cmd: "git", Args: worktreeLastCall("api"), After: true, Nth: 3}, true, true},
-		{killPoint{Cmd: "git", Args: worktreeCheckCall("web"), Nth: 2}, false, true},
-		{killPoint{Cmd: "git", Args: branchCheckCall("api")}, false, false},
+		{killPoint{Cmd: "git", Args: worktreeCheckCall("web"), Nth: 2}, true, true},
+		{killPoint{Cmd: "git", Args: branchCheckCall("api"), Nth: 3}, false, true},
+		{killPoint{Cmd: "git", Args: branchCheckCall("web"), Nth: 3}, false, false},
 	} {
 		kill := c.kill
 		t.Run(fmt.Sprintf("%+v", kill), func(t *testing.T) {
@@ -409,8 +408,8 @@ func TestKilledDone(t *testing.T) {
 			if api, web := exists(e.app.Paths.WorktreePath("x", "api")), exists(e.app.Paths.WorktreePath("x", "web")); api != c.api || web != c.web {
 				t.Fatalf("killed: worktrees left api %v web %v, want %v %v", api, web, c.api, c.web)
 			}
-			if _, err := e.app.Done(ctx, "x", false); err != nil {
-				t.Fatalf("done again: %v", err)
+			if err := e.app.setStatus(ctx, "x", model.StatusDone, false); err != nil {
+				t.Fatalf("closing again: %v", err)
 			}
 			assertClosedClean(t, e, "x", "api", "web")
 		})
@@ -434,12 +433,13 @@ func TestKilledReopen(t *testing.T) {
 				Repos: []RepoArg{{"api", model.ModeRW}, {"web", model.ModeRW}}}); err != nil {
 				t.Fatal(err)
 			}
-			commitIn(t, e.app.Paths.WorktreePath("x", "api"), "a.txt", "a\n") // kept branch in api
-			if _, err := e.app.Done(ctx, "x", false); err != nil {
+			sha := e.commitIn(t, "x", "api", "a.txt")
+			if err := e.app.setStatus(ctx, "x", model.StatusDone, true); err != nil {
 				t.Fatal(err)
 			}
+			git(t, e.canonical("api"), "branch", "atl/x", sha) // as an older atl's close kept it
 			crashRun(t, e.app, kill, "reopen", "x")
-			if err := e.app.SetStatus(ctx, "x", model.StatusActive); err != nil {
+			if err := e.app.setStatus(ctx, "x", model.StatusActive, false); err != nil {
 				t.Fatalf("reopen again: %v", err)
 			}
 			assertOpenWhole(t, e, "x", "api", "web")
@@ -470,11 +470,11 @@ func TestDoneLockedWorktree(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if _, err := e.app.Done(ctx, "x", false); err != nil {
+			if err := e.app.setStatus(ctx, "x", model.StatusDone, false); err != nil {
 				t.Fatal(err)
 			}
 			assertClosedClean(t, e, "x", "api")
-			if err := e.app.SetStatus(ctx, "x", model.StatusActive); err != nil {
+			if err := e.app.setStatus(ctx, "x", model.StatusActive, false); err != nil {
 				t.Fatalf("reopen: %v", err)
 			}
 			assertOpenWhole(t, e, "x", "api")

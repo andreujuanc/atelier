@@ -586,10 +586,14 @@ All workspaces share one Docker daemon, the host's ports and possibly canonical 
   process. `CheckAssistantArgs` refuses `--author <x>`/`--author=<x>` for any x but
   `assistant` (each occurrence), and `atl note` without `--author assistant` (the default
   author is the user, so that is refused too, beyond the brief).
-- W5, after the user's call: the assistant's gate does not run `atl done` or `atl cancel`
-  (they remove a task's worktrees); it refuses them with a line that says to close the task
-  in the TUI (`d`/`c`) or the CLI. `atl status <task> done` stays allowed: it only changes
-  the status. One assistant per workspace stays (the user's choice: keep workspaces apart).
+- W5, after the user's call: the assistant changes no task's status. Its gate refuses
+  `atl status`, whatever the status, with a line that says to set it in the TUI (keys 1-5,
+  `d`, `c`) or with `atl status <task> <status>` in a terminal (`atl done` and `atl cancel`
+  are gone); atl run for it (`--for-assistant`) changes none either: a session in a backlog
+  task is refused rather than moving it to active, and `atl pr` leaves the status as it is.
+  The entries here that let the assistant run `atl status` to an open status
+  (`App.SetOpenStatus`) tell of what this replaced. One assistant per workspace
+  stays (the user's choice: keep workspaces apart).
 - W5 follow-up, adversarial review (code in any container is hostile). (1) Sandbox-off
   quarantine was a denylist run on every host launch (missed `.git` with `core.fsmonitor`,
   moved the user's own `CLAUDE.local.md` each time, raced a running container). Now

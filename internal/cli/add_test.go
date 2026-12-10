@@ -80,7 +80,7 @@ func TestReposAndAdd(t *testing.T) {
 			t.Errorf("%v: exit %d %s", c.args, code, errs)
 		}
 	}
-	if code, _, errs := atl(t, "done", "fix"); code != 0 {
+	if code, _, errs := atl(t, "status", "fix", "done", "--yes"); code != 0 {
 		t.Fatalf("done: %d %s", code, errs)
 	}
 	if code, _, errs := atl(t, "add", "fix", "docs"); code != 1 || !strings.Contains(errs, "is done") {
