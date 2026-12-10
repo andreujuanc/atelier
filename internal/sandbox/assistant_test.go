@@ -21,9 +21,9 @@ import (
 func TestCheckAssistantArgs(t *testing.T) {
 	for _, args := range [][]string{
 		{"ls"}, {"ls", "--status", "all", "--json"}, {"show", "alpha", "--json"}, {"show", "alpha", "--notes"},
-		{"transcript", "alpha", "--tail", "30"}, {"repos"}, {"repos", "--help"}, {"diff", "alpha"},
+		{"transcript", "alpha", "--tail", "30"}, {"repo"}, {"repo", "ls"}, {"repo", "--help"}, {"repo", "--help", "ls"}, {"diff", "alpha"},
 		{"new", "Fix", "login", "--project", "shop", "--repo", "api:rw", "-m", "why"}, {"new", "x", "-p", "shop"},
-		{"add", "alpha", "docs:ro"}, {"session", "alpha"}, {"resume", "alpha"},
+		{"repo", "add", "alpha", "docs:ro"}, {"repo", "add", "alpha", "web", "--no-fetch"}, {"session", "alpha"}, {"resume", "alpha"},
 		{"pr", "alpha"}, {"note", "alpha", "waiting", "on", "review", "--author", "assistant"},
 		{"note", "alpha", "x", "--author=assistant"}, {"note", "--author", "assistant", "alpha", "x"},
 		{"notes", "alpha"}, {"notes", "alpha", "--set"}, {"notes", "alpha", "--clear"}, {"rename", "alpha", "New", "title"},
@@ -85,14 +85,16 @@ func TestCheckAssistantArgs(t *testing.T) {
 		{[]string{"fetch", "alpha"}, "does not run for the assistant"},
 		{[]string{"completion", "bash"}, "does not run for the assistant"},
 		{[]string{"LS"}, "does not run for the assistant"},
-		{[]string{"repos", "pin", "api"}, "re-pinning"},
+		{[]string{"repo", "pin", "api"}, "does not run for the assistant"},
+		{[]string{"repo", "rm", "alpha", "api"}, "does not run for the assistant"},
+		{[]string{"repo", "--json", "rm", "alpha", "api"}, "does not run for the assistant"},
 		{[]string{"--json", "ls"}, "before the command"},
 		// A leading flag: cobra takes the next argument as its value and
 		// runs what follows.
 		{[]string{"--help"}, "not accepted"},
 		{[]string{"-h"}, "not accepted"},
 		{[]string{"--help", "--help=false", "token", "--paste"}, "not accepted"},
-		{[]string{"--help", "--help=false", "repos", "pin", "api"}, "not accepted"},
+		{[]string{"--help", "--help=false", "repo", "pin", "api"}, "not accepted"},
 		{[]string{"-h", "-h=false", "push", "alpha"}, "not accepted"},
 		{[]string{"--help=true", "--help=false", "open", "alpha"}, "not accepted"},
 		{[]string{"--json", "--help", "--help=false", "gate", "--assistant"}, "not accepted"},
@@ -111,9 +113,9 @@ func TestCheckAssistantArgs(t *testing.T) {
 		{[]string{"status", "--force", "alpha", "done"}, "--force"},
 		{[]string{"status", "alpha", "done", "--force=true"}, "--force"},
 		{[]string{"status", "alpha", "done", "--force=false"}, "--force"},
-		{[]string{"rm", "alpha", "api", "-f"}, "--force"},
-		{[]string{"rm", "alpha", "api", "-hf"}, "--force"},
-		{[]string{"rm", "-f", "alpha", "api"}, "--force"},
+		{[]string{"repo", "rm", "alpha", "api", "-f"}, "--force"},
+		{[]string{"repo", "rm", "alpha", "api", "-hf"}, "--force"},
+		{[]string{"repo", "rm", "-f", "alpha", "api"}, "--force"},
 		{[]string{"note", "alpha", "a\x00b"}, "not valid text"},
 		// The assistant's notes are its own.
 		{[]string{"note", "alpha", "x", "--author", "user"}, "--author user"},
@@ -248,7 +250,7 @@ func TestControlAtlForTheAssistant(t *testing.T) {
 
 	// Refused: nothing runs, exit 2, the reason on stderr.
 	for _, args := range [][]string{{"open", "alpha"}, {"token"}, {"ls", "-w", "beta"}, {"ls", "--workspace=beta"},
-		{"status", "alpha", "done"}, {"rm", "alpha", "api", "-f"}, {"gate", "--assistant"}, {}} {
+		{"status", "alpha", "done"}, {"repo", "rm", "alpha", "api", "-f"}, {"gate", "--assistant"}, {}} {
 		code, ran, out, errs := ask(args, "")
 		if code != 2 || ran || out != "" || !strings.HasPrefix(errs, "atelier gate: ") {
 			t.Errorf("%q: %d %v %q %q", args, code, ran, out, errs)
@@ -334,7 +336,7 @@ func fakeResolve(argv []string) (string, bool, error) {
 func TestControlAtlResolved(t *testing.T) {
 	for _, resolve := range []func([]string) (string, bool, error){
 		func([]string) (string, bool, error) { return "atl token", false, nil },
-		func([]string) (string, bool, error) { return "atl repos pin", false, nil },
+		func([]string) (string, bool, error) { return "atl repo pin", false, nil },
 		func([]string) (string, bool, error) { return "atl learnings accept", false, nil },
 		func([]string) (string, bool, error) { return "atl learnings rm", false, nil },
 		func([]string) (string, bool, error) { return "atl", false, nil },
@@ -459,15 +461,15 @@ func TestControlAtlClientNotReading(t *testing.T) {
 }
 
 // TestAssistantCommandPath: the commands cobra may resolve a line to that
-// the assistant's gate runs; of learnings only the bare command, ls and
-// show.
+// the assistant's gate runs; of repo only the bare command, ls and add,
+// of learnings only the bare command, ls and show.
 func TestAssistantCommandPath(t *testing.T) {
-	for _, p := range []string{"atl ls", "atl notes", "atl help", "atl learnings", "atl learnings ls", "atl learnings show"} {
+	for _, p := range []string{"atl ls", "atl notes", "atl help", "atl repo", "atl repo ls", "atl repo add", "atl learnings", "atl learnings ls", "atl learnings show"} {
 		if !AssistantCommandPath(p) {
 			t.Errorf("%q refused", p)
 		}
 	}
-	for _, p := range []string{"atl", "atl token", "atl repos pin", "atl learn", "atl learnings accept", "atl learnings reject",
+	for _, p := range []string{"atl", "atl token", "atl repo pin", "atl repo rm", "atl learn", "atl learnings accept", "atl learnings reject",
 		"atl learnings edit", "atl learnings rm", "atl learnings show x", "atl ls ls", "ls", "atl  ls", "atl workspace new"} {
 		if AssistantCommandPath(p) {
 			t.Errorf("%q allowed", p)

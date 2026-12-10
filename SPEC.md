@@ -63,8 +63,8 @@ On any atl start: sessions whose tmux window no longer exists → state=stopped.
 
 ## CLI (every TUI action must also exist as CLI, for scripting from sway/fuzzel)
 atl new <title> --project P [--repo name:rw|ro ...] [--backlog]
-atl add <task> <repo>[:rw|ro]...    # add repos to an open task
-atl rm <task> <repo>... [--force]   # remove repos; rw: remove worktree and branch (refuse if uncommitted unless --force; always refuse commits no other ref has)
+atl repo add <task> <repo>[:rw|ro]...    # add repos to an open task
+atl repo rm <task> <repo>... [--yes] [--force]   # remove repos; rw: delete worktree and branch (shows uncommitted files and unpushed commits as counts and asks; deleting them needs --force)
 atl ls [--status S] [--json]
 atl open <task>            # ensure tmux session, attach
 atl session <task>         # new Claude session in task

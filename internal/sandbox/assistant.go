@@ -38,19 +38,21 @@ func InAssistant() bool { return Inside() && os.Getenv(AssistantEnv) != "" }
 
 // AssistantCommands are the atl commands the assistant's gate runs for it,
 // in its workspace (see CheckAssistantArgs). Not status: a task's status is
-// the user's to change, from the TUI or a terminal. Of learnings, only the
-// read-only subcommands (assistantSubcommands).
+// the user's to change, from the TUI or a terminal. Of repo and learnings,
+// only some subcommands (assistantSubcommands).
 var AssistantCommands = []string{
-	"ls", "show", "transcript", "repos", "diff", "new", "add", "session", "resume",
+	"ls", "show", "transcript", "repo", "diff", "new", "session", "resume",
 	"pr", "note", "notes", "rename", "doctor", "help", "learnings",
 }
 
 // assistantSubcommands are, for a command of AssistantCommands that has
 // subcommands, the only ones the assistant's gate runs for it: none
 // other, by name (CheckAssistantArgs) or as cobra resolves the line
-// (AssistantCommandPath). learnings: read only (accept, reject, edit, rm
-// are the user's).
+// (AssistantCommandPath). repo: not rm, which deletes worktrees, nor pin,
+// which accepts a changed origin URL; learnings: read only (accept,
+// reject, edit, rm are the user's).
 var assistantSubcommands = map[string][]string{
+	"repo":      {"ls", "add"},
 	"learnings": {"ls", "show"},
 }
 
@@ -81,8 +83,8 @@ var ErrAssistantOpen = errors.New("atl open attaches a terminal and does not run
 //     group of short flags, --workspace, --workspace=<x>): the gate picks
 //     the workspace, its own;
 //   - any spelling of --force (-f, in a group too, --force, --force=<x>):
-//     no command the assistant may run has it (atl status and atl rm, where
-//     it discards uncommitted work, are the user's);
+//     no command the assistant may run has it (atl status and atl repo rm,
+//     where it deletes uncommitted work, are the user's);
 //   - status: a task's status is the user's to change (atl itself, run
 //     with ForAssistantFlag, changes no status either);
 //   - any spelling of ForAssistantFlag: the gate adds it, the requester
@@ -90,11 +92,10 @@ var ErrAssistantOpen = errors.New("atl open attaches a terminal and does not run
 //   - --author with any value but assistant (--author <x>, --author=<x>),
 //     and atl note without --author assistant: the assistant writes no note
 //     that reads as the user's;
-//   - `repos pin` (any argument after repos): it accepts a changed origin
-//     URL, a decision for the user;
-//   - learnings with accept, reject, edit or rm among its arguments, or
-//     whose first argument that is no flag is not ls or show: deciding on
-//     learnings is the user's.
+//   - learnings with accept, reject, edit or rm among its arguments:
+//     deciding on learnings is the user's;
+//   - a command of assistantSubcommands whose first argument that is no
+//     flag is not one of its subcommands there.
 //
 // Every argument is checked, also after "--" (a flag can take "--" as its
 // value, and then a -w after it would count): an argument that is text for
@@ -161,29 +162,26 @@ func CheckAssistantArgs(args []string) error {
 	case sub == "status":
 		return errors.New("atl status does not run for the assistant (a task's status is the user's to change): " +
 			"ask the user to set it in the atl TUI (keys 1-5, d done, c cancel) or with atl status <task> <status> in a terminal")
-	case sub == "repos":
-		for _, a := range args[1:] {
-			if !strings.HasPrefix(a, "-") {
-				return errors.New("atl repos " + a + " does not run for the assistant (re-pinning a repo's origin is the user's decision): " +
-					"ask the user to run it in a terminal")
-			}
-		}
 	case sub == "learnings":
 		// Read only: no argument anywhere names a change (a flag can take
-		// the next argument as its value), and the first that is no flag,
-		// if any, is ls or show.
+		// the next argument as its value).
 		for _, a := range args[1:] {
 			if slices.Contains(learningChanges, a) {
 				return errors.New("atl learnings " + a + " changes a learning and does not run for the assistant (deciding on learnings is the user's): " +
 					"ask the user to run atl learnings " + a + " <id> in a terminal")
 			}
 		}
+	}
+	// The first argument that is no flag, if any, is a subcommand the
+	// assistant may run.
+	if subs, ok := assistantSubcommands[sub]; ok {
 		for _, a := range args[1:] {
 			if strings.HasPrefix(a, "-") {
 				continue
 			}
-			if !slices.Contains(assistantSubcommands[sub], a) {
-				return fmt.Errorf("atl learnings %q does not run for the assistant; it may run atl learnings [ls] [--all] [--json] and atl learnings show <id> [--json]", a)
+			if !slices.Contains(subs, a) {
+				return fmt.Errorf("atl %s %q does not run for the assistant; of atl %s it may run %s (ask the user to run the others in a terminal)",
+					sub, a, sub, strings.Join(subs, " and "))
 			}
 			break
 		}
@@ -207,7 +205,7 @@ var (
 var learningChanges = []string{"accept", "reject", "edit", "rm"}
 
 // AssistantCommandPath reports whether path, the CommandPath of the
-// command cobra resolves an atl command line to ("atl ls", "atl repos pin"),
+// command cobra resolves an atl command line to ("atl ls", "atl repo pin"),
 // is one the assistant's gate runs: "atl <c>" for c in AssistantCommands,
 // or "atl <c> <s>" for s in assistantSubcommands[c] ("atl learnings ls").
 // The gate checks it as well as CheckAssistantArgs, on the command line it

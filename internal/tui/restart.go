@@ -40,11 +40,9 @@ type restartState struct {
 	force    bool // confirmed: the forced call runs, or follows the check in flight
 	seq      int  // of the tick or check it waits for (restartSeq)
 	// rm: a removal (app.RemoveRepos, app.RemoveCheck) rather than an add;
-	// discard: it discards uncommitted changes (as confirmed); then: the
-	// removal that follows the add.
-	rm      *rmReq
-	discard bool
-	then    *rmReq
+	// then: the removal that follows the add.
+	rm   *rmReq
+	then *rmReq
 	// plain: the restart of the task itself (S), no repo changes.
 	plain bool
 }
@@ -177,7 +175,7 @@ func (m *Model) dialogAdd(r *restartState) tea.Cmd {
 	r.adding = true
 	switch r.kind() {
 	case "remove":
-		return m.rmRun(*r.rm, r.discard, r.force)
+		return m.rmRun(*r.rm, r.force)
 	case "restart":
 		return m.restartRun(r.id, r.slug, r.force)
 	}

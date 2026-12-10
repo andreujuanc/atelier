@@ -467,25 +467,25 @@ func TestPRExitCode(t *testing.T) {
 func TestReposPin(t *testing.T) {
 	root := setup(t)
 	origin := filepath.Join(root, "origin.git")
-	if code, out, errs := atl(t, "repos", "pin", "api"); code != 0 || out != "api: pinned "+origin+"\n" {
-		t.Fatalf("repos pin: %d %q %s", code, out, errs)
+	if code, out, errs := atl(t, "repo", "pin", "api"); code != 0 || out != "api: pinned "+origin+"\n" {
+		t.Fatalf("repo pin: %d %q %s", code, out, errs)
 	}
 	git(t, filepath.Join(root, "repos", "api"), "remote", "set-url", "origin", "/elsewhere.git")
-	if code, out, errs := atl(t, "repos", "pin", "api"); code != 0 || out != "api: pinned /elsewhere.git (was "+origin+")\n" {
-		t.Fatalf("repos pin after set-url: %d %q %s", code, out, errs)
+	if code, out, errs := atl(t, "repo", "pin", "api"); code != 0 || out != "api: pinned /elsewhere.git (was "+origin+")\n" {
+		t.Fatalf("repo pin after set-url: %d %q %s", code, out, errs)
 	}
-	if code, _, errs := atl(t, "repos", "pin", "nope"); code != 1 || !strings.Contains(errs, "does not exist") {
-		t.Fatalf("repos pin nope: %d %s", code, errs)
+	if code, _, errs := atl(t, "repo", "pin", "nope"); code != 1 || !strings.Contains(errs, "does not exist") {
+		t.Fatalf("repo pin nope: %d %s", code, errs)
 	}
 	// A failing repo does not stop the others: each is pinned or reported.
 	git(t, filepath.Join(root, "repos", "api"), "remote", "set-url", "origin", "/third.git")
-	code, out, errs := atl(t, "repos", "pin", "nope", "api", "nada")
+	code, out, errs := atl(t, "repo", "pin", "nope", "api", "nada")
 	if code != 1 || out != "api: pinned /third.git (was /elsewhere.git)\n" ||
 		!strings.Contains(errs, "nope") || !strings.Contains(errs, "nada") {
-		t.Fatalf("repos pin nope api nada: %d %q %s", code, out, errs)
+		t.Fatalf("repo pin nope api nada: %d %q %s", code, out, errs)
 	}
-	if code, _, _ := atl(t, "repos", "pin"); code != 2 {
-		t.Fatalf("repos pin without a repo: %d", code)
+	if code, _, _ := atl(t, "repo", "pin"); code != 2 {
+		t.Fatalf("repo pin without a repo: %d", code)
 	}
 }
 

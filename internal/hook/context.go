@@ -73,7 +73,7 @@ const cheatHost = "\natl in this session (no need for `atl help`):\n" + cheatCom
 	"- `atl show <slug>` / `atl diff <slug>` / `atl transcript <slug> [--session ID]` — inspect the task\n" +
 	"- Only when the user asks (they end or change the task and its sessions): " +
 	"`atl pr <slug>`, " +
-	"`atl status <slug> <backlog|active|review|done|cancelled>`, `atl add <slug> <repo>[:rw|ro]...`, " +
+	"`atl status <slug> <backlog|active|review|done|cancelled>`, `atl repo add <slug> <repo>[:rw|ro]...`, " +
 	"`atl rename <slug> <new title...>`\n"
 
 // cheatHostSlugs is how many times cheatHost names the slug (a test

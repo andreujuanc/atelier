@@ -27,7 +27,7 @@ func TestRequireRepos(t *testing.T) {
 	}
 	t.Setenv("ATL_REPOS", "")
 	want := "atl: repos dir not set: set repos in " + filepath.Join(ws, "atelier.toml") + " or $ATL_REPOS\n"
-	for _, args := range [][]string{{"ls"}, {"repos"}, {"new", "x", "--repo", "api"}, {"show", "x"}, {"image", "status"}, {"learnings", "ls"}, {"token", "--paste"}} {
+	for _, args := range [][]string{{"ls"}, {"repo", "ls"}, {"new", "x", "--repo", "api"}, {"show", "x"}, {"image", "status"}, {"learnings", "ls"}, {"token", "--paste"}} {
 		if code, out, errs := atl(t, args...); code != exitErr || out != "" || errs != want {
 			t.Errorf("%v: %d %q %q", args, code, out, errs)
 		}

@@ -190,7 +190,7 @@ func TestPushGoesToThePinnedOrigin(t *testing.T) {
 	if got := git(t, wt, "rev-parse", "refs/remotes/origin/atl/pin-me"); got != head {
 		t.Errorf("refs/remotes/origin/atl/pin-me = %s, want %s", got, head)
 	}
-	warning := "warning: repo api: its config now has origin " + decoy + "; using the pinned " + e.origin("api") + " (run `atl repos pin api` to accept the config's)\n"
+	warning := "warning: repo api: its config now has origin " + decoy + "; using the pinned " + e.origin("api") + " (run `atl repo pin api` to accept the config's)\n"
 	if !strings.Contains(out.String(), warning) {
 		t.Errorf("output lacks the warning %q:\n%s", warning, out.String())
 	}
@@ -220,7 +220,7 @@ func TestPushGoesToThePinnedOrigin(t *testing.T) {
 		t.Errorf("the decoy got refs: %s", got)
 	}
 
-	// atl repos pin accepts the config's URL.
+	// atl repo pin accepts the config's URL.
 	git(t, e.canonical("api"), "config", "--remove-section", "url."+decoy)
 	old, had, now, err := e.app.RepinOrigin(ctx, "api")
 	if err != nil || !had || !old.Equal(gitx.Origin{URLs: []string{e.origin("api")}}) || !now.Equal(gitx.Origin{URLs: []string{decoy}}) {
@@ -253,13 +253,13 @@ func TestPushGoesToThePinnedOrigin(t *testing.T) {
 		t.Fatal(err)
 	}
 	if res, err := e.app.Push(ctx, task.Slug, PushOpts{}, &out); err != nil || res[0].Err == nil ||
-		!strings.Contains(res[0].Err.Error(), "atl repos pin api") {
+		!strings.Contains(res[0].Err.Error(), "atl repo pin api") {
 		t.Errorf("push with a damaged pin: %+v, %v", res, err)
 	}
 	// Doctor says so too.
 	found := false
 	for _, c := range e.app.Doctor(ctx) {
-		if c.Name == "repo api" && c.Warn && strings.Contains(c.Detail, "atl repos pin api") {
+		if c.Name == "repo api" && c.Warn && strings.Contains(c.Detail, "atl repo pin api") {
 			found = true
 		}
 	}
@@ -269,7 +269,7 @@ func TestPushGoesToThePinnedOrigin(t *testing.T) {
 	if _, _, _, err := e.app.RepinOrigin(ctx, "api"); err != nil {
 		t.Fatal(err)
 	}
-	// A pin it cannot write is an error naming the repo (atl repos pin
+	// A pin it cannot write is an error naming the repo (atl repo pin
 	// may report several).
 	if err := os.Remove(pin); err != nil {
 		t.Fatal(err)

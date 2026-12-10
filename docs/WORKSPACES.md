@@ -27,7 +27,7 @@ on the host.
 The repos dir has no default (it was `~/repos`, then `<workspace>/repos`). It is set by
 `repos` in `atelier.toml` or `$ATL_REPOS`; `workspace.ValidateReposDir(wsDir, path)` checks it
 everywhere (`~` expanded, absolute; an existing readable directory with at least one git repo,
-found by `gitx.ReposIn` as `atl repos` finds them; not the workspace dir nor in its `tasks/`,
+found by `gitx.ReposIn` as `atl repo ls` finds them; not the workspace dir nor in its `tasks/`,
 `data/`, `config/`, `state/`, `run/` or `$ATL_TASKS`). The CLI checks it once, in the root's
 `PersistentPreRunE` (`workspace.CheckRepos`), exempting `hook`, `statusline`, `gate`,
 `workspace`, `doctor` (a failing check), `version`, `update`, `help`, `completion`, `note`,
@@ -291,7 +291,7 @@ All workspaces share one Docker daemon, the host's ports and possibly canonical 
   `refs/remotes/origin/atl/<slug>` (after `atl new`'s fetch) in each rw repo's canonical
   clone: two workspaces with separate clones of one origin would otherwise push to the same
   branch. ro repos do not count. `buildTaskDir` keeps its "task dir already exists" error
-  for a dir made between the check and the mkdir. `atl add` is unchanged (an existing
+  for a dir made between the check and the mkdir. `atl repo add` is unchanged (an existing
   `atl/<slug>` still fails it). Fix round: `gitx.RefOrBelowExists` (`for-each-ref --count=1
   -- <ref>`, whose literal pattern matches the ref and refs below it up to a slash, not
   `atl/<slug>-2`) replaces `RefExists` there, so a branch `atl/<slug>/x` (D/F conflict),
@@ -560,7 +560,7 @@ All workspaces share one Docker daemon, the host's ports and possibly canonical 
   exact argv it will exec (`-w <ws>` included) with atl's own command tree,
   `Control.Resolve` = `cli.resolveAtl` (a fresh `rootCmd()`, `InitDefaultHelpCmd`,
   `InitDefaultCompletionCmd`, `Find`, as `ExecuteC` does): its `CommandPath` must pass
-  `sandbox.AssistantCommandPath` (`atl <allowed>`; `atl repos pin` is not). Both checks
+  `sandbox.AssistantCommandPath` (`atl <allowed>`; `atl repo pin` is not). Both checks
   must pass; a gate without `Resolve` refuses `OpAtl`. A non-empty body is refused unless
   the resolved command is `atl notes` with `--set` true (flags parsed by cobra, `--help`
   off). The allow rule `Bash(atl --help *)`, which ran such lines without a prompt, became

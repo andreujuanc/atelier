@@ -59,10 +59,12 @@ type Backend interface {
 	// AddCheck is what AddRepos without force would find running there
 	// (app.AddCheck); it changes nothing.
 	AddCheck(ctx context.Context, ref string, repos []app.RepoArg) ([]string, error)
-	// RemoveRepos removes repos from the task, restarting its sessions if
-	// they would go on seeing them (app.RemoveRepos); *app.BusyError while
-	// things run there.
-	RemoveRepos(ctx context.Context, ref string, names []string, o app.RemoveOpts) (*app.RemoveResult, error)
+	// PlanRemove finds what removing repos from the task does
+	// (app.PlanRemove); it changes nothing. RemoveRepos carries the plan
+	// out, restarting the task's sessions if they would go on seeing the
+	// repos (app.RemoveRepos); *app.BusyError while things run there.
+	PlanRemove(ctx context.Context, ref string, names []string, adding int) (*app.RemovePlan, error)
+	RemoveRepos(ctx context.Context, p *app.RemovePlan, o app.RemoveOpts) (*app.RemoveResult, error)
 	// RemoveCheck is what RemoveRepos without ForceRestart would find
 	// running there (app.RemoveCheck); it changes nothing.
 	RemoveCheck(ctx context.Context, ref string, names []string) ([]string, error)

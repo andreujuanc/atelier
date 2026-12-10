@@ -71,9 +71,9 @@ A request runs only if both checks pass:
 | time | 10 minutes per command |
 | output | 16 MiB (stdout and stderr together), then cut |
 
-Allowed: `ls`, `show`, `transcript`, `repos`, `diff`, `new`, `add`, `session`,
-`resume`, `pr`, `note`, `notes`, `rename`, `doctor`, `help`, and of `learnings` only
-`atl learnings`, `atl learnings ls`, `atl learnings show` (with `--all`, `--json`). Help is
+Allowed: `ls`, `show`, `transcript`, `diff`, `new`, `session`, `resume`, `pr`, `note`,
+`notes`, `rename`, `doctor`, `help`, of `repo` only `atl repo ls` and `atl repo add`, and of
+`learnings` only `atl learnings`, `atl learnings ls`, `atl learnings show` (with `--all`, `--json`). Help is
 `atl help <command>` or `atl <command> --help`.
 
 Refused, with a one-line reason:
@@ -86,7 +86,7 @@ Refused, with a one-line reason:
 | `atl status` | a task's status is yours to change (TUI `1`–`5`, `d`/`c`, or `atl status` in a terminal) |
 | `atl pr` on a closed task (refused by atl) | a closed task's PRs are yours to open |
 | `--for-assistant` in any spelling | the gate sets it |
-| `atl repos pin` (`repos` with any argument) | accepting a changed origin URL is your decision |
+| `atl repo pin`, `atl repo rm` (`repo` with another first argument) | accepting a changed origin URL and deleting worktrees are your decisions |
 | `atl learnings accept`/`reject`/`edit`/`rm` (one of them among the arguments, in any place), or `learnings` with another first argument | deciding on learnings is yours |
 | `-w` / `--workspace` in any spelling | the workspace is the gate's own |
 | `-f` / `--force` in any spelling | no allowed command has it |
@@ -102,8 +102,8 @@ the edit is refused) and `AssistantStart`, its start context: the learnings you 
 
 | rule | commands |
 |---|---|
-| allowed | `atl ls`, `show`, `transcript`, `repos` (not `repos pin`), `help`, `learnings`, `learnings ls`, `learnings show`; Read, Grep, Glob (the old `atl --help *` rule is removed) |
-| ask first | `atl new`, `add`, `session`, `resume`, `pr`, `note`, `notes`, `rename` (all of `atl notes`: it reads notes with `atl show <task> --notes`); `open` too, which only matters with the sandbox off (its gate refuses it) |
+| allowed | `atl ls`, `show`, `transcript`, `repo ls`, `help`, `learnings`, `learnings ls`, `learnings show`; Read, Grep, Glob (the old `atl --help *` rule is removed) |
+| ask first | `atl new`, `repo add`, `session`, `resume`, `pr`, `note`, `notes`, `rename` (all of `atl notes`: it reads notes with `atl show <task> --notes`); `open` too, which only matters with the sandbox off (its gate refuses it) |
 | denied | `git commit`/`push`/`checkout`/`reset`/`rebase`/`merge`/`stash`/…, `rm`, `mv`, `cp`, `sed -i`, `tee`; `atl learnings accept`/`reject`/`edit`/`rm`; `atl status` |
 | hook | Edit/Write/MultiEdit/NotebookEdit outside its dir, or on its own `CLAUDE.md`, `.mcp.json`, `.claude/`: blocked (fails closed) |
 | start-context hook | `atl hook AssistantStart` (SessionStart): the "User preferences" section alone, the learnings you accepted; nothing when there are none |
@@ -113,5 +113,5 @@ container: an assistant that ignores them (steered by notes or transcripts a tas
 is held back only by its gate's allowlist. It can still, without asking you: create tasks,
 add repos, rename, start and resume sessions, open PRs, add notes, and replace or clear notes
 (kept in the notes history); and edit anything in its own dir. It cannot change a task's
-status or open a task, push, re-pin a repo's origin, decide on learnings, reach Docker or
+status or open a task, push, re-pin a repo's origin, remove a repo, decide on learnings, reach Docker or
 another workspace. Read what it asks to run before you approve.

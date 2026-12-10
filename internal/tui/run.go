@@ -443,8 +443,12 @@ func (b *trackedBackend) AddCheck(ctx context.Context, ref string, repos []app.R
 	return tracked(b, func() ([]string, error) { return b.Backend.AddCheck(ctx, ref, repos) })
 }
 
-func (b *trackedBackend) RemoveRepos(ctx context.Context, ref string, names []string, o app.RemoveOpts) (*app.RemoveResult, error) {
-	return tracked(b, func() (*app.RemoveResult, error) { return b.Backend.RemoveRepos(ctx, ref, names, o) })
+func (b *trackedBackend) PlanRemove(ctx context.Context, ref string, names []string, adding int) (*app.RemovePlan, error) {
+	return tracked(b, func() (*app.RemovePlan, error) { return b.Backend.PlanRemove(ctx, ref, names, adding) })
+}
+
+func (b *trackedBackend) RemoveRepos(ctx context.Context, p *app.RemovePlan, o app.RemoveOpts) (*app.RemoveResult, error) {
+	return tracked(b, func() (*app.RemoveResult, error) { return b.Backend.RemoveRepos(ctx, p, o) })
 }
 
 func (b *trackedBackend) RemoveCheck(ctx context.Context, ref string, names []string) ([]string, error) {

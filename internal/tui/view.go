@@ -837,24 +837,20 @@ func (c *confirmState) lines(w, h int) []string {
 		return nil
 	}
 	wrap := func(s string, st lipgloss.Style) []string { return wrapText(s, min(w, confirmWrap), w, st) }
-	var blocks [][]string
-	dirty := "There is work that is not committed or not pushed. It will be deleted."
-	if c.rm != nil {
-		head, what := c.rm.removeText()
-		blocks = append(blocks, wrap(head, titleStyle), wrap(what, lipgloss.NewStyle()))
-		dirty = "There are uncommitted changes. They will be deleted."
-	} else {
-		var what []string
-		for _, l := range c.plan.Lines() {
-			what = append(what, wrap("• "+clean(l), lipgloss.NewStyle())...)
-		}
-		for _, l := range c.plan.RepoLines() {
-			what = append(what, trunc(l, w)) // repo names are checked: no clean, which would collapse the padding
-		}
-		blocks = append(blocks, wrap(clean(c.plan.Question()), titleStyle), what)
+	p := c.asked()
+	var what []string
+	if c.rm != nil && len(c.rm.add) > 0 {
+		what = wrap("• first add "+clean(summary(c.rm.add)), lipgloss.NewStyle())
 	}
-	if c.dirty {
-		blocks = append(blocks, wrap(dirty, errStyle.Bold(true)))
+	for _, l := range p.Lines() {
+		what = append(what, wrap("• "+clean(l), lipgloss.NewStyle())...)
+	}
+	for _, l := range p.RepoLines() {
+		what = append(what, trunc(l, w)) // repo names are checked: no clean, which would collapse the padding
+	}
+	blocks := [][]string{wrap(clean(p.Question()), titleStyle), what}
+	if p.NeedsForce() {
+		blocks = append(blocks, wrap("There is work that is not committed or not pushed. It will be deleted.", errStyle.Bold(true)))
 	}
 	var foot []string
 	if tick := c.tick(); tick != "" {

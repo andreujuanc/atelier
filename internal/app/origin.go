@@ -37,7 +37,7 @@ func (p originPin) valid() bool {
 // origin: pinned as having none, or, with no pin, none in its config. With
 // rw (the repo is, or is becoming, rw in a task) such a repo is pinned as
 // having none: an origin its config gets later, which a task can write, is
-// refused (originAppearedError) until the user accepts it with `atl repos
+// refused (originAppearedError) until the user accepts it with `atl repo
 // pin`.
 //
 // This is trust on first use. atl never clones a repo, so the first moment
@@ -45,7 +45,7 @@ func (p originPin) valid() bool {
 // task before the task's container starts, so before any sandboxed agent
 // of that task can touch the repo's config. The pin is per repo, as clones
 // are shared between tasks: a later task never inherits a URL an earlier
-// task wrote. atl never rewrites it on its own; `atl repos pin` accepts the
+// task wrote. atl never rewrites it on its own; `atl repo pin` accepts the
 // config's URL (RepinOrigin).
 func (a *App) pinOrigin(ctx context.Context, name, dir string, rw bool) (o gitx.Origin, ok bool, err error) {
 	pin, had, err := a.loadPin(name)
@@ -73,14 +73,14 @@ func (a *App) pinOrigin(ctx context.Context, name, dir string, rw bool) (o gitx.
 
 // originAppearedError is the error for repo Name, pinned as having no
 // origin, whose config has origin Now: a task may have written it, so atl
-// neither uses nor pins it until the user accepts it (`atl repos pin`).
+// neither uses nor pins it until the user accepts it (`atl repo pin`).
 type originAppearedError struct {
 	Name string
 	Now  gitx.Origin
 }
 
 func (e *originAppearedError) Error() string {
-	return fmt.Sprintf("repo %s: its config now has origin %s, but atl pinned it as having none; run `atl repos pin %s` on the host to accept it",
+	return fmt.Sprintf("repo %s: its config now has origin %s, but atl pinned it as having none; run `atl repo pin %s` on the host to accept it",
 		e.Name, e.Now, e.Name)
 }
 
@@ -96,7 +96,7 @@ func (a *App) loadPin(name string) (p originPin, ok bool, err error) {
 		return p, false, err
 	}
 	if err := json.Unmarshal(data, &p); err != nil || !p.valid() {
-		return originPin{}, false, fmt.Errorf("origin pin %s is damaged; run `atl repos pin %s` to pin the repo's current origin", path, name)
+		return originPin{}, false, fmt.Errorf("origin pin %s is damaged; run `atl repo pin %s` to pin the repo's current origin", path, name)
 	}
 	return p, true, nil
 }
@@ -162,7 +162,7 @@ func (a *App) RepinOrigin(ctx context.Context, name string) (old gitx.Origin, ha
 // having none (so the origin added must then be accepted).
 func noOriginError(name, what string, pinned bool) error {
 	if pinned {
-		return fmt.Errorf("repo %s has no origin remote; add one (git remote add origin <url>) to %s, then run `atl repos pin %s` on the host",
+		return fmt.Errorf("repo %s has no origin remote; add one (git remote add origin <url>) to %s, then run `atl repo pin %s` on the host",
 			name, what, name)
 	}
 	return fmt.Errorf("repo %s has no origin remote; add one (git remote add origin <url>) to %s", name, what)
@@ -193,7 +193,7 @@ func (a *App) remoteOrigin(ctx context.Context, name, dir, what string, out io.W
 		if out == nil {
 			out = io.Discard
 		}
-		fmt.Fprintf(out, "warning: repo %s: its config now has origin %s; using the pinned %s (run `atl repos pin %s` to accept the config's)\n",
+		fmt.Fprintf(out, "warning: repo %s: its config now has origin %s; using the pinned %s (run `atl repo pin %s` to accept the config's)\n",
 			name, says, pin, name)
 	}
 	return pin, nil

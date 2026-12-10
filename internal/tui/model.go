@@ -69,19 +69,15 @@ const (
 )
 
 // confirmState is the dialog that asks before something is stopped or
-// deleted: a status change that asks first (plan), or, with rm set, the
-// removal of repos the `a` picker marked (an rw one among them), which
-// adds what the picker selected, then removes them (rmrepo.go). enter
-// confirms, once its box (tick) is ticked when it has one, with force
-// exactly when the dialog says what work it deletes.
+// deleted: a status change that asks first (plan), or, with rm set, a
+// removal of repos the `a` picker marked that deletes a worktree
+// (rmrepo.go). enter confirms, once its box (tick) is ticked when it has
+// one, with force exactly when the dialog says what work it deletes.
 type confirmState struct {
-	id   int64
-	slug string
-	plan *app.StatusPlan
-	rm   *rmReq
-	// dirty: work is deleted (uncommitted changes, unpushed commits); the
-	// dialog says so and confirming forces the change.
-	dirty  bool
+	id     int64
+	slug   string
+	plan   *app.StatusPlan
+	rm     *rmReq
 	ticked bool // its box (tick)
 	// unticked: enter was pressed with the box unticked (shows a hint).
 	unticked bool
@@ -90,15 +86,27 @@ type confirmState struct {
 	scroll int
 }
 
-// tick is the label of c's box, "" when it has none: a removal always
-// has one, a status change when it deletes work.
+// confirmPlan is what the confirm dialog shows and asks to confirm:
+// app.StatusPlan, app.RemovePlan.
+type confirmPlan interface {
+	Question() string
+	Lines() []string
+	RepoLines() []string
+	NeedsForce() bool
+}
+
+// asked is the plan c asks to confirm.
+func (c *confirmState) asked() confirmPlan {
+	if c.rm != nil {
+		return c.rm.plan
+	}
+	return c.plan
+}
+
+// tick is the label of c's box, "" when it has none: it has one when
+// confirming deletes work (uncommitted changes, unpushed commits).
 func (c *confirmState) tick() string {
-	switch {
-	case c.rm != nil && len(c.rm.repos) > 1:
-		return "Remove them"
-	case c.rm != nil:
-		return "Remove it"
-	case c.dirty:
+	if c.asked().NeedsForce() {
 		return "Delete these changes"
 	}
 	return ""
@@ -1023,6 +1031,8 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 		return nil
 	case addDoneMsg:
 		return m.addDone(msg)
+	case rmPlanMsg:
+		return m.rmPlanned(msg)
 	case rmDoneMsg:
 		return m.rmDone(msg)
 	case restartDoneMsg:
@@ -1284,7 +1294,7 @@ func (m *Model) planned(msg planMsg) tea.Cmd {
 		return nil
 	}
 	if msg.plan.Confirm() {
-		m.showConfirm(&confirmState{id: msg.id, slug: msg.slug, plan: msg.plan, dirty: msg.plan.NeedsForce()})
+		m.showConfirm(&confirmState{id: msg.id, slug: msg.slug, plan: msg.plan})
 		return nil
 	}
 	return m.changeStatus(msg.plan, false)
@@ -1397,13 +1407,6 @@ func (m *Model) execDone(msg execDoneMsg) tea.Cmd {
 		m.setOK("attached " + msg.slug)
 	}
 	return m.reload()
-}
-
-// isDirtyErr reports whether a repo removal's refusal is about uncommitted
-// changes, which force deletes.
-func isDirtyErr(err error) bool {
-	s := strings.ToLower(err.Error())
-	return strings.Contains(s, "uncommitted") || strings.Contains(s, "dirty")
 }
 
 // showConfirm opens the confirm dialog c, or queues it while another
@@ -1730,10 +1733,13 @@ func (m *Model) confirmKey(key string) tea.Cmd {
 		return nil
 	}
 	// Forced only when the dialog said what work goes too.
+	force := c.asked().NeedsForce()
 	if c.rm != nil {
-		return m.rmStart(*c.rm, c.dirty)
+		q := *c.rm
+		q.force = force
+		return m.rmStart(q)
 	}
-	return m.changeStatus(c.plan, c.dirty)
+	return m.changeStatus(c.plan, force)
 }
 
 func (m *Model) normalKey(key string) tea.Cmd {

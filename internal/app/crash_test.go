@@ -337,9 +337,9 @@ func TestKilledNewTask(t *testing.T) {
 	}
 }
 
-// TestKilledAddRepo: atl add killed before or after it adds the worktree,
+// TestKilledAddRepo: atl repo add killed before or after it adds the worktree,
 // before it records the repo. Adding the repo again works (through AddRepos,
-// as atl add and the TUI do): the worktree and branch the killed add left
+// as atl repo add and the TUI do): the worktree and branch the killed add left
 // are removed first, as its rollback would have, unless they hold work,
 // which is refused and kept.
 func TestKilledAddRepo(t *testing.T) {

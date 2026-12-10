@@ -351,19 +351,13 @@ func IsRepo(ctx context.Context, path string) bool {
 	return err == nil && top != "" && samePath(top, path)
 }
 
-// ErrNoGitLink is the error of CheckWorktree for a directory with no .git
-// in it: a worktree whose removal stopped part way (its .git goes last, see
-// RemoveWorktree, but it can be deleted by hand), or never one at all.
-var ErrNoGitLink = errors.New("it has no .git")
-
 // CheckWorktree returns nil if path is a worktree of the canonical clone
 // repo: a directory (not a symlink to one) that is the top of a work tree
 // whose common git dir is repo's .git. A sandboxed task can replace its
 // worktree with a symlink, or point the worktree's .git file at another
 // repo's git dir, to make git that atl runs there (with the user's
 // credentials, for a push or fetch) act on another repo. A missing path is
-// an error that satisfies errors.Is(err, fs.ErrNotExist); a directory with
-// no .git in it, one that satisfies errors.Is(err, ErrNoGitLink).
+// an error that satisfies errors.Is(err, fs.ErrNotExist).
 func CheckWorktree(ctx context.Context, path, repo string) error {
 	fi, err := os.Lstat(path)
 	if err != nil {
@@ -378,7 +372,7 @@ func CheckWorktree(ctx context.Context, path, repo string) error {
 	}
 	// Without a .git, git would look for a repo in the directories above.
 	if _, err := os.Lstat(filepath.Join(path, ".git")); errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("%s is not a worktree of %s: %w", path, repo, ErrNoGitLink)
+		return fmt.Errorf("%s is not a worktree of %s: it has no .git", path, repo)
 	}
 	common, top, err := commonDirAndTop(ctx, path)
 	if err != nil {
@@ -946,103 +940,6 @@ func RemoveWorktree(ctx context.Context, repo, path string, force bool) error {
 	return unregister(gitDir, path, ids)
 }
 
-// RemoveLeftover removes what is left at path of a worktree of repo whose
-// .git is gone (ErrNoGitLink): repo's registrations of a worktree at path,
-// as `git worktree prune` would, and, with all, the directory and what is
-// in it. Nothing in it is run, and no symlink is followed.
-func RemoveLeftover(repo, path string, all bool) error {
-	path, err := filepath.Abs(path)
-	if err != nil {
-		return fmt.Errorf("remove worktree: %w", err)
-	}
-	gitDir, err := nofollow.Open(filepath.Join(repo, ".git"))
-	if err != nil {
-		return fmt.Errorf("remove worktree %s: %w", path, err)
-	}
-	defer gitDir.Close()
-	ids, err := worktreeIDs(gitDir, path)
-	if err != nil {
-		return fmt.Errorf("remove worktree %s: %w", path, err)
-	}
-	if err := unregister(gitDir, path, ids); err != nil {
-		return err
-	}
-	if all {
-		if err := removeDir(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("remove %s: %w", path, err)
-		}
-	}
-	return nil
-}
-
-// LeftoverOrphanCommits is OrphanCommits for what is left at path of a
-// worktree of repo whose .git is gone (ErrNoGitLink): the registrations of
-// it in repo still hold its HEAD, which RemoveLeftover deletes. Each HEAD
-// is read as data; one on a branch loses nothing (the branch stays), a
-// detached one (a commit, as during a rebase) is counted in repo, as
-// OrphanCommits counts. git runs in repo only, never with a registration
-// as its git dir. A HEAD that is neither is an error, as is a commit that
-// repo does not have: what is in it cannot be told. It returns the count
-// and the detached HEADs.
-func LeftoverOrphanCommits(ctx context.Context, repo, path string) (n int, detached []string, err error) {
-	path, err = filepath.Abs(path)
-	if err != nil {
-		return 0, nil, err
-	}
-	gitDir, err := nofollow.Open(filepath.Join(repo, ".git"))
-	if err != nil {
-		return 0, nil, err
-	}
-	defer gitDir.Close()
-	ids, err := worktreeIDs(gitDir, path)
-	if err != nil {
-		return 0, nil, err
-	}
-	for _, id := range ids {
-		data, err := gitDir.ReadFile("worktrees/"+id+"/HEAD", 4<<10)
-		if err != nil {
-			return 0, nil, fmt.Errorf("HEAD of worktree %s: %w", path, err)
-		}
-		head := strings.TrimSpace(string(data))
-		switch {
-		case strings.HasPrefix(head, "ref: refs/"):
-		case isObjectID(head):
-			detached = append(detached, head)
-		default:
-			return 0, nil, fmt.Errorf("HEAD of worktree %s: unexpected %q", path, head)
-		}
-	}
-	if len(detached) == 0 {
-		return 0, nil, nil
-	}
-	// Each must be a commit of repo's: rev-list would count a missing one
-	// as nothing to lose only with --ignore-missing, which is not passed.
-	args := append([]string{"rev-list", "--count"}, detached...)
-	out, err := run(ctx, repo, append(args, "--not", "--branches", "--remotes", "--tags")...)
-	if err != nil {
-		return 0, nil, err
-	}
-	n, err = strconv.Atoi(out)
-	if err != nil {
-		return 0, nil, fmt.Errorf("git rev-list: unexpected output %q", out)
-	}
-	return n, detached, nil
-}
-
-// isObjectID reports whether s is a full object name (SHA-1 or SHA-256),
-// lowercase hex.
-func isObjectID(s string) bool {
-	if len(s) != 40 && len(s) != 64 {
-		return false
-	}
-	for _, c := range s {
-		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return false
-		}
-	}
-	return true
-}
-
 // unregister removes the entries ids of gitDir's worktrees/: the
 // registrations of the worktree at path.
 func unregister(gitDir *nofollow.Dir, path string, ids []string) error {
@@ -1262,12 +1159,79 @@ func UniqueCommitsAt(ctx context.Context, repo, branch, tip string) (int, error)
 	return n, nil
 }
 
-// OrphanCommits returns the number of commits reachable from the
-// worktree's HEAD that no branch, remote-tracking ref or tag reaches: commits
-// made on a detached HEAD (or during a stopped rebase) that removing the
-// worktree would make unreachable. It only looks at local refs (no fetch).
+// OrphanCommits returns the number of commits that removing the worktree
+// would lose. In the worktree: those reachable from its HEAD that no
+// branch, remote-tracking ref or tag reaches (made on a detached HEAD, or
+// during a stopped rebase). In each checked-out submodule, nested ones
+// too, whose repo goes with the worktree: those reachable from its HEAD or
+// its branches that neither its remote-tracking refs nor the commit the
+// worktree's index records for it reach; one whose repo git cannot read
+// counts as one, as IsDirty counts it as a change. It only looks at local
+// refs (no fetch).
 func OrphanCommits(ctx context.Context, worktree string) (int, error) {
-	out, err := run(ctx, worktree, "rev-list", "--count", "HEAD", "--not", "--branches", "--remotes", "--tags")
+	n, err := countCommits(ctx, worktree, "HEAD", "--not", "--branches", "--remotes", "--tags")
+	if err != nil {
+		return 0, err
+	}
+	m, err := submoduleOrphans(ctx, worktree, 0)
+	return n + m, err
+}
+
+// submoduleOrphans is OrphanCommits' count for the checked-out submodules
+// of worktree (one with a .git, looked up with no symlink followed), at
+// depth depth of nesting.
+func submoduleOrphans(ctx context.Context, worktree string, depth int) (int, error) {
+	if depth >= maxSubmoduleDepth {
+		return 0, nil
+	}
+	type gitlink struct{ path, oid string }
+	var links []gitlink
+	err := eachEntry(ctx, worktree, []string{"ls-files", "-z", "--stage"}, func(e string) bool {
+		// <mode> SP <oid> SP <stage> TAB <path>
+		meta, path, ok := strings.Cut(e, "\t")
+		if f := strings.Fields(meta); ok && len(f) == 3 && f[0] == "160000" {
+			links = append(links, gitlink{path, f[1]})
+		}
+		return true
+	})
+	if err != nil || len(links) == 0 {
+		return 0, err
+	}
+	d, err := nofollow.Open(worktree)
+	if err != nil {
+		return 0, err
+	}
+	defer d.Close()
+	n := 0
+	for _, l := range links {
+		if _, err := d.Lstat(l.path + "/.git"); err != nil {
+			continue // not checked out
+		}
+		path := filepath.Join(worktree, filepath.FromSlash(l.path))
+		if _, top, err := commonDirAndTop(ctx, path); err != nil || !samePath(top, path) {
+			n++ // a repo git cannot read (or not its own): what it had cannot be told
+			continue
+		}
+		args := []string{"HEAD", "--branches", "--not", "--remotes"}
+		if _, err := run(ctx, path, "rev-parse", "--verify", "--quiet", l.oid+"^{commit}"); err == nil {
+			args = append(args, l.oid)
+		}
+		c, err := countCommits(ctx, path, args...)
+		if err != nil {
+			return 0, fmt.Errorf("submodule %s: %w", l.path, err)
+		}
+		m, err := submoduleOrphans(ctx, path, depth+1)
+		if err != nil {
+			return 0, fmt.Errorf("submodule %s: %w", l.path, err)
+		}
+		n += c + m
+	}
+	return n, nil
+}
+
+// countCommits is `git rev-list --count` of revs in dir.
+func countCommits(ctx context.Context, dir string, revs ...string) (int, error) {
+	out, err := run(ctx, dir, append([]string{"rev-list", "--count"}, revs...)...)
 	if err != nil {
 		return 0, err
 	}
@@ -1280,15 +1244,7 @@ func OrphanCommits(ctx context.Context, worktree string) (int, error) {
 
 // CommitsAhead returns the number of commits in HEAD that are not in base.
 func CommitsAhead(ctx context.Context, worktree, base string) (int, error) {
-	out, err := run(ctx, worktree, "rev-list", "--count", base+"..HEAD")
-	if err != nil {
-		return 0, err
-	}
-	n, err := strconv.Atoi(out)
-	if err != nil {
-		return 0, fmt.Errorf("git rev-list: unexpected output %q", out)
-	}
-	return n, nil
+	return countCommits(ctx, worktree, base+"..HEAD")
 }
 
 // Diff streams `git diff base` (committed and uncommitted tracked changes

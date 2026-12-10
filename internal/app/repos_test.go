@@ -26,7 +26,7 @@ import (
 	"github.com/andreujuanc/atelier/internal/tmux"
 )
 
-// addOneRepo adds r to task ref as atl add does (AddRepos), with
+// addOneRepo adds r to task ref as atl repo add does (AddRepos), with
 // AddOpts.NoFetch noFetch: the error is the call's, else the repo's own
 // failure; the task is the one it returns.
 func addOneRepo(ctx context.Context, a *App, ref string, r RepoArg, noFetch bool) (*model.Task, error) {
@@ -41,7 +41,7 @@ func addOneRepo(ctx context.Context, a *App, ref string, r RepoArg, noFetch bool
 }
 
 // withTaskLocks runs f under task id's lock and launch lock, as AddRepos
-// and RemoveRepos run addRepoLocked and removeRepoLocked.
+// runs addRepoLocked.
 func withTaskLocks(t *testing.T, a *App, id int64, f func()) {
 	t.Helper()
 	ctx := context.Background()

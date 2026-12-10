@@ -563,6 +563,63 @@ func TestOrphanCommits(t *testing.T) {
 	}
 }
 
+// TestOrphanCommitsSubmodule: a checked-out submodule's commits count
+// unless its remote-tracking refs or the commit the index records for it
+// reach them, those of its other branches too, and one whose repo git
+// cannot read counts as one; one not checked out counts
+// nothing.
+func TestOrphanCommitsSubmodule(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	subsrc := filepath.Join(f.root, "subsrc")
+	git(t, f.root, "init", "-q", "-b", "main", subsrc)
+	commitFile(t, subsrc, "s.txt", "s\n", "s")
+	git(t, f.repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", subsrc, "sub")
+	git(t, f.repo, "commit", "-q", "-m", "sub")
+	check := func(want int) {
+		t.Helper()
+		if n, err := OrphanCommits(ctx, f.repo); err != nil || n != want {
+			t.Fatalf("OrphanCommits = %d, %v; want %d", n, err, want)
+		}
+	}
+	check(0)
+	sub := filepath.Join(f.repo, "sub")
+	commitFile(t, sub, "t.txt", "t\n", "t")
+	check(1)
+	git(t, f.repo, "add", "sub")
+	git(t, f.repo, "commit", "-q", "-m", "sub moved")
+	check(0)
+	git(t, sub, "checkout", "-q", "-b", "side")
+	commitFile(t, sub, "u.txt", "u\n", "u")
+	git(t, sub, "checkout", "-q", "main")
+	check(1)
+	git(t, sub, "push", "-q", "origin", "side")
+	check(0)
+	// A repo git cannot read counts as one: its git dir gone, or a .git
+	// that is no repo (git would read the superproject's instead).
+	gitfile := filepath.Join(sub, ".git")
+	saved, err := os.ReadFile(gitfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, gitfile, "gitdir: "+filepath.Join(f.root, "gone")+"\n")
+	check(1)
+	if err := os.Remove(gitfile); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(gitfile, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	check(1)
+	if err := os.Remove(gitfile); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, gitfile, string(saved))
+	check(0)
+	git(t, f.repo, "submodule", "deinit", "-q", "-f", "sub")
+	check(0)
+}
+
 func TestDiff(t *testing.T) {
 	ctx := context.Background()
 	f := newFixture(t)
@@ -781,76 +838,6 @@ func TestRemoveWorktree(t *testing.T) {
 		}
 		if exists(wt) || listed(wt) {
 			t.Fatal("worktree left after the retry")
-		}
-	})
-
-	// A directory with no .git (a removal stopped part way by an older
-	// atl, a .git deleted by hand) loses its registration; what is in it
-	// is kept unless all.
-	t.Run("leftover", func(t *testing.T) {
-		wt, _ := f.addWorktree(t, ctx, "leftover")
-		must(t, os.Remove(filepath.Join(wt, ".git")))
-		writeFile(t, filepath.Join(wt, "mine.txt"), "x\n")
-		if err := CheckWorktree(ctx, wt, f.repo); !errors.Is(err, ErrNoGitLink) {
-			t.Fatalf("check: %v, want ErrNoGitLink", err)
-		}
-		if err := RemoveLeftover(f.repo, wt, false); err != nil {
-			t.Fatal(err)
-		}
-		if listed(wt) {
-			t.Fatal("leftover still registered")
-		}
-		if !exists(filepath.Join(wt, "mine.txt")) {
-			t.Fatal("what is in the leftover went without all")
-		}
-		// The branch is free again.
-		git(t, f.repo, "branch", "-D", "atl/leftover")
-		if err := RemoveLeftover(f.repo, wt, true); err != nil {
-			t.Fatal(err)
-		}
-		if exists(wt) {
-			t.Fatal("leftover dir kept with all")
-		}
-	})
-
-	// The HEAD still registered for a leftover is what pruning it loses:
-	// on a branch nothing, detached the commits only it reaches, and one
-	// that cannot be told is an error.
-	t.Run("leftover HEAD", func(t *testing.T) {
-		wt, _ := f.addWorktree(t, ctx, "lhead")
-		count := func() (int, error) {
-			t.Helper()
-			n, _, err := LeftoverOrphanCommits(ctx, f.repo, wt)
-			return n, err
-		}
-		if n, err := count(); n != 0 || err != nil {
-			t.Fatalf("on its branch: %d, %v", n, err)
-		}
-		git(t, wt, "checkout", "-q", "--detach")
-		commitFile(t, wt, "a.txt", "a\n", "a")
-		commitFile(t, wt, "b.txt", "b\n", "b")
-		head := strings.TrimSpace(git(t, wt, "rev-parse", "HEAD"))
-		must(t, os.Remove(filepath.Join(wt, ".git")))
-		n, heads, err := LeftoverOrphanCommits(ctx, f.repo, wt)
-		if n != 2 || err != nil || len(heads) != 1 || heads[0] != head {
-			t.Fatalf("detached: %d %v, %v; want 2 [%s]", n, heads, err, head)
-		}
-		git(t, f.repo, "branch", "rescued", head)
-		if n, err := count(); n != 0 || err != nil {
-			t.Fatalf("detached, then on a branch: %d, %v", n, err)
-		}
-		var id string
-		for _, e := range mustReadDir(t, filepath.Join(f.repo, ".git", "worktrees")) {
-			if strings.Contains(e, "lhead") {
-				id = e
-			}
-		}
-		headFile := filepath.Join(f.repo, ".git", "worktrees", id, "HEAD")
-		for _, bad := range []string{"junk\n", strings.Repeat("0", 40) + "\n"} {
-			writeFile(t, headFile, bad)
-			if _, err := count(); err == nil {
-				t.Errorf("HEAD %q: no error", bad)
-			}
 		}
 	})
 }

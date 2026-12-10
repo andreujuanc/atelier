@@ -9,7 +9,7 @@ import (
 )
 
 // TestNoOriginRepo: a repo with no origin remote branches from its local
-// branches (atl new, atl add) and cannot be pushed or fetched.
+// branches (atl new, atl repo add) and cannot be pushed or fetched.
 func TestNoOriginRepo(t *testing.T) {
 	root := setup(t)
 	t.Setenv("ATL_TASK", "")
@@ -53,11 +53,11 @@ func TestNoOriginRepo(t *testing.T) {
 		t.Fatalf("new --base nope: %d %s", code, errs)
 	}
 
-	// atl add: the same, next to a repo with an origin.
+	// atl repo add: the same, next to a repo with an origin.
 	if code, _, errs := atl(t, "new", "mixed", "--repo", "api"); code != 0 {
 		t.Fatalf("new mixed: %d %s", code, errs)
 	}
-	code, out, errs = atl(t, "add", "mixed", "solo")
+	code, out, errs = atl(t, "repo", "add", "mixed", "solo")
 	if code != 0 || out != "mixed\tsolo\trw\t"+filepath.Join(root, "tasks", "mixed", "solo")+"\n" ||
 		strings.Count(errs, "warning: repo solo has no origin remote; branching from local main (") != 1 {
 		t.Fatalf("add: %d %q %s", code, out, errs)
@@ -65,29 +65,29 @@ func TestNoOriginRepo(t *testing.T) {
 
 	// push and fetch say what is missing.
 	code, out, _ = atl(t, "push", "local-work")
-	if code != 1 || out != "solo\tfailed: repo solo has no origin remote; add one (git remote add origin <url>) to push, then run `atl repos pin solo` on the host\n" {
+	if code != 1 || out != "solo\tfailed: repo solo has no origin remote; add one (git remote add origin <url>) to push, then run `atl repo pin solo` on the host\n" {
 		t.Fatalf("push: %d %q", code, out)
 	}
 	code, out, _ = atl(t, "fetch", "mixed")
-	if code != 1 || out != "api\tfetched\nsolo\tfailed: repo solo has no origin remote; add one (git remote add origin <url>) to fetch, then run `atl repos pin solo` on the host\n" {
+	if code != 1 || out != "api\tfetched\nsolo\tfailed: repo solo has no origin remote; add one (git remote add origin <url>) to fetch, then run `atl repo pin solo` on the host\n" {
 		t.Fatalf("fetch: %d %q", code, out)
 	}
 
-	// An origin added afterwards is refused until accepted with atl repos pin.
+	// An origin added afterwards is refused until accepted with atl repo pin.
 	bare := filepath.Join(root, "solo.git")
 	git(t, root, "init", "-q", "--bare", bare)
 	git(t, solo, "remote", "add", "origin", bare)
-	appeared := "repo solo: its config now has origin " + bare + ", but atl pinned it as having none; run `atl repos pin solo` on the host to accept it"
+	appeared := "repo solo: its config now has origin " + bare + ", but atl pinned it as having none; run `atl repo pin solo` on the host to accept it"
 	if code, out, _ := atl(t, "push", "local-work"); code != 1 || out != "solo\tfailed: "+appeared+"\n" {
 		t.Fatalf("push with a new origin: %d %q", code, out)
 	}
 	if code, _, errs := atl(t, "new", "again", "--repo", "solo"); code != 1 || !strings.Contains(errs, appeared) {
 		t.Fatalf("new with a new origin: %d %s", code, errs)
 	}
-	if code, out, errs := atl(t, "repos", "pin", "solo"); code != 0 || out != "solo: pinned "+bare+" (was none)\n" {
-		t.Fatalf("repos pin: %d %q %s", code, out, errs)
+	if code, out, errs := atl(t, "repo", "pin", "solo"); code != 0 || out != "solo: pinned "+bare+" (was none)\n" {
+		t.Fatalf("repo pin: %d %q %s", code, out, errs)
 	}
 	if code, out, errs := atl(t, "push", "local-work"); code != 0 || out != "solo\tpushed\n" {
-		t.Fatalf("push after repos pin: %d %q %s", code, out, errs)
+		t.Fatalf("push after repo pin: %d %q %s", code, out, errs)
 	}
 }

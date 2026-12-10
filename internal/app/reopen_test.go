@@ -202,7 +202,7 @@ func TestReopenFailureLeavesTaskClosed(t *testing.T) {
 	git(t, e.canonical("web"), "worktree", "add", "-q", "-b", "atl/half", elsewhere)
 
 	err = e.app.setStatus(ctx, task.Slug, model.StatusActive, false)
-	if err == nil || !strings.Contains(err.Error(), "task half → active: ") || !strings.Contains(err.Error(), "it stays done") {
+	if err == nil || !strings.Contains(err.Error(), "task half → active: ") || !strings.Contains(err.Error(), "(it is done)") {
 		t.Fatalf("err = %v", err)
 	}
 	got, err := e.app.Store.GetTask(ctx, task.ID)
@@ -389,7 +389,7 @@ func TestReopenRefusals(t *testing.T) {
 	}
 	err = e.app.setStatus(ctx, task.Slug, model.StatusActive, false)
 	if err == nil || !strings.Contains(err.Error(), "repo api:") || !strings.Contains(err.Error(), "remove it first") ||
-		!strings.Contains(err.Error(), "it stays done") {
+		!strings.Contains(err.Error(), "(it is done)") {
 		t.Fatalf("reopen over a plain directory: %v", err)
 	}
 	stays("plain directory")
@@ -398,7 +398,7 @@ func TestReopenRefusals(t *testing.T) {
 		t.Fatal(err)
 	}
 	err = e.app.setStatus(ctx, task.Slug, model.StatusActive, false)
-	if err == nil || !strings.Contains(err.Error(), "repo docs") || !strings.Contains(err.Error(), "it stays done") {
+	if err == nil || !strings.Contains(err.Error(), "repo docs") || !strings.Contains(err.Error(), "(it is done)") {
 		t.Fatalf("reopen without the docs clone: %v", err)
 	}
 	stays("missing clone")

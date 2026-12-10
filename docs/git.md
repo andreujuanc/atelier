@@ -30,10 +30,10 @@ instead, with a warning naming the branch and commit:
 | `auto`, `default` or `production` | the branch the canonical clone has checked out (a detached `HEAD` is an error) |
 | any other name | the local branch `<name>` (`refs/heads/<name>`); must exist |
 
-The same goes for `atl add` and for a reopen.
+The same goes for `atl repo add` and for a reopen.
 `atl push`, `atl fetch` and `atl pr` fail for such a repo until it gets an origin
-(`git remote add origin <url>`) and you accept it on the host with `atl repos pin <repo>`.
-Until then an origin in its config is refused by `atl new`, `add`, reopen, push, fetch and
+(`git remote add origin <url>`) and you accept it on the host with `atl repo pin <repo>`.
+Until then an origin in its config is refused by `atl new`, `repo add`, reopen, push, fetch and
 pr alike (a task could have written it), and `atl doctor` warns of it. A repo whose origin
 was pinned and later removed from its config is not one of these: atl keeps going by its pin
 and fails where it needs origin's branches.
@@ -97,7 +97,7 @@ refuses a closed task. Push first.
 ## Origin pin
 
 atl pins each repo's origin URLs (fetch and push, before `insteadOf` rewriting) in
-`<workspace>/run/origins/<repo>.json` the first time it needs them (`atl new`/`add`, first
+`<workspace>/run/origins/<repo>.json` the first time it needs them (`atl new`/`repo add`, first
 container start, first push/fetch). Push and fetch always go to the pin, through a
 command-line remote; your own global `insteadOf` rules still apply. `refs/remotes/origin/*`
 and `--force-with-lease` work as usual.
@@ -110,7 +110,7 @@ warns; a repo pinned as having none that gets an origin is refused instead (ther
 pinned URL to use). To accept the new URL, on the host:
 
 ```bash
-atl repos pin <repo>
+atl repo pin <repo>
 ```
 
 ## How atl runs git safely
@@ -130,7 +130,7 @@ branch cleanup, push, fetch) defends in three ways:
 
 | setting | refuses |
 |---|---|
-| a filter program (except the exact ones `git lfs install` writes) | `atl diff`, checkout in `atl new`/`add` |
+| a filter program (except the exact ones `git lfs install` writes) | `atl diff`, checkout in `atl new`/`repo add` |
 | `url.*.insteadOf` / `pushInsteadOf` | push, fetch, remote check |
 | `http.*`, when origin is http(s) (or a `<helper>::` URL) | push, fetch, remote check |
 | with git-lfs on: `lfs.*` (except `lfs.repositoryformatversion`, `lfs.<url>.access`, `lfs.<url>.locksverify`), `remote.lfsdefault` / `lfspushdefault`, `remote.*.lfsurl` / `lfspushurl`, `http.*`, URL rewrites, or an origin other than the pin | checkout |

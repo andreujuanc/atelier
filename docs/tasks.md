@@ -12,16 +12,16 @@
   canonical clone of one of the task's rw repos. atl never takes over a branch it did not
   create.
 
-The slug never changes, also after `atl rename`. `atl add` of an rw repo whose clone already
+The slug never changes, also after `atl rename`. `atl repo add` of an rw repo whose clone already
 has `atl/<slug>` (or `atl/<slug>/…`), locally or under `origin/`, fails and keeps that branch.
-One exception: what an `atl add` of that repo killed before it recorded the repo left behind
+One exception: what an `atl repo add` of that repo killed before it recorded the repo left behind
 (a worktree of the clone at `<task dir>/<repo>`, on `atl/<slug>`, with no uncommitted changes
 and no commit that another branch or remote-tracking ref lacks) is removed, worktree and
 branch, and the add goes on. If that worktree holds work, the add fails and keeps it.
 
 Titles: trimmed, spaces collapsed, at most 200 characters, no control characters.
 `atl rename` (TUI `t`) changes only the title and rewrites the task's `CLAUDE.md` (and
-`AGENTS.md`, if atl wrote one). It, `atl add` and `atl rm` rewrite these files only where they
+`AGENTS.md`, if atl wrote one). It, `atl repo add` and `atl repo rm` rewrite these files only where they
 are: a deleted one is not made again until the next session starts.
 
 ## Opening sessions
@@ -119,8 +119,10 @@ web   nothing uncommitted or unpushed
 Uncommitted files are the worktree's files with changes, untracked ones included; files git
 ignores are not counted (they go with the worktree). Unpushed commits are the commits of
 `atl/<slug>` no other branch or remote-tracking ref has (local refs only; no fetch), and those
-only the worktree's HEAD reaches (detached HEAD, rebase in progress). If any repo loses
-something, the close needs `--force` (TUI: tick `[ ] Delete these changes`).
+only the worktree's HEAD reaches (detached HEAD, rebase in progress), and in each checked-out
+submodule those of its HEAD and branches that neither its remote-tracking refs nor the commit
+the worktree records for it reach. If any repo loses something, the close needs `--force` (TUI: tick
+`[ ] Delete these changes`).
 
 Then, in this order: the task's sessions are stopped; what each repo loses is counted again
 (work that appeared since the confirmation stops the close, and nothing is deleted: `atl
@@ -152,30 +154,35 @@ is removed.
 
 ## Removing a repo
 
-`atl rm <task> <repo>... [--force] [--force-restart]` (TUI `a`) is the reverse of `atl add`,
-on open tasks only. An ro repo just leaves the task. An rw repo has its worktree removed
-and `atl/<slug>` deleted there. Then `CLAUDE.md` (and, as far as atl wrote them, `AGENTS.md` and the `.atl-ro`
-links) is rewritten without it, and its row goes last.
+`atl repo rm <task> <repo>... [--yes] [--force] [--force-restart]` (TUI `a`) is the reverse of
+`atl repo add`, on open tasks only. An ro repo just leaves the task. An rw repo has its worktree
+deleted and `atl/<slug>` deleted there, as a close does. Then `CLAUDE.md` (and, as far as atl
+wrote them, `AGENTS.md` and the `.atl-ro` links) is rewritten without it, and its row goes last.
 
-- Refused even with `--force`: a worktree whose HEAD has commits no ref reaches, and a task
-  branch with commits no other branch or remote-tracking ref has: push them first. So the
-  branch is always deleted.
-- `--force` discards uncommitted changes.
+- Removing an rw repo asks first, as `atl status` does for a close: atl shows a line per rw
+  repo with its uncommitted files and unpushed commits, counted the same way, and asks on
+  stderr (a no removes nothing, exit 1). `--yes` does not ask; off a terminal it is needed.
+- Deleting uncommitted changes or unpushed commits needs `--force`, and deletes only what was
+  shown: if the count is higher once the sessions are stopped, nothing is removed. A worktree
+  git cannot check (a leftover with no `.git` and files in it, say) refuses the removal, as it
+  does a close (an empty one counts as gone and is removed),
+  naming its repo and path: `atl repair` it if git lost its registration, else move what you
+  need out of it and delete it, then run it again.
 - A task keeps at least one repo (`atl new` makes none without): removing its last one is
   refused; close the task instead.
-- Live sessions are restarted around it, as for `atl add` (sandboxed: their container keeps
+- Live sessions are restarted around it, as for `atl repo add` (sandboxed: their container keeps
   its mounts; ro: the agent got it at launch). The new container is made without the repo.
-- Killed part way, `atl rm` again finishes it: the row stays until the end, a worktree
-  already gone is only pruned, a branch already gone skipped. `atl add` of the repo works
+- Killed part way, `atl repo rm` again finishes it: the row stays until the end, a worktree
+  already gone is only pruned, a branch already gone skipped. `atl repo add` of the repo works
   again afterwards, unless `origin` has `atl/<slug>` (pushed): add never takes over a branch.
 
 TUI: in the `a` picker, `space` cycles a task repo keep → rw (ro only: the upgrade) →
 remove → keep; a repo not in the task none → rw → ro → none. Typing filters, task repos
-included. `enter` adds and upgrades first, then removes (one `atl rm`); a failed add removes
-nothing, and removing every repo is refused there. Only ro repos going: no question. An rw
-repo going: one dialog says which worktrees and branch are deleted; tick `[ ] Remove it`
-with `space`, then `enter`. A refusal for uncommitted changes asks again, saying they will be
-deleted (confirming forces); any other refusal is only shown.
+included. `enter` asks first when an rw repo goes, before anything changes: the status dialog's way,
+the counts per rw repo and `enter` to confirm (`esc` changes nothing); when that deletes work,
+tick `[ ] Delete these changes` with `space` first. Only ro repos going: no question. Then it
+adds and upgrades, then removes (one `atl repo rm`); a failed add removes nothing. Removing
+every repo is refused there, unless another is added.
 
 ## show and transcript
 

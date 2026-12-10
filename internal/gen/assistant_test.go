@@ -66,7 +66,7 @@ func TestAssistantClaudeMD(t *testing.T) {
 		"state the exact command",
 		"atl ls [--status", "atl show <task> [--json]", "atl transcript <task> [--session ID] [--tail N]",
 		"atl show <task> --notes", "atl notes <task>", "atl note <task> <text> --author assistant", "atl notes <task> --set",
-		"atl repos", "atl new ", "atl add ",
+		"atl repo ls", "atl new ", "atl repo add ",
 		"atl rename <task> <new title...>", "atl session ", "atl resume ", "atl diff ", "atl pr ",
 		"you never run `atl status`", "(keys 1-5, `d` done, `c` cancel)", "`atl status <task> <backlog|active|review|done|cancelled>` in a terminal",
 		"atl show X --json", "atl show X --notes", "atl transcript X --tail 30",
@@ -84,7 +84,7 @@ func TestAssistantClaudeMD(t *testing.T) {
 	}
 	// rename is a state-changing command: in the confirm rule and listed
 	// under "Changes state", not under the read-only commands.
-	if !strings.Contains(md, "`add`,\n  `rename`, `session`") {
+	if !strings.Contains(md, "`repo add`,\n  `rename`, `session`") {
 		t.Error("confirm rule lacks rename")
 	}
 	ro, changes, ok := strings.Cut(md, "Changes state (ALWAYS confirm first):")
@@ -366,12 +366,12 @@ func TestAssistantSettingsInvalidPermissions(t *testing.T) {
 }
 
 func TestRetiredAssistantRules(t *testing.T) {
-	for _, want := range []string{"Bash(atl ls:*)", "Bash(atl --help:*)", "Bash(atl --help *)", "Bash(atl help:*)", "Bash(atl open:*)", "Bash(atl note:*)", "Bash(atl repos *)", "Bash(atl repos:*)", "Bash(atl done *)", "Bash(atl cancel *)", "Bash(atl status:*)"} {
+	for _, want := range []string{"Bash(atl ls:*)", "Bash(atl --help:*)", "Bash(atl --help *)", "Bash(atl help:*)", "Bash(atl open:*)", "Bash(atl note:*)", "Bash(atl repos)", "Bash(atl repos *)", "Bash(atl repos:*)", "Bash(atl add *)", "Bash(atl done *)", "Bash(atl cancel *)", "Bash(atl status:*)"} {
 		if !contains(retiredAssistantRules, want) {
 			t.Errorf("retired lacks %s", want)
 		}
 	}
-	if len(retiredAssistantRules) != len(assistantAllow)+len(assistantAsk)-6+len(retiredAtlHelp)+len(retiredRepos)+len(retiredStatus) { // Read, Grep, Glob, atl repos, atl learnings, atl learnings ls
+	if len(retiredAssistantRules) != len(assistantAllow)+len(assistantAsk)-6+len(retiredAtlHelp)+len(retiredRepos)+len(retiredStatus) { // Read, Grep, Glob, atl repo ls, atl learnings, atl learnings ls
 		t.Errorf("retired = %v", retiredAssistantRules)
 	}
 	for _, l := range [][]string{assistantAllow, assistantAsk, assistantDeny} {
@@ -456,10 +456,11 @@ func TestAssistantHelpRule(t *testing.T) {
 	}
 }
 
-// TestAssistantReposPinPermissions: `atl repos` (the list) runs without
-// asking, but `atl repos pin` accepts a changed origin URL, the user's
-// decision: no allow rule may let it run, however it is spelled.
-func TestAssistantReposPinPermissions(t *testing.T) {
+// TestAssistantRepoPermissions: `atl repo ls` (the list) runs without
+// asking, but `atl repo pin` accepts a changed origin URL and `atl repo rm`
+// deletes worktrees, the user's decisions: no allow rule may let them run,
+// however they are spelled.
+func TestAssistantRepoPermissions(t *testing.T) {
 	matchesAny := func(rules []string, c string) bool {
 		for _, r := range rules {
 			if ruleMatches(r, c) {
@@ -468,13 +469,13 @@ func TestAssistantReposPinPermissions(t *testing.T) {
 		}
 		return false
 	}
-	for _, c := range []string{"atl repos pin api", `atl repos "pin" api`, "atl repos  pin api", "atl repos 'pin' api web"} {
+	for _, c := range []string{"atl repo pin api", `atl repo "pin" api`, "atl repo  pin api", "atl repo 'pin' api web", "atl repo rm alpha api"} {
 		if matchesAny(assistantAllow, c) {
 			t.Errorf("allow rule lets %q run without asking", c)
 		}
 	}
-	if !matchesAny(assistantAllow, "atl repos") {
-		t.Error(`"atl repos" is not allowed without asking`)
+	if !matchesAny(assistantAllow, "atl repo ls") {
+		t.Error(`"atl repo ls" is not allowed without asking`)
 	}
 }
 

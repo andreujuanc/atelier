@@ -96,14 +96,14 @@ func TestNewBaseFlag(t *testing.T) {
 		t.Fatalf("main: base %q repos %v", base, repos)
 	}
 
-	// atl add uses the task's stored base.
-	if code, _, errs := atl(t, "add", "hotfix", "web"); code != 0 {
+	// atl repo add uses the task's stored base.
+	if code, _, errs := atl(t, "repo", "add", "hotfix", "web"); code != 0 {
 		t.Fatalf("add: %d %s", code, errs)
 	}
 	if _, repos := showBase(t, "hotfix"); repos["web"] != "main" {
 		t.Fatalf("hotfix web %v", repos)
 	}
-	if code, _, errs := atl(t, "add", "feature", "web"); code != 0 {
+	if code, _, errs := atl(t, "repo", "add", "feature", "web"); code != 0 {
 		t.Fatalf("add: %d %s", code, errs)
 	}
 	if _, repos := showBase(t, "feature"); repos["web"] != "dev" {

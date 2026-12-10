@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -200,7 +201,7 @@ func TestCloseRefusals(t *testing.T) {
 	wt := e.app.Paths.WorktreePath(task.Slug, "api")
 	refused := func(err error, want string) {
 		t.Helper()
-		if err == nil || !strings.Contains(err.Error(), want) || !strings.HasSuffix(err.Error(), "(it stays active)") {
+		if err == nil || !strings.Contains(err.Error(), want) || !strings.HasSuffix(err.Error(), "(it is active)") {
 			t.Fatalf("err = %v, want %q", err, want)
 		}
 		if got, _ := e.app.Store.GetTask(ctx, task.ID); got.Status != model.StatusActive || !exists(wt) {
@@ -229,7 +230,8 @@ func TestCloseRefusals(t *testing.T) {
 	if err := os.Rename(filepath.Join(wt, ".git"), filepath.Join(wt, "git")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.app.PlanStatus(ctx, task.Slug, model.StatusDone); err == nil || !strings.Contains(err.Error(), "repo api: its worktree "+wt+" cannot be checked") {
+	if _, err := e.app.PlanStatus(ctx, task.Slug, model.StatusDone); err == nil || !strings.Contains(err.Error(), "repo api: its worktree "+wt+" cannot be checked: "+wt+" is not a worktree of "+e.canonical("api")+": it has no .git; "+
+		"if git lost its registration, atl repair x registers it again; else move what you need out of it and delete it, then try again") {
 		t.Fatalf("plan with a broken worktree: %v", err)
 	}
 	refused(e.app.ChangeStatus(ctx, p, true), "repo api: its worktree "+wt+" cannot be checked")
@@ -301,7 +303,7 @@ func TestCloseDocker(t *testing.T) {
 	fd.mu.Lock()
 	fd.down = true
 	fd.mu.Unlock()
-	if err := e.app.ChangeStatus(ctx, p, false); err == nil || !strings.HasSuffix(err.Error(), "(it stays active)") {
+	if err := e.app.ChangeStatus(ctx, p, false); err == nil || !strings.HasSuffix(err.Error(), "(it is active)") {
 		t.Fatalf("close without Docker: %v", err)
 	}
 	if got, _ := e.app.Store.GetTask(ctx, task.ID); got.Status != model.StatusActive || !exists(e.app.Paths.WorktreePath(task.Slug, "api")) {
@@ -335,6 +337,26 @@ func TestCloseDocker(t *testing.T) {
 	}
 	if got, _ := e.app.Store.GetTask(ctx, other.ID); got.Status != model.StatusActive || !exists(e.app.Paths.RunDir(other.Slug)) {
 		t.Errorf("failed close changed the task: %s", got.Status)
+	}
+}
+
+// TestCloseBacklogStopFails: closing a task an older atl left in backlog
+// with live sessions, when they cannot all be stopped, resumes them, which
+// moves the task to active: the error says the status it has.
+func TestCloseBacklogStopFails(t *testing.T) {
+	e := newEnv(t) // skipped without tmux
+	ctx := context.Background()
+	task := e.task(t, "plain", model.StatusActive, true)
+	s := e.reportedSession(t, "plain", "cid-a")
+	failUpdate(t, e, fmt.Sprintf("OLD.id = %d AND NEW.state = 'stopped'", s.ID))
+	if err := e.app.Store.SetTaskStatus(ctx, task.ID, model.StatusBacklog); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.app.setStatus(ctx, "plain", model.StatusDone, false); err == nil || !strings.HasSuffix(err.Error(), "(it is active)") {
+		t.Fatalf("err = %v", err)
+	}
+	if got, _ := e.app.Store.GetTask(ctx, task.ID); got.Status != model.StatusActive {
+		t.Fatalf("status %s", got.Status)
 	}
 }
 

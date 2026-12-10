@@ -31,8 +31,8 @@ var ErrUnlocked = errors.New("not locked")
 // they cannot see the worktree. A path repo has no registration of is
 // left alone, unless it is a worktree (a directory with a .git file)
 // whose .git names no registration of it: that is ErrUnregistered. Nothing
-// is run, and no symlink is followed. RemoveWorktree and RemoveLeftover
-// remove the lock with the registration.
+// is run, and no symlink is followed. RemoveWorktree removes the lock
+// with the registration.
 func LockWorktree(repo, path, reason string) error {
 	return eachRegistration(repo, path, func(gitDir *nofollow.Dir, path, id string) error {
 		// A lock there already (or a registration removed meanwhile) is

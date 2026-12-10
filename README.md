@@ -285,8 +285,10 @@ atl                                  # TUI (workspace selector if no workspace i
 atl new "Fix login" --project shop   # create a task; prints "<slug>\t<dir>"
 atl new "Spike" --repo api:rw --repo docs:ro -m "why" [--backlog] [--no-fetch]
 atl new "Hotfix" --project shop --base default   # base: auto (default) | default | production | <branch>
-atl add <task> web[:rw|ro]... [--no-fetch] [--force-restart]   # add repos (restarts live sessions); docs:rw upgrades ro → rw
-atl rm <task> web... [--force] [--force-restart]   # remove repos (rw: worktree, branch); restarts live sessions
+atl repo add <task> web[:rw|ro]... [--no-fetch] [--force-restart]   # add repos (restarts live sessions); docs:rw upgrades ro → rw
+atl repo rm <task> web... [--yes] [--force] [--force-restart]   # remove repos (rw: worktree, branch; asks after the uncommitted/unpushed counts, --force deletes them); restarts live sessions
+atl repo ls                          # git repos in the repos dir
+atl repo pin <repo>...               # accept a changed (or first) origin URL
 atl ls [--status active,review|all] [--json]
 atl show <task> [--json | --notes]   # repos (dirty, ahead, pushed), sessions, notes
 atl open <task> [--session ID | --new] [--harness NAME]   # attach (resume or start a session)
@@ -311,8 +313,6 @@ atl learnings accept|reject <id>
 atl learnings edit <id> < file       # reword it (one line)
 atl learnings rm <id>                # forget it and its occurrences
 atl assistant [task]                 # the atelier assistant (own container per workspace)
-atl repos                            # git repos in the repos dir
-atl repos pin <repo>                 # accept a changed (or first) origin URL
 atl harness ls [--json]              # each harness: status, version, login, default; tasks on an older image
 atl harness add <name>               # enable it ([harnesses.<name>]), rebuild, log in, offer default and restart
 atl harness rm <name> [--yes]        # disable it and rebuild (refused while live sessions run it)

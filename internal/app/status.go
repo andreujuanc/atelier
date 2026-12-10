@@ -62,8 +62,9 @@ type RepoLoss struct {
 	// the untracked files git does not ignore included.
 	Uncommitted int
 	// Unpushed counts the commits of the task branch that no other branch
-	// nor remote-tracking ref has, and those only the worktree's HEAD has
-	// (a detached HEAD).
+	// nor remote-tracking ref has, those only the worktree's HEAD has (a
+	// detached HEAD), and those of its checked-out submodules no
+	// remote-tracking ref of theirs has (gitx.OrphanCommits).
 	Unpushed int
 }
 
@@ -101,9 +102,10 @@ func count(n int, noun string) string {
 // repoLoss counts what deleting the worktree and the task branch of rw
 // repo r of task t loses (RepoLoss), git listing no file it ignores. A
 // worktree that is gone (or an emptyLeftover in its place) has nothing
-// uncommitted; one that git cannot check (gitx.CheckWorktree: not a
-// directory, no .git, its registration lost, another repo's) is an error
-// that names the repo and its path. Nothing is removed.
+// uncommitted; one that git cannot check (gitx.CheckWorktree:
+// not a directory, no .git, its registration lost,
+// another repo's) is an error that names the repo and its path, and says
+// how to go on (atl repair, or deleting it by hand). Nothing is removed.
 func (a *App) repoLoss(ctx context.Context, t *model.Task, r model.TaskRepo) (RepoLoss, error) {
 	l := RepoLoss{Repo: r.Name}
 	clone := a.Paths.RepoPath(r.Name)
@@ -114,7 +116,7 @@ func (a *App) repoLoss(ctx context.Context, t *model.Task, r model.TaskRepo) (Re
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 	case err != nil:
-		return l, fmt.Errorf("repo %s: its worktree %s cannot be checked: %w", r.Name, wt, err)
+		return l, fmt.Errorf("repo %s: its worktree %s cannot be checked: %w; if git lost its registration, %s repair %s registers it again; else move what you need out of it and delete it, then try again", r.Name, wt, err, a.AtlCommand(), t.Slug)
 	default:
 		if l.Uncommitted, err = gitx.UncommittedFiles(ctx, wt); err != nil {
 			return l, fmt.Errorf("repo %s: its worktree %s cannot be checked: %w", r.Name, wt, err)
@@ -145,10 +147,10 @@ func branchTip(ctx context.Context, clone, branch string) (string, error) {
 	return gitx.RevParse(ctx, clone, "refs/heads/"+branch)
 }
 
-// repoLosses is repoLoss for every rw repo of t.
-func (a *App) repoLosses(ctx context.Context, t *model.Task) ([]RepoLoss, error) {
+// repoLosses is repoLoss for every rw repo of repos, repos of t.
+func (a *App) repoLosses(ctx context.Context, t *model.Task, repos []model.TaskRepo) ([]RepoLoss, error) {
 	var out []RepoLoss
-	for _, r := range t.Repos {
+	for _, r := range repos {
 		if r.Mode != model.ModeRW {
 			continue
 		}
@@ -183,6 +185,20 @@ func beyond(losses, deletable []RepoLoss) []string {
 		out = append(out, s)
 	}
 	return out
+}
+
+// checkLosses counts again what deleting the worktrees and the task branch
+// of the rw repos of repos (repos of t) loses (repoLosses), and refuses a
+// loss that deletable does not cover (beyond), naming it.
+func (a *App) checkLosses(ctx context.Context, t *model.Task, repos []model.TaskRepo, deletable []RepoLoss) error {
+	losses, err := a.repoLosses(ctx, t, repos)
+	if err != nil {
+		return err
+	}
+	if lost := beyond(losses, deletable); len(lost) > 0 {
+		return errors.New(strings.Join(lost, "; "))
+	}
+	return nil
 }
 
 // StatusPlan is what changing a task's status to To does, found by
@@ -231,7 +247,7 @@ func (a *App) PlanStatus(ctx context.Context, ref string, to model.Status) (*Sta
 		}
 	}
 	if p.transition() == closing {
-		if p.Repos, err = a.repoLosses(ctx, t); err != nil {
+		if p.Repos, err = a.repoLosses(ctx, t, t.Repos); err != nil {
 			return nil, fmt.Errorf("task %s cannot be closed: %w", t.Slug, err)
 		}
 	}
@@ -254,8 +270,11 @@ func (p *StatusPlan) Confirm() bool {
 
 // NeedsForce reports whether p is a close that deletes uncommitted changes
 // or unpushed commits: ChangeStatus refuses it without force.
-func (p *StatusPlan) NeedsForce() bool {
-	for _, l := range p.Repos {
+func (p *StatusPlan) NeedsForce() bool { return anyLost(p.Repos) }
+
+// anyLost reports whether any of losses loses work.
+func anyLost(losses []RepoLoss) bool {
+	for _, l := range losses {
 		if l.Lost() {
 			return true
 		}
@@ -303,13 +322,17 @@ func (p *StatusPlan) Lines() []string {
 
 // RepoLines are, for a close, a line per rw repo with what it loses
 // (RepoLoss), the names padded so that they line up.
-func (p *StatusPlan) RepoLines() []string {
+func (p *StatusPlan) RepoLines() []string { return repoLines(p.Repos) }
+
+// repoLines is a line per repo of losses with what it loses, the names
+// padded so that they line up.
+func repoLines(losses []RepoLoss) []string {
 	width := 0
-	for _, l := range p.Repos {
+	for _, l := range losses {
 		width = max(width, len(l.Repo))
 	}
-	lines := make([]string, len(p.Repos))
-	for i, l := range p.Repos {
+	lines := make([]string, len(losses))
+	for i, l := range losses {
 		lines[i] = fmt.Sprintf("%-*s  %s", width, l.Repo, l)
 	}
 	return lines
@@ -371,7 +394,13 @@ func (a *App) ChangeStatus(ctx context.Context, p *StatusPlan, force bool) error
 		return a.Store.SetTaskStatus(ctx, t.ID, p.To)
 	}
 	if err != nil {
-		return fmt.Errorf("task %s → %s: %w (it stays %s)", t.Slug, p.To, err, t.Status)
+		// Not always the status it had: sessions a failed stop resumed
+		// moved a task in backlog to active (resumeSessions).
+		now := t.Status
+		if got, gerr := a.Store.GetTask(context.WithoutCancel(ctx), t.ID); gerr == nil {
+			now = got.Status
+		}
+		return fmt.Errorf("task %s → %s: %w (it is %s)", t.Slug, p.To, err, now)
 	}
 	return nil
 }
@@ -401,7 +430,7 @@ func (a *App) park(ctx context.Context, t *model.Task) error {
 // closeTask closes open task t as `to`. Its sessions end first
 // (endSessions: stopped, resumable while the close is not through); then,
 // with nothing of the task running, what each rw repo would lose is
-// counted again (repoLoss): a loss beyond what deletable allows (the
+// counted again (checkLosses): a loss beyond what deletable allows (the
 // plan's losses, confirmed with force) stops the close, as does a
 // worktree git cannot check. From there the close runs to its end
 // even if ctx is cancelled: what it has on Docker goes (removeSandbox),
@@ -419,13 +448,9 @@ func (a *App) closeTask(ctx context.Context, t *model.Task, to model.Status, del
 	if err := a.endSessions(ctx, t); err != nil {
 		return err
 	}
-	losses, err := a.repoLosses(ctx, t)
-	if err != nil {
-		return err
-	}
-	if lost := beyond(losses, deletable); len(lost) > 0 {
-		return fmt.Errorf("%s; nothing was deleted (its sessions are stopped: %s resume %s resumes them)",
-			strings.Join(lost, "; "), a.AtlCommand(), t.Slug)
+	if err := a.checkLosses(ctx, t, t.Repos, deletable); err != nil {
+		return fmt.Errorf("%w; nothing was deleted (its sessions are stopped: %s resume %s resumes them)",
+			err, a.AtlCommand(), t.Slug)
 	}
 	ctx = context.WithoutCancel(ctx)
 	if err := a.removeSandbox(ctx, t); err != nil {
@@ -436,22 +461,8 @@ func (a *App) closeTask(ctx context.Context, t *model.Task, to model.Status, del
 		if r.Mode != model.ModeRW {
 			continue
 		}
-		clone, wt := a.Paths.RepoPath(r.Name), a.Paths.WorktreePath(t.Slug, r.Name)
-		// rmdir: only an empty directory goes, and no symlink is followed.
-		if emptyLeftover(wt) {
-			if err := unix.Rmdir(wt); err != nil {
-				return fmt.Errorf("repo %s: %w", r.Name, err)
-			}
-		}
-		if err := gitx.RemoveWorktree(ctx, clone, wt, true); err != nil {
-			return fmt.Errorf("repo %s: %w%s", r.Name, err, notOursHint(err))
-		}
-		if tip, err := branchTip(ctx, clone, t.Branch); err != nil {
-			return fmt.Errorf("repo %s: %w", r.Name, err)
-		} else if tip != "" {
-			if err := gitx.DeleteBranch(ctx, clone, t.Branch); err != nil {
-				return fmt.Errorf("repo %s: %w", r.Name, err)
-			}
+		if err := a.deleteWorktree(ctx, t, r.Name); err != nil {
+			return err
 		}
 	}
 	a.progress(ctx, t, "delete its task dir")
@@ -487,6 +498,33 @@ func emptyLeftover(wt string) bool {
 	defer d.Close()
 	names, err := d.ReadDirNames(".")
 	return err == nil && len(names) == 0
+}
+
+// deleteWorktree deletes the worktree of rw repo name of task t, with what
+// is in it, and the task branch in the repo's clone. What is gone already
+// is skipped; an emptyLeftover is removed first, as gone.
+func (a *App) deleteWorktree(ctx context.Context, t *model.Task, name string) error {
+	clone, wt := a.Paths.RepoPath(name), a.Paths.WorktreePath(t.Slug, name)
+	// rmdir: only an empty directory goes, and no symlink is followed.
+	if emptyLeftover(wt) {
+		if err := unix.Rmdir(wt); err != nil {
+			return fmt.Errorf("repo %s: %w", name, err)
+		}
+	}
+	if err := gitx.RemoveWorktree(ctx, clone, wt, true); err != nil {
+		return fmt.Errorf("repo %s: %w%s", name, err, notOursHint(err))
+	}
+	tip, err := branchTip(ctx, clone, t.Branch)
+	if err != nil {
+		return fmt.Errorf("repo %s: %w", name, err)
+	}
+	if tip == "" {
+		return nil
+	}
+	if err := gitx.DeleteBranch(ctx, clone, t.Branch); err != nil {
+		return fmt.Errorf("repo %s: %w", name, err)
+	}
+	return nil
 }
 
 // endSessions ends the sessions of t for a move to backlog or a close

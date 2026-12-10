@@ -180,7 +180,7 @@ env = { KEY = "value" }
 - **Detect:** compare the task container's real image ID (from `docker inspect`) with the
   current image ID of its tag. A mismatch means stale. This also catches containers made
   before this ships; the container spec is unchanged.
-- **Restart:** generalise the restart steps of `atl add`/`atl rm` (`taskActivity`,
+- **Restart:** generalise the restart steps of `atl repo add`/`atl repo rm` (`taskActivity`,
   `stopSessions`, `resumeSessions` in `internal/app/restart.go`) into one task restart
   operation: check activity, stop sessions, replace the container, and resume each session
   in its own harness.

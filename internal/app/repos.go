@@ -36,7 +36,7 @@ func (a *App) AvailableRepos(ctx context.Context) ([]string, error) {
 }
 
 // taskLockWait is how long lockTask waits for another operation on the
-// same task (atl add or rm, a status change, a CLAUDE.md rewrite) to finish, and
+// same task (atl repo add or rm, a status change, a CLAUDE.md rewrite) to finish, and
 // lockLaunches for the task's launches.
 const taskLockWait = 30 * time.Second
 
@@ -101,11 +101,20 @@ func (a *App) lockOpenTask(ctx context.Context, ref, why string) (*model.Task, f
 	if err != nil {
 		return nil, nil, err
 	}
-	if !t.Status.Open() {
+	if err := checkOpen(t, why); err != nil {
 		unlock()
-		return nil, nil, fmt.Errorf("task %s is %s; %s", t.Slug, t.Status, why)
+		return nil, nil, err
 	}
 	return t, unlock, nil
+}
+
+// checkOpen refuses task t when it is closed ("task <slug> is <status>; "
+// and why).
+func checkOpen(t *model.Task, why string) error {
+	if !t.Status.Open() {
+		return fmt.Errorf("task %s is %s; %s", t.Slug, t.Status, why)
+	}
+	return nil
 }
 
 // launchLock takes task id's launch lock (see lockLaunches) of kind how.

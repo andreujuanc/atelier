@@ -199,7 +199,7 @@ func TestAddRepoNoOrigin(t *testing.T) {
 	}
 	out := e.app.Out.(*bytes.Buffer)
 
-	// AddRepos (atl add): checked and resolved first, then added; one
+	// AddRepos (atl repo add): checked and resolved first, then added; one
 	// warning per repo.
 	out.Reset()
 	res, err := e.app.AddRepos(ctx, task.Slug, []RepoArg{{"solo", model.ModeRW}}, AddOpts{})
@@ -262,12 +262,12 @@ func TestPushFetchNoOrigin(t *testing.T) {
 	e.commitIn(t, task.Slug, "solo", "change")
 	res, err := e.app.Push(ctx, task.Slug, PushOpts{}, nil)
 	if err != nil || len(res) != 1 || res[0].Err == nil ||
-		res[0].Err.Error() != "repo solo has no origin remote; add one (git remote add origin <url>) to push, then run `atl repos pin solo` on the host" {
+		res[0].Err.Error() != "repo solo has no origin remote; add one (git remote add origin <url>) to push, then run `atl repo pin solo` on the host" {
 		t.Fatalf("push: %v %+v", err, res)
 	}
 	res, err = e.app.Fetch(ctx, task.Slug, FetchOpts{}, nil)
 	if err != nil || len(res) != 1 || res[0].Err == nil ||
-		res[0].Err.Error() != "repo solo has no origin remote; add one (git remote add origin <url>) to fetch, then run `atl repos pin solo` on the host" {
+		res[0].Err.Error() != "repo solo has no origin remote; add one (git remote add origin <url>) to fetch, then run `atl repo pin solo` on the host" {
 		t.Fatalf("fetch: %v %+v", err, res)
 	}
 }
@@ -339,7 +339,7 @@ func TestHazardsLFSNoOrigin(t *testing.T) {
 }
 
 // A repo pinned as having no origin whose config gets one (a task can write
-// it) is refused everywhere atl would use or pin it, until `atl repos pin`
+// it) is refused everywhere atl would use or pin it, until `atl repo pin`
 // accepts it; then fetch and push go there.
 func TestNoOriginPinRefusesNewOrigin(t *testing.T) {
 	e := newTaskEnv(t)
@@ -358,7 +358,7 @@ func TestNoOriginPinRefusesNewOrigin(t *testing.T) {
 	bare := filepath.Join(e.root, "origins", "solo.git")
 	git(t, e.root, "init", "-q", "--bare", bare)
 	git(t, dir, "remote", "add", "origin", bare)
-	want := "repo solo: its config now has origin " + bare + ", but atl pinned it as having none; run `atl repos pin solo` on the host to accept it"
+	want := "repo solo: its config now has origin " + bare + ", but atl pinned it as having none; run `atl repo pin solo` on the host to accept it"
 
 	for _, noFetch := range []bool{false, true} {
 		if _, err := e.app.NewTask(ctx, NewTaskOpts{Title: "x", NoFetch: noFetch, Repos: []RepoArg{{"solo", model.ModeRW}}}); err == nil || err.Error() != want {

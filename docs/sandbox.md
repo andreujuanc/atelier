@@ -73,19 +73,19 @@ Other containers on Docker's default bridge, other tasks' included, are reachabl
   conversations resumed, each in its own harness; a task with no live session only loses its
   container, and one with neither is left alone (it says so). A current container is
   replaced all the same. `--stale` restarts every open task whose container is on an older
-  image than its image name has now. It never waits: a task where things run (as for `atl add`
+  image than its image name has now. It never waits: a task where things run (as for `atl repo add`
   below) is listed with the command to run later, unless `--force-restart`; the TUI waits in
   its "Restart task" dialog (checks every 2s, or a ticked "Force restart"). A task that cannot
   be found or restarted does not stop the others (exit 1). What was installed in the old
   container is lost. With the sandbox off there is no container: refused.
 - A running container cannot get a new mount, so adding a repo
-  (`atl add`, TUI `a`) to a task with live sessions restarts them: their windows close, the
+  (`atl repo add`, TUI `a`) to a task with live sessions restarts them: their windows close, the
   container is removed and the same conversations are resumed (`claude --resume`) in a new
   one that has the repo. While things run in the task (Claude mid-turn, background work an
   idle Claude still has in flight: subagents, shells, monitors, as its Stop hook reports
   them; Bash tool commands in the foreground or background, processes they left running,
   `docker exec` shells) nothing is added: the TUI shows what runs, checks again every 2s (read-only) and adds once it is
-  idle (or on a ticked "Force restart"); `atl add` refuses unless `--force-restart`. A
+  idle (or on a ticked "Force restart"); `atl repo add` refuses unless `--force-restart`. A
   session that has not reported its Claude id, or whose Claude is not found in the
   container, also counts as busy. Repos are checked and fetched before anything is
   closed (a bad repo restarts nothing), and once the sessions are closed an interrupt no
@@ -94,7 +94,7 @@ Other containers on Docker's default bridge, other tasks' included, are reachabl
   host; and the background work of a Claude Code too old to report it to its Stop hook.
   Background work Claude ends without starting a turn (one you stop from its task list)
   may still show until its next turn: force it then.
-  Removing a repo (`atl rm`, TUI `a`) restarts live sessions the same way (the container keeps
+  Removing a repo (`atl repo rm`, TUI `a`) restarts live sessions the same way (the container keeps
   the repo's mount until it is replaced). With no live session, the next session start
   replaces the container, whose spec no longer has the repo.
 - When a session ends, what it left running in the container (a background dev server) is

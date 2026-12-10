@@ -12,11 +12,10 @@ import (
 	"github.com/andreujuanc/atelier/internal/tmux"
 )
 
-// errRestartNeeded is addRepoLocked's and removeRepoLocked's refusal
-// while the task has sessions that would not see the change (see
-// addNeedsRestart). Their callers, AddRepos and RemoveRepos, restart
-// those sessions first (restartTask), so it only keeps a repo from
-// changing under them should that ever fail to hold.
+// errRestartNeeded is addRepoLocked's refusal while the task has sessions
+// that would not see the change (see addNeedsRestart). Its caller,
+// AddRepos, restarts those sessions first (restartTask), so it only keeps
+// a repo from changing under them should that ever fail to hold.
 var errRestartNeeded = errors.New("they must be restarted first")
 
 // BusyError is a task restart's refusal (restartTask: RestartTask,

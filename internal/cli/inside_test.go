@@ -110,9 +110,9 @@ func TestInsideTaskContainer(t *testing.T) {
 
 	// Everything else is refused with one line.
 	for _, args := range [][]string{
-		{}, {"ls"}, {"show", "boxed"}, {"new", "x"}, {"add", "boxed", "api"}, {"session", "boxed"}, {"open", "boxed"},
+		{}, {"ls"}, {"show", "boxed"}, {"new", "x"}, {"repo", "add", "boxed", "api"}, {"session", "boxed"}, {"open", "boxed"},
 		{"resume", "boxed"}, {"status", "boxed", "done"}, {"rename", "boxed", "y"}, {"diff", "boxed"}, {"pr", "boxed"},
-		{"doctor"}, {"transcript", "boxed"}, {"repos"}, {"assistant"},
+		{"doctor"}, {"transcript", "boxed"}, {"repo", "ls"}, {"assistant"},
 		{"gate", "boxed", "--task-id", "1"}, {"token"}, {"token", "--paste"}, {"learn", "--dry-run"},
 		{"learnings"}, {"learnings", "ls"}, {"learnings", "show", "1"}, {"learnings", "accept", "1"}, {"learnings", "reject", "1"},
 		{"learnings", "edit", "1"}, {"learnings", "rm", "1"},
@@ -222,7 +222,7 @@ func TestInsideAssistantContainer(t *testing.T) {
 		{[]string{"open", "alpha"}, "select the task and press Enter"},
 		{[]string{"-w", "beta", "ls"}, "--workspace"},
 		{[]string{"status", "alpha", "done"}, "a task's status is the user's"},
-		{[]string{"rm", "alpha", "api", "-f"}, "--force"},
+		{[]string{"repo", "rm", "alpha", "api", "-f"}, "--force"},
 		{[]string{"token"}, "does not run for the assistant"},
 		{[]string{}, "TUI"},
 	} {
@@ -267,14 +267,16 @@ func TestResolveAtl(t *testing.T) {
 		{[]string{"notes", "alpha", "--set", "--help"}, "atl notes", false, true},
 		{[]string{"notes", "alpha"}, "atl notes", false, true},
 		{[]string{"help", "token"}, "atl help", false, true},
-		{[]string{"repos"}, "atl repos", false, true},
-		{[]string{"repos", "pin", "api"}, "atl repos pin", false, false},
+		{[]string{"repo", "ls"}, "atl repo ls", false, true},
+		{[]string{"repo", "add", "alpha", "web"}, "atl repo add", false, true},
+		{[]string{"repo", "rm", "alpha", "web"}, "atl repo rm", false, false},
+		{[]string{"repo", "pin", "api"}, "atl repo pin", false, false},
 		{[]string{"--help", "--help=false", "token", "--paste"}, "atl token", false, false},
 		{[]string{"--help", "--help=false", "workspace", "new", "x", "--image", "evil"}, "atl workspace new", false, false},
 		{[]string{"-h", "-h=false", "push", "alpha"}, "atl push", false, false},
 		{[]string{"--help=true", "--help=false", "open", "alpha"}, "atl open", false, false},
 		{[]string{"--help", "--help=false", "gate", "--assistant"}, "atl gate", false, false},
-		{[]string{"--help", "x", "--help", "--help=false", "repos", "pin", "api"}, "atl repos pin", false, false},
+		{[]string{"--help", "x", "--help", "--help=false", "repo", "pin", "api"}, "atl repo pin", false, false},
 		// Learnings: read only.
 		{[]string{"learnings"}, "atl learnings", false, true},
 		{[]string{"learnings", "--all", "--json"}, "atl learnings", false, true},

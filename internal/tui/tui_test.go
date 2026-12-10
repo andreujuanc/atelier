@@ -38,7 +38,7 @@ type fakeBackend struct {
 	calls     []call
 	planErr   error          // returned by PlanStatus
 	changeErr error          // returned by ChangeStatus
-	losses    []app.RepoLoss // a close's plan's Repos
+	losses    []app.RepoLoss // the Repos of a close's plan and, of the repos it names, a removal's
 	getErr    error          // returned by Get and Peek
 	listErr   error          // returned by List
 	projects  []string
@@ -86,9 +86,7 @@ type fakeBackend struct {
 	// setupCalls counts the calls (not recorded: ticks ask).
 	setup      *app.SetupStatus
 	setupCalls int
-	// rmErr, if set, is RemoveRepos' refusal of repo name (force: its
-	// Force), nil to remove it.
-	rmErr func(name string, force bool) error
+	rmErr      error // RemoveRepos' error, once nothing runs
 	// harnesses is HarnessReport's result (versions: the versions filled
 	// in only when asked for); harnessErr its error; managedErr
 	// CheckManagedImage's. Recorded as calls.
@@ -409,9 +407,43 @@ func (f *fakeBackend) RemoveCheck(ctx context.Context, ref string, names []strin
 	return f.addBusy(), nil
 }
 
+// PlanRemove plans as app.PlanRemove does: each rw repo of names loses
+// what f.losses has for it (nothing, if none).
+func (f *fakeBackend) PlanRemove(ctx context.Context, ref string, names []string, adding int) (*app.RemovePlan, error) {
+	f.rec("PlanRemove", ref, names, adding)
+	p := &app.RemovePlan{}
+	for _, v := range f.tasks {
+		if v.Task.Slug == ref {
+			p.Task = v.Task
+		}
+	}
+	for _, r := range p.Task.Repos {
+		if !slices.Contains(names, r.Name) {
+			continue
+		}
+		p.Removing = append(p.Removing, r)
+		if r.Mode != model.ModeRW {
+			continue
+		}
+		l := app.RepoLoss{Repo: r.Name}
+		for _, x := range f.losses {
+			if x.Repo == r.Name {
+				l = x
+			}
+		}
+		p.Repos = append(p.Repos, l)
+	}
+	return p, nil
+}
+
 // RemoveRepos refuses (as app.RemoveRepos) while addBusy reports something
-// and the restart is not forced; a repo with an rmErr is a failure.
-func (f *fakeBackend) RemoveRepos(ctx context.Context, ref string, names []string, o app.RemoveOpts) (*app.RemoveResult, error) {
+// and the restart is not forced; then fails with rmErr, if set.
+func (f *fakeBackend) RemoveRepos(ctx context.Context, p *app.RemovePlan, o app.RemoveOpts) (*app.RemoveResult, error) {
+	ref := p.Task.Slug
+	var names []string
+	for _, r := range p.Removing {
+		names = append(names, r.Name)
+	}
 	f.rec("RemoveRepos", ref, names, o.Force, o.ForceRestart)
 	if f.addBusy != nil && !o.ForceRestart {
 		if running := f.addBusy(); len(running) > 0 {
@@ -427,14 +459,11 @@ func (f *fakeBackend) RemoveRepos(ctx context.Context, ref string, names []strin
 	if task == nil {
 		return nil, fmt.Errorf("task %s not found", ref)
 	}
+	if f.rmErr != nil {
+		return nil, f.rmErr
+	}
 	res := &app.RemoveResult{Restarted: f.addRestart}
 	for _, n := range names {
-		if f.rmErr != nil {
-			if err := f.rmErr(n, o.Force); err != nil {
-				res.Failed = append(res.Failed, fmt.Errorf("%s: %w", n, err))
-				continue
-			}
-		}
 		for i, r := range task.Task.Repos {
 			if r.Name == n {
 				res.Removed = append(res.Removed, app.RepoArg{Name: n, Mode: r.Mode})
@@ -1054,8 +1083,6 @@ func TestStatusChangePanel(t *testing.T) {
 	}
 }
 
-const dirtyLine = "There are uncommitted changes. They will be deleted."
-
 const lossLine = "There is work that is not committed or not pushed. It will be deleted."
 
 // TestCloseDialog: d/c plan the close, then open a dialog that enter
@@ -1116,18 +1143,20 @@ func TestCloseDialog(t *testing.T) {
 // TestCloseDialogLines pins the dialog's text, with nothing lost (no box)
 // and with work lost.
 func TestCloseDialogLines(t *testing.T) {
-	p := &app.StatusPlan{Task: model.Task{Slug: "beta", Title: "Beta", Branch: "atl/beta", Status: model.StatusActive}, To: model.StatusDone,
-		Repos: []app.RepoLoss{{Repo: "api"}, {Repo: "design", Uncommitted: 2, Unpushed: 1}}}
-	text := []string{"• delete its worktrees, its branch atl/beta and its task dir",
-		"api     nothing uncommitted or unpushed", "design  2 uncommitted files · 1 unpushed commit"}
-	c := &confirmState{id: 2, slug: "beta", plan: p}
-	want := append([]string{`Close "Beta" as done?`, ""}, text...)
+	plan := func(design app.RepoLoss) *app.StatusPlan {
+		return &app.StatusPlan{Task: model.Task{Slug: "beta", Title: "Beta", Branch: "atl/beta", Status: model.StatusActive}, To: model.StatusDone,
+			Repos: []app.RepoLoss{{Repo: "api"}, design}}
+	}
+	head := []string{`Close "Beta" as done?`, "", "• delete its worktrees, its branch atl/beta and its task dir",
+		"api     nothing uncommitted or unpushed"}
+	c := &confirmState{id: 2, slug: "beta", plan: plan(app.RepoLoss{Repo: "design"})}
+	want := slices.Concat(head, []string{"design  nothing uncommitted or unpushed"})
 	if got := plainLines(c.lines(80, 20)); !reflect.DeepEqual(got, want) {
 		t.Fatalf("clean dialog:\n%s", strings.Join(got, "\n"))
 	}
-	c = &confirmState{id: 2, slug: "beta", plan: p, dirty: true, unticked: true}
-	want = append(append([]string{`Close "Beta" as done?`, ""}, text...), "", lossLine, "",
-		"[ ] Delete these changes", "Tick the box with space to confirm.")
+	c = &confirmState{id: 2, slug: "beta", plan: plan(app.RepoLoss{Repo: "design", Uncommitted: 2, Unpushed: 1}), unticked: true}
+	want = slices.Concat(head, []string{"design  2 uncommitted files · 1 unpushed commit", "", lossLine, "",
+		"[ ] Delete these changes", "Tick the box with space to confirm."})
 	lines := c.lines(80, 20)
 	if got := plainLines(lines); !reflect.DeepEqual(got, want) {
 		t.Fatalf("dirty dialog:\n%s", strings.Join(got, "\n"))
@@ -1169,7 +1198,7 @@ func TestCloseDialogSmall(t *testing.T) {
 		t.Fatalf("not confirmed with the box ticked: %+v", fb.calls)
 	}
 	// too short for any text: the box alone
-	c := &confirmState{plan: &app.StatusPlan{To: model.StatusDone, Repos: fb.losses}, dirty: true}
+	c := &confirmState{plan: &app.StatusPlan{To: model.StatusDone, Repos: fb.losses}}
 	if got := plainLines(c.lines(40, 1)); !reflect.DeepEqual(got, []string{"[ ] Delete these changes"}) {
 		t.Fatalf("one line: %q", got)
 	}

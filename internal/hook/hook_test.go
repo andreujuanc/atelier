@@ -1059,7 +1059,7 @@ func TestMainProcess(t *testing.T) {
 }
 
 // TestROGuardRepoAddedLater: the guard reads the task's repos from the DB
-// on every call, so an ro repo added to a running task (atl add) is
+// on every call, so an ro repo added to a running task (atl repo add) is
 // protected immediately, with no session restart.
 func TestROGuardRepoAddedLater(t *testing.T) {
 	ctx := context.Background()

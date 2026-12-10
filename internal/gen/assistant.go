@@ -37,12 +37,12 @@ const AssistantStartEvent = "AssistantStart"
 var (
 	assistantAllow = []string{
 		"Bash(atl ls *)", "Bash(atl show *)", "Bash(atl transcript *)",
-		"Bash(atl repos)", "Bash(atl help *)", "Bash(atl learnings)", "Bash(atl learnings ls)", "Bash(atl learnings ls *)",
+		"Bash(atl repo ls)", "Bash(atl help *)", "Bash(atl learnings)", "Bash(atl learnings ls)", "Bash(atl learnings ls *)",
 		"Bash(atl learnings show *)",
 		"Read", "Grep", "Glob",
 	}
 	assistantAsk = []string{
-		"Bash(atl new *)", "Bash(atl add *)", "Bash(atl session *)",
+		"Bash(atl new *)", "Bash(atl repo add *)", "Bash(atl session *)",
 		"Bash(atl resume *)", "Bash(atl pr *)",
 		"Bash(atl note *)", "Bash(atl notes *)", "Bash(atl open *)", "Bash(atl rename *)",
 	}
@@ -63,10 +63,11 @@ var (
 	// takes the argument after a leading flag as its value and runs what
 	// follows (`atl --help --help=false done X`). Help is `atl help`.
 	retiredAtlHelp = []string{"Bash(atl --help *)", "Bash(atl --help:*)"}
-	// retiredRepos allowed `atl repos <anything>` without asking, `atl repos pin`
-	// too, which accepts a changed origin URL: only the bare `atl repos` (the
-	// list) is allowed now.
-	retiredRepos = []string{"Bash(atl repos *)", "Bash(atl repos:*)"}
+	// retiredRepos are the rules of the repo commands before they moved under
+	// atl repo (atl repos, atl add), and earlier ones that allowed
+	// `atl repos <anything>` without asking, `atl repos pin` too, which
+	// accepts a changed origin URL.
+	retiredRepos = []string{"Bash(atl repos)", "Bash(atl repos *)", "Bash(atl repos:*)", "Bash(atl add *)", "Bash(atl add:*)"}
 	// retiredStatus asked before the assistant closed a task or changed its
 	// status: a task's status is the user's (atl status is denied).
 	retiredStatus = []string{"Bash(atl done *)", "Bash(atl cancel *)", "Bash(atl done:*)", "Bash(atl cancel:*)", "Bash(atl status:*)"}
@@ -233,7 +234,7 @@ func AssistantClaudeMD(inContainer bool) string {
 		"## Rules",
 		"",
 		"- Reading is free: run the read-only commands below whenever useful.",
-		"- ALWAYS ask for explicit confirmation before any command that changes state (`atl new`, `add`,",
+		"- ALWAYS ask for explicit confirmation before any command that changes state (`atl new`, `repo add`,",
 		"  `rename`, `session`, `resume`, `open`, `pr`, `note`, `notes --set`, `notes --clear`).",
 		"  First state the exact command you want to run, wait for the user's yes, then run it.",
 		"- Never edit files in repos, worktrees or task dirs, by any means (no Edit/Write tools, no shell",
@@ -260,7 +261,7 @@ func AssistantClaudeMD(inContainer bool) string {
 		"  conversation; default is the most recent session with a transcript.",
 		"- `atl notes <task>` — prints the same notes text, but asks for permission here (its `--set` and",
 		"  `--clear` forms write), so prefer `atl show <task> --notes`.",
-		"- `atl repos` — git repos available in $ATL_REPOS.",
+		"- `atl repo ls` — git repos available in $ATL_REPOS.",
 		"- `atl diff <task>` — git diff of each rw repo against its base commit (read-only, may ask permission).",
 		"- `atl learnings [ls] [--all] [--json]`, `atl learnings show <id> [--json]` — preferences atl learned from the user across tasks (the accepted ones are in your start context); only the user decides on them.",
 		"- `atl help`, `atl help <command>` — usage.",
@@ -276,7 +277,7 @@ func AssistantClaudeMD(inContainer bool) string {
 		"- `atl new <title...> [--project P] [--repo name:rw|ro ...] [--base auto|default|production|<branch>] [--backlog] [-m description]`",
 		"  — create a task with worktrees. `--base`: auto (default; origin/dev, else develop, else the default",
 		"  branch) for feature work, `default` (or `production`) for a production patch from origin's default branch, or a branch name.",
-		"- `atl add <task> <repo>[:rw|ro]...` — add repos to an open task. Live sessions are restarted (closed and resumed)",
+		"- `atl repo add <task> <repo>[:rw|ro]...` — add repos to an open task. Live sessions are restarted (closed and resumed)",
 		"  so they see them; it refuses while things run in the task unless `--force-restart` (which ends them: ask first).",
 		"- A task's status is the user's to change: you never run `atl status`. When a task looks finished, or",
 		"  should move, tell the user to set it in the atl TUI (keys 1-5, `d` done, `c` cancel) or with",

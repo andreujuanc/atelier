@@ -9,13 +9,114 @@ import (
 
 	"github.com/andreujuanc/atelier/internal/gitx"
 	"github.com/andreujuanc/atelier/internal/model"
-	"github.com/andreujuanc/atelier/internal/store"
 )
+
+// RemovePlan is what removing repos from an open task does, found by
+// PlanRemove without changing anything; RemoveRepos carries it out.
+type RemovePlan struct {
+	Task model.Task
+	// Removing are the repos to remove, as the task has them.
+	Removing []model.TaskRepo
+	// Repos is what each rw repo of Removing loses (RepoLoss): its
+	// worktree and the task branch in its clone are deleted.
+	Repos []RepoLoss
+}
+
+// Confirm reports whether the user confirms p before RemoveRepos: when it
+// deletes a worktree.
+func (p *RemovePlan) Confirm() bool { return len(p.Repos) > 0 }
+
+// NeedsForce reports whether p deletes uncommitted changes or unpushed
+// commits: RemoveRepos refuses it without force.
+func (p *RemovePlan) NeedsForce() bool { return anyLost(p.Repos) }
+
+// Question is what the user is asked to confirm p.
+func (p *RemovePlan) Question() string {
+	names := make([]string, len(p.Removing))
+	for i, r := range p.Removing {
+		names[i] = r.Name
+	}
+	return fmt.Sprintf("Remove %s from %q?", strings.Join(names, ", "), p.Task.Title)
+}
+
+// Lines say what p deletes: the worktree and the task branch of each rw
+// repo.
+func (p *RemovePlan) Lines() []string {
+	if len(p.Repos) == 0 {
+		return nil
+	}
+	names := make([]string, len(p.Repos))
+	for i, l := range p.Repos {
+		names[i] = l.Repo
+	}
+	return []string{"delete the worktree and branch " + p.Task.Branch + " of " + strings.Join(names, ", ")}
+}
+
+// RepoLines are a line per rw repo with what it loses (RepoLoss), the
+// names padded so that they line up.
+func (p *RemovePlan) RepoLines() []string { return repoLines(p.Repos) }
+
+// removeOpenOnly is why a closed task is refused a removal (checkOpen).
+const removeOpenOnly = "repos can only be removed from open tasks"
+
+// PlanRemove finds what removing repos names from the open task ref does
+// (RemovePlan), adding being how many repos the caller adds to it first
+// (the TUI picker; they count as repos left): what the task refuses is
+// refused (reposToRemove), and for
+// each rw repo it counts what deleting its worktree and branch loses
+// (repoLoss: an error for a worktree git cannot check, which keeps the
+// repo from being removed). It changes nothing.
+func (a *App) PlanRemove(ctx context.Context, ref string, names []string, adding int) (*RemovePlan, error) {
+	t, err := a.Store.ResolveTask(ctx, ref)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkOpen(t, removeOpenOnly); err != nil {
+		return nil, err
+	}
+	p := &RemovePlan{Task: *t}
+	if p.Removing, err = reposToRemove(t, names, adding); err != nil {
+		return nil, err
+	}
+	if p.Repos, err = a.repoLosses(ctx, t, p.Removing); err != nil {
+		return nil, fmt.Errorf("task %s: %w", t.Slug, err)
+	}
+	return p, nil
+}
+
+// reposToRemove returns the repos of t named names, refusing an empty
+// name, one given twice, one t does not have, and all of its repos when
+// adding (how many are added first) is 0 (a task keeps at least one; atl
+// new makes none without).
+func reposToRemove(t *model.Task, names []string, adding int) ([]model.TaskRepo, error) {
+	if len(names) == 0 {
+		return nil, errors.New("no repo to remove")
+	}
+	var out []model.TaskRepo
+	for _, n := range names {
+		n = strings.TrimSpace(n)
+		if n == "" {
+			return nil, errors.New("empty repo name")
+		}
+		if slices.ContainsFunc(out, func(r model.TaskRepo) bool { return r.Name == n }) {
+			return nil, fmt.Errorf("repo %s given twice", n)
+		}
+		i := slices.IndexFunc(t.Repos, func(r model.TaskRepo) bool { return r.Name == n })
+		if i < 0 {
+			return nil, fmt.Errorf("task %s has no repo %s", t.Slug, n)
+		}
+		out = append(out, t.Repos[i])
+	}
+	if len(out) == len(t.Repos) && adding == 0 {
+		return nil, fmt.Errorf("task %s would have no repo left (a task keeps at least one); close it with atl status %s done (or cancelled) instead", t.Slug, t.Slug)
+	}
+	return out, nil
+}
 
 // RemoveOpts are the options of RemoveRepos.
 type RemoveOpts struct {
-	// Force discards uncommitted changes in rw worktrees. It never discards
-	// commits.
+	// Force deletes the uncommitted changes and unpushed commits the plan
+	// shows, no more.
 	Force bool
 	// ForceRestart restarts the task's sessions even while things run in
 	// it, which ends them.
@@ -24,94 +125,117 @@ type RemoveOpts struct {
 
 // RemoveResult is what RemoveRepos did.
 type RemoveResult struct {
-	Task    *model.Task // the task, re-read after the last removal that worked
+	Task    *model.Task // the task, as it is after the last removal
 	Removed []RepoArg   // name and the mode it had
-	Failed  []error     // one per repo that was not removed, naming it
 	// Restarted is how many sessions were resumed (in a new container).
 	Restarted int
 }
 
-// rmScope is the scope of closeWorktrees for removing rw repo name.
-func rmScope(name string) rwScope {
-	return rwScope{only: func(r model.TaskRepo) bool { return r.Name == name }, op: "remove the repo"}
+// RemoveRepos carries out plan p, which the user has confirmed when
+// p.Confirm(), on the task as it is now, under its lock and launch lock (no
+// session starts meanwhile). The task's sessions are restarted around the
+// removals (restartTask) when they would go on seeing a repo (the rule of
+// AddRepos: addNeedsRestart): a running container keeps its mounts, and
+// Claude keeps the ro repos it got with --add-dir. Unless o.ForceRestart,
+// a task where things run (busyLines) is then refused with a *BusyError,
+// before anything changes. With the sessions closed, what the repos lose
+// is counted again (checkLosses): a loss beyond what o.Force allows
+// removes no repo. Then each is removed (removeRepoLocked) and the
+// sessions are resumed in a new container made without them, even if a
+// removal failed. It returns what it removed and restarted (nil when
+// refused before it got to the removals).
+func (a *App) RemoveRepos(ctx context.Context, p *RemovePlan, o RemoveOpts) (*RemoveResult, error) {
+	if err := outsideSandbox("remove a repo"); err != nil {
+		return nil, err
+	}
+	t, unlock, err := a.lockOpenTask(ctx, p.Task.Slug, removeOpenOnly)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	names := make([]string, len(p.Removing))
+	for i, r := range p.Removing {
+		names[i] = r.Name
+	}
+	repos, err := reposToRemove(t, names, 0)
+	if err != nil {
+		return nil, err
+	}
+	var deletable []RepoLoss
+	if o.Force {
+		deletable = p.Repos
+	}
+	args := make([]RepoArg, len(repos))
+	for i, r := range repos {
+		args[i] = RepoArg{Name: r.Name, Mode: r.Mode}
+	}
+	need, err := a.addNeedsRestart(ctx, t, args)
+	if err != nil {
+		return nil, err
+	}
+	res := &RemoveResult{Task: t}
+	if !need {
+		return res, a.removeRepos(ctx, repos, deletable, res)
+	}
+	var rmErr error
+	n, ran, err := a.restartTask(ctx, t, o.ForceRestart, "remove", func(ctx context.Context) {
+		rmErr = a.removeRepos(ctx, repos, deletable, res)
+	})
+	if !ran {
+		return nil, err
+	}
+	res.Restarted = n
+	return res, errors.Join(rmErr, err)
 }
 
-// removeRepoLocked removes repo name from the open task with id, the
-// reverse of addRepoLocked, its caller (RemoveRepos) holding the same
-// locks. An ro repo only leaves the task. An rw repo is checked first:
-// refused, even with force, when its
-// worktree's HEAD has commits on no ref (closeWorktrees) or the task
-// branch has commits no other branch or remote-tracking ref has
-// (checkBranchPushed: removing the repo would strand them, and keep the
-// branch, which a later atl add of the repo would refuse to take over);
-// refused for uncommitted changes unless force. Then the worktree goes and
-// the task branch is deleted (cleanupBranch).
+// removeRepos removes repos, repos of the task res has, one after the
+// other (removeRepoLocked), its caller holding the task's locks, once what
+// they lose was counted again (checkLosses): a loss beyond deletable
+// removes none. res gets the task and the repos removed.
+func (a *App) removeRepos(ctx context.Context, repos []model.TaskRepo, deletable []RepoLoss, res *RemoveResult) error {
+	t := res.Task
+	if err := a.checkLosses(ctx, t, repos, deletable); err != nil {
+		return fmt.Errorf("task %s: %w; nothing was removed", t.Slug, err)
+	}
+	for _, r := range repos {
+		nt, err := a.removeRepoLocked(ctx, res.Task, r)
+		if err != nil {
+			return fmt.Errorf("task %s: %w", t.Slug, err)
+		}
+		res.Task = nt
+		res.Removed = append(res.Removed, RepoArg{Name: r.Name, Mode: r.Mode})
+	}
+	return nil
+}
+
+// removeRepoLocked removes repo r from task t, the reverse of
+// addRepoLocked, and returns t without it. An ro repo only leaves the
+// task; an rw repo's worktree and the task branch go (deleteWorktree).
 //
 // The repo's row goes last, after CLAUDE.md (and, as far as atl wrote
 // them, AGENTS.md and the links to the ro repos) were rewritten without
-// it: until then the task has the repo, so an atl rm killed part way is
-// finished by running it again (a worktree that is gone is only pruned, a
-// branch that is gone skipped), and nothing it leaves blocks a later
-// atl add of the repo.
-//
-// A task keeps at least one repo (atl new makes none without): removing
-// its last one is refused; close the task instead. Like addRepoLocked it
-// refuses (errRestartNeeded), before anything changes, while the task has
-// sessions that would go on seeing the repo (addNeedsRestart: the same
-// rule); RemoveRepos restarts them first.
-func (a *App) removeRepoLocked(ctx context.Context, id int64, name string, force bool) (*model.Task, error) {
-	t, err := a.Store.GetTask(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	if !t.Status.Open() {
-		return nil, fmt.Errorf("task %s is %s; repos can only be removed from open tasks", t.Slug, t.Status)
-	}
-	r, wts, err := a.checkRemove(ctx, t, name, force)
-	if err != nil {
-		return nil, err
-	}
-	if need, err := a.addNeedsRestart(ctx, t, []RepoArg{{Name: name, Mode: r.Mode}}); err != nil {
-		return nil, err
-	} else if need {
-		return nil, fmt.Errorf("task %s has running sessions that would go on seeing repo %s: %w", t.Slug, name, errRestartNeeded)
-	}
+// it: until then the task has the repo, so a removal killed part way is
+// finished by running it again (deleteWorktree skips what is gone), and
+// nothing it leaves blocks a later add of the repo.
+func (a *App) removeRepoLocked(ctx context.Context, t *model.Task, r model.TaskRepo) (*model.Task, error) {
 	if r.Mode == model.ModeRW {
-		removed, err := a.removeWorktrees(ctx, t, wts, force, rmScope(name).op)
-		if err != nil {
+		if err := a.deleteWorktree(ctx, t, r.Name); err != nil {
 			return nil, err
 		}
-		for _, w := range removed {
-			a.cleanupBranch(ctx, w.name, w.repo, t.Branch)
-			if ok, _ := gitx.RefExists(ctx, w.repo, "refs/remotes/origin/"+t.Branch); ok {
-				fmt.Fprintf(a.out(ctx), "origin of %s still has branch %s: atl add of %s to %s refuses to take it over\n",
-					w.name, t.Branch, w.name, t.Slug)
-			}
+		if ok, _ := gitx.RefExists(ctx, a.Paths.RepoPath(r.Name), "refs/remotes/origin/"+t.Branch); ok {
+			fmt.Fprintf(a.out(ctx), "origin of %s still has branch %s: atl repo add of %s to %s refuses to take it over\n",
+				r.Name, t.Branch, r.Name, t.Slug)
 		}
 	}
-
-	// What the task's sessions are told goes first, the row last (see
-	// above).
 	nt := *t
-	nt.Repos = slices.DeleteFunc(slices.Clone(t.Repos), func(x model.TaskRepo) bool { return x.Name == name })
-	a.writeRepoFiles(ctx, &nt, name, "removed")
-	if err := a.Store.RemoveTaskRepo(ctx, t.ID, name); err != nil {
-		a.writeRepoFiles(ctx, t, name, "not removed")
-		switch {
-		case errors.Is(err, store.ErrNotFound):
-			return nil, fmt.Errorf("task %s no longer has repo %s", t.Slug, name)
-		case errors.Is(err, store.ErrTaskClosed):
-			return nil, fmt.Errorf("task %s was closed meanwhile; repo %s not removed", t.Slug, name)
-		}
-		return nil, err
+	nt.Repos = slices.DeleteFunc(slices.Clone(t.Repos), func(x model.TaskRepo) bool { return x.Name == r.Name })
+	a.writeRepoFiles(ctx, &nt, r.Name, "removed")
+	if err := a.Store.RemoveTaskRepo(ctx, t.ID, r.Name); err != nil {
+		a.writeRepoFiles(ctx, t, r.Name, "not removed")
+		return nil, fmt.Errorf("repo %s: %w", r.Name, err)
 	}
-	if got, err := a.Store.GetTask(ctx, t.ID); err == nil {
-		t = got
-	} else {
-		t = &nt
-	}
-	fmt.Fprintf(a.out(ctx), "removed %s (%s) from %s\n", name, r.Mode, t.Slug)
-	return t, nil
+	fmt.Fprintf(a.out(ctx), "removed %s (%s) from %s\n", r.Name, r.Mode, t.Slug)
+	return &nt, nil
 }
 
 // writeRepoFiles rewrites what t's sessions are told about its repos after
@@ -125,155 +249,6 @@ func (a *App) writeRepoFiles(ctx context.Context, t *model.Task, name, what stri
 		a.warnf(ctx, "repo %s %s but the task's instructions not updated: %v", name, what, err)
 	}
 	a.refreshROLinks(ctx, t)
-}
-
-// checkRemoveNames refuses what task t itself refuses of removing names
-// (distinct): a repo it does not have, and all of its repos (a task keeps
-// at least one; atl new makes none without).
-func checkRemoveNames(t *model.Task, names []string) error {
-	for _, name := range names {
-		if !slices.ContainsFunc(t.Repos, func(x model.TaskRepo) bool { return x.Name == name }) {
-			return fmt.Errorf("task %s has no repo %s", t.Slug, name)
-		}
-	}
-	if len(names) >= len(t.Repos) {
-		return fmt.Errorf("task %s would have no repo left (a task keeps at least one); close it with atl status %s done (or cancelled) instead", t.Slug, t.Slug)
-	}
-	return nil
-}
-
-// checkRemove checks that repo name can be removed from t and returns it
-// and, for rw, its worktree to remove (none when force left it alone,
-// see closeWorktrees): checkRemoveNames; for rw, a task branch with no
-// commit that only it has (checkBranchPushed), then the checks done makes
-// of a worktree (closeWorktrees: no commits on no ref, even with force;
-// unless force, no uncommitted changes). It changes nothing.
-func (a *App) checkRemove(ctx context.Context, t *model.Task, name string, force bool) (model.TaskRepo, []closeWorktree, error) {
-	if err := checkRemoveNames(t, []string{name}); err != nil {
-		return model.TaskRepo{}, nil, err
-	}
-	r := t.Repos[slices.IndexFunc(t.Repos, func(x model.TaskRepo) bool { return x.Name == name })]
-	if r.Mode != model.ModeRW {
-		return r, nil, nil
-	}
-	if err := checkBranchPushed(ctx, t, name, a.Paths.RepoPath(name)); err != nil {
-		return r, nil, err
-	}
-	wts, err := a.closeWorktrees(ctx, t, force, rmScope(name))
-	return r, wts, err
-}
-
-// checkBranchPushed refuses to remove rw repo name (clone at repo) from t
-// while the task branch there has commits that no other branch or
-// remote-tracking ref has (gitx.UniqueCommitsAt, local refs only): force
-// never discards commits. A branch that is gone is no refusal.
-func checkBranchPushed(ctx context.Context, t *model.Task, name, repo string) error {
-	ok, err := gitx.RefExists(ctx, repo, "refs/heads/"+t.Branch)
-	if err != nil {
-		return fmt.Errorf("task %s: repo %s: %w", t.Slug, name, err)
-	}
-	if !ok {
-		return nil
-	}
-	tip, err := gitx.RevParse(ctx, repo, "refs/heads/"+t.Branch)
-	if err != nil {
-		return fmt.Errorf("task %s: repo %s: %w", t.Slug, name, err)
-	}
-	n, err := gitx.UniqueCommitsAt(ctx, repo, t.Branch, tip)
-	if err != nil {
-		return fmt.Errorf("task %s: repo %s: %w", t.Slug, name, err)
-	}
-	if n > 0 {
-		return fmt.Errorf("task %s: repo %s: branch %s has %d commit(s) that no other branch or remote-tracking ref has; "+
-			"push them (atl push %s --repo %s) or put them on another branch first", t.Slug, name, t.Branch, n, t.Slug, name)
-	}
-	return nil
-}
-
-// RemoveRepos removes repos names from the open task ref (see
-// removeRepoLocked), one after the other, under the task's lock,
-// restarting the task's sessions around the removals (restartTask) when
-// they would go on seeing a repo (the rule of AddRepos: addNeedsRestart). A running container
-// keeps its mounts, and Claude keeps the ro repos it got with --add-dir:
-// the sessions' windows are closed and the container removed (which ends
-// whatever runs in it), the repos removed, and the same conversations
-// resumed in a new container made without them.
-//
-// What can fail on its own comes first, while the sessions still run: a
-// name the task does not have, or names that are all its repos, refuse the
-// whole call; then each repo is checked (checkRemove), and one that fails
-// is in the result's Failed and is not removed; when none is left nothing
-// is restarted. Then, unless o.ForceRestart, a task where things run
-// (busyLines) is refused with a *BusyError, before anything changes.
-// Once the sessions are closed the rest runs to its end even if ctx is
-// cancelled, and they are resumed even if every removal failed.
-func (a *App) RemoveRepos(ctx context.Context, ref string, names []string, o RemoveOpts) (*RemoveResult, error) {
-	if err := outsideSandbox("remove a repo"); err != nil {
-		return nil, err
-	}
-	if len(names) == 0 {
-		return nil, errors.New("no repo to remove")
-	}
-	var want []string
-	for _, n := range names {
-		n = strings.TrimSpace(n)
-		if n == "" {
-			return nil, errors.New("empty repo name")
-		}
-		if slices.Contains(want, n) {
-			return nil, fmt.Errorf("repo %s given twice", n)
-		}
-		want = append(want, n)
-	}
-	// A launch under way has read the task's repos: it ends first, and
-	// none starts until the repos are out (see lockLaunches).
-	t, unlock, err := a.lockOpenTask(ctx, ref, "repos can only be removed from open tasks")
-	if err != nil {
-		return nil, err
-	}
-	defer unlock()
-	if err := checkRemoveNames(t, want); err != nil {
-		return nil, err
-	}
-
-	res := &RemoveResult{Task: t}
-	var args []RepoArg
-	for _, n := range want {
-		r, _, err := a.checkRemove(ctx, t, n, o.Force)
-		if err != nil {
-			res.Failed = append(res.Failed, fmt.Errorf("%s: %w", n, err))
-			continue
-		}
-		args = append(args, RepoArg{Name: n, Mode: r.Mode})
-	}
-	if len(args) == 0 {
-		return res, nil
-	}
-	need, err := a.addNeedsRestart(ctx, t, args)
-	if err != nil {
-		return nil, err
-	}
-	remove := func(ctx context.Context) {
-		for _, r := range args {
-			nt, err := a.removeRepoLocked(ctx, t.ID, r.Name, o.Force)
-			if err != nil {
-				res.Failed = append(res.Failed, fmt.Errorf("%s: %w", r.Name, err))
-				continue
-			}
-			res.Task = nt
-			res.Removed = append(res.Removed, r)
-		}
-	}
-	if !need {
-		remove(ctx)
-		return res, nil
-	}
-	n, removed, err := a.restartTask(ctx, t, o.ForceRestart, "remove", remove)
-	if err != nil && !removed {
-		return nil, err
-	}
-	res.Restarted = n
-	return res, err
 }
 
 // RemoveCheck is what a RemoveRepos of names on task ref without
