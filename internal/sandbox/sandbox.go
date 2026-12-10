@@ -894,9 +894,11 @@ func (s Spec) makeHomeOnce(ctx context.Context, run Runner, id string) error {
 
 // Cleanup removes the task container of sandbox id (only atl's own, see
 // Agent: one that merely has its name is left alone, and reported) and
-// everything the task created through its gate: containers (with their
-// anonymous volumes), networks and volumes. It keeps going on errors and
-// returns them joined.
+// everything the task created through its gate (taskObjects): containers
+// (with their anonymous volumes), the images it built, networks and
+// volumes. An image is never forced: one that a container still uses
+// stays, with an error that names the containers. It keeps going on errors
+// and returns them joined.
 func Cleanup(ctx context.Context, run Runner, id string) error {
 	var errs []error
 	if c, err := Agent(ctx, run, id); err == nil {
@@ -906,24 +908,112 @@ func Cleanup(ctx context.Context, run Runner, id string) error {
 	} else if !noSuch(err) {
 		errs = append(errs, err)
 	}
+	o, err := taskObjects(ctx, run, id)
+	if err != nil {
+		errs = append(errs, err)
+	}
+	remove := func(ids []string, args ...string) {
+		if len(ids) > 0 {
+			if _, err := run(ctx, append(args, ids...)...); err != nil {
+				errs = append(errs, err)
+			}
+		}
+	}
+	remove(o.containers, "rm", "-f", "-v")
+	for _, img := range o.images {
+		if _, err := run(ctx, "image", "rm", img); err != nil && !noSuch(err) {
+			if users := imageUsers(ctx, run, img); users != "" {
+				err = fmt.Errorf("image %s is still used by %s", img, users)
+			}
+			errs = append(errs, err)
+		}
+	}
+	remove(o.networks, "network", "rm")
+	remove(o.volumes, "volume", "rm", "-f")
+	return errors.Join(errs...)
+}
+
+// objects are the Docker objects of a task that carry its label
+// (LabelTask): what it created through its gate. Containers, networks and
+// volumes are by ID, images as builtImages has them.
+type objects struct {
+	containers, images, networks, volumes []string
+}
+
+// taskObjects lists the objects of sandbox id. A kind that docker fails to
+// list is left empty and the others are listed; the errors are joined.
+func taskObjects(ctx context.Context, run Runner, id string) (objects, error) {
+	var o objects
+	var errs []error
 	filter := "label=" + LabelTask + "=" + id
-	for _, kind := range []struct{ list, remove []string }{
-		{[]string{"ps", "-aq", "--filter", filter}, []string{"rm", "-f", "-v"}},
-		{[]string{"network", "ls", "-q", "--filter", filter}, []string{"network", "rm"}},
-		{[]string{"volume", "ls", "-q", "--filter", filter}, []string{"volume", "rm", "-f"}},
+	for _, kind := range []struct {
+		list []string
+		to   *[]string
+	}{
+		{[]string{"ps", "-aq", "--filter", filter}, &o.containers},
+		{[]string{"network", "ls", "-q", "--filter", filter}, &o.networks},
+		{[]string{"volume", "ls", "-q", "--filter", filter}, &o.volumes},
 	} {
 		out, err := run(ctx, kind.list...)
 		if err != nil {
 			errs = append(errs, err)
 			continue
 		}
-		if ids := strings.Fields(out); len(ids) > 0 {
-			if _, err := run(ctx, append(kind.remove, ids...)...); err != nil {
-				errs = append(errs, err)
-			}
+		*kind.to = strings.Fields(out)
+	}
+	out, err := run(ctx, "image", "ls", "--no-trunc", "--filter", filter, "--format", "{{.ID}} {{.Repository}}:{{.Tag}}")
+	if err != nil {
+		errs = append(errs, err)
+	} else {
+		o.images = builtImages(out, ComposeProject(id))
+	}
+	return o, errors.Join(errs...)
+}
+
+// builtImages reads out, docker image ls's lines ("<ID> <repository>:<tag>")
+// of the images that carry a task's label, and returns what to remove of
+// them: each tag in the task's namespace ns that a build may make
+// (buildRepo), and the ID of each image with no tag. A tag elsewhere is
+// left: an image built outside the task on one of the task's has its label
+// too. Removing a tag only untags an image that has another.
+func builtImages(out, ns string) []string {
+	var imgs []string
+	for _, line := range strings.Split(out, "\n") {
+		id, ref, _ := strings.Cut(line, " ")
+		i := strings.LastIndexByte(ref, ':')
+		if i < 0 {
+			continue
+		}
+		switch repo, tag := ref[:i], ref[i+1:]; {
+		case tag == "<none>":
+			imgs = append(imgs, id)
+		case buildRepo(ns, repo):
+			imgs = append(imgs, ref)
 		}
 	}
-	return errors.Join(errs...)
+	return imgs
+}
+
+// imageUsers names the containers made from image img or from an image
+// built on it, each with its task if it has a task's label: "container
+// web-1 (task shop-4a2f21), container db"; "" when docker names none.
+func imageUsers(ctx context.Context, run Runner, img string) string {
+	out, err := run(ctx, "ps", "-a", "--filter", "ancestor="+img, "--format", `{{.Names}} {{.Label "`+LabelTask+`"}}`)
+	if err != nil {
+		return ""
+	}
+	var users []string
+	for _, line := range strings.Split(out, "\n") {
+		name, task, _ := strings.Cut(line, " ")
+		if name == "" {
+			continue
+		}
+		if task != "" {
+			name += " (task " + task + ")"
+		}
+		users = append(users, "container "+name)
+	}
+	return strings.Join(users, ", ")
 }
 
 // InstallBin copies the atl binary src to <runDir>/bin/atl unless that copy

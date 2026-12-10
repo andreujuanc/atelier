@@ -88,8 +88,8 @@ container, see [sandbox.md](sandbox.md#project-setup-and-teardown)), remove each
 the task dir (with what atl generated there: `CLAUDE.md`, `.claude/`, and, as far as atl
 wrote them, `AGENTS.md`, its hook definition in `.agents/hooks.json` and the `.atl-ro`
 links), the task's Antigravity config dir (login and conversations), the task's container
-and everything the task created on Docker (containers, networks, volumes), and kill its tmux
-session.
+and everything the task created on Docker (containers, the images it built, networks,
+volumes), and kill its tmux session.
 
 Branches: `atl/<slug>` is deleted only if every commit on it is reachable from another local
 branch or remote-tracking ref (local refs only; no fetch). Otherwise it is kept and

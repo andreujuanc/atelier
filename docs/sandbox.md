@@ -115,10 +115,10 @@ cannot start is a warning, as a failed setup is), for `teardown` on `atl done`/`
 (one that cannot start fails the close; `--force` closes without the teardown). What a script
 leaves running ends when it exits, or when it is interrupted.
 
-At close atl removes the task's containers, networks and volumes: a teardown needs no
-`docker compose down -v`. Scripts that need host tools or credentials (a CLI only the host
-has, your SSH agent, git credentials) do not work with the sandbox on. With `ATL_SANDBOX=off`
-they run on the host, with atl's environment.
+At close atl removes the task's containers, the images it built (pulled images stay),
+networks and volumes: a teardown needs no `docker compose down -v`. Scripts that need host
+tools or credentials (a CLI only the host has, your SSH agent, git credentials) do not work
+with the sandbox on. With `ATL_SANDBOX=off` they run on the host, with atl's environment.
 
 ## Image and tools
 
@@ -228,12 +228,12 @@ The session's start context tells Claude all of this.
 
 | rule | why |
 |---|---|
-| everything the task creates gets label `atelier.task`; it sees, stops and removes only its own containers, networks, volumes | isolation between tasks |
+| everything the task creates gets the task's Docker tag `atelier.task=<id>` (by which atl finds and removes it); it sees, stops and removes only its own containers, networks, volumes | isolation between tasks |
 | bind mounts only from the task dir, or read-only from `[sandbox] mounts` | no host access |
 | a mount of `/var/run/docker.sock` or `/run/atl/docker.sock` (the task's `$DOCKER_HOST`) becomes the gate's socket | testcontainers/localstack stay under the same rules |
 | refused: privileged, host network/PID/IPC, added capabilities, devices, security options (also a build's), other runtimes, volume driver options, log drivers other than `json-file`/`local`/`none`, unknown container settings | each is a way out of the container |
 | images: pull and build allowed, remove refused; build from a remote URL refused; a pull (also `/distribution`) only from an [allowed registry](#registries-tasks-may-pull-from) | images are shared; the daemon fetches from the host's network, with host credentials |
-| a pull or build may not name a tag atl's own containers run from (`atelier-task`, every `atelier-task-<workspace>`, `atelier`, `atelier-base`, the workspace's and every project's image, in any spelling); a build may only tag in the task's namespace (`atl_4a2f21`, `atl_4a2f21-api`, `atl_4a2f21_x`, `atl_4a2f21/x`, with any `:tag`; no registry, no digest: compose's `<project>-<service>` names are in it), nor pull (`--pull`, `--platform`: pull the base image first); builds get the task's label; pulling all tags, tag, import, load, commit refused | a task could swap what later tasks, the assistant and `atl harness login` run, or what a host-side `docker run` or compose project runs (`shop-api`, an unpulled `postgres:16`), or another task's images |
+| a pull or build may not name a tag atl's own containers run from (`atelier-task`, every `atelier-task-<workspace>`, `atelier`, `atelier-base`, the workspace's and every project's image, in any spelling); a build may only tag in the task's namespace (`atl_4a2f21`, `atl_4a2f21-api`, `atl_4a2f21_x`, `atl_4a2f21/x`, with any `:tag`; no registry, no digest: compose's `<project>-<service>` names are in it), nor pull (`--pull`, `--platform`: pull the base image first); builds get the task's label, on every image they commit (each step of each stage: the gate adds it after each `FROM` and at the end of each stage), and the builder's containers are removed even when a build fails; pulling all tags, tag, import, load, commit refused | a task could swap what later tasks, the assistant and `atl harness login` run, or what a host-side `docker run` or compose project runs (`shop-api`, an unpulled `postgres:16`), or another task's images |
 | BuildKit refused (`DOCKER_BUILDKIT=0` is set) | the gate cannot inspect BuildKit sessions |
 | a build's Dockerfile may not have `ONBUILD`, nor `ADD` from a URL or with a variable in a source (use `COPY`, or download in a `RUN` step); it must be a regular file in the context, sent uncompressed or gzipped | the daemon fetches an `ADD` URL from the host's network (its loopback services, a cloud's metadata address) |
 | a build's base images (each `FROM` image, each `COPY --from` that is no earlier stage) must be here already (`docker pull` them first), from an allowed registry, without `ONBUILD` triggers; the daemon gets the Dockerfile naming each by its ID | the builder would pull a missing one from any registry; triggers run in the build, unchecked (an `ADD` URL in one is fetched from the host's network); a tag moved during the build changes nothing |
@@ -241,7 +241,7 @@ The session's start context tells Claude all of this.
 | the task's container is joined to every network the task creates; the task cannot stop, remove, or impersonate (`atl-<slug>-<hash>` names) it | services answer by compose service name |
 | new network and volume names (also a volume a mount names, if it does not exist yet) must be the task's namespace `atl_<6 hex>` or start with it and `_` or `-` (a network may also be a lower-case UUID, as testcontainers names them); so must a `com.docker.compose.project` label; a container name that starts with any `atl_<6 hex>` must be in the task's; a container without that label gets it empty | tasks' compose names do not collide; a task cannot squat another's names, nor plant a network or volume that a compose project on the host would adopt; an image's labels cannot put a container in a host project |
 | form-encoded request bodies refused | Docker would read values the gate did not check |
-| JSON request bodies over 4 MiB refused; build contexts over 4 GiB refused, also a compressed one that is over 4 GiB uncompressed when the gate writes it again to pin its base images | the gate holds them on the host (in memory, in `$TMPDIR`) until the daemon gets them |
+| JSON request bodies over 4 MiB refused; build contexts over 4 GiB refused, also a compressed one that is over 4 GiB uncompressed when the gate writes it again with its Dockerfile rewritten (base images pinned, labels added) | the gate holds them on the host (in memory, in `$TMPDIR`) until the daemon gets them |
 
 The namespace is `atl_` and the hash in the task's container name. atl sets `COMPOSE_PROJECT_NAME` to
 it in the container and in sessions, over a project's `[env]` value (with a warning), so compose names

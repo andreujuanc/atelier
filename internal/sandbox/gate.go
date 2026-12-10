@@ -29,7 +29,7 @@ import (
 
 // Labels the gate puts on Docker objects. Their value is the sandbox ID.
 const (
-	LabelTask  = "atelier.task"  // containers, networks and volumes a task created
+	LabelTask  = "atelier.task"  // containers, networks, volumes and images a task created
 	LabelAgent = "atelier.agent" // the task's own container, created by atl
 )
 
