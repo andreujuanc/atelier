@@ -968,8 +968,9 @@ func plainWord(s string) bool {
 
 // pinBaseImages is the base image pass of a build whose Dockerfile is df,
 // its context in spool (see the top of this file). It returns the context
-// to send instead, with the Dockerfile rewritten, or nil when nothing needs
-// to be (spool is then sent as it is).
+// to send instead, with the Dockerfile rewritten (and labelled:
+// stageLabels), or nil when it has no FROM (spool is then sent as it
+// is).
 func (g *Gate) pinBaseImages(r *http.Request, spool *os.File, df *contextDockerfile) (*os.File, error) {
 	if df == nil {
 		return nil, nil
@@ -992,6 +993,7 @@ func (g *Gate) pinBaseImages(r *http.Request, spool *os.File, df *contextDockerf
 	if err != nil {
 		return nil, err
 	}
+	edits = append(edits, g.stageLabels(rd)...)
 	if len(edits) == 0 {
 		return nil, nil
 	}
@@ -1000,6 +1002,47 @@ func (g *Gate) pinBaseImages(r *http.Request, spool *os.File, df *contextDockerf
 		return nil, err
 	}
 	return rewriteContext(spool, df.path, content)
+}
+
+// stageLabels are the edits that put the task's label, "LABEL
+// atelier.task=<id>", right after each FROM instruction and at the end of
+// each stage but the last (before the next FROM). The builder commits an
+// image for each step, and leaves untagged on the daemon those of a failed
+// build and the last of each stage but the last; it puts the build's
+// labels (buildTags) only on the last stage's image. With these, every
+// image the build commits carries the label (from the FROM on), and each
+// stage's last one carries it whatever LABEL the Dockerfile gives: the
+// task's cleanup finds them by it (Cleanup).
+func (g *Gate) stageLabels(rd *dockerfileReading) []edit {
+	label := "LABEL " + LabelTask + "=" + g.ID + "\n"
+	var edits []edit
+	add := func(at int, text string) {
+		// A stage that is a FROM alone: the label after it ends it too.
+		if n := len(edits); n == 0 || edits[n-1].start != at {
+			edits = append(edits, edit{at, at, text})
+		}
+	}
+	for _, ref := range rd.refs {
+		if ref.copy {
+			continue
+		}
+		if ref.stage > 0 {
+			add(rd.f.offs[ref.line], label)
+		}
+		last := ref.line
+		for last+1 < len(rd.kind) && rd.kind[last+1] == lineCont {
+			last++
+		}
+		switch {
+		case last+1 < len(rd.f.offs):
+			add(rd.f.offs[last+1], label)
+		case bytes.HasSuffix(rd.f.src, []byte("\n")):
+			add(len(rd.f.src), label)
+		default:
+			add(len(rd.f.src), "\n"+label)
+		}
+	}
+	return edits
 }
 
 // edit replaces src[start:end] with text.
@@ -1227,7 +1270,7 @@ func rewriteContext(spool *os.File, dfPath string, content []byte) (*os.File, er
 	fail := func(err error) (*os.File, error) {
 		out.Close()
 		if lw.N < 0 {
-			return nil, contextTooLarge(", uncompressed to pin its base images,")
+			return nil, contextTooLarge(", uncompressed to rewrite its Dockerfile,")
 		}
 		return nil, err
 	}

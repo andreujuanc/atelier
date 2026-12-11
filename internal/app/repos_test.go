@@ -26,7 +26,7 @@ import (
 	"github.com/andreujuanc/atelier/internal/tmux"
 )
 
-// addOneRepo adds r to task ref as atl add does (AddRepos), with
+// addOneRepo adds r to task ref as atl repo add does (AddRepos), with
 // AddOpts.NoFetch noFetch: the error is the call's, else the repo's own
 // failure; the task is the one it returns.
 func addOneRepo(ctx context.Context, a *App, ref string, r RepoArg, noFetch bool) (*model.Task, error) {
@@ -41,7 +41,7 @@ func addOneRepo(ctx context.Context, a *App, ref string, r RepoArg, noFetch bool
 }
 
 // withTaskLocks runs f under task id's lock and launch lock, as AddRepos
-// and RemoveRepos run addRepoLocked and removeRepoLocked.
+// runs addRepoLocked.
 func withTaskLocks(t *testing.T, a *App, id int64, f func()) {
 	t.Helper()
 	ctx := context.Background()
@@ -131,19 +131,10 @@ func TestAddRepoRW(t *testing.T) {
 	ctx := context.Background()
 	e.addRepo(t, "api", "main")
 	e.addRepo(t, "lib", "trunk")
-	e.writeProject(t, "shop", `
-setup = 'echo "$ATL_REPO" >> "$MARKER"'
-[[repos]]
-name = "api"
-[env]
-MARKER = "`+filepath.Join(e.root, "marker")+`"
-`)
+	e.writeProject(t, "shop", "[[repos]]\nname = \"api\"\n")
 	task, err := e.app.NewTask(ctx, NewTaskOpts{Title: "Add things", Project: "shop"})
 	if err != nil {
 		t.Fatal(err)
-	}
-	if got := readFile(t, filepath.Join(e.root, "marker")); got != "api\n" {
-		t.Fatalf("marker after new: %q", got)
 	}
 
 	// --no-fetch: branches from the last fetched origin/trunk, not the new tip.
@@ -172,10 +163,6 @@ MARKER = "`+filepath.Join(e.root, "marker")+`"
 	md := readFile(t, filepath.Join(e.app.Paths.TaskDir(task.Slug), "CLAUDE.md"))
 	if !strings.Contains(md, "**lib** — `"+wt+"` — **rw**") {
 		t.Fatalf("CLAUDE.md lacks lib:\n%s", md)
-	}
-	// setup ran only for the new repo
-	if got := readFile(t, filepath.Join(e.root, "marker")); got != "api\nlib\n" {
-		t.Fatalf("marker after add: %q", got)
 	}
 	out := e.outString()
 	if strings.Contains(out, "fetching") || !strings.Contains(out, "added lib (rw) to "+task.Slug+": worktree at "+wt) {
@@ -311,7 +298,7 @@ func TestAddRepoRefusals(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.app.Done(ctx, closed.Slug, false); err != nil {
+	if err := e.app.setStatus(ctx, closed.Slug, model.StatusDone, false); err != nil {
 		t.Fatal(err)
 	}
 	cases := []struct {
@@ -469,13 +456,13 @@ func TestAddRepoRollback(t *testing.T) {
 }
 
 // ExactRepos: the project's repos are not merged in (the TUI picker may
-// have deselected some), but the project still applies (setup, env).
+// have deselected some), but the task still belongs to the project.
 func TestNewTaskExactRepos(t *testing.T) {
 	e := newTaskEnv(t)
 	ctx := context.Background()
 	e.addRepo(t, "api", "main")
 	e.addRepo(t, "lib", "main")
-	e.writeProject(t, "shop", "setup = 'touch setup.ran'\n[[repos]]\nname = \"api\"\n[[repos]]\nname = \"lib\"\n")
+	e.writeProject(t, "shop", "[[repos]]\nname = \"api\"\n[[repos]]\nname = \"lib\"\n")
 	task, err := e.app.NewTask(ctx, NewTaskOpts{Title: "exact", Project: "shop", NoFetch: true, ExactRepos: true,
 		Repos: []RepoArg{{"lib", model.ModeRW}}})
 	if err != nil {
@@ -483,9 +470,6 @@ func TestNewTaskExactRepos(t *testing.T) {
 	}
 	if len(task.Repos) != 1 || task.Repos[0].Name != "lib" || task.Project != "shop" {
 		t.Fatalf("task %+v", task)
-	}
-	if !exists(filepath.Join(e.app.Paths.WorktreePath(task.Slug, "lib"), "setup.ran")) {
-		t.Fatal("project setup did not run")
 	}
 	if _, err := e.app.NewTask(ctx, NewTaskOpts{Title: "x", Project: "nope", ExactRepos: true,
 		Repos: []RepoArg{{"lib", model.ModeRO}}}); err == nil || !strings.Contains(err.Error(), "not found") {
@@ -700,7 +684,7 @@ func TestDoneWaitsForAddRepo(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() {
-		_, err := e.app.Done(ctx, task.Slug, false)
+		err := e.app.setStatus(ctx, task.Slug, model.StatusDone, false)
 		done <- err
 	}()
 	select {
@@ -841,9 +825,9 @@ func TestConcurrentNewSameTitle(t *testing.T) {
 	}
 }
 
-// TestConcurrentRenameAndDone: renames racing done never leave a CLAUDE.md
+// TestConcurrentRenameAndClose: renames racing a close never leave a CLAUDE.md
 // (or task dir) behind the closed task, and every rename sticks.
-func TestConcurrentRenameAndDone(t *testing.T) {
+func TestConcurrentRenameAndClose(t *testing.T) {
 	for round := 0; round < 3; round++ {
 		e := newTaskEnv(t)
 		ctx := context.Background()
@@ -868,7 +852,7 @@ func TestConcurrentRenameAndDone(t *testing.T) {
 				}
 			}
 		}()
-		if _, err := e.app.Done(ctx, tk.Slug, false); err != nil {
+		if err := e.app.setStatus(ctx, tk.Slug, model.StatusDone, false); err != nil {
 			t.Fatal(err)
 		}
 		wg.Wait()

@@ -351,19 +351,13 @@ func IsRepo(ctx context.Context, path string) bool {
 	return err == nil && top != "" && samePath(top, path)
 }
 
-// ErrNoGitLink is the error of CheckWorktree for a directory with no .git
-// in it: a worktree whose removal stopped part way (its .git goes last, see
-// RemoveWorktree, but it can be deleted by hand), or never one at all.
-var ErrNoGitLink = errors.New("it has no .git")
-
 // CheckWorktree returns nil if path is a worktree of the canonical clone
 // repo: a directory (not a symlink to one) that is the top of a work tree
 // whose common git dir is repo's .git. A sandboxed task can replace its
 // worktree with a symlink, or point the worktree's .git file at another
 // repo's git dir, to make git that atl runs there (with the user's
 // credentials, for a push or fetch) act on another repo. A missing path is
-// an error that satisfies errors.Is(err, fs.ErrNotExist); a directory with
-// no .git in it, one that satisfies errors.Is(err, ErrNoGitLink).
+// an error that satisfies errors.Is(err, fs.ErrNotExist).
 func CheckWorktree(ctx context.Context, path, repo string) error {
 	fi, err := os.Lstat(path)
 	if err != nil {
@@ -378,7 +372,7 @@ func CheckWorktree(ctx context.Context, path, repo string) error {
 	}
 	// Without a .git, git would look for a repo in the directories above.
 	if _, err := os.Lstat(filepath.Join(path, ".git")); errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("%s is not a worktree of %s: %w", path, repo, ErrNoGitLink)
+		return fmt.Errorf("%s is not a worktree of %s: it has no .git", path, repo)
 	}
 	common, top, err := commonDirAndTop(ctx, path)
 	if err != nil {
@@ -514,8 +508,9 @@ func RevParse(ctx context.Context, repo, rev string) (string, error) {
 	return run(ctx, repo, "rev-parse", "--verify", rev+"^{commit}")
 }
 
-// AddWorktree creates a new worktree at path on a new branch starting at startPoint.
-// A relative path is resolved against the current directory, not repo.
+// AddWorktree creates a new worktree at path on a new branch starting at
+// startPoint, locked with reason lock (see LockWorktree). A relative path
+// is resolved against the current directory, not repo.
 //
 // The checkout runs the filters .gitattributes and the config name, and the
 // config's are the task's: it is refused while the repo's own config has
@@ -523,8 +518,8 @@ func RevParse(ctx context.Context, repo, rev string) (string, error) {
 // reads the repo's config itself and downloads: its credential helpers,
 // askpass and ssh command are the user's own here (as for a push), and the
 // LFS server must be the pinned origin's (see lfsHazards).
-func AddWorktree(ctx context.Context, repo, path, branch, startPoint string, origin Origin) error {
-	return addWorktree(ctx, repo, path, branch, origin, func(cfg []string) error {
+func AddWorktree(ctx context.Context, repo, path, branch, startPoint string, origin Origin, lock string) error {
+	return addWorktree(ctx, repo, path, branch, origin, lock, func(cfg []string) error {
 		// As `git worktree add -b` does it.
 		_, err := run(ctx, repo, append(cfg, "branch", "--quiet", branch, startPoint)...)
 		return err
@@ -532,32 +527,44 @@ func AddWorktree(ctx context.Context, repo, path, branch, startPoint string, ori
 }
 
 // AddBranchWorktree creates a new worktree at path on the existing local
-// branch, with the checks of AddWorktree. A branch that another worktree
-// has checked out, or is rebasing or bisecting, is refused, as git does.
-func AddBranchWorktree(ctx context.Context, repo, path, branch string, origin Origin) error {
-	return addWorktree(ctx, repo, path, branch, origin, func([]string) error {
-		inUse := func() error {
-			return &Error{Args: []string{"worktree", "add", path, branch}, ExitCode: 128,
-				Stderr: fmt.Sprintf("fatal: '%s' is already used by a worktree", branch)}
+// branch, with the checks of AddWorktree, locked with reason lock. A
+// branch that another worktree has checked out, or is rebasing or
+// bisecting, is refused, as git does.
+func AddBranchWorktree(ctx context.Context, repo, path, branch string, origin Origin, lock string) error {
+	return addWorktree(ctx, repo, path, branch, origin, lock, func([]string) error {
+		return checkBranchFree(ctx, repo, path, branch)
+	})
+}
+
+// checkBranchFree refuses branch, as git does, while a worktree of repo
+// other than the one at path has it checked out, or is rebasing or
+// bisecting it.
+func checkBranchFree(ctx context.Context, repo, path, branch string) error {
+	inUse := func() error {
+		return &Error{Args: []string{"worktree", "add", path, branch}, ExitCode: 128,
+			Stderr: fmt.Sprintf("fatal: '%s' is already used by a worktree", branch)}
+	}
+	out, err := run(ctx, repo, "worktree", "list", "--porcelain", "-z")
+	if err != nil {
+		return err
+	}
+	var at string
+	for _, f := range strings.Split(out, "\x00") {
+		if p, ok := strings.CutPrefix(f, "worktree "); ok {
+			at = p
 		}
-		out, err := run(ctx, repo, "worktree", "list", "--porcelain", "-z")
-		if err != nil {
-			return err
-		}
-		for _, f := range strings.Split(out, "\x00") {
-			if f == "branch refs/heads/"+branch {
-				return inUse()
-			}
-		}
-		busy, err := rebasingOrBisecting(repo, branch)
-		if err != nil {
-			return err
-		}
-		if busy {
+		if f == "branch refs/heads/"+branch && !samePath(at, path) {
 			return inUse()
 		}
-		return nil
-	})
+	}
+	busy, err := rebasingOrBisecting(repo, branch)
+	if err != nil {
+		return err
+	}
+	if busy {
+		return inUse()
+	}
+	return nil
 }
 
 // rebasingOrBisecting reports whether a worktree of repo (its main one or
@@ -599,8 +606,9 @@ func rebasingOrBisecting(repo, branch string) (bool, error) {
 // after the checks of AddWorktree and once branch (made ready by the
 // caller's) can be checked out: it makes the worktree dir, registers it in
 // repo (<repo>/.git/worktrees/<id>: gitdir, commondir, HEAD, and for a
-// reftable repo the worktree's own ref store; locked while it is made) and
-// checks out there the commit branch names (see checkout).
+// reftable repo the worktree's own ref store; locked while it is made),
+// checks out there the commit branch names (see checkout) and locks it
+// with reason lock.
 //
 // git worktree add is not run: when it fails after it made the
 // registration dir, it deletes that dir and the worktree by path (an lstat,
@@ -611,7 +619,7 @@ func rebasingOrBisecting(repo, branch string) (bool, error) {
 // Here the registration is made, and a failed add undone, through file
 // descriptors (package nofollow, RemoveWorktree); a worktree dir that was
 // there (empty) is kept, emptied.
-func addWorktree(ctx context.Context, repo, path, branch string, origin Origin, prepare func(cfg []string) error) error {
+func addWorktree(ctx context.Context, repo, path, branch string, origin Origin, lock string, prepare func(cfg []string) error) error {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return fmt.Errorf("add worktree %s: %w", path, err)
@@ -639,8 +647,7 @@ func addWorktree(ctx context.Context, repo, path, branch string, origin Origin, 
 	if err := prepare(cfg); err != nil {
 		return err
 	}
-	ref := "refs/heads/" + branch
-	commit, reftable, err := branchCommit(ctx, repo, ref)
+	commit, reftable, err := branchCommit(ctx, repo, "refs/heads/"+branch)
 	if err != nil {
 		return err
 	}
@@ -653,21 +660,14 @@ func addWorktree(ctx context.Context, repo, path, branch string, origin Origin, 
 	} else if !errors.Is(err, os.ErrExist) {
 		return fmt.Errorf("add worktree %s: %w", abs, err)
 	}
-	id, err := register(gitDir, abs, branch, reftable)
-	if err == nil {
-		err = linkWorktree(gitDir, abs, id)
-	}
-	if err == nil && reftable {
-		// Into the worktree's own (reftable) ref store; no program runs.
-		_, err = run(ctx, abs, "symbolic-ref", "HEAD", ref)
-	}
+	id, err := register(ctx, gitDir, abs, branch, reftable)
 	if err == nil {
 		err = checkout(ctx, repo, abs, commit, origin, cfg, func(index []byte) error {
 			return gitDir.WriteFile("worktrees/"+id+"/index", index, 0o644)
 		})
 	}
 	if err == nil {
-		err = gitDir.Remove("worktrees/" + id + "/locked")
+		err = gitDir.WriteFile("worktrees/"+id+"/locked", []byte(lock+"\n"), 0o644)
 	}
 	if err != nil {
 		// Undone as git would, without following a symlink: the
@@ -795,13 +795,15 @@ func usesReftable(ctx context.Context, repo string) (bool, error) {
 	return out == "reftable", nil
 }
 
-// register makes the registration of a new worktree at path, on branch, in
-// gitDir (a repo's own git dir): worktrees/<id>, id the first free of
-// path's base name, and that name with 1, 2, ... after it, as git names
-// it. It is locked ("initializing") until the worktree is checked out. In
-// a reftable repo the worktree gets its own empty ref store, laid out as
-// git lays it out (HEAD and refs/heads stubs), HEAD set afterwards.
-func register(gitDir *nofollow.Dir, path, branch string, reftable bool) (id string, err error) {
+// register makes the registration of a new worktree at path (an existing
+// directory), on branch, in gitDir (a repo's own git dir): worktrees/<id>,
+// id the first free of path's base name, and that name with 1, 2, ...
+// after it, as git names it; then the worktree's .git points there
+// (linkWorktree). It is locked ("initializing") until the caller has the
+// worktree ready. In a reftable repo the worktree gets its own ref store,
+// laid out as git lays it out (HEAD and refs/heads stubs), its HEAD set
+// once linked. It returns id even when it fails after making it.
+func register(ctx context.Context, gitDir *nofollow.Dir, path, branch string, reftable bool) (id string, err error) {
 	if err := gitDir.MkdirAll("worktrees", 0o755); err != nil {
 		return "", fmt.Errorf("add worktree %s: %w", path, err)
 	}
@@ -850,6 +852,15 @@ func register(gitDir *nofollow.Dir, path, branch string, reftable bool) (id stri
 			return id, fmt.Errorf("add worktree %s: %w", path, err)
 		}
 	}
+	if err := linkWorktree(gitDir, path, id); err != nil {
+		return id, err
+	}
+	if reftable {
+		// Into the worktree's own (reftable) ref store; no program runs.
+		if _, err := run(ctx, path, "symbolic-ref", "HEAD", "refs/heads/"+branch); err != nil {
+			return id, err
+		}
+	}
 	return id, nil
 }
 
@@ -881,8 +892,9 @@ func linkWorktree(gitDir *nofollow.Dir, path, id string) error {
 // reads files through the repo's filters, so it is IsDirty's instead. A
 // locked worktree is removed too, after the same checks, and so is a
 // missing one's registration (git worktree prune would keep it): atl
-// removes only its tasks' own worktrees, and a git killed while it added
-// one leaves it locked ("initializing"), its branch taken.
+// removes only its tasks' own worktrees, which it locks (AddWorktree,
+// LockWorktree), and a git killed while it added one leaves it locked
+// ("initializing"), its branch taken.
 //
 // git deletes nothing here: `git worktree remove` and `git worktree prune`
 // delete a directory by path, an lstat and then an opendir per entry, and
@@ -926,103 +938,6 @@ func RemoveWorktree(ctx context.Context, repo, path string, force bool) error {
 		}
 	}
 	return unregister(gitDir, path, ids)
-}
-
-// RemoveLeftover removes what is left at path of a worktree of repo whose
-// .git is gone (ErrNoGitLink): repo's registrations of a worktree at path,
-// as `git worktree prune` would, and, with all, the directory and what is
-// in it. Nothing in it is run, and no symlink is followed.
-func RemoveLeftover(repo, path string, all bool) error {
-	path, err := filepath.Abs(path)
-	if err != nil {
-		return fmt.Errorf("remove worktree: %w", err)
-	}
-	gitDir, err := nofollow.Open(filepath.Join(repo, ".git"))
-	if err != nil {
-		return fmt.Errorf("remove worktree %s: %w", path, err)
-	}
-	defer gitDir.Close()
-	ids, err := worktreeIDs(gitDir, path)
-	if err != nil {
-		return fmt.Errorf("remove worktree %s: %w", path, err)
-	}
-	if err := unregister(gitDir, path, ids); err != nil {
-		return err
-	}
-	if all {
-		if err := removeDir(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("remove %s: %w", path, err)
-		}
-	}
-	return nil
-}
-
-// LeftoverOrphanCommits is OrphanCommits for what is left at path of a
-// worktree of repo whose .git is gone (ErrNoGitLink): the registrations of
-// it in repo still hold its HEAD, which RemoveLeftover deletes. Each HEAD
-// is read as data; one on a branch loses nothing (the branch stays), a
-// detached one (a commit, as during a rebase) is counted in repo, as
-// OrphanCommits counts. git runs in repo only, never with a registration
-// as its git dir. A HEAD that is neither is an error, as is a commit that
-// repo does not have: what is in it cannot be told. It returns the count
-// and the detached HEADs.
-func LeftoverOrphanCommits(ctx context.Context, repo, path string) (n int, detached []string, err error) {
-	path, err = filepath.Abs(path)
-	if err != nil {
-		return 0, nil, err
-	}
-	gitDir, err := nofollow.Open(filepath.Join(repo, ".git"))
-	if err != nil {
-		return 0, nil, err
-	}
-	defer gitDir.Close()
-	ids, err := worktreeIDs(gitDir, path)
-	if err != nil {
-		return 0, nil, err
-	}
-	for _, id := range ids {
-		data, err := gitDir.ReadFile("worktrees/"+id+"/HEAD", 4<<10)
-		if err != nil {
-			return 0, nil, fmt.Errorf("HEAD of worktree %s: %w", path, err)
-		}
-		head := strings.TrimSpace(string(data))
-		switch {
-		case strings.HasPrefix(head, "ref: refs/"):
-		case isObjectID(head):
-			detached = append(detached, head)
-		default:
-			return 0, nil, fmt.Errorf("HEAD of worktree %s: unexpected %q", path, head)
-		}
-	}
-	if len(detached) == 0 {
-		return 0, nil, nil
-	}
-	// Each must be a commit of repo's: rev-list would count a missing one
-	// as nothing to lose only with --ignore-missing, which is not passed.
-	args := append([]string{"rev-list", "--count"}, detached...)
-	out, err := run(ctx, repo, append(args, "--not", "--branches", "--remotes", "--tags")...)
-	if err != nil {
-		return 0, nil, err
-	}
-	n, err = strconv.Atoi(out)
-	if err != nil {
-		return 0, nil, fmt.Errorf("git rev-list: unexpected output %q", out)
-	}
-	return n, detached, nil
-}
-
-// isObjectID reports whether s is a full object name (SHA-1 or SHA-256),
-// lowercase hex.
-func isObjectID(s string) bool {
-	if len(s) != 40 && len(s) != 64 {
-		return false
-	}
-	for _, c := range s {
-		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return false
-		}
-	}
-	return true
 }
 
 // unregister removes the entries ids of gitDir's worktrees/: the
@@ -1244,12 +1159,79 @@ func UniqueCommitsAt(ctx context.Context, repo, branch, tip string) (int, error)
 	return n, nil
 }
 
-// OrphanCommits returns the number of commits reachable from the
-// worktree's HEAD that no branch, remote-tracking ref or tag reaches: commits
-// made on a detached HEAD (or during a stopped rebase) that removing the
-// worktree would make unreachable. It only looks at local refs (no fetch).
+// OrphanCommits returns the number of commits that removing the worktree
+// would lose. In the worktree: those reachable from its HEAD that no
+// branch, remote-tracking ref or tag reaches (made on a detached HEAD, or
+// during a stopped rebase). In each checked-out submodule, nested ones
+// too, whose repo goes with the worktree: those reachable from its HEAD or
+// its branches that neither its remote-tracking refs nor the commit the
+// worktree's index records for it reach; one whose repo git cannot read
+// counts as one, as IsDirty counts it as a change. It only looks at local
+// refs (no fetch).
 func OrphanCommits(ctx context.Context, worktree string) (int, error) {
-	out, err := run(ctx, worktree, "rev-list", "--count", "HEAD", "--not", "--branches", "--remotes", "--tags")
+	n, err := countCommits(ctx, worktree, "HEAD", "--not", "--branches", "--remotes", "--tags")
+	if err != nil {
+		return 0, err
+	}
+	m, err := submoduleOrphans(ctx, worktree, 0)
+	return n + m, err
+}
+
+// submoduleOrphans is OrphanCommits' count for the checked-out submodules
+// of worktree (one with a .git, looked up with no symlink followed), at
+// depth depth of nesting.
+func submoduleOrphans(ctx context.Context, worktree string, depth int) (int, error) {
+	if depth >= maxSubmoduleDepth {
+		return 0, nil
+	}
+	type gitlink struct{ path, oid string }
+	var links []gitlink
+	err := eachEntry(ctx, worktree, []string{"ls-files", "-z", "--stage"}, func(e string) bool {
+		// <mode> SP <oid> SP <stage> TAB <path>
+		meta, path, ok := strings.Cut(e, "\t")
+		if f := strings.Fields(meta); ok && len(f) == 3 && f[0] == "160000" {
+			links = append(links, gitlink{path, f[1]})
+		}
+		return true
+	})
+	if err != nil || len(links) == 0 {
+		return 0, err
+	}
+	d, err := nofollow.Open(worktree)
+	if err != nil {
+		return 0, err
+	}
+	defer d.Close()
+	n := 0
+	for _, l := range links {
+		if _, err := d.Lstat(l.path + "/.git"); err != nil {
+			continue // not checked out
+		}
+		path := filepath.Join(worktree, filepath.FromSlash(l.path))
+		if _, top, err := commonDirAndTop(ctx, path); err != nil || !samePath(top, path) {
+			n++ // a repo git cannot read (or not its own): what it had cannot be told
+			continue
+		}
+		args := []string{"HEAD", "--branches", "--not", "--remotes"}
+		if _, err := run(ctx, path, "rev-parse", "--verify", "--quiet", l.oid+"^{commit}"); err == nil {
+			args = append(args, l.oid)
+		}
+		c, err := countCommits(ctx, path, args...)
+		if err != nil {
+			return 0, fmt.Errorf("submodule %s: %w", l.path, err)
+		}
+		m, err := submoduleOrphans(ctx, path, depth+1)
+		if err != nil {
+			return 0, fmt.Errorf("submodule %s: %w", l.path, err)
+		}
+		n += c + m
+	}
+	return n, nil
+}
+
+// countCommits is `git rev-list --count` of revs in dir.
+func countCommits(ctx context.Context, dir string, revs ...string) (int, error) {
+	out, err := run(ctx, dir, append([]string{"rev-list", "--count"}, revs...)...)
 	if err != nil {
 		return 0, err
 	}
@@ -1262,15 +1244,7 @@ func OrphanCommits(ctx context.Context, worktree string) (int, error) {
 
 // CommitsAhead returns the number of commits in HEAD that are not in base.
 func CommitsAhead(ctx context.Context, worktree, base string) (int, error) {
-	out, err := run(ctx, worktree, "rev-list", "--count", base+"..HEAD")
-	if err != nil {
-		return 0, err
-	}
-	n, err := strconv.Atoi(out)
-	if err != nil {
-		return 0, fmt.Errorf("git rev-list: unexpected output %q", out)
-	}
-	return n, nil
+	return countCommits(ctx, worktree, base+"..HEAD")
 }
 
 // Diff streams `git diff base` (committed and uncommitted tracked changes

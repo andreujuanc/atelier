@@ -75,34 +75,10 @@ func TestWriteAgyHooks(t *testing.T) {
 		t.Errorf("backup %q", bak)
 	}
 
-	// Removal keeps the user's definitions; with only atelier's, the file
-	// and the dir go.
-	if err := os.WriteFile(file, []byte(mine), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := RemoveAgyHooks(dir); err != nil {
-		t.Fatal(err)
-	}
-	if data, _ := os.ReadFile(file); strings.Contains(string(data), "atelier") || !strings.Contains(string(data), "lint.sh") {
-		t.Errorf("after removal: %s", data)
-	}
-	if err := WriteAgyHooks(dir, "/atl"); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(file, []byte(`{"atelier":{}}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := RemoveAgyHooks(dir); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(filepath.Join(dir, ".agents")); !os.IsNotExist(err) {
-		t.Errorf(".agents left: %v", err)
-	}
-	if err := RemoveAgyHooks(dir); err != nil {
-		t.Errorf("removal without the file: %v", err)
-	}
-
 	// A symlinked .agents is not written through.
+	if err := os.RemoveAll(filepath.Join(dir, ".agents")); err != nil {
+		t.Fatal(err)
+	}
 	outside := t.TempDir()
 	if err := os.Symlink(outside, filepath.Join(dir, ".agents")); err != nil {
 		t.Fatal(err)
@@ -112,28 +88,6 @@ func TestWriteAgyHooks(t *testing.T) {
 	}
 	if entries, _ := os.ReadDir(outside); len(entries) != 0 {
 		t.Errorf("wrote outside: %v", entries)
-	}
-}
-
-// TestRemoveAgyHooksLeavesUsersFile: a hooks.json without atelier's
-// definition, or one that is not JSON, is the user's: closing the task
-// leaves it byte for byte (not re-encoded, not removed).
-func TestRemoveAgyHooksLeavesUsersFile(t *testing.T) {
-	for _, content := range []string{`{"mine": {"Stop": []}}`, `{not json`} {
-		dir := t.TempDir()
-		if err := os.MkdirAll(filepath.Join(dir, ".agents"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		file := filepath.Join(dir, ".agents", "hooks.json")
-		if err := os.WriteFile(file, []byte(content), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if err := RemoveAgyHooks(dir); err != nil {
-			t.Fatal(err)
-		}
-		if got, err := os.ReadFile(file); err != nil || string(got) != content {
-			t.Errorf("%s: now %q, %v", content, got, err)
-		}
 	}
 }
 

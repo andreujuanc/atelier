@@ -24,11 +24,12 @@ func rmCalls(fb *fakeBackend) [][]any {
 	return out
 }
 
-// callNames is the names of fb's AddRepos and RemoveRepos calls, in order.
-func callNames(fb *fakeBackend) []string {
+// callNames is the names of the AddRepos, PlanRemove and RemoveRepos calls
+// of calls, in order.
+func callNames(calls []call) []string {
 	var out []string
-	for _, c := range fb.calls {
-		if c.name == "AddRepos" || c.name == "RemoveRepos" {
+	for _, c := range calls {
+		if c.name == "AddRepos" || c.name == "PlanRemove" || c.name == "RemoveRepos" {
 			out = append(out, c.name)
 		}
 	}
@@ -69,85 +70,78 @@ func TestPickerRemoveRO(t *testing.T) {
 	}
 }
 
-// Removing an rw repo asks first, in the done/cancel dialog: which worktree
-// and branch go. A refusal for uncommitted changes asks again (now
-// forcing); one for commits is only shown.
+// Removing an rw repo asks first, in the status dialog's way: what each
+// rw repo loses, enter confirms; with work lost, the "Delete these
+// changes" box, and confirming forces. A refusal is shown.
 func TestPickerRemoveRWConfirm(t *testing.T) {
-	const dirtyErr = "task beta has uncommitted changes in api; commit or stash them, or use --force to discard"
-	refuse := ""
 	fb := &fakeBackend{tasks: sampleTasks(), repos: []string{"api", "docs", "lib", "web"}}
-	fb.rmErr = func(name string, force bool) error {
-		switch {
-		case refuse == "dirty" && !force:
-			return errors.New(dirtyErr)
-		case refuse == "unpushed":
-			return errors.New("task beta: repo api: branch atl/beta has 1 commit(s) that no other branch or remote-tracking ref has; push them first")
-		}
-		return nil
-	}
 	m, _ := newTest(t, fb)
 	key(m, "a")
 	pickSpace(t, m, "api")
 	key(m, "enter")
 	v := plainView(m)
-	for _, want := range []string{"Remove repo", "Remove api(rw) from beta?", "deletes its worktree", "/tasks/beta/api",
-		"branch atl/beta", "[ ] Remove it"} {
+	for _, want := range []string{"Remove repo", `Remove api from "Title of beta"?`, "• delete the worktree and branch atl/beta of api",
+		"api  nothing uncommitted or unpushed", "enter confirm"} {
 		if !strings.Contains(v, want) {
 			t.Fatalf("dialog lacks %q:\n%s", want, v)
 		}
 	}
-	if m.mode != modeConfirm || strings.Contains(v, dirtyLine) {
-		t.Fatalf("mode %d\n%s", m.mode, v)
-	}
-	key(m, "enter")
-	if len(rmCalls(fb)) != 0 || !strings.Contains(plainView(m), "Tick the box") {
-		t.Fatal("removed without the box ticked")
+	if m.mode != modeConfirm || strings.Contains(v, lossLine) || strings.Contains(v, "[ ]") || len(rmCalls(fb)) != 0 {
+		t.Fatalf("clean dialog: mode %d\n%s", m.mode, v)
 	}
 	key(m, "esc")
 	if len(rmCalls(fb)) != 0 || m.mode != modeNormal || m.status != "remove from beta aborted; nothing changed" {
 		t.Fatalf("esc: mode %d status %q", m.mode, m.status)
 	}
-
-	refuse = "dirty"
 	key(m, "a")
 	pickSpace(t, m, "api")
 	key(m, "enter")
-	key(m, " ")
 	key(m, "enter")
-	// Refused for uncommitted changes: asked again, saying they go.
-	v = plainView(m)
-	if calls := rmCalls(fb); len(calls) != 1 || calls[0][2] != false || calls[0][3] != false {
-		t.Fatalf("calls %v", calls)
-	}
-	if m.mode != modeConfirm || !m.confirm.dirty || m.confirm.ticked || m.confirm.rm == nil ||
-		!strings.Contains(v, dirtyLine) || !strings.Contains(v, "uncommitted changes in api") {
-		t.Fatalf("refusal did not ask again: mode %d\n%s", m.mode, v)
-	}
-	key(m, " ")
-	key(m, "enter")
-	if calls := rmCalls(fb); len(calls) != 2 || calls[1][2] != true || calls[1][3] != false {
-		t.Fatalf("not forced: %v", calls)
-	}
-	if m.mode != modeNormal || m.statusErr || m.status != "removed api(rw) from beta" {
-		t.Fatalf("mode %d status %q", m.mode, m.status)
+	if calls := rmCalls(fb); len(calls) != 1 || calls[0][2] != false || m.mode != modeNormal || m.status != "removed api(rw) from beta" {
+		t.Fatalf("clean: calls %v, mode %d, status %q", calls, m.mode, m.status)
 	}
 
-	// A refusal for commits: shown, never offered a force.
+	// Work lost: the box, then a forced removal.
 	fb.tasks[1].Task.Repos = append(fb.tasks[1].Task.Repos, model.TaskRepo{Name: "api", Mode: model.ModeRW})
+	fb.losses = []app.RepoLoss{{Repo: "api", Uncommitted: 1, Unpushed: 2}}
 	drain(m, m.reload())
-	refuse = "unpushed"
+	key(m, "a")
+	pickSpace(t, m, "api")
+	key(m, "enter")
+	v = plainView(m)
+	for _, want := range []string{"api  1 uncommitted file · 2 unpushed commits", lossLine, "[ ] Delete these changes"} {
+		if !strings.Contains(v, want) {
+			t.Fatalf("dialog lacks %q:\n%s", want, v)
+		}
+	}
+	key(m, "enter")
+	if len(rmCalls(fb)) != 1 || !strings.Contains(plainView(m), "Tick the box") {
+		t.Fatal("removed without the box ticked")
+	}
+	key(m, " ")
+	key(m, "enter")
+	if calls := rmCalls(fb); len(calls) != 2 || calls[1][2] != true || calls[1][3] != false || m.status != "removed api(rw) from beta" {
+		t.Fatalf("not forced: %v, status %q", calls, m.status)
+	}
+
+	// A refusal (more work than the dialog showed): shown.
+	fb.tasks[1].Task.Repos = append(fb.tasks[1].Task.Repos, model.TaskRepo{Name: "api", Mode: model.ModeRW})
+	fb.rmErr = errors.New("task beta: api: 2 uncommitted files · 2 unpushed commits (confirmed: 1 uncommitted file · 2 unpushed commits); nothing was removed")
+	drain(m, m.reload())
 	key(m, "a")
 	pickSpace(t, m, "api")
 	key(m, "enter")
 	key(m, " ")
 	key(m, "enter")
-	if m.mode != modeNormal || m.confirm != nil || !m.statusErr || !strings.Contains(m.status, "no other branch") {
-		t.Fatalf("unpushed: mode %d status %q", m.mode, m.status)
+	if m.mode != modeNormal || !m.statusErr || m.status != "remove: "+fb.rmErr.Error() {
+		t.Fatalf("refused: mode %d status %q", m.mode, m.status)
 	}
 }
 
-// Adds and removals together: one confirm (an rw repo goes), then
-// AddRepos, then RemoveRepos with every name; a failed add removes nothing.
+// Adds and removals together: the removal is planned, the adds counted
+// as repos left, and asked (an rw repo goes) before anything changes;
+// confirmed, the adds run (AddRepos), then RemoveRepos with every name; a
+// failed add removes nothing.
 func TestPickerAddAndRemove(t *testing.T) {
 	fb := &fakeBackend{tasks: sampleTasks(), repos: []string{"api", "docs", "lib", "web"}, addRestart: 1,
 		addErr: map[string]error{"web": errors.New("repo web: boom")}}
@@ -158,19 +152,18 @@ func TestPickerAddAndRemove(t *testing.T) {
 	pickSpace(t, m, "docs") // upgrade
 	key(m, " ")             // docs: remove
 	key(m, "enter")
-	v := plainView(m)
-	for _, want := range []string{"Remove repos", "Remove api(rw) docs(ro) from beta?", "First lib(rw) is added.",
-		"/tasks/beta/api", "docs: nothing on disk is deleted", "[ ] Remove them"} {
-		if !strings.Contains(v, want) {
-			t.Fatalf("dialog lacks %q:\n%s", want, v)
-		}
+	if got := callNames(fb.calls); !reflect.DeepEqual(got, []string{"PlanRemove"}) || m.mode != modeConfirm ||
+		!strings.Contains(plainView(m), `Remove api, docs from "Title of beta"?`) || !strings.Contains(plainView(m), "• first add lib(rw)") {
+		t.Fatalf("calls %v, mode %d\n%s", got, m.mode, plainView(m))
 	}
-	key(m, " ")
+	if c := fb.calls[len(fb.calls)-1]; c.args[2] != 1 {
+		t.Fatalf("PlanRemove adding = %v, want 1", c.args[2])
+	}
 	key(m, "enter")
-	if got := callNames(fb); !reflect.DeepEqual(got, []string{"AddRepos", "RemoveRepos"}) {
+	if got := callNames(fb.calls); !reflect.DeepEqual(got, []string{"PlanRemove", "AddRepos", "RemoveRepos"}) {
 		t.Fatalf("calls %v", got)
 	}
-	if calls := rmCalls(fb); !reflect.DeepEqual(calls[0][1], []string{"api", "docs"}) {
+	if calls := rmCalls(fb); len(calls) != 1 || !reflect.DeepEqual(calls[0][1], []string{"api", "docs"}) {
 		t.Fatalf("remove call %v", calls)
 	}
 	if m.mode != modeNormal || m.statusErr || m.status != "added lib(rw), removed api(rw) docs(ro) in beta; restarted 1 session(s)" {
@@ -178,24 +171,21 @@ func TestPickerAddAndRemove(t *testing.T) {
 	}
 
 	// The add fails: nothing is removed.
-	n := len(rmCalls(fb))
+	n := len(fb.calls)
 	key(m, "a")
 	pickSpace(t, m, "web")
 	pickSpace(t, m, "lib") // lib (rw, now in the task): remove
 	key(m, "enter")
-	if m.mode != modeConfirm {
-		t.Fatalf("rw removal did not ask: mode %d", m.mode)
-	}
-	key(m, " ")
-	key(m, "enter")
-	if len(rmCalls(fb)) != n || !m.statusErr || !strings.Contains(m.status, "failed: web: repo web: boom") ||
-		!strings.HasSuffix(m.status, "nothing removed") {
-		t.Fatalf("status %q, %d removals", m.status, len(rmCalls(fb))-n)
+	key(m, "enter") // confirm
+	if got := callNames(fb.calls[n:]); !reflect.DeepEqual(got, []string{"PlanRemove", "AddRepos"}) || !m.statusErr ||
+		!strings.Contains(m.status, "failed: web: repo web: boom") || !strings.HasSuffix(m.status, "nothing removed") {
+		t.Fatalf("status %q, calls %v", m.status, got)
 	}
 }
 
 // Removing every repo of the task is refused in the picker (it stays
-// open); adding another repo in the same enter makes it fine.
+// open); adding another repo in the same enter makes it fine, and esc in
+// its dialog changes nothing: no add, no removal.
 func TestPickerRemoveLastRepo(t *testing.T) {
 	fb := &fakeBackend{tasks: sampleTasks(), repos: []string{"api", "docs", "lib", "web"}}
 	m, _ := newTest(t, fb)
@@ -205,16 +195,16 @@ func TestPickerRemoveLastRepo(t *testing.T) {
 	key(m, " ") // docs: remove
 	key(m, "enter")
 	if m.mode != modePicker || !m.statusErr || !strings.Contains(m.status, "would have no repo left") ||
-		!strings.Contains(plainView(m), "a task keeps at least one repo") || fb.count("AddRepos")+fb.count("RemoveRepos") != 0 {
+		!strings.Contains(plainView(m), "a task keeps at least one repo") || len(callNames(fb.calls)) != 0 {
 		t.Fatalf("mode %d status %q\n%s", m.mode, m.status, plainView(m))
 	}
 	pickSpace(t, m, "web") // rw: the task keeps web
 	key(m, "enter")
-	if m.mode != modeConfirm || !strings.Contains(plainView(m), "First web(rw) is added.") {
-		t.Fatalf("mode %d\n%s", m.mode, plainView(m))
+	if m.mode != modeConfirm || !reflect.DeepEqual(callNames(fb.calls), []string{"PlanRemove"}) {
+		t.Fatalf("mode %d calls %v", m.mode, fb.calls)
 	}
 	key(m, "esc")
-	if fb.count("AddRepos")+fb.count("RemoveRepos") != 0 || m.status != "remove from beta aborted; nothing changed" {
+	if !reflect.DeepEqual(callNames(fb.calls), []string{"PlanRemove"}) || m.status != "remove from beta aborted; nothing changed" {
 		t.Fatalf("status %q calls %v", m.status, fb.calls)
 	}
 }
@@ -340,7 +330,7 @@ func TestPickerRemoveManyReposShort(t *testing.T) {
 	}
 	key(m, " ")
 	key(m, "enter")
-	if m.mode != modeConfirm || !strings.Contains(fits("confirm"), "/tasks/big/cyber-2") {
+	if m.mode != modeConfirm || !strings.Contains(fits("confirm"), "atl/big of cyber-2") {
 		t.Fatalf("mode %d\n%s", m.mode, plainView(m))
 	}
 }

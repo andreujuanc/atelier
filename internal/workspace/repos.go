@@ -32,7 +32,7 @@ func (e *ReposError) Error() string { return e.Msg }
 // ValidateReposDir checks path as the repos dir of the workspace in wsDir
 // ("" for none): with "~" expanded and made absolute (relative to the
 // current directory), it must be an existing, readable directory with at
-// least one git repo directly in it (gitx.ReposIn, as `atl repos` and the
+// least one git repo directly in it (gitx.ReposIn, as `atl repo ls` and the
 // TUI's repo picker find them), and not the workspace dir itself nor in
 // one of the directories atl keeps there (tasks, data, config, state, run)
 // or in $ATL_TASKS. It returns the absolute path and the names of the

@@ -54,7 +54,7 @@ func (c *cli) newCmd() *cobra.Command {
 				return err
 			}
 			o.Base = b
-			ap, err := c.App()
+			ap, err := c.workApp(cmd.Context())
 			if err != nil {
 				return err
 			}
@@ -114,104 +114,6 @@ func parseRepoArg(label, s string) (app.RepoArg, error) {
 		ra.Mode = m
 	}
 	return ra, nil
-}
-
-func (c *cli) addCmd() *cobra.Command {
-	var noFetch, forceRestart bool
-	cmd := &cobra.Command{
-		Use:   "add <task> <repo>[:rw|ro]... [--no-fetch] [--force-restart]",
-		Short: "Add repos to an open task (rw: worktree on atl/<slug>), restarting its sessions; prints slug, repo, mode and path",
-		Long: "Add repos to an open task (rw: worktree on atl/<slug>); prints slug, repo, mode and path per repo added.\n\n" +
-			"Running sessions cannot see a repo added under them (sandboxed: their container cannot get a new mount;\n" +
-			"ro: the agent gets it at launch), so when the task has any, atl closes them, adds the repos and resumes the\n" +
-			"same conversations in a new container. While things run in the task (an agent working or waiting for a\n" +
-			"permission answer, commands, background processes, shells) it refuses and changes nothing, unless\n" +
-			"--force-restart, which ends them.",
-		Args: args(cobra.MinimumNArgs(2)),
-		RunE: func(cmd *cobra.Command, a []string) error {
-			var repos []app.RepoArg
-			for _, s := range a[1:] {
-				ra, err := parseRepoArg("repo", s)
-				if err != nil {
-					return err
-				}
-				repos = append(repos, ra)
-			}
-			ap, err := c.App()
-			if err != nil {
-				return err
-			}
-			res, err := ap.AddRepos(cmd.Context(), a[0], repos, app.AddOpts{NoFetch: noFetch, Force: forceRestart})
-			var busy *app.BusyError
-			if errors.As(err, &busy) {
-				return fmt.Errorf("%w\nwait for them to finish, or pass --force-restart to end them", err)
-			}
-			var errs []error
-			if res != nil {
-				for _, ra := range res.Added {
-					for _, r := range res.Task.Repos {
-						if r.Name == strings.TrimSpace(ra.Name) {
-							fmt.Fprintf(c.stdout, "%s\t%s\t%s\t%s\n", res.Task.Slug, r.Name, r.Mode, ap.RepoPathFor(res.Task, r))
-						}
-					}
-				}
-				errs = res.Failed
-			}
-			return errors.Join(append(errs, err)...) // the repos that failed, then the resume's error
-		},
-	}
-	cmd.Flags().BoolVar(&noFetch, "no-fetch", false, "do not fetch origin before branching (rw; a repo with no origin remote is never fetched and starts from a local branch)")
-	cmd.Flags().BoolVar(&forceRestart, "force-restart", false, "restart the task's sessions even while things run in it (ends them)")
-	return cmd
-}
-
-func (c *cli) rmCmd() *cobra.Command {
-	var force, forceRestart bool
-	cmd := &cobra.Command{
-		Use:   "rm <task> <repo>... [--force] [--force-restart]",
-		Short: "Remove repos from an open task (rw: teardown, worktree, branch if fully pushed), restarting its sessions; prints slug, repo and mode",
-		Long: "Remove repos from an open task; prints slug, repo and mode per repo removed. An rw repo is torn down\n" +
-			"(the project's teardown), its worktree removed and its task branch deleted. Refused, even with --force:\n" +
-			"a worktree whose HEAD has commits on no branch, a task branch with commits no other branch or\n" +
-			"remote-tracking ref has (push them first). --force discards uncommitted changes and goes on past a\n" +
-			"failed teardown. A task keeps at least one repo: close it (atl done, atl cancel) instead.\n\n" +
-			"Running sessions would go on seeing a repo removed under them (sandboxed: their container keeps its\n" +
-			"mounts; ro: the agent got it at launch), so when the task has any, atl closes them, removes the repos and\n" +
-			"resumes the same conversations in a new container. While things run in the task it refuses and changes\n" +
-			"nothing, unless --force-restart, which ends them.",
-		Args: args(cobra.MinimumNArgs(2)),
-		RunE: func(cmd *cobra.Command, a []string) error {
-			for _, s := range a[1:] {
-				if strings.Contains(s, ":") {
-					return usagef("repo %q: give the name only (no :rw or :ro)", s)
-				}
-			}
-			ap, err := c.App()
-			if err != nil {
-				return err
-			}
-			// Restarting the task's sessions kills their windows: run from
-			// one of them, this process gets its SIGHUP and would die with
-			// the sessions closed.
-			defer catchHangup()()
-			res, err := ap.RemoveRepos(cmd.Context(), a[0], a[1:], app.RemoveOpts{Force: force, ForceRestart: forceRestart})
-			var busy *app.BusyError
-			if errors.As(err, &busy) {
-				return fmt.Errorf("%w\nwait for them to finish, or pass --force-restart to end them", err)
-			}
-			var errs []error
-			if res != nil {
-				for _, r := range res.Removed {
-					fmt.Fprintf(c.stdout, "%s\t%s\t%s\n", res.Task.Slug, r.Name, r.Mode)
-				}
-				errs = res.Failed
-			}
-			return errors.Join(append(errs, err)...) // the repos that failed, then the resume's error
-		},
-	}
-	cmd.Flags().BoolVarP(&force, "force", "f", false, "discard uncommitted changes (never commits) and continue past a failed teardown")
-	cmd.Flags().BoolVar(&forceRestart, "force-restart", false, "restart the task's sessions even while things run in it (ends them)")
-	return cmd
 }
 
 func (c *cli) restartCmd() *cobra.Command {
@@ -287,7 +189,7 @@ func (c *cli) restartCmd() *cobra.Command {
 // finish. It returns every error joined, nil if all were restarted.
 func (c *cli) restartTasks(ctx context.Context, ap *app.App, slugs []string, force bool, done func(slug string, resumed int)) error {
 	// Restarting a task's sessions kills their windows: run from one of
-	// them, this process gets its SIGHUP (as atl rm).
+	// them, this process gets its SIGHUP (as atl repo rm).
 	defer catchHangup()()
 	var busy []string
 	var errs []error
@@ -314,64 +216,12 @@ func (c *cli) restartTasks(ctx context.Context, ap *app.App, slugs []string, for
 // catchHangup catches SIGHUP until the returned stop is called: for the
 // commands that kill tmux windows they may be run from, where this
 // process gets its SIGHUP and would die halfway. Caught, not ignored: an
-// ignored signal stays ignored in what atl starts (teardown and its
-// background processes).
+// ignored signal stays ignored in what atl starts (the processes of the
+// sessions a restart resumes, say).
 func catchHangup() (stop func()) {
 	hup := make(chan os.Signal, 1)
 	signal.Notify(hup, syscall.SIGHUP)
 	return func() { signal.Stop(hup) }
-}
-
-func (c *cli) reposCmd() *cobra.Command {
-	cmd := &cobra.Command{
-		Use:   "repos",
-		Short: "List the git repos in $ATL_REPOS, one per line",
-		Args:  args(cobra.NoArgs),
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			ap, err := c.App()
-			if err != nil {
-				return err
-			}
-			names, err := ap.AvailableRepos(cmd.Context())
-			if err != nil {
-				return err
-			}
-			for _, n := range names {
-				fmt.Fprintln(c.stdout, n)
-			}
-			return nil
-		},
-	}
-	cmd.AddCommand(&cobra.Command{
-		Use:   "pin <repo>...",
-		Short: "Pin each repo's origin anew from its config (accept a changed origin URL, or a first one, for atl push/fetch)",
-		Args:  args(cobra.MinimumNArgs(1)),
-		RunE: func(cmd *cobra.Command, a []string) error {
-			ap, err := c.App()
-			if err != nil {
-				return err
-			}
-			// Pin every repo it can, reporting each one that fails.
-			var errs []error
-			for _, name := range a {
-				old, had, now, err := ap.RepinOrigin(cmd.Context(), name)
-				if err != nil {
-					errs = append(errs, err)
-					continue
-				}
-				switch {
-				case !had:
-					fmt.Fprintf(c.stdout, "%s: pinned %s\n", name, now)
-				case old.Equal(now):
-					fmt.Fprintf(c.stdout, "%s: pinned %s (unchanged)\n", name, now)
-				default:
-					fmt.Fprintf(c.stdout, "%s: pinned %s (was %s)\n", name, now, old)
-				}
-			}
-			return errors.Join(errs...)
-		},
-	})
-	return cmd
 }
 
 // parseStatuses parses --status: "" → open statuses, "all" → nil (every
@@ -561,7 +411,7 @@ func (c *cli) openCmd() *cobra.Command {
 			if hasSession && cmd.Flags().Changed("harness") {
 				return usagef("--harness is for a new session; --session resumes one in the harness it ran in")
 			}
-			ap, err := c.App()
+			ap, err := c.workApp(cmd.Context())
 			if err != nil {
 				return err
 			}
@@ -642,7 +492,7 @@ func (c *cli) sessionCmd() *cobra.Command {
 		Short: "Start a new session in the task (does not attach); prints window name and id",
 		Args:  args(cobra.ExactArgs(1)),
 		RunE: func(cmd *cobra.Command, a []string) error {
-			ap, err := c.App()
+			ap, err := c.workApp(cmd.Context())
 			if err != nil {
 				return err
 			}
@@ -786,7 +636,7 @@ func (c *cli) resumeCmd() *cobra.Command {
 		Short: "Recreate the task's tmux session and resume its stopped sessions; prints the count",
 		Args:  args(cobra.ExactArgs(1)),
 		RunE: func(cmd *cobra.Command, a []string) error {
-			ap, err := c.App()
+			ap, err := c.workApp(cmd.Context())
 			if err != nil {
 				return err
 			}
@@ -797,11 +647,32 @@ func (c *cli) resumeCmd() *cobra.Command {
 	}
 }
 
-func (c *cli) statusCmd() *cobra.Command {
+func (c *cli) repairCmd() *cobra.Command {
 	return &cobra.Command{
-		Use:   "status <task> <backlog|active|review|done|cancelled>",
-		Short: "Set a task's status; a done or cancelled task set to an open status is reopened (task dir, worktrees, CLAUDE.md, setup)",
-		Args:  args(cobra.ExactArgs(2)),
+		Use:   "repair <task>",
+		Short: "Register the task's worktrees again in their clones where git lost their registration (their files are not touched); prints the repos repaired",
+		Args:  args(cobra.ExactArgs(1)),
+		RunE: func(cmd *cobra.Command, a []string) error {
+			ap, err := c.App()
+			if err != nil {
+				return err
+			}
+			repaired, err := ap.RepairWorktrees(cmd.Context(), a[0])
+			for _, r := range repaired {
+				fmt.Fprintln(c.stdout, r)
+			}
+			return err
+		},
+	}
+}
+
+func (c *cli) statusCmd() *cobra.Command {
+	var yes, force bool
+	cmd := &cobra.Command{
+		Use: "status <task> <backlog|active|review|done|cancelled> [--yes] [--force]",
+		Short: "Set a task's status: backlog ends its sessions and removes what it has on Docker; done or cancelled close it, " +
+			"deleting all of it but its record and transcripts; out of done or cancelled it starts anew",
+		Args: args(cobra.ExactArgs(2)),
 		RunE: func(cmd *cobra.Command, a []string) error {
 			st, err := model.ParseStatus(a[1])
 			if err != nil {
@@ -811,12 +682,67 @@ func (c *cli) statusCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if c.forAssistant {
-				return ap.SetOpenStatus(cmd.Context(), a[0], st)
+			ctx := cmd.Context()
+			p, err := ap.PlanStatus(ctx, a[0], st)
+			if err != nil {
+				return err
 			}
-			return ap.SetStatus(cmd.Context(), a[0], st)
+			what := fmt.Sprintf("task %s → %s", p.Task.Slug, st)
+			if err := c.confirmPlan(cmd, p, yes, force, what, fmt.Errorf("task %s stays %s", p.Task.Slug, p.Task.Status)); err != nil {
+				return err
+			}
+			// Its sessions end with its tmux session: run from a window
+			// of it, this process gets its SIGHUP.
+			defer catchHangup()()
+			if err := ap.ChangeStatus(ctx, p, force); err != nil {
+				return err
+			}
+			fmt.Fprintf(c.stdout, "%s\t%s\n", p.Task.Slug, st)
+			return nil
 		},
 	}
+	f := cmd.Flags()
+	f.BoolVarP(&yes, "yes", "y", false, "do not ask before ending sessions or closing the task (needed when stdin is not a terminal)")
+	f.BoolVar(&force, "force", false, "close the task even though that deletes uncommitted changes and unpushed commits")
+	return cmd
+}
+
+// plan is a change that may end or delete things, planned and not yet made
+// (app.StatusPlan, app.RemovePlan): what it shows and asks first.
+type plan interface {
+	Confirm() bool
+	NeedsForce() bool
+	Question() string
+	Lines() []string
+	RepoLines() []string
+}
+
+// confirmPlan shows plan p on stderr when it asks first (p.Confirm), --yes
+// or not (its lines, then a line per rw repo with what it loses), and asks
+// there to confirm it, as atl status and atl
+// repo rm do: a plan that deletes uncommitted changes or unpushed commits
+// is refused without force; one that asks first (p.Confirm) is asked on a
+// terminal unless yes, and refused off one without yes. what names the
+// change in the refusals; declined is the error of a no.
+func (c *cli) confirmPlan(cmd *cobra.Command, p plan, yes, force bool, what string, declined error) error {
+	if p.Confirm() {
+		for _, l := range p.Lines() {
+			fmt.Fprintln(c.stderr, "  "+l)
+		}
+		for _, l := range p.RepoLines() {
+			fmt.Fprintln(c.stderr, l)
+		}
+	}
+	switch {
+	case p.NeedsForce() && !force:
+		return fmt.Errorf("%s deletes uncommitted changes or unpushed commits: pass --force to delete them", what)
+	case !p.Confirm() || yes:
+	case !promptable(cmd.InOrStdin(), c.stderr):
+		return fmt.Errorf("%s needs confirming, and stdin is not a terminal: pass --yes", what)
+	case !confirm(cmd.Context(), bufio.NewReader(cmd.InOrStdin()), c.stderr, p.Question()):
+		return declined
+	}
+	return nil
 }
 
 func (c *cli) renameCmd() *cobra.Command {
@@ -938,11 +864,7 @@ func (c *cli) prCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			pr := ap.PR
-			if c.forAssistant {
-				pr = ap.PROpen
-			}
-			res, err := pr(cmd.Context(), a[0])
+			res, err := ap.PR(cmd.Context(), a[0])
 			ghFailed := false
 			for _, r := range res {
 				fmt.Fprintf(c.stdout, "%s\t%s\n", r.Repo, r)
@@ -957,41 +879,6 @@ func (c *cli) prCmd() *cobra.Command {
 			return err
 		},
 	}
-}
-
-func (c *cli) finishCmd(verb string) *cobra.Command {
-	var force bool
-	short := "Finish a task: kill tmux, remove worktrees and the branches with nothing unpushed, status done"
-	if verb == "cancel" {
-		short = "Cancel a task: kill tmux, remove worktrees and the branches with nothing unpushed, status cancelled"
-	}
-	cmd := &cobra.Command{
-		Use:   verb + " <task> [--force]",
-		Short: short,
-		Args:  args(cobra.ExactArgs(1)),
-		RunE: func(cmd *cobra.Command, a []string) error {
-			ap, err := c.App()
-			if err != nil {
-				return err
-			}
-			finish := ap.Done
-			if verb == "cancel" {
-				finish = ap.Cancel
-			}
-			// Closing kills the task's tmux session: run from a window
-			// of it, this process gets its SIGHUP and would die with the
-			// task half closed (worktrees left, status still open).
-			defer catchHangup()()
-			t, err := finish(cmd.Context(), a[0], force)
-			if err != nil {
-				return err
-			}
-			fmt.Fprintf(c.stdout, "%s\t%s\n", t.Slug, t.Status)
-			return nil
-		},
-	}
-	cmd.Flags().BoolVarP(&force, "force", "f", false, "discard uncommitted changes and continue past errors")
-	return cmd
 }
 
 func (c *cli) doctorCmd() *cobra.Command {

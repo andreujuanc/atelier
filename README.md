@@ -199,7 +199,7 @@ atl in a box, move it to the host:
 |---|---|
 | workspace | one directory (`~/atelier/workspaces/<name>`) with its tasks, database, projects, settings and its own tmux server |
 | repo | a canonical clone in the workspace's `repos` dir |
-| project | a named set of repos plus setup/teardown scripts, env and image (`config/projects/<name>.toml`) |
+| project | a named set of repos plus env and image (`config/projects/<name>.toml`) |
 | task | a unit of work: title, slug, status (`backlog`, `active`, `review`, `done`, `cancelled`), repos, port offset |
 | rw repo | a git worktree at `<task dir>/<repo>` on branch `atl/<slug>` |
 | ro repo | the canonical clone, given to Claude read-only (`--add-dir`; edits blocked) |
@@ -247,13 +247,13 @@ each change made there. `atl workspace new` prints the same steps as commands
 | `a` | add or remove repos: `space` cycles a new repo none → rw → ro, a task repo keep → rw (ro only) → remove; `enter` applies (removing an rw repo asks first); live sessions are restarted ([removing a repo](docs/tasks.md#removing-a-repo)) |
 | `m` | edit the task's notes (`ctrl+s` save, `esc` leave) |
 | `t` | rename (title only) |
-| `d` / `c` | done / cancel (asks first) |
+| `d` / `c` | close the task as done / cancelled (asks first) |
 | `p` | open PRs (`atl pr`) |
 | `D` | diff |
 | `A` | the atelier assistant, about the selected task |
 | `L` | the learnings: review what `atl learn` proposes (the top bar says `2 learnings to review (L)` when some wait) |
 | `l` | run `atl learn` (asks first: it calls a model) on the terminal; `enter` at its end comes back |
-| `1`-`5` | set status: backlog, active, review, done, cancelled |
+| `1`-`5` | set status: backlog, active, review, done, cancelled (asks first when it stops or deletes anything: [status](docs/tasks.md#status)) |
 | `/` | filter by slug or title |
 | `w` | switch workspace |
 | `U` | update atl (shown in the top bar when a newer release exists) |
@@ -285,22 +285,23 @@ atl                                  # TUI (workspace selector if no workspace i
 atl new "Fix login" --project shop   # create a task; prints "<slug>\t<dir>"
 atl new "Spike" --repo api:rw --repo docs:ro -m "why" [--backlog] [--no-fetch]
 atl new "Hotfix" --project shop --base default   # base: auto (default) | default | production | <branch>
-atl add <task> web[:rw|ro]... [--no-fetch] [--force-restart]   # add repos (restarts live sessions); docs:rw upgrades ro → rw
-atl rm <task> web... [--force] [--force-restart]   # remove repos (rw: teardown, worktree, branch); restarts live sessions
+atl repo add <task> web[:rw|ro]... [--no-fetch] [--force-restart]   # add repos (restarts live sessions); docs:rw upgrades ro → rw
+atl repo rm <task> web... [--yes] [--force] [--force-restart]   # remove repos (rw: worktree, branch; asks after the uncommitted/unpushed counts, --force deletes them); restarts live sessions
+atl repo ls                          # git repos in the repos dir
+atl repo pin <repo>...               # accept a changed (or first) origin URL
 atl ls [--status active,review|all] [--json]
 atl show <task> [--json | --notes]   # repos (dirty, ahead, pushed), sessions, notes
 atl open <task> [--session ID | --new] [--harness NAME]   # attach (resume or start a session)
 atl session <task> [--harness NAME]  # start another session (NAME: claude, antigravity)
 atl resume <task>                    # relaunch stopped sessions (after a crash/reboot)
+atl repair <task>                    # register worktrees again whose git registration was lost
 atl restart <task>... | --stale [--force-restart]   # onto a new container (rebuilt image); resumes live sessions
-atl status <task> <backlog|active|review|done|cancelled>   # reopening a closed task restores it
+atl status <task> <backlog|active|review|done|cancelled> [--yes] [--force]   # done/cancelled delete the task's worktrees, branch, dir and Docker objects; --force: also uncommitted/unpushed work
 atl rename <task> <new title...>
 atl diff <task>                      # each rw repo vs the commit it branched from
 atl push [task] [--repo R] [--force] # push atl/<slug> to origin (--force: with lease)
 atl fetch [task] [--repo R]          # git fetch origin in each repo of the task
 atl pr <task>                        # gh pr create per rw repo with pushed commits; status → review
-atl done <task> [--force]            # remove worktrees, Docker objects, fully pushed branches
-atl cancel <task> [--force]
 atl note <task> <text...> [--author user|assistant|agent]   # append a dated line to the notes
 atl notes <task> [--set < file | --clear]
 atl transcript <task> [--session ID] [--tail N]       # condensed session transcript (Claude or Antigravity)
@@ -312,8 +313,6 @@ atl learnings accept|reject <id>
 atl learnings edit <id> < file       # reword it (one line)
 atl learnings rm <id>                # forget it and its occurrences
 atl assistant [task]                 # the atelier assistant (own container per workspace)
-atl repos                            # git repos in the repos dir
-atl repos pin <repo>                 # accept a changed (or first) origin URL
 atl harness ls [--json]              # each harness: status, version, login, default; tasks on an older image
 atl harness add <name>               # enable it ([harnesses.<name>]), rebuild, log in, offer default and restart
 atl harness rm <name> [--yes]        # disable it and rebuild (refused while live sessions run it)
@@ -503,11 +502,9 @@ More: [docs/workspaces.md](docs/workspaces.md).
 ### Projects: `<workspace>/config/projects/<name>.toml`
 
 ```toml
-setup = "npm ci"                      # sh -c in each rw worktree after creation, in the task's container
-# teardown = "..."                    # likewise, before removal; not needed for Docker (docs/sandbox.md)
 image = "shop-dev"                    # task container image, e.g. built FROM atelier-task
 
-[env]                                 # added to sessions and scripts
+[env]                                 # added to sessions
 NODE_ENV = "development"
 
 [[repos]]
@@ -542,16 +539,16 @@ A variable set in the environment wins over `atelier.toml`.
 | `ANTHROPIC_API_KEY` | none | API key instead of a token (also wins) |
 | `GEMINI_API_KEY`, `AGY_ADC_AUTH`, `GOOGLE_CLOUD_QUOTA_PROJECT`, `GOOGLE_CLOUD_LOCATION`, `GOOGLE_APPLICATION_CREDENTIALS` | none | Antigravity's login in sandboxed sessions ([Harnesses](#harnesses)) |
 
-Sessions and project scripts get `ATL_TASK`, `ATL_TASK_DIR` and `ATL_PORT_OFFSET` (0, 100,
-200…, chosen to avoid other open tasks in every workspace: add it to every port you bind) plus the
-project's `env`. Scripts also get `ATL_REPO`, `ATL_WORKTREE` and `ATL_BRANCH`. Sandboxed sessions get
-`COMPOSE_PROJECT_NAME` set to the task's Docker namespace, over the project's ([docs/sandbox.md](docs/sandbox.md#the-docker-gate)).
+Sessions get `ATL_TASK`, `ATL_TASK_DIR` and `ATL_PORT_OFFSET` (0, 100, 200…, chosen to avoid
+other open tasks in every workspace: add it to every port you bind) plus the project's `env`.
+Sandboxed sessions get `COMPOSE_PROJECT_NAME` set to the task's Docker namespace, over the
+project's ([docs/sandbox.md](docs/sandbox.md#the-docker-gate)).
 
 ## Docs
 
 | doc | covers |
 |---|---|
-| [docs/tasks.md](docs/tasks.md) | slugs, opening sessions, notes, rename, done/cancel, reopening, show/transcript |
+| [docs/tasks.md](docs/tasks.md) | slugs, opening sessions, notes, rename, status, closing, reopening, show/transcript |
 | [docs/sandbox.md](docs/sandbox.md) | the task container, the gate's Docker rules, mounts, the token, copying, limits |
 | [docs/git.md](docs/git.md) | base branches, push/fetch through the gate, `atl pr`, how atl runs git safely |
 | [docs/workspaces.md](docs/workspaces.md) | workspace selection, settings, tmux, port offsets, moving from a devcontainer box |

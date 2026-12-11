@@ -281,6 +281,6 @@ func (a *App) selectWindow(ctx context.Context, id int64, win string) {
 		return
 	}
 	if err := a.Tmux.SelectWindow(context.WithoutCancel(ctx), win); err != nil {
-		a.warnf("session %d: %v", id, err)
+		a.warnf(ctx, "session %d: %v", id, err)
 	}
 }

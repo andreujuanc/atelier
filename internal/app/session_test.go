@@ -1016,10 +1016,10 @@ func TestResumeLaunchFailure(t *testing.T) {
 	}
 }
 
-// No session is launched into a task done or cancel is closing: a launch
-// waits for the task's launch lock, which they hold until the task is
-// closed, and then finds the task closed. Otherwise its window (and,
-// sandboxed, the task's container) would outlive the task.
+// No session is launched into a task being closed: a launch waits for the
+// task's launch lock, which a close holds until the task is closed, and
+// then finds the task closed. Otherwise its window (and, sandboxed, the
+// task's container) would outlive the task.
 func TestLaunchWaitsForClose(t *testing.T) {
 	launches := map[string]func(e *env, ctx context.Context, task *model.Task) error{
 		"NewSession": func(e *env, ctx context.Context, task *model.Task) error {
@@ -1120,18 +1120,13 @@ func TestSlowLaunchBlocksOnlyClose(t *testing.T) {
 	if out := e.app.Out.(*bytes.Buffer).String(); strings.Contains(out, "CLAUDE.md not updated") {
 		t.Fatalf("rename during a launch: %s", out)
 	}
-	if err := e.app.SetOpenStatus(quick, task.Slug, model.StatusReview); err != nil {
+	if err := e.app.setStatus(quick, task.Slug, model.StatusReview, false); err != nil {
 		t.Fatalf("status during a launch: %v", err)
 	}
 	short, cancel2 := context.WithTimeout(ctx, 300*time.Millisecond)
 	defer cancel2()
-	if _, err := e.app.Done(short, task.Slug, true); !waitedForLaunch(err) {
+	if err := e.app.setStatus(short, task.Slug, model.StatusDone, true); !waitedForLaunch(err) {
 		t.Fatalf("done during a launch: %v", err)
-	}
-	short2, cancel3 := context.WithTimeout(ctx, 300*time.Millisecond)
-	defer cancel3()
-	if err := e.app.SetStatus(short2, task.Slug, model.StatusDone); !waitedForLaunch(err) {
-		t.Fatalf("status done during a launch: %v", err)
 	}
 
 	close(release)
@@ -1139,7 +1134,7 @@ func TestSlowLaunchBlocksOnlyClose(t *testing.T) {
 	if err := <-errc; err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.app.Done(ctx, task.Slug, true); err != nil {
+	if err := e.app.setStatus(ctx, task.Slug, model.StatusDone, true); err != nil {
 		t.Fatal(err)
 	}
 }

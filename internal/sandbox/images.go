@@ -188,15 +188,23 @@ func (g *Gate) checkBuildTag(s string, reserved []imageRef) error {
 	if i := strings.LastIndexByte(repo, ':'); i > strings.LastIndexByte(repo, '/') {
 		repo = repo[:i]
 	}
-	repo = strings.TrimPrefix(repo, "library/")
-	// A registry before the namespace would make it no prefix (and a
-	// domain that starts with it, with its "_", is no valid one).
-	if !hasDigest && (InNamespace(ns, repo) || strings.HasPrefix(repo, ns+"/")) {
+	if !hasDigest && buildRepo(ns, repo) {
 		return nil
 	}
 	return fmt.Errorf("build tag %s: a build may only tag images in this task's namespace %s ($COMPOSE_PROJECT_NAME), "+
 		"with no registry or digest: -t %s-<name>[:tag]; with compose, drop the image: of built services "+
 		"(they become %s-<service>) or name them %s-<name>", s, ns, ns, ns, ns)
+}
+
+// buildRepo reports whether repo, an image repository with no tag or
+// digest, is one a build of the task of namespace ns may tag
+// (checkBuildTag): the namespace, or it and "-", "_" or "/" and more, with
+// no registry ("library/" before it is none). A registry before the
+// namespace would make it no prefix (and a domain that starts with it,
+// with its "_", is no valid one).
+func buildRepo(ns, repo string) bool {
+	repo = strings.TrimPrefix(repo, "library/")
+	return InNamespace(ns, repo) || strings.HasPrefix(repo, ns+"/")
 }
 
 // gateImagePull allows a pull from a registry tasks may pull from
@@ -259,8 +267,11 @@ func gateDistribution(g *Gate, w http.ResponseWriter, r *http.Request, m []strin
 }
 
 // buildTags checks the tags a build names (t=, any number) and labels the
-// image as the task's (labels=), so that the task may build it again and a
-// container made from it is never taken for atl's own (see Agent).
+// image as the task's (labels=), so that the task may build it again, its
+// cleanup finds it (Cleanup) and a container made from it is never taken
+// for atl's own (see Agent). The builder's own containers, which the
+// daemon makes without the label, go even when the build fails
+// (forcerm=1): the task could not reach them, nor its cleanup find them.
 func (g *Gate) buildTags(r *http.Request) error {
 	q := r.URL.Query()
 	if tags := q["t"]; len(tags) > 0 {
@@ -290,6 +301,7 @@ func (g *Gate) buildTags(r *http.Request) error {
 	delete(labels, LabelAgent)
 	b, _ := json.Marshal(labels)
 	q.Set("labels", string(b))
+	q.Set("forcerm", "1")
 	r.URL.RawQuery = q.Encode()
 	return nil
 }

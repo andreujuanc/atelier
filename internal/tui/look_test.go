@@ -215,7 +215,7 @@ func TestPasteRouting(t *testing.T) {
 
 	key(m, "?")
 	paste(m, "d")
-	if m.mode != modeHelp || fb.count("Done") != 0 {
+	if m.mode != modeHelp || fb.count("PlanStatus") != 0 {
 		t.Fatal("paste acted in the key reference")
 	}
 }

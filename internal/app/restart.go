@@ -12,11 +12,10 @@ import (
 	"github.com/andreujuanc/atelier/internal/tmux"
 )
 
-// errRestartNeeded is addRepoLocked's and removeRepoLocked's refusal
-// while the task has sessions that would not see the change (see
-// addNeedsRestart). Their callers, AddRepos and RemoveRepos, restart
-// those sessions first (restartTask), so it only keeps a repo from
-// changing under them should that ever fail to hold.
+// errRestartNeeded is addRepoLocked's refusal while the task has sessions
+// that would not see the change (see addNeedsRestart). Its caller,
+// AddRepos, restarts those sessions first (restartTask), so it only keeps
+// a repo from changing under them should that ever fail to hold.
 var errRestartNeeded = errors.New("they must be restarted first")
 
 // BusyError is a task restart's refusal (restartTask: RestartTask,
@@ -98,9 +97,9 @@ func (a *App) RestartTask(ctx context.Context, ref string, force bool) (RestartR
 	}
 	if err == nil && n == 0 {
 		if res.Removed {
-			fmt.Fprintf(a.out(), "removed the container of %s (no live session); its next session starts in a new one\n", t.Slug)
+			fmt.Fprintf(a.out(ctx), "removed the container of %s (no live session); its next session starts in a new one\n", t.Slug)
 		} else {
-			fmt.Fprintf(a.out(), "%s has no container nor live session: nothing to restart\n", t.Slug)
+			fmt.Fprintf(a.out(ctx), "%s has no container nor live session: nothing to restart\n", t.Slug)
 		}
 	}
 	return res, err
@@ -189,7 +188,8 @@ func (a *App) StaleTasks(ctx context.Context) ([]model.Task, error) {
 // and launch locks, around change (nil: none), which runs with the
 // sessions closed and the container gone: unless force, a task where
 // things run (busyLines) is refused with a *BusyError (verb names what
-// was refused) before anything changes; then stopSessions closes the live
+// was refused) before anything changes, as is the assistant on a task in
+// backlog (refuseBacklogSession); then stopSessions closes the live
 // sessions and removes the container (which ends whatever runs in it),
 // change runs, and resumeSessions resumes the same conversations, each in
 // the harness it was started in, in a new container (made by the first
@@ -201,6 +201,9 @@ func (a *App) StaleTasks(ctx context.Context) ([]model.Task, error) {
 // error before that (the refusal, a failed stop) changed nothing, one
 // after is the resume's.
 func (a *App) restartTask(ctx context.Context, t *model.Task, force bool, verb string, change func(context.Context)) (int, bool, error) {
+	if err := a.refuseBacklogSession(t); err != nil {
+		return 0, false, err
+	}
 	if !force {
 		if running := a.busyLines(ctx, t); len(running) > 0 {
 			return 0, false, &BusyError{Slug: t.Slug, Running: running, Verb: verb}
@@ -222,7 +225,7 @@ func (a *App) restartTask(ctx context.Context, t *model.Task, force bool, verb s
 	if err != nil {
 		return n, true, fmt.Errorf("task %s: resume its sessions (r resumes them, or atl resume): %w", t.Slug, err)
 	}
-	fmt.Fprintf(a.out(), "restarted %d session(s) of %s\n", n, t.Slug)
+	fmt.Fprintf(a.out(ctx), "restarted %d session(s) of %s\n", n, t.Slug)
 	return n, true, nil
 }
 
@@ -526,11 +529,12 @@ func (a *App) taskActivity(ctx context.Context, t *model.Task) ([]string, error)
 	return out, nil
 }
 
-// stopSessions closes the live sessions of t for a restart and returns
-// their ids: the task's container goes first, if there is one (docker rm
-// -f: what runs in it ends at once, and no Claude in there gets to report
-// its end, which would make the session ended rather than stopped); then
-// the sessions' windows are killed and the sessions marked stopped. A
+// stopSessions closes the live sessions of t for a restart, a move to
+// backlog or a close, and returns their ids: the task's container goes
+// first, if the task may have one (onDocker) and has it (docker rm -f:
+// what runs in it ends at once, and no Claude in there gets to report its
+// end, which would make the session ended rather than stopped); then the
+// sessions' windows are killed and the sessions marked stopped. A
 // container that has the task container's name but is not atl's own
 // (sandbox.Agent) stops it all, before anything is closed. On a failure
 // what was closed is resumed and the error says so.
@@ -539,7 +543,10 @@ func (a *App) stopSessions(ctx context.Context, t *model.Task) ([]int64, error) 
 	if err != nil {
 		return nil, fmt.Errorf("task %s: find its running sessions: %w", t.Slug, err)
 	}
-	c, err := a.agentContainer(ctx, t)
+	var c *sandbox.AgentContainer
+	if a.onDocker(t) {
+		c, err = a.agentContainer(ctx, t)
+	}
 	if err == nil && c != nil {
 		if _, err = a.docker()(ctx, "rm", "-f", c.ID); sandbox.IsNoSuch(err) {
 			err = nil
@@ -571,7 +578,8 @@ func (a *App) stopSessions(ctx context.Context, t *model.Task) ([]int64, error) 
 }
 
 // resumeSessions resumes (claude --resume) the sessions ids of t that
-// stopSessions closed, as Resume does. Each is claimed first
+// stopSessions closed, as Resume does, its caller holding the task's lock;
+// a task in backlog moves to active (activate). Each is claimed first
 // (claimForResume), so nothing else resumes it too, from the state it has
 // now: stopped; ended, if its Claude reported its end meanwhile; or a live
 // state a hook wrote after stopSessions' stopped (it is set back to
@@ -588,6 +596,9 @@ func (a *App) resumeSessions(ctx context.Context, t *model.Task, ids []int64) (i
 		return 0, err
 	}
 	t = nt
+	if err := a.activate(ctx, t); err != nil {
+		return 0, err
+	}
 	dir, err := a.checkLaunchable(t)
 	if err != nil {
 		return 0, err
@@ -649,7 +660,7 @@ func (a *App) claimForResume(ctx context.Context, t *model.Task, id int64) (mode
 		}
 		if s.ClaudeSessionID == "" {
 			err := a.Store.SetSessionState(ctx, id, model.StateEnded, a.now())
-			a.warnf("session %s of %s had not reported its conversation: ended, not resumed", sessionName(*s), t.Slug)
+			a.warnf(ctx, "session %s of %s had not reported its conversation: ended, not resumed", sessionName(*s), t.Slug)
 			return "", false, err
 		}
 		claimed, err := a.Store.ClaimFrom(ctx, id, from, a.now())

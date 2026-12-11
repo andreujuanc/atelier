@@ -30,10 +30,10 @@ instead, with a warning naming the branch and commit:
 | `auto`, `default` or `production` | the branch the canonical clone has checked out (a detached `HEAD` is an error) |
 | any other name | the local branch `<name>` (`refs/heads/<name>`); must exist |
 
-The same goes for `atl add` and for a reopen that has to start the task branch again.
+The same goes for `atl repo add` and for a reopen.
 `atl push`, `atl fetch` and `atl pr` fail for such a repo until it gets an origin
-(`git remote add origin <url>`) and you accept it on the host with `atl repos pin <repo>`.
-Until then an origin in its config is refused by `atl new`, `add`, reopen, push, fetch and
+(`git remote add origin <url>`) and you accept it on the host with `atl repo pin <repo>`.
+Until then an origin in its config is refused by `atl new`, `repo add`, reopen, push, fetch and
 pr alike (a task could have written it), and `atl doctor` warns of it. A repo whose origin
 was pinned and later removed from its config is not one of these: atl keeps going by its pin
 and fails where it needs origin's branches.
@@ -42,6 +42,24 @@ Local branches are not vouched for the way origin's are: every task with the rep
 write the clone's git dir, and so move its branches and its `HEAD` (see
 [sandbox.md](sandbox.md#what-the-sandbox-does-not-do-yet)). Check the commit the warning names
 before you trust the new task's starting point.
+
+## Worktree locks
+
+A task container mounts the clone's `.git` but not the other tasks' worktrees, so a
+`git worktree prune` or `git gc` run there would delete their registrations. atl makes each
+task worktree locked (as `git worktree lock --reason "atl task <slug>"`), and locks the open
+tasks' worktrees that are not (made by an older atl) when the TUI starts, on `atl new`,
+`open`, `session` and `resume`, and when it starts a task's container. Its own removals
+delete the lock with the worktree. `atl doctor` reports the ones not locked, and locks none.
+
+A worktree whose registration was lost anyway (git there fails, or acts on the worktree that
+took its name since) is reported then, and by `atl doctor`, with the command that repairs it:
+
+```sh
+atl repair <task>   # register its worktrees again on atl/<slug>; prints the repos repaired
+```
+
+The repair keeps the worktree's files as they are; what was staged is unstaged.
 
 ## Commits, push and fetch
 
@@ -68,7 +86,8 @@ fails (push from your shell instead).
 
 Run on the host. Per rw repo with pushed commits: `gh pr create --repo <origin's GitHub
 repo> --base <the repo's base branch>`, then the task moves to `review`; a done or cancelled
-task keeps its status (atl says so), and the assistant cannot run it on one. Push first.
+task keeps its status (atl says so). Run by the assistant, it leaves the status as it is, and
+refuses a closed task. Push first.
 
 - The PR opens in the pinned origin's repository: with a fork as `origin`, in the fork.
 - An ssh alias (`git@github-work:org/api.git`) counts as github.com when `ssh -G` resolves it
@@ -78,7 +97,7 @@ task keeps its status (atl says so), and the assistant cannot run it on one. Pus
 ## Origin pin
 
 atl pins each repo's origin URLs (fetch and push, before `insteadOf` rewriting) in
-`<workspace>/run/origins/<repo>.json` the first time it needs them (`atl new`/`add`, first
+`<workspace>/run/origins/<repo>.json` the first time it needs them (`atl new`/`repo add`, first
 container start, first push/fetch). Push and fetch always go to the pin, through a
 command-line remote; your own global `insteadOf` rules still apply. `refs/remotes/origin/*`
 and `--force-with-lease` work as usual.
@@ -91,7 +110,7 @@ warns; a repo pinned as having none that gets an origin is refused instead (ther
 pinned URL to use). To accept the new URL, on the host:
 
 ```bash
-atl repos pin <repo>
+atl repo pin <repo>
 ```
 
 ## How atl runs git safely
@@ -111,7 +130,7 @@ branch cleanup, push, fetch) defends in three ways:
 
 | setting | refuses |
 |---|---|
-| a filter program (except the exact ones `git lfs install` writes) | `atl diff`, checkout in `atl new`/`add` |
+| a filter program (except the exact ones `git lfs install` writes) | `atl diff`, checkout in `atl new`/`repo add` |
 | `url.*.insteadOf` / `pushInsteadOf` | push, fetch, remote check |
 | `http.*`, when origin is http(s) (or a `<helper>::` URL) | push, fetch, remote check |
 | with git-lfs on: `lfs.*` (except `lfs.repositoryformatversion`, `lfs.<url>.access`, `lfs.<url>.locksverify`), `remote.lfsdefault` / `lfspushdefault`, `remote.*.lfsurl` / `lfspushurl`, `http.*`, URL rewrites, or an origin other than the pin | checkout |
@@ -147,10 +166,10 @@ The repo's own config is not read there, except its `remote.origin.fetch` refspe
 `remote.origin.prune`, `pruneTags` and `tagOpt` from no config at all: set `fetch.prune`
 globally, or run `git fetch --prune` in the repo yourself.
 
-Worktree checks: before running git or a project script in a worktree, atl checks that it is
-a real directory (not a symlink) and a worktree of that repo's canonical clone. If not, the
-command fails for that repo; `atl done`/`cancel` refuse (with `--force`, close the task and
-leave the path alone). Push, fetch and the PR remote check run in the canonical clone.
+Worktree checks: before running git in a worktree, atl checks that it is a real directory
+(not a symlink) and a worktree of that repo's canonical clone. If not, the command fails for
+that repo, and closing the task stops, naming the repo and the path, even with `--force`.
+Push, fetch and the PR remote check run in the canonical clone.
 
 Limits:
 

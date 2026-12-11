@@ -150,7 +150,8 @@ func TestDoctorPortOffsetClash(t *testing.T) {
 }
 
 // TestDoctorPortOffsetOwn: doctor also warns about two open tasks of this
-// workspace with the same offset (a reopened task keeps its old one).
+// workspace with the same offset (an older atl's reopen kept the task's
+// old one).
 func TestDoctorPortOffsetOwn(t *testing.T) {
 	e := newTaskEnv(t)
 	twoWorkspaces(t, e)

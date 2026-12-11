@@ -306,7 +306,7 @@ func (a *App) enableForBuild(ctx context.Context, add []harness.Name, withMigrat
 			if slices.Contains(migrate, n) {
 				why = " (the shared image " + sandbox.DefaultImage + " this workspace moves from has it)"
 			}
-			fmt.Fprintf(a.out(), "==> enabled %s: [harnesses.%s] in %s%s\n", harness.Label(n), n, workspace.File, why)
+			fmt.Fprintf(a.out(ctx), "==> enabled %s: [harnesses.%s] in %s%s\n", harness.Label(n), n, workspace.File, why)
 		}
 	}
 	return a.EnabledHarnesses()

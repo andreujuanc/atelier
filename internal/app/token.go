@@ -149,13 +149,13 @@ func (a *App) claudeAuth() (claudeAuth, error) {
 // (claudeAuth), warning when a stored token is over a year old
 // (claudeTokenWarning): it still counts as a login, as atl harness ls
 // says.
-func (a *App) sandboxAuth() (map[string]string, error) {
+func (a *App) sandboxAuth(ctx context.Context) (map[string]string, error) {
 	auth, err := a.claudeAuth()
 	if err != nil {
 		return nil, err
 	}
 	if w := a.tokenWarning(auth); w != "" {
-		a.warnf("%s", w)
+		a.warnf(ctx, "%s", w)
 	}
 	return auth.vars, nil
 }
@@ -361,7 +361,7 @@ func (a *App) runTokenWindow(ctx context.Context, lock *tokenLock, attach func(*
 	})
 	kill := func() {
 		if err := a.Tmux.KillSession(context.WithoutCancel(ctx), TokenSession); err != nil {
-			a.warnf("%v", err)
+			a.warnf(ctx, "%v", err)
 		}
 		if a.Sandbox != nil {
 			// docker run's client may die with the window and leave
@@ -386,7 +386,7 @@ func (a *App) runTokenWindow(ctx context.Context, lock *tokenLock, attach func(*
 	inTmux := os.Getenv("TMUX") != ""
 	if inTmux {
 		if err := a.Tmux.SetSessionOption(ctx, TokenSession, "detach-on-destroy", "off"); err != nil {
-			a.warnf("%v", err)
+			a.warnf(ctx, "%v", err)
 		}
 	}
 	done := make(chan error, 1)
@@ -426,7 +426,7 @@ wait:
 		return "", 0, err
 	}
 	if cerr != nil {
-		a.warnf("%v", cerr)
+		a.warnf(ctx, "%v", cerr)
 	}
 	return screen, width, nil
 }

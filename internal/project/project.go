@@ -1,5 +1,5 @@
 // Package project loads project definitions: named groups of repos with
-// optional setup/teardown scripts, from ConfigDir/projects/<name>.toml.
+// their environment and task image, from ConfigDir/projects/<name>.toml.
 package project
 
 import (
@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -25,13 +26,15 @@ type RepoSpec struct {
 
 // Project is a parsed project file.
 type Project struct {
-	Name     string            `toml:"-"`
-	Repos    []RepoSpec        `toml:"repos"`
-	Setup    string            `toml:"setup"`    // sh -c in each rw worktree after creation (in the task container, sandbox on)
-	Teardown string            `toml:"teardown"` // sh -c in each rw worktree before removal (likewise)
-	Env      map[string]string `toml:"env"`
-	Image    string            `toml:"image"` // task container image when tasks are sandboxed ("" → the workspace default)
+	Name  string            `toml:"-"`
+	Repos []RepoSpec        `toml:"repos"`
+	Env   map[string]string `toml:"env"`
+	Image string            `toml:"image"` // task container image when tasks are sandboxed ("" → the workspace default)
 }
+
+// ignoredKeys are the keys of a project file that older atl versions read
+// (the setup and teardown scripts): they still parse, and do nothing.
+var ignoredKeys = []string{"setup", "teardown"}
 
 // Load reads and validates the project called name. An unknown name yields
 // an error listing the available projects.
@@ -60,12 +63,14 @@ func Load(p config.Paths, name string) (*Project, error) {
 	if err != nil {
 		return nil, fmt.Errorf("project %q: parse %s: %w", name, path, err)
 	}
-	if und := md.Undecoded(); len(und) > 0 {
-		keys := make([]string, len(und))
-		for i, k := range und {
-			keys[i] = k.String()
+	var unknown []string
+	for _, k := range md.Undecoded() {
+		if !slices.Contains(ignoredKeys, k.String()) {
+			unknown = append(unknown, k.String())
 		}
-		return nil, fmt.Errorf("project %q: %s: unknown keys: %s", name, path, strings.Join(keys, ", "))
+	}
+	if len(unknown) > 0 {
+		return nil, fmt.Errorf("project %q: %s: unknown keys: %s", name, path, strings.Join(unknown, ", "))
 	}
 	pr.Name = name
 	seen := map[string]bool{}
@@ -91,7 +96,7 @@ func Load(p config.Paths, name string) (*Project, error) {
 	}
 	for k, v := range pr.Env {
 		// "A=B" = "v" would reach a process as A with value "B=v",
-		// overriding what EnvFor puts after the project's env.
+		// overriding what atl puts after the project's env.
 		if k == "" || strings.ContainsAny(k, "=\x00") || strings.ContainsRune(v, 0) {
 			return nil, fmt.Errorf("project %q: env %q: invalid variable (empty name, or '=' in the name, or a NUL byte)", name, k)
 		}

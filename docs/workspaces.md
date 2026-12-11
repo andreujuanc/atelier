@@ -59,7 +59,7 @@ subdirectory (`<repos>/<repo>/.git`). It is set when `atelier.toml` has `repos` 
 `atl workspace new --repos`, the TUI's prompt or `R`, or a box's `devcontainer.json` adopted)
 or `$ATL_REPOS` is set. Wherever it comes from it must be usable: `~` expanded and made
 absolute, an existing, readable directory with at least one git repo directly in it (as
-`atl repos` finds them), not the workspace dir itself nor inside `tasks/`, `data/`, `config/`,
+`atl repo ls` finds them), not the workspace dir itself nor inside `tasks/`, `data/`, `config/`,
 `state/`, `run/` or `$ATL_TASKS`. Until it is, atl commands refuse with the reason (`repos dir
 not set: set repos in <workspace>/atelier.toml or $ATL_REPOS`), except `atl workspace …`,
 `atl doctor` (which fails its `repos dir` check instead), `version`, `update`, `help`,

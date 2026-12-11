@@ -206,3 +206,34 @@ func TestOpenReadOnlyPathEscaping(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// TestOpenPortHoldsV17 opens a database of the development build whose
+// v17 added table port_holds, read-write and read-only, as current.
+func TestOpenPortHoldsV17(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "atelier.db")
+	makeAtVersion(t, path, 16)
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`CREATE TABLE port_holds (task_id INTEGER PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE, port_offset INTEGER NOT NULL)`,
+		`PRAGMA user_version = 17`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	db.Close()
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mkTask(t, s, "one", model.StatusActive, 0)
+	s.Close()
+	r, err := OpenReadOnly(path, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Close()
+}

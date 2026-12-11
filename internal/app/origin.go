@@ -37,15 +37,15 @@ func (p originPin) valid() bool {
 // origin: pinned as having none, or, with no pin, none in its config. With
 // rw (the repo is, or is becoming, rw in a task) such a repo is pinned as
 // having none: an origin its config gets later, which a task can write, is
-// refused (originAppearedError) until the user accepts it with `atl repos
+// refused (originAppearedError) until the user accepts it with `atl repo
 // pin`.
 //
 // This is trust on first use. atl never clones a repo, so the first moment
-// it can look is when a task needs it: ensureSandbox pins every repo of a
+// it can look is when a task needs it: ensureContainer pins every repo of a
 // task before the task's container starts, so before any sandboxed agent
 // of that task can touch the repo's config. The pin is per repo, as clones
 // are shared between tasks: a later task never inherits a URL an earlier
-// task wrote. atl never rewrites it on its own; `atl repos pin` accepts the
+// task wrote. atl never rewrites it on its own; `atl repo pin` accepts the
 // config's URL (RepinOrigin).
 func (a *App) pinOrigin(ctx context.Context, name, dir string, rw bool) (o gitx.Origin, ok bool, err error) {
 	pin, had, err := a.loadPin(name)
@@ -73,14 +73,14 @@ func (a *App) pinOrigin(ctx context.Context, name, dir string, rw bool) (o gitx.
 
 // originAppearedError is the error for repo Name, pinned as having no
 // origin, whose config has origin Now: a task may have written it, so atl
-// neither uses nor pins it until the user accepts it (`atl repos pin`).
+// neither uses nor pins it until the user accepts it (`atl repo pin`).
 type originAppearedError struct {
 	Name string
 	Now  gitx.Origin
 }
 
 func (e *originAppearedError) Error() string {
-	return fmt.Sprintf("repo %s: its config now has origin %s, but atl pinned it as having none; run `atl repos pin %s` on the host to accept it",
+	return fmt.Sprintf("repo %s: its config now has origin %s, but atl pinned it as having none; run `atl repo pin %s` on the host to accept it",
 		e.Name, e.Now, e.Name)
 }
 
@@ -96,7 +96,7 @@ func (a *App) loadPin(name string) (p originPin, ok bool, err error) {
 		return p, false, err
 	}
 	if err := json.Unmarshal(data, &p); err != nil || !p.valid() {
-		return originPin{}, false, fmt.Errorf("origin pin %s is damaged; run `atl repos pin %s` to pin the repo's current origin", path, name)
+		return originPin{}, false, fmt.Errorf("origin pin %s is damaged; run `atl repo pin %s` to pin the repo's current origin", path, name)
 	}
 	return p, true, nil
 }
@@ -162,7 +162,7 @@ func (a *App) RepinOrigin(ctx context.Context, name string) (old gitx.Origin, ha
 // having none (so the origin added must then be accepted).
 func noOriginError(name, what string, pinned bool) error {
 	if pinned {
-		return fmt.Errorf("repo %s has no origin remote; add one (git remote add origin <url>) to %s, then run `atl repos pin %s` on the host",
+		return fmt.Errorf("repo %s has no origin remote; add one (git remote add origin <url>) to %s, then run `atl repo pin %s` on the host",
 			name, what, name)
 	}
 	return fmt.Errorf("repo %s has no origin remote; add one (git remote add origin <url>) to %s", name, what)
@@ -193,7 +193,7 @@ func (a *App) remoteOrigin(ctx context.Context, name, dir, what string, out io.W
 		if out == nil {
 			out = io.Discard
 		}
-		fmt.Fprintf(out, "warning: repo %s: its config now has origin %s; using the pinned %s (run `atl repos pin %s` to accept the config's)\n",
+		fmt.Fprintf(out, "warning: repo %s: its config now has origin %s; using the pinned %s (run `atl repo pin %s` to accept the config's)\n",
 			name, says, pin, name)
 	}
 	return pin, nil
@@ -225,44 +225,44 @@ func (a *App) pinOrigins(ctx context.Context, t *model.Task) error {
 // with the sandbox on or off (a task may have written the clone's config
 // either way, and the plan is for the sandbox to be the only mode).
 func (a *App) fetchOrigin(ctx context.Context, name, dir string) error {
-	o, err := a.remoteOrigin(ctx, name, dir, "fetch", a.out())
+	o, err := a.remoteOrigin(ctx, name, dir, "fetch", a.out(ctx))
 	if err == nil {
 		err = gitx.FetchOrigin(ctx, dir, o, nil)
 	}
-	return a.noteRefusal(name, "git fetch", err)
+	return a.noteRefusal(ctx, name, "git fetch", err)
 }
 
 // addWorktree is gitx.AddWorktree for repo name (canonical clone at repo),
 // with its pinned origin.
-func (a *App) addWorktree(ctx context.Context, name, repo, wt, branch, start string) error {
+func (a *App) addWorktree(ctx context.Context, name, repo, wt, branch, start, lock string) error {
 	o, _, err := a.pinOrigin(ctx, name, repo, true)
 	if err == nil {
-		err = gitx.AddWorktree(ctx, repo, wt, branch, start, o)
+		err = gitx.AddWorktree(ctx, repo, wt, branch, start, o, lock)
 	}
-	return a.noteRefusal(name, "git worktree add", err)
+	return a.noteRefusal(ctx, name, "git worktree add", err)
 }
 
 // addBranchWorktree is gitx.AddBranchWorktree for repo name (canonical
 // clone at repo), with its pinned origin.
-func (a *App) addBranchWorktree(ctx context.Context, name, repo, wt, branch string) error {
+func (a *App) addBranchWorktree(ctx context.Context, name, repo, wt, branch, lock string) error {
 	o, _, err := a.pinOrigin(ctx, name, repo, true)
 	if err == nil {
-		err = gitx.AddBranchWorktree(ctx, repo, wt, branch, o)
+		err = gitx.AddBranchWorktree(ctx, repo, wt, branch, o, lock)
 	}
-	return a.noteRefusal(name, "git worktree add", err)
+	return a.noteRefusal(ctx, name, "git worktree add", err)
 }
 
 // noteRefusal makes sure the user hears of a git command atl refused to run
 // (err is a *gitx.RefusedError: a setting in the repo's own config would
 // have made git run a program or go elsewhere): a warning on Out, and a
 // line in Paths.RefusalLog, which no task container sees. It returns err.
-func (a *App) noteRefusal(repo, what string, err error) error {
+func (a *App) noteRefusal(ctx context.Context, repo, what string, err error) error {
 	var re *gitx.RefusedError
 	if !errors.As(err, &re) {
 		return err
 	}
 	log := a.Paths.RefusalLog()
-	a.warnf("repo %s: atl did not run %s: %s; `atl doctor` lists such settings (logged in %s)", repo, what, re.Hazard, log)
+	a.warnf(ctx, "repo %s: atl did not run %s: %s; `atl doctor` lists such settings (logged in %s)", repo, what, re.Hazard, log)
 	line := fmt.Sprintf("%s repo %s: refused %s in %s: %s\n", a.now().UTC().Format(time.RFC3339), repo, what, re.Dir, re.Hazard)
 	if err := a.Paths.EnsureStateDir(); err == nil {
 		if f, err := os.OpenFile(log, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600); err == nil {

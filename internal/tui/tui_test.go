@@ -34,22 +34,26 @@ type call struct {
 }
 
 type fakeBackend struct {
-	tasks    []app.TaskView
-	calls    []call
-	doneErr  error // returned by Done/Cancel when force is false
-	forceErr error // returned by Done/Cancel when force is true
-	getErr   error // returned by Get and Peek
-	listErr  error // returned by List
-	projects []string
-	newTask  *model.Task
+	tasks     []app.TaskView
+	calls     []call
+	planErr   error          // returned by PlanStatus
+	changeErr error          // returned by ChangeStatus
+	losses    []app.RepoLoss // the Repos of a close's plan and, of the repos it names, a removal's
+	getErr    error          // returned by Get and Peek
+	listErr   error          // returned by List
+	projects  []string
+	newTask   *model.Task
 	// repos is AvailableRepos' result; projRepos ProjectRepos' per project.
 	repos     []string
 	projRepos map[string][]app.RepoArg
 	addErr    map[string]error    // AddRepos error per repo name
 	addOut    func(r app.RepoArg) // called by AddRepos per repo (to write App.Out)
-	// out, if set, is called by NewTask, NewSession, Resume, SetStatus,
-	// Done, Cancel, PR and Rename with the method name (to write App.Out).
+	// out, if set, is called by NewTask, NewSession, Resume, ChangeStatus,
+	// PR and Rename with the method name (to write App.Out).
 	out func(op string)
+	// changeOut, if set, is called by ChangeStatus with p and its out (to
+	// tell steps and warnings).
+	changeOut func(p *app.StatusPlan, out io.Writer)
 	// addBusy, if set, is what runs in the task: AddRepos without force
 	// refuses with an *app.BusyError while it returns something.
 	addBusy    func() []string
@@ -62,7 +66,8 @@ type fakeBackend struct {
 	assistHint string
 	dirty      map[int64]bool // DirtyTasks' result
 	dirtyErr   error
-	dirtyHang  bool // DirtyTasks blocks until its context is done
+	dirtyHang  bool  // DirtyTasks blocks until its context is done
+	lockErr    error // LockWorktrees' result (not recorded)
 	// choices are OpenOrChoose's sessions per slug (none: it attaches).
 	choices map[string][]app.SessionChoice
 	openErr error
@@ -81,9 +86,7 @@ type fakeBackend struct {
 	// setupCalls counts the calls (not recorded: ticks ask).
 	setup      *app.SetupStatus
 	setupCalls int
-	// rmErr, if set, is RemoveRepos' refusal of repo name (force: its
-	// Force), nil to remove it.
-	rmErr func(name string, force bool) error
+	rmErr      error // RemoveRepos' error, once nothing runs
 	// harnesses is HarnessReport's result (versions: the versions filled
 	// in only when asked for); harnessErr its error; managedErr
 	// CheckManagedImage's. Recorded as calls.
@@ -256,39 +259,36 @@ func (f *fakeBackend) Resume(ctx context.Context, ref string) (int, error) {
 	return 1, nil
 }
 
-func (f *fakeBackend) SetStatus(ctx context.Context, ref string, st model.Status) error {
-	f.rec("SetStatus", ref, st)
-	f.write("SetStatus")
-	for i := range f.tasks {
-		if f.tasks[i].Task.Slug == ref {
-			f.tasks[i].Task.Status = st
+// PlanStatus plans as app.PlanStatus does: a move to backlog or a close
+// ends the task's sessions, and a close counts losses (f.losses).
+func (f *fakeBackend) PlanStatus(ctx context.Context, ref string, to model.Status) (*app.StatusPlan, error) {
+	f.rec("PlanStatus", ref, to)
+	if f.planErr != nil {
+		return nil, f.planErr
+	}
+	p := &app.StatusPlan{To: to}
+	for _, v := range f.tasks {
+		if v.Task.Slug != ref {
+			continue
+		}
+		p.Task = v.Task
+		if to == model.StatusBacklog || !to.Open() {
+			p.Sessions = v.Sessions
 		}
 	}
-	return nil
+	if !to.Open() {
+		p.Repos = f.losses
+	}
+	return p, nil
 }
 
-func (f *fakeBackend) Done(ctx context.Context, ref string, force bool) (*model.Task, error) {
-	f.rec("Done", ref, force)
-	f.write("Done")
-	if !force && f.doneErr != nil {
-		return nil, f.doneErr
+func (f *fakeBackend) ChangeStatus(ctx context.Context, p *app.StatusPlan, force bool, out io.Writer) error {
+	f.rec("ChangeStatus", p.Task.Slug, p.To, force)
+	f.write("ChangeStatus")
+	if f.changeOut != nil {
+		f.changeOut(p, out)
 	}
-	if force && f.forceErr != nil {
-		return nil, f.forceErr
-	}
-	return &model.Task{Slug: ref, Status: model.StatusDone}, nil
-}
-
-func (f *fakeBackend) Cancel(ctx context.Context, ref string, force bool) (*model.Task, error) {
-	f.rec("Cancel", ref, force)
-	f.write("Cancel")
-	if !force && f.doneErr != nil {
-		return nil, f.doneErr
-	}
-	if force && f.forceErr != nil {
-		return nil, f.forceErr
-	}
-	return &model.Task{Slug: ref, Status: model.StatusCancelled}, nil
+	return f.changeErr
 }
 
 func (f *fakeBackend) PR(ctx context.Context, ref string) ([]app.PRResult, error) {
@@ -301,6 +301,8 @@ func (f *fakeBackend) Recover(ctx context.Context) (int, error) {
 	f.rec("Recover")
 	return 0, nil
 }
+
+func (f *fakeBackend) LockWorktrees(ctx context.Context) error { return f.lockErr }
 
 func (f *fakeBackend) DirtyTasks(ctx context.Context) (map[int64]bool, error) {
 	f.rec("DirtyTasks")
@@ -405,9 +407,43 @@ func (f *fakeBackend) RemoveCheck(ctx context.Context, ref string, names []strin
 	return f.addBusy(), nil
 }
 
+// PlanRemove plans as app.PlanRemove does: each rw repo of names loses
+// what f.losses has for it (nothing, if none).
+func (f *fakeBackend) PlanRemove(ctx context.Context, ref string, names []string, adding int) (*app.RemovePlan, error) {
+	f.rec("PlanRemove", ref, names, adding)
+	p := &app.RemovePlan{}
+	for _, v := range f.tasks {
+		if v.Task.Slug == ref {
+			p.Task = v.Task
+		}
+	}
+	for _, r := range p.Task.Repos {
+		if !slices.Contains(names, r.Name) {
+			continue
+		}
+		p.Removing = append(p.Removing, r)
+		if r.Mode != model.ModeRW {
+			continue
+		}
+		l := app.RepoLoss{Repo: r.Name}
+		for _, x := range f.losses {
+			if x.Repo == r.Name {
+				l = x
+			}
+		}
+		p.Repos = append(p.Repos, l)
+	}
+	return p, nil
+}
+
 // RemoveRepos refuses (as app.RemoveRepos) while addBusy reports something
-// and the restart is not forced; a repo with an rmErr is a failure.
-func (f *fakeBackend) RemoveRepos(ctx context.Context, ref string, names []string, o app.RemoveOpts) (*app.RemoveResult, error) {
+// and the restart is not forced; then fails with rmErr, if set.
+func (f *fakeBackend) RemoveRepos(ctx context.Context, p *app.RemovePlan, o app.RemoveOpts) (*app.RemoveResult, error) {
+	ref := p.Task.Slug
+	var names []string
+	for _, r := range p.Removing {
+		names = append(names, r.Name)
+	}
 	f.rec("RemoveRepos", ref, names, o.Force, o.ForceRestart)
 	if f.addBusy != nil && !o.ForceRestart {
 		if running := f.addBusy(); len(running) > 0 {
@@ -423,14 +459,11 @@ func (f *fakeBackend) RemoveRepos(ctx context.Context, ref string, names []strin
 	if task == nil {
 		return nil, fmt.Errorf("task %s not found", ref)
 	}
+	if f.rmErr != nil {
+		return nil, f.rmErr
+	}
 	res := &app.RemoveResult{Restarted: f.addRestart}
 	for _, n := range names {
-		if f.rmErr != nil {
-			if err := f.rmErr(n, o.Force); err != nil {
-				res.Failed = append(res.Failed, fmt.Errorf("%s: %w", n, err))
-				continue
-			}
-		}
 		for i, r := range task.Task.Repos {
 			if r.Name == n {
 				res.Removed = append(res.Removed, app.RepoArg{Name: n, Mode: r.Mode})
@@ -509,6 +542,7 @@ func newTest(t *testing.T, fb *fakeBackend) (*Model, *[]tea.Msg) {
 func newTestWith(t *testing.T, fb *fakeBackend, setup func(*Model)) (*Model, *[]tea.Msg) {
 	t.Helper()
 	m := New(context.Background(), fb)
+	m.sendOut = func(msg tea.Msg, _ string) { m.Update(msg) }
 	m.now = func() time.Time { return t0.Add(time.Hour) }
 	var scheduled []tea.Msg
 	m.after = func(d time.Duration, msg tea.Msg) tea.Cmd {
@@ -594,6 +628,15 @@ func typeText(m *Model, s string) {
 }
 
 func plainView(m *Model) string { return ansi.Strip(m.View().Content) }
+
+// plainLines is ls without their styles.
+func plainLines(ls []string) []string {
+	out := make([]string, len(ls))
+	for i, l := range ls {
+		out[i] = ansi.Strip(l)
+	}
+	return out
+}
 
 func sampleTasks() []app.TaskView {
 	return []app.TaskView{
@@ -904,6 +947,10 @@ func TestDetailRefreshPeeks(t *testing.T) {
 	}
 }
 
+// TestStatusKeys: keys 1-5 plan the change, then carry it out at once
+// when it asks nothing (only the status changes, or nothing runs to stop);
+// a close, and backlog with something running, ask first (confirmed
+// here). A busy task refuses them.
 func TestStatusKeys(t *testing.T) {
 	fb := &fakeBackend{tasks: sampleTasks()}
 	m, _ := newTest(t, fb)
@@ -914,270 +961,280 @@ func TestStatusKeys(t *testing.T) {
 	// the status the task has already: nothing to do
 	m.setStatus("")
 	key(m, "2")
-	if fb.count("SetStatus") != 0 || m.status != "" || len(m.busy) != 0 {
-		t.Fatalf("same status: %d calls, status %q, busy %v", fb.count("SetStatus"), m.status, m.busy)
+	if fb.count("PlanStatus") != 0 || m.status != "" || len(m.busy) != 0 {
+		t.Fatalf("same status: %d calls, status %q, busy %v", fb.count("PlanStatus"), m.status, m.busy)
 	}
 	for i, st := range model.AllStatuses {
 		if st == model.StatusActive {
 			continue
 		}
-		n := fb.count("SetStatus")
+		n := fb.count("ChangeStatus")
 		key(m, fmt.Sprint(i+1))
-		c := fb.last("SetStatus")
-		if fb.count("SetStatus") != n+1 || c.args[0] != "alpha" || c.args[1] != st {
-			t.Fatalf("key %d: %d calls, last %+v", i+1, fb.count("SetStatus")-n, c)
+		if p := fb.last("PlanStatus"); p.args[0] != "alpha" || p.args[1] != st {
+			t.Fatalf("key %d: plan %+v", i+1, p)
+		}
+		if !st.Open() {
+			if m.mode != modeConfirm {
+				t.Fatalf("key %d: a close asks nothing", i+1)
+			}
+			key(m, "enter")
+		}
+		c := fb.last("ChangeStatus")
+		if fb.count("ChangeStatus") != n+1 || c.args[0] != "alpha" || c.args[1] != st || c.args[2] != false {
+			t.Fatalf("key %d: %d calls, last %+v", i+1, fb.count("ChangeStatus")-n, c)
 		}
 		if want := "alpha → " + string(st); m.status != want || m.statusErr {
 			t.Fatalf("key %d: status %q, want %q", i+1, m.status, want)
 		}
-		key(m, "2") // back to active
 	}
 	if m.selected().Task.Slug != "alpha" {
 		t.Fatal("selection lost")
 	}
 	// a busy task refuses every status key
 	m.busy[1] = "pr alpha"
-	n := fb.count("SetStatus")
+	n := fb.count("PlanStatus")
 	for i := range model.AllStatuses {
 		m.setStatus("")
 		key(m, fmt.Sprint(i+1))
-		if fb.count("SetStatus") != n || m.status != "busy: pr alpha…" || m.busy[1] != "pr alpha" {
-			t.Fatalf("key %d while busy: %d calls, status %q, busy %v", i+1, fb.count("SetStatus")-n, m.status, m.busy)
+		if fb.count("PlanStatus") != n || m.status != "busy: pr alpha…" || m.busy[1] != "pr alpha" {
+			t.Fatalf("key %d while busy: %d calls, status %q, busy %v", i+1, fb.count("PlanStatus")-n, m.status, m.busy)
 		}
+	}
+	delete(m.busy, 1)
+
+	// backlog with sessions running asks first; a plan error is shown
+	key(m, "j") // gamma, a session waiting
+	key(m, "1")
+	if m.mode != modeConfirm || !strings.Contains(plainView(m), "end 1 session: claude-7 (they can be resumed)") {
+		t.Fatalf("backlog of a running task:\n%s", plainView(m))
+	}
+	key(m, "esc")
+	if m.mode != modeNormal || m.status != "gamma stays active" {
+		t.Fatalf("esc: mode %d, status %q", m.mode, m.status)
+	}
+	fb.planErr = errors.New("boom")
+	key(m, "4")
+	if m.mode != modeNormal || !m.statusErr || m.status != "status: boom" {
+		t.Fatalf("plan error: mode %d status %q", m.mode, m.status)
 	}
 }
 
-const dirtyLine = "There are uncommitted changes. They will be deleted."
-
-// TestDoneDialog: d/c check the task, then open a dialog that only space
-// (tick) and enter confirm; a clean task closes without force.
-func TestDoneDialog(t *testing.T) {
+// TestStatusChangePanel: a status change runs in the background, its
+// steps and warnings shown in the task's panel as they come, while the
+// TUI goes on: the task refuses a second change, another task's change
+// runs meanwhile. Its end stays in the panel and shows on the status
+// line; an error (the plan's too) shows there whole, and pressing the key
+// again plans afresh.
+func TestStatusChangePanel(t *testing.T) {
 	fb := &fakeBackend{tasks: sampleTasks()}
 	m, _ := newTest(t, fb)
-	gets := fb.count("Get")
+	key(m, "j") // alpha (active, nothing runs): backlog asks nothing
+	var during string
+	fb.changeOut = func(p *app.StatusPlan, out io.Writer) {
+		fmt.Fprintf(out, "%s: end its sessions\n", p.Task.Slug)
+		fmt.Fprintf(out, "warning: task %s: kept its notes\n", p.Task.Slug)
+		if p.Task.Slug == "alpha" {
+			during = plainView(m)
+		}
+	}
+	_, change := m.Update(press(m, "1")()) // the plan is back: the change starts
+	if m.busy[1] != "status alpha" || m.mode != modeNormal {
+		t.Fatalf("change not started: busy %v mode %d", m.busy, m.mode)
+	}
+	if v := plainView(m); !strings.Contains(v, "Status → backlog") || !strings.Contains(v, "changing…") {
+		t.Fatalf("running change not in the panel:\n%s", v)
+	}
+	key(m, "2")
+	if fb.count("PlanStatus") != 1 || m.status != "busy: status alpha…" {
+		t.Fatalf("second change of a busy task: %d plans, status %q", fb.count("PlanStatus"), m.status)
+	}
+	key(m, "j")
+	key(m, "j") // delta
+	key(m, "2")
+	if c := fb.last("ChangeStatus"); c == nil || c.args[0] != "delta" || m.status != "delta → active" || m.busy[1] == "" {
+		t.Fatalf("other task's change: %+v, status %q, busy %v", c, m.status, m.busy)
+	}
+	key(m, "k")
+	key(m, "k") // alpha again
+	drain(m, change)
+	for _, want := range []string{"alpha: end its sessions", "warning: task alpha: kept its notes"} {
+		if !strings.Contains(during, want) || !strings.Contains(plainView(m), want) {
+			t.Fatalf("%q not in the panel while it ran and after:\n%s\n%s", want, during, plainView(m))
+		}
+	}
+	if v := plainView(m); !strings.Contains(v, "✓ changed") || m.status != "alpha → backlog" || !m.statusOK || len(m.busy) != 0 {
+		t.Fatalf("after: status %q, busy %v\n%s", m.status, m.busy, v)
+	}
+
+	fb.changeOut = nil
+	fb.changeErr = errors.New("task alpha → backlog: remove what it has on Docker: Cannot connect to the Docker daemon (it stays active)")
+	key(m, "1")
+	v := plainView(m)
+	if !strings.Contains(v, "✗ task alpha → backlog: remove what it has on Docker:") || !strings.Contains(v, "(it stays active)") ||
+		strings.Contains(v, "kept its notes") || !m.statusErr || m.status != "status: "+fb.changeErr.Error() {
+		t.Fatalf("error: status %q\n%s", m.status, v)
+	}
+	fb.changeErr = nil
+	fb.planErr = errors.New("task alpha cannot be closed: repo api: its worktree /w/api cannot be checked")
 	key(m, "d")
-	if fb.count("Get") != gets+1 || fb.last("Get").args[0] != "beta" {
-		t.Fatalf("no dirty check: %+v", fb.calls)
+	if v := plainView(m); !strings.Contains(v, "Status → done") || !strings.Contains(v, "✗ task alpha cannot be closed: repo api: its worktree") ||
+		m.status != "status: "+fb.planErr.Error() || fb.count("PlanStatus") != 4 {
+		t.Fatalf("plan error: status %q\n%s", m.status, v)
+	}
+}
+
+const lossLine = "There is work that is not committed or not pushed. It will be deleted."
+
+// TestCloseDialog: d/c plan the close, then open a dialog that enter
+// confirms; nothing lost, it has no box and closes without force.
+func TestCloseDialog(t *testing.T) {
+	fb := &fakeBackend{tasks: sampleTasks(), losses: []app.RepoLoss{{Repo: "api"}}}
+	m, _ := newTest(t, fb)
+	key(m, "d")
+	if c := fb.last("PlanStatus"); c == nil || c.args[0] != "beta" || c.args[1] != model.StatusDone {
+		t.Fatalf("no plan: %+v", fb.calls)
 	}
 	v := plainView(m)
-	for _, want := range []string{"Mark beta done?", "This deletes the task's worktrees and its task dir.",
-		"cannot be recovered. Commits stay on the task branch.", "[ ] Delete them", "esc/n cancel"} {
+	for _, want := range []string{`Close "Title of beta" as done?`, "delete its worktrees, its branch atl/beta and its task dir",
+		"api  nothing uncommitted or unpushed", "enter confirm  esc/n cancel"} {
 		if !strings.Contains(v, want) {
 			t.Fatalf("dialog misses %q:\n%s", want, v)
 		}
 	}
-	if m.mode != modeConfirm || strings.Contains(v, dirtyLine) {
+	if m.mode != modeConfirm || strings.Contains(v, lossLine) || strings.Contains(v, "[ ]") {
 		t.Fatalf("clean dialog: mode %d\n%s", m.mode, v)
 	}
-	// enter with the box unticked, and a stray y, do nothing
-	key(m, "enter")
-	if fb.count("Done") != 0 || m.mode != modeConfirm || !strings.Contains(plainView(m), "Tick the box with space to confirm.") {
-		t.Fatalf("enter unticked: mode %d\n%s", m.mode, plainView(m))
-	}
-	for _, k := range []string{"y", "Y", "F", "x", "q"} {
+	// stray keys (y too) do nothing
+	for _, k := range []string{"y", "Y", "F", "x", "q", " "} {
 		key(m, k)
 	}
-	if fb.count("Done") != 0 || m.mode != modeConfirm {
+	if fb.count("ChangeStatus") != 0 || m.mode != modeConfirm || strings.Contains(plainView(m), "[x]") {
 		t.Fatalf("stray keys: mode %d calls %+v", m.mode, fb.calls)
 	}
-	// space toggles the box
-	key(m, " ")
-	if !strings.Contains(plainView(m), "[x] Delete them") || strings.Contains(plainView(m), "Tick the box") {
-		t.Fatalf("not ticked:\n%s", plainView(m))
-	}
-	key(m, " ")
 	key(m, "enter")
-	if fb.count("Done") != 0 || !strings.Contains(plainView(m), "[ ] Delete them") {
-		t.Fatal("untick did not stick")
+	c := fb.last("ChangeStatus")
+	if c == nil || c.args[0] != "beta" || c.args[1] != model.StatusDone || c.args[2] != false || fb.count("ChangeStatus") != 1 {
+		t.Fatalf("change call %+v", fb.calls)
 	}
-	key(m, " ")
-	key(m, "enter")
-	c := fb.last("Done")
-	if c == nil || c.args[0] != "beta" || c.args[1] != false || fb.count("Done") != 1 {
-		t.Fatalf("done call %+v", fb.calls)
-	}
-	if m.mode != modeNormal || m.status != "beta done" {
+	if m.mode != modeNormal || m.status != "beta → done" {
 		t.Fatalf("after done: mode %d status %q", m.mode, m.status)
 	}
 
-	// esc and n close the dialog, also with the box ticked
+	// esc and n close the dialog
 	for _, k := range []string{"esc", "n"} {
 		key(m, "d")
-		key(m, " ")
 		key(m, k)
-		if m.mode != modeNormal || m.confirm != nil || fb.count("Done") != 1 || !strings.Contains(m.status, "aborted") {
+		if m.mode != modeNormal || m.confirm != nil || fb.count("ChangeStatus") != 1 || m.status != "beta stays backlog" {
 			t.Fatalf("%s: mode %d status %q", k, m.mode, m.status)
 		}
 	}
 
-	// c: the same dialog, worded for cancel
+	// c: the same dialog, for cancelled
 	key(m, "c")
-	if v := plainView(m); !strings.Contains(v, "Cancel beta?") || !strings.Contains(v, "[ ] Delete them") {
+	if v := plainView(m); !strings.Contains(v, `Close "Title of beta" as cancelled?`) {
 		t.Fatalf("cancel dialog:\n%s", v)
 	}
-	key(m, " ")
 	key(m, "enter")
-	if c := fb.last("Cancel"); c == nil || c.args[0] != "beta" || c.args[1] != false {
+	if c := fb.last("ChangeStatus"); c == nil || c.args[1] != model.StatusCancelled || c.args[2] != false {
 		t.Fatalf("cancel call %+v", c)
 	}
 }
 
-// TestDoneDialogLines pins the dialog's text, clean and dirty.
-func TestDoneDialogLines(t *testing.T) {
-	text := []string{
-		"This deletes the task's worktrees and its task dir. Files that are not",
-		"committed cannot be recovered. Commits stay on the task branch.",
+// TestCloseDialogLines pins the dialog's text, with nothing lost (no box)
+// and with work lost.
+func TestCloseDialogLines(t *testing.T) {
+	plan := func(design app.RepoLoss) *app.StatusPlan {
+		return &app.StatusPlan{Task: model.Task{Slug: "beta", Title: "Beta", Branch: "atl/beta", Status: model.StatusActive}, To: model.StatusDone,
+			Repos: []app.RepoLoss{{Repo: "api"}, design}}
 	}
-	plain := func(ls []string) []string {
-		out := make([]string, len(ls))
-		for i, l := range ls {
-			out[i] = ansi.Strip(l)
-		}
-		return out
-	}
-	c := &confirmState{verb: "done", id: 2, slug: "beta"}
-	want := append(append([]string{"Mark beta done?", ""}, text...), "", "[ ] Delete them")
-	if got := plain(c.lines(80, 20)); !reflect.DeepEqual(got, want) {
+	head := []string{`Close "Beta" as done?`, "", "• delete its worktrees, its branch atl/beta and its task dir",
+		"api     nothing uncommitted or unpushed"}
+	c := &confirmState{id: 2, slug: "beta", plan: plan(app.RepoLoss{Repo: "design"})}
+	want := slices.Concat(head, []string{"design  nothing uncommitted or unpushed"})
+	if got := plainLines(c.lines(80, 20)); !reflect.DeepEqual(got, want) {
 		t.Fatalf("clean dialog:\n%s", strings.Join(got, "\n"))
 	}
-	c = &confirmState{verb: "cancel", id: 2, slug: "beta", dirty: true, unticked: true}
-	want = append(append([]string{"Cancel beta?", ""}, text...), "", dirtyLine, "",
-		"[ ] Delete them", "Tick the box with space to confirm.")
+	c = &confirmState{id: 2, slug: "beta", plan: plan(app.RepoLoss{Repo: "design", Uncommitted: 2, Unpushed: 1}), unticked: true}
+	want = slices.Concat(head, []string{"design  2 uncommitted files · 1 unpushed commit", "", lossLine, "",
+		"[ ] Delete these changes", "Tick the box with space to confirm."})
 	lines := c.lines(80, 20)
-	if got := plain(lines); !reflect.DeepEqual(got, want) {
+	if got := plainLines(lines); !reflect.DeepEqual(got, want) {
 		t.Fatalf("dirty dialog:\n%s", strings.Join(got, "\n"))
 	}
-	if lines[5] != errStyle.Bold(true).Render(dirtyLine) {
-		t.Fatalf("warning line not in the error style: %q", lines[5])
-	}
-	c.ticked, c.unticked = true, false
-	// too short for all of it: the blank lines go first, then the top
-	want = []string{"There are uncommitted changes.", "They will be deleted.", "[x] Delete them"}
-	if got := plain(c.lines(30, 3)); !reflect.DeepEqual(got, want) {
-		t.Fatalf("short dialog:\n%s", strings.Join(got, "\n"))
+	if lines[6] != errStyle.Bold(true).Render(lossLine) {
+		t.Fatalf("warning line not in the error style: %q", lines[6])
 	}
 }
 
-// TestDoneDialogDirty: uncommitted changes add the warning line, and
-// confirming that dialog closes with force.
-func TestDoneDialogDirty(t *testing.T) {
-	fb := &fakeBackend{tasks: sampleTasks()}
-	fb.tasks[1].Task.Repos = append(fb.tasks[1].Task.Repos, model.TaskRepo{Name: "dirtyrepo", Mode: model.ModeRW})
+// TestCloseDialogSmall: on a short terminal the dialog keeps its box at
+// the bottom, the keys under it, and its text scrolls (↑/↓, k/j) between
+// them, a line saying where it is.
+func TestCloseDialogSmall(t *testing.T) {
+	fb := &fakeBackend{tasks: sampleTasks(), losses: []app.RepoLoss{{Repo: "api", Uncommitted: 1}, {Repo: "web"}, {Repo: "docs"}}}
+	m, _ := newTest(t, fb)
+	m.Update(tea.WindowSizeMsg{Width: 50, Height: 12})
+	key(m, "d")
+	v := plainView(m)
+	if !fits(t, v, 50, 12, "short dialog") || !strings.Contains(v, `Close "Title of beta" as done?`) ||
+		!strings.Contains(v, "[ ] Delete these changes") || !strings.Contains(v, "space tick/untick") || !strings.Contains(v, "↑/↓ 1-") {
+		t.Fatalf("short dialog:\n%s", v)
+	}
+	for range 20 {
+		key(m, "j")
+	}
+	v = plainView(m)
+	if strings.Contains(v, `Close "Title of beta"`) || !strings.Contains(v, lossLine[len(lossLine)-10:]) || !strings.Contains(v, "[ ] Delete these changes") {
+		t.Fatalf("scrolled to the end:\n%s", v)
+	}
+	key(m, "up")
+	if m.confirm.scroll == 0 || m.confirm.scroll >= 20 {
+		t.Fatalf("scroll %d: not kept in range", m.confirm.scroll)
+	}
+	key(m, "k")
+	key(m, "home") // not a scroll key: nothing
+	key(m, " ")
+	key(m, "enter")
+	if c := fb.last("ChangeStatus"); c == nil || c.args[2] != true {
+		t.Fatalf("not confirmed with the box ticked: %+v", fb.calls)
+	}
+	// too short for any text: the box alone
+	c := &confirmState{plan: &app.StatusPlan{To: model.StatusDone, Repos: fb.losses}}
+	if got := plainLines(c.lines(40, 1)); !reflect.DeepEqual(got, []string{"[ ] Delete these changes"}) {
+		t.Fatalf("one line: %q", got)
+	}
+}
+
+// TestCloseDialogLoss: work lost adds the warning line, and confirming
+// that dialog closes with force; a refusal is shown as an error.
+func TestCloseDialogLoss(t *testing.T) {
+	fb := &fakeBackend{tasks: sampleTasks(), losses: []app.RepoLoss{{Repo: "api", Unpushed: 3}}}
 	m, _ := newTest(t, fb)
 	for _, k := range []string{"d", "c"} {
 		key(m, k)
 		v := plainView(m)
-		if m.mode != modeConfirm || !strings.Contains(v, dirtyLine) || !strings.Contains(v, "[ ] Delete them") {
+		if m.mode != modeConfirm || !strings.Contains(v, lossLine) || !strings.Contains(v, "[ ] Delete these changes") ||
+			!strings.Contains(v, "api  3 unpushed commits") {
 			t.Fatalf("%s: dirty dialog:\n%s", k, v)
 		}
-		closes := fb.count("Done") + fb.count("Cancel")
+		closes := fb.count("ChangeStatus")
 		key(m, "enter")
 		key(m, "y")
-		if fb.count("Done")+fb.count("Cancel") != closes || m.mode != modeConfirm {
+		if fb.count("ChangeStatus") != closes || m.mode != modeConfirm {
 			t.Fatalf("%s: closed without the box ticked", k)
 		}
 		key(m, " ")
 		key(m, "enter")
-	}
-	if c := fb.last("Done"); c == nil || c.args[1] != true || fb.count("Done") != 1 {
-		t.Fatalf("done not forced: %+v", fb.calls)
-	}
-	if c := fb.last("Cancel"); c == nil || c.args[1] != true || fb.count("Cancel") != 1 {
-		t.Fatalf("cancel not forced: %+v", fb.calls)
+		if c := fb.last("ChangeStatus"); c == nil || c.args[2] != true || fb.count("ChangeStatus") != closes+1 {
+			t.Fatalf("%s: not forced: %+v", k, fb.calls)
+		}
 	}
 
-	// a refusal force does not override is shown as an error
-	fb.forceErr = errors.New("task beta: api: HEAD has 1 commit(s) not on any branch (detached HEAD or rebase in progress); put them on a branch first")
+	fb.changeErr = errors.New("task beta → done: api: 1 uncommitted file; nothing was deleted (it stays backlog)")
 	key(m, "d")
 	key(m, " ")
 	key(m, "enter")
-	if m.mode != modeNormal || m.confirm != nil || !m.statusErr || !strings.Contains(m.status, "not on any branch") {
-		t.Fatalf("forced refusal: mode %d status %q", m.mode, m.status)
-	}
-
-	// a repo whose state cannot be told: no warning line, no force
-	fb.forceErr = nil
-	fb.tasks[1].Task.Repos = append(fb.tasks[1].Task.Repos, model.TaskRepo{Name: "brokenrepo", Mode: model.ModeRW})
-	key(m, "d")
-	if strings.Contains(plainView(m), dirtyLine) {
-		t.Fatalf("unknown state shown as dirty:\n%s", plainView(m))
-	}
-	key(m, " ")
-	key(m, "enter")
-	if c := fb.last("Done"); c == nil || c.args[1] != false {
-		t.Fatalf("unknown state forced: %+v", c)
-	}
-
-	// Get fails: the same
-	fb.getErr = errors.New("database is locked")
-	key(m, "c")
-	if m.mode != modeConfirm || strings.Contains(plainView(m), dirtyLine) {
-		t.Fatalf("Get error: mode %d\n%s", m.mode, plainView(m))
-	}
-	key(m, " ")
-	key(m, "enter")
-	if c := fb.last("Cancel"); c == nil || c.args[1] != false {
-		t.Fatalf("Get error forced: %+v", c)
-	}
-}
-
-// TestDoneDialogRefused: a clean dialog's close refused for uncommitted
-// changes opens the dialog again with the warning line and the box
-// unticked; only confirming that one forces.
-func TestDoneDialogRefused(t *testing.T) {
-	fb := &fakeBackend{tasks: sampleTasks(), doneErr: errors.New("task beta has uncommitted changes in api; commit or stash them, or use --force to discard")}
-	m, _ := newTest(t, fb)
-	key(m, "d")
-	if strings.Contains(plainView(m), dirtyLine) {
-		t.Fatal("clean task shown dirty")
-	}
-	key(m, " ")
-	key(m, "enter")
-	v := plainView(m)
-	if fb.count("Done") != 1 || fb.last("Done").args[1] != false {
-		t.Fatalf("calls %+v", fb.calls)
-	}
-	if m.mode != modeConfirm || m.confirm == nil || !m.confirm.dirty || m.confirm.ticked ||
-		!strings.Contains(v, dirtyLine) || !strings.Contains(v, "[ ] Delete them") || !strings.Contains(v, "uncommitted changes in api") {
-		t.Fatalf("refusal did not reopen the dialog: mode %d\n%s", m.mode, v)
-	}
-	key(m, "enter")
-	key(m, "y")
-	if fb.count("Done") != 1 {
-		t.Fatal("reopened dialog closed without the box ticked")
-	}
-	key(m, " ")
-	key(m, "enter")
-	if c := fb.last("Done"); c == nil || c.args[1] != true || fb.count("Done") != 2 || m.mode != modeNormal {
-		t.Fatalf("force call %+v", fb.calls)
-	}
-
-	// esc on the reopened dialog: nothing more runs
-	key(m, "c")
-	key(m, " ")
-	key(m, "enter")
-	key(m, "esc")
-	if fb.count("Cancel") != 1 || m.mode != modeNormal {
-		t.Fatalf("esc on the reopened dialog: %+v", fb.calls)
-	}
-
-	// changes left by teardown count as such a refusal too
-	fb.doneErr = errors.New("task beta: repo api: worktree has changes after teardown (exit status 128); re-run with --force to discard them")
-	key(m, "d")
-	key(m, " ")
-	key(m, "enter")
-	if m.mode != modeConfirm || !m.confirm.dirty {
-		t.Fatalf("teardown changes: mode %d", m.mode)
-	}
-	key(m, "esc")
-
-	// other refusals: shown as errors, no dialog
-	fb.doneErr = errors.New("kill tmux session: boom")
-	key(m, "d")
-	key(m, " ")
-	key(m, "enter")
-	if m.mode != modeNormal || !m.statusErr || !strings.Contains(m.status, "boom") {
-		t.Fatalf("error not shown: %q", m.status)
+	if m.mode != modeNormal || m.confirm != nil || !m.statusErr || !strings.Contains(m.status, "nothing was deleted") {
+		t.Fatalf("refusal: mode %d status %q", m.mode, m.status)
 	}
 }
 
@@ -1654,11 +1711,11 @@ func TestClosedTaskRefusals(t *testing.T) {
 	fb := &fakeBackend{tasks: []app.TaskView{tv(1, "old", model.StatusDone), tv(2, "gone", model.StatusCancelled)}}
 	m, _ := newTest(t, fb)
 	for _, tc := range []struct{ slug, key, want string }{
-		{"old", "d", "done: task old is already done"},
-		{"old", "c", "cancel: task old is already done"},
+		{"old", "d", "close: task old is already done"},
+		{"old", "c", "close: task old is already done"},
 		{"old", "S", "restart: task old is done; only open tasks have a container"},
-		{"gone", "d", "done: task gone is already cancelled"},
-		{"gone", "c", "cancel: task gone is already cancelled"},
+		{"gone", "d", "close: task gone is already cancelled"},
+		{"gone", "c", "close: task gone is already cancelled"},
 		{"gone", "S", "restart: task gone is cancelled; only open tasks have a container"},
 	} {
 		selectSlug(t, m, tc.slug)
@@ -1969,7 +2026,7 @@ func TestShutdown(t *testing.T) {
 		t.Fatal("begin after close")
 	}
 	tb := &trackedBackend{Backend: &fakeBackend{}, tr: tr}
-	if _, err := tb.Done(context.Background(), "x", false); !errors.Is(err, errStopped) {
+	if _, err := tb.PlanStatus(context.Background(), "x", model.StatusDone); !errors.Is(err, errStopped) {
 		t.Fatalf("call after close: %v", err)
 	}
 
@@ -2140,16 +2197,16 @@ func TestTrackedBackendCall(t *testing.T) {
 func TestOrderedSend(t *testing.T) {
 	var mu sync.Mutex
 	var got []string
-	send, _, stop := orderedSend(func(s string) {
+	send, _, stop := orderedSend(func(msg tea.Msg) {
 		mu.Lock()
-		got = append(got, s)
+		got = append(got, string(msg.(warnMsg)))
 		mu.Unlock()
 	}, io.Discard)
 	var want []string
 	for i := 0; i < 200; i++ {
 		s := fmt.Sprint(i)
 		want = append(want, s)
-		send(s)
+		send(warnMsg(s), s)
 	}
 	deadline := time.Now().Add(5 * time.Second)
 	for {
@@ -2178,7 +2235,8 @@ func TestOrderedSendStopKeepsQueued(t *testing.T) {
 	var mu sync.Mutex
 	var delivered []string
 	var fallback bytes.Buffer
-	send, _, stop := orderedSend(func(s string) {
+	send, _, stop := orderedSend(func(msg tea.Msg) {
+		s := string(msg.(warnMsg))
 		mu.Lock()
 		delivered = append(delivered, s)
 		mu.Unlock()
@@ -2192,7 +2250,7 @@ func TestOrderedSendStopKeepsQueued(t *testing.T) {
 		return fallback.Write(p)
 	}))
 	for i := 0; i < 10; i++ {
-		send(fmt.Sprint(i))
+		send(warnMsg(fmt.Sprint(i)), fmt.Sprint(i))
 	}
 	<-started // "0" is being delivered, the others are queued
 	stop()
@@ -2202,7 +2260,7 @@ func TestOrderedSendStopKeepsQueued(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		for i := 0; i < 200; i++ {
-			send(fmt.Sprint("stuck", i))
+			send(warnMsg(fmt.Sprint("stuck", i)), fmt.Sprint("stuck", i))
 		}
 		close(done)
 	}()
@@ -2216,7 +2274,7 @@ func TestOrderedSendStopKeepsQueued(t *testing.T) {
 		t.Fatal("send blocked after stop")
 	}
 	close(release)
-	send("late")
+	send(warnMsg("late"), "late")
 	want += "late\n"
 	deadline := time.Now().Add(5 * time.Second)
 	for {
@@ -2263,24 +2321,24 @@ func TestSanitize(t *testing.T) {
 	}
 }
 
-func TestDirtyRefusalQueued(t *testing.T) {
-	fb := &fakeBackend{tasks: sampleTasks(), doneErr: errors.New("task beta has uncommitted changes in api")}
+// TestCloseDialogQueued: a plan done while another mode has the keyboard
+// opens its dialog once back in normal mode.
+func TestCloseDialogQueued(t *testing.T) {
+	fb := &fakeBackend{tasks: sampleTasks()}
 	m, _ := newTest(t, fb)
-	key(m, "d")
-	key(m, " ")
-	done := press(m, "enter") // Done runs in the background…
-	key(m, "n")               // …while the user opens the form
+	plan := press(m, "d") // PlanStatus runs in the background…
+	key(m, "n")           // …while the user opens the form
 	typeText(m, "half typed")
-	m.Update(done())
+	m.Update(plan())
 	if m.mode != modeForm || m.form == nil || m.form.inputs[fieldTitle].Value() != "half typed" {
-		t.Fatalf("refusal switched mode: %d", m.mode)
+		t.Fatalf("plan switched mode: %d", m.mode)
 	}
 	if m.lastForm != m.form {
 		t.Fatal("typed form not kept in lastForm")
 	}
 	key(m, "esc")
-	if m.mode != modeConfirm || m.confirm == nil || !m.confirm.dirty || m.confirm.ticked || !strings.Contains(plainView(m), dirtyLine) {
-		t.Fatalf("queued refusal not shown: mode %d\n%s", m.mode, plainView(m))
+	if m.mode != modeConfirm || m.confirm == nil || m.confirm.plan.To != model.StatusDone {
+		t.Fatalf("queued dialog not shown: mode %d\n%s", m.mode, plainView(m))
 	}
 	key(m, "esc")
 	if m.mode != modeNormal {
@@ -2293,41 +2351,19 @@ func TestDirtyRefusalQueued(t *testing.T) {
 	key(m, "esc")
 
 	// filter mode: queued until the filter closes
-	key(m, "c")
-	key(m, " ")
-	cancelCmd := press(m, "enter")
+	plan = press(m, "c")
 	key(m, "/")
-	typeText(m, "be")
-	m.Update(cancelCmd())
-	if m.mode != modeFilter || m.filterInput.Value() != "be" {
-		t.Fatalf("refusal switched mode from filter: %d", m.mode)
-	}
-	key(m, "enter")
-	if m.mode != modeConfirm || m.confirm.verb != "cancel" || !m.confirm.dirty {
-		t.Fatalf("queued cancel refusal not shown: %d", m.mode)
-	}
-	key(m, " ")
-	key(m, "enter")
-	if c := fb.last("Cancel"); c == nil || c.args[1] != true {
-		t.Fatalf("force cancel: %+v", c)
-	}
-
-	// the dirty check's result is queued the same way
-	fb.doneErr = nil
-	check := press(m, "d")
-	key(m, "/")
-	m.Update(check())
+	m.Update(plan())
 	if m.mode != modeFilter || m.confirm != nil {
-		t.Fatalf("check result switched mode from filter: %d", m.mode)
+		t.Fatalf("plan switched mode from filter: %d", m.mode)
 	}
 	key(m, "esc")
-	if m.mode != modeConfirm || m.confirm.verb != "done" || m.confirm.dirty {
+	if m.mode != modeConfirm || m.confirm.plan.To != model.StatusCancelled {
 		t.Fatalf("queued dialog not shown: %d", m.mode)
 	}
-	key(m, " ")
 	key(m, "enter")
-	if c := fb.last("Done"); c == nil || c.args[1] != false {
-		t.Fatalf("done: %+v", c)
+	if c := fb.last("ChangeStatus"); c == nil || c.args[1] != model.StatusCancelled || c.args[2] != false {
+		t.Fatalf("cancel: %+v", c)
 	}
 }
 
@@ -2472,7 +2508,7 @@ func TestMultiRuneKeys(t *testing.T) {
 	// a paste in normal mode does nothing
 	_, cmd := m.Update(tea.PasteMsg{Content: "dy"})
 	drain(m, cmd)
-	if m.mode != modeNormal || fb.count("Done") != 0 {
+	if m.mode != modeNormal || fb.count("PlanStatus") != 0 {
 		t.Fatal("paste acted")
 	}
 	// in the form, multi-rune input is text
@@ -2492,17 +2528,18 @@ func TestAddSummaryAfterOutput(t *testing.T) {
 	m, _ := newTest(t, fb)
 	var mu sync.Mutex
 	var delivered []tea.Msg
-	send, flush, stop := orderedSend(func(s string) {
+	send, flush, stop := orderedSend(func(msg tea.Msg) {
 		time.Sleep(20 * time.Millisecond) // a slow program: lines lag behind
 		mu.Lock()
-		delivered = append(delivered, warnMsg(s))
+		delivered = append(delivered, msg)
 		mu.Unlock()
 	}, io.Discard)
 	defer stop()
 	m.flushOut = flush
 	fb.addOut = func(r app.RepoArg) {
-		send("fetching " + r.Name + "...")
-		send("added " + r.Name + " (rw) to beta: worktree at /x")
+		for _, s := range []string{"fetching " + r.Name + "...", "added " + r.Name + " (rw) to beta: worktree at /x"} {
+			send(warnMsg(s), s)
+		}
 	}
 	// run cmd (the AddRepos call) as the program would: its result is
 	// handled after whatever the queue delivered while it ran, and lines
@@ -2561,8 +2598,8 @@ func TestAddSummaryAfterOutput(t *testing.T) {
 }
 
 // The output lines of every task operation travel through the ordered
-// queue: its result's success status must land after them, not be
-// replaced by a line the queue delivers late.
+// queue (a status change's to its panel): its result's success status
+// must land after them, not be replaced by a line the queue delivers late.
 func TestOpStatusAfterOutput(t *testing.T) {
 	newTask := func(m *Model) tea.Cmd {
 		key(m, "n")
@@ -2576,8 +2613,7 @@ func TestOpStatusAfterOutput(t *testing.T) {
 	}
 	closeTask := func(k string) func(m *Model) tea.Cmd {
 		return func(m *Model) tea.Cmd {
-			key(m, k)   // the dialog, once the check is back
-			key(m, " ") // tick the box
+			key(m, k) // the dialog, once the plan is back
 			return press(m, "enter")
 		}
 	}
@@ -2591,13 +2627,13 @@ func TestOpStatusAfterOutput(t *testing.T) {
 		run  func(m *Model) tea.Cmd
 		want string
 	}{
-		{"done", closeTask("d"), "beta done"},
-		{"cancel", closeTask("c"), "beta cancelled"},
+		{"done", closeTask("d"), "beta → done"},
+		{"cancel", closeTask("c"), "beta → cancelled"},
 		{"new task", newTask, "created t (/tasks/t)"},
 		{"session", func(m *Model) tea.Cmd { return press(m, "s") }, "started claude-1 in beta"},
 		{"resume", func(m *Model) tea.Cmd { return press(m, "r") }, "resumed 1 session(s) in beta"},
 		{"pr", func(m *Model) tea.Cmd { return press(m, "p") }, prSummary("beta", []app.PRResult{{Repo: "api", URL: "https://example.com/pr/1"}, {Repo: "web", Skipped: true, Reason: "no commits"}})},
-		{"status", func(m *Model) tea.Cmd { return press(m, "2") }, "beta → " + string(model.AllStatuses[1])},
+		{"status", func(m *Model) tea.Cmd { _, cmd := m.Update(press(m, "2")()); return cmd }, "beta → " + string(model.AllStatuses[1])},
 		{"rename", rename, "renamed beta to New title"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2609,15 +2645,16 @@ func TestOpStatusAfterOutput(t *testing.T) {
 			}
 			var mu sync.Mutex
 			var delivered []tea.Msg
-			send, flush, stop := orderedSend(func(s string) {
+			send, flush, stop := orderedSend(func(msg tea.Msg) {
 				time.Sleep(20 * time.Millisecond) // a slow program: lines lag behind
 				mu.Lock()
-				delivered = append(delivered, warnMsg(s))
+				delivered = append(delivered, msg)
 				mu.Unlock()
 			}, io.Discard)
 			defer stop()
-			m.flushOut = flush
-			fb.out = func(op string) { send(op + ": progress...") }
+			m.sendOut, m.flushOut = send, flush
+			fb.out = func(op string) { send(warnMsg(op+": progress..."), op+": progress...") }
+			fb.changeOut = func(p *app.StatusPlan, out io.Writer) { fmt.Fprintln(out, "beta: a step") }
 			// as in TestAddSummaryAfterOutput: the result is handled after
 			// what the queue delivered while the call ran, later lines after it
 			feed := func() {
@@ -2635,6 +2672,9 @@ func TestOpStatusAfterOutput(t *testing.T) {
 			}
 			msg := cmd()
 			feed()
+			if c := m.changes[2]; strings.HasPrefix(tc.want, "beta → ") && (c == nil || !slices.Equal(c.lines, []string{"beta: a step"})) {
+				t.Fatalf("the change's line not in its panel before its result: %+v", c)
+			}
 			m.Update(msg)
 			flush()
 			feed()
@@ -2648,14 +2688,14 @@ func TestOpStatusAfterOutput(t *testing.T) {
 func TestOrderedSendFlush(t *testing.T) {
 	var mu sync.Mutex
 	n := 0
-	send, flush, stop := orderedSend(func(string) {
+	send, flush, stop := orderedSend(func(tea.Msg) {
 		time.Sleep(time.Millisecond)
 		mu.Lock()
 		n++
 		mu.Unlock()
 	}, io.Discard)
 	for i := 0; i < 20; i++ {
-		send("x")
+		send(warnMsg("x"), "x")
 	}
 	flush()
 	mu.Lock()
@@ -4023,8 +4063,8 @@ func TestExecDoneAndRecovered(t *testing.T) {
 		t.Fatalf("D: diffed %q", diffed)
 	}
 	key(m, "1") // beta is backlog already
-	if fb.count("SetStatus") != 0 {
-		t.Fatal("status key for the same status called SetStatus")
+	if fb.count("PlanStatus") != 0 {
+		t.Fatal("status key for the same status called PlanStatus")
 	}
 
 	lists := fb.count("List")
@@ -4401,4 +4441,14 @@ func TestRefreshErrorsShownOnce(t *testing.T) {
 	fb.listErr = errors.New("disk I/O error")
 	tick()
 	wantStatus("list error after success", "list: disk I/O error", true)
+}
+
+// TestLockPassAtStart: the TUI runs the worktree lock pass at start and
+// shows what it finds wrong.
+func TestLockPassAtStart(t *testing.T) {
+	fb := &fakeBackend{tasks: sampleTasks(), lockErr: errors.New("task beta, repo api: lost; repair it with `atl repair beta`")}
+	m, _ := newTest(t, fb)
+	if m.status != fb.lockErr.Error() || !m.statusErr {
+		t.Fatalf("status %q, err %v", m.status, m.statusErr)
+	}
 }

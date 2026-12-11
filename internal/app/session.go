@@ -30,13 +30,14 @@ func attachFollows(ctx context.Context) bool {
 	return v
 }
 
-// checkLaunchable refuses closed tasks and tasks whose dir is missing, and
+// checkLaunchable refuses tasks that are not active or in review (a
+// backlog task holds no container) and tasks whose dir is missing, and
 // returns the task dir.
 func (a *App) checkLaunchable(t *model.Task) (string, error) {
 	if err := outsideSandbox("start sessions"); err != nil {
 		return "", err
 	}
-	if !t.Status.Open() {
+	if !t.Status.Open() || t.Status == model.StatusBacklog {
 		return "", fmt.Errorf("task %s is %s; cannot start sessions in it", t.Slug, t.Status)
 	}
 	dir := a.Paths.TaskDir(t.Slug)
@@ -52,12 +53,18 @@ func (a *App) checkLaunchable(t *model.Task) (string, error) {
 
 // lockLaunch takes the task's launch lock shared for a launch in t (see
 // lockLaunches) and re-reads the task under it, returning it and its dir if
-// it is still launchable (checkLaunchable). Closing the task holds the lock
-// exclusive until the task is closed, so no session is launched into a
-// task being closed: its window and container would outlive the task. The
-// caller keeps the lock until its launch is recorded. AddRepos, which holds
-// it exclusive, launches without it.
+// it is still launchable (checkLaunchable). A task in backlog is moved to
+// active first (leaveBacklog). Moving the task to backlog or closing it
+// holds the lock exclusive, so no session is launched into a task being
+// stopped: its window and container would outlive what it does. The
+// caller keeps the lock until its launch is recorded. AddRepos, which
+// holds it exclusive, launches without it.
 func (a *App) lockLaunch(ctx context.Context, t *model.Task) (*model.Task, string, func(), error) {
+	if t.Status == model.StatusBacklog {
+		if err := a.leaveBacklog(ctx, t); err != nil {
+			return nil, "", nil, err
+		}
+	}
 	if _, err := a.checkLaunchable(t); err != nil {
 		return nil, "", nil, err
 	}
@@ -75,6 +82,55 @@ func (a *App) lockLaunch(ctx context.Context, t *model.Task) (*model.Task, strin
 		return nil, "", nil, err
 	}
 	return t, dir, unlock, nil
+}
+
+// leaveBacklog moves backlog task t to active under its lock (activate);
+// t gets the status the task has then.
+func (a *App) leaveBacklog(ctx context.Context, t *model.Task) error {
+	if err := a.refuseBacklogSession(t); err != nil {
+		return err
+	}
+	unlock, err := a.lockTask(ctx, t.ID)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	cur, err := a.Store.GetTask(ctx, t.ID)
+	if err != nil {
+		return err
+	}
+	t.Status = cur.Status
+	return a.activate(ctx, t)
+}
+
+// activate moves task t, if in backlog, to active, as starting or
+// resuming a session in it does, and says so. The caller holds the task's
+// lock. The assistant's session is refused (refuseBacklogSession).
+func (a *App) activate(ctx context.Context, t *model.Task) error {
+	if t.Status != model.StatusBacklog {
+		return nil
+	}
+	if err := a.refuseBacklogSession(t); err != nil {
+		return err
+	}
+	if err := a.Store.SetTaskStatus(ctx, t.ID, model.StatusActive); err != nil {
+		return err
+	}
+	t.Status = model.StatusActive
+	fmt.Fprintf(a.out(ctx), "task %s moved from backlog to active\n", t.Slug)
+	return nil
+}
+
+// refuseBacklogSession refuses the assistant a session in task t when it
+// is in backlog: that moves the task to active (refuseAssistant).
+func (a *App) refuseBacklogSession(t *model.Task) error {
+	if t.Status != model.StatusBacklog {
+		return nil
+	}
+	if err := a.refuseAssistant(t, model.StatusActive); err != nil {
+		return fmt.Errorf("a session moves its task out of backlog: %w", err)
+	}
+	return nil
 }
 
 // launch refreshes the task dir and starts a window running s's harness
@@ -99,7 +155,7 @@ func (a *App) launch(ctx context.Context, t *model.Task, s *model.Session, dir, 
 	if err != nil {
 		return "", err
 	}
-	if err := a.prepareTaskDir(t, h); err != nil {
+	if err := a.prepareTaskDir(ctx, t, h); err != nil {
 		return "", fmt.Errorf("prepare task dir: %w", err)
 	}
 	// Its settings as atelier.toml has them now: an edit (atl harness
@@ -108,7 +164,7 @@ func (a *App) launch(ctx context.Context, t *model.Task, s *model.Session, dir, 
 	if err != nil {
 		return "", err
 	}
-	env := a.launchEnv(t, s, settings.Env)
+	env := a.launchEnv(ctx, t, s, settings.Env)
 	ro := a.roPaths(t)
 	if h.Name() == harness.Antigravity {
 		// agy runs its commands in the first of its workspace dirs in
@@ -130,7 +186,7 @@ func (a *App) launch(ctx context.Context, t *model.Task, s *model.Session, dir, 
 	var auth map[string]string
 	if a.Sandbox != nil && h.Name() == harness.Claude {
 		// Before the container starts: without a token nothing is started.
-		if auth, err = a.sandboxAuth(); err != nil {
+		if auth, err = a.sandboxAuth(ctx); err != nil {
 			return "", fmt.Errorf("sandbox: %w", err)
 		}
 	}
@@ -138,7 +194,7 @@ func (a *App) launch(ctx context.Context, t *model.Task, s *model.Session, dir, 
 		// The window runs a docker client attached to the agent in the task's
 		// container. Should the window die first, what it started there is
 		// ended when that is noticed (Recover, resumeClaimed).
-		// It names the container by the ID ensureSandbox checked to be atl's
+		// It names the container by the ID ensureContainer checked to be atl's
 		// own: the token goes there.
 		var container string
 		var img *launchImage
@@ -370,7 +426,7 @@ func (a *App) resumeClaimed(ctx context.Context, t *model.Task, id int64, dir st
 	// after the launch so that, when the dead window was the tmux session's
 	// only one, the tmux session survives.
 	if kerr := a.killSessionWindows(bg, id, win); kerr != nil {
-		a.warnf("session %d: kill old windows: %v", id, kerr)
+		a.warnf(ctx, "session %d: kill old windows: %v", id, kerr)
 	}
 	if err := a.Store.SetSessionLaunch(bg, id, win, s.Name); err != nil {
 		return "", fmt.Errorf("record window %s: %w", win, err)
@@ -401,7 +457,7 @@ func (a *App) Open(ctx context.Context, ref, harnessName string) (*exec.Cmd, err
 	}
 	ignored := func(why string) {
 		if harnessName != "" {
-			a.warnf("--harness ignored: task %s %s (--new starts a new session)", t.Slug, why)
+			a.warnf(ctx, "--harness ignored: task %s %s (--new starts a new session)", t.Slug, why)
 		}
 	}
 	live, err := a.hasLiveWindow(ctx, t, name)
@@ -419,7 +475,7 @@ func (a *App) Open(ctx context.Context, ref, harnessName string) (*exec.Cmd, err
 	for _, s := range sessions {
 		if s.State == model.StateStopped && s.ClaudeSessionID != "" {
 			if _, err := a.resumeStopped(ctx, t); err != nil {
-				fmt.Fprintf(a.out(), "warning: %v\n", err)
+				fmt.Fprintf(a.out(ctx), "warning: %v\n", err)
 			}
 			break
 		}

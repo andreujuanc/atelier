@@ -379,11 +379,12 @@ func (c *cli) noteCmd() *cobra.Command {
 }
 
 // hostWriter is who runs atl on the host (the sandbox off) when it is not
-// the user: the assistant (sandbox.AssistantEnv) or a task's session or
-// script (ATL_SESSION, ATL_TASK); "" otherwise. Their notes are recorded as
+// the user: the assistant (sandbox.AssistantEnv) or a task's session
+// (ATL_SESSION, ATL_TASK); "" otherwise. Their notes are recorded as
 // theirs, whatever --author says, as their gates do with the sandbox on:
 // otherwise an agent's routine `atl note` would count as the user's words
-// (atl learn). Inside a container the gate decides.
+// (atl learn). The assistant also changes no task's status (openApp sets
+// app.App.ForAssistant). Inside a container the gate decides.
 func hostWriter() string {
 	switch {
 	case sandbox.Inside():

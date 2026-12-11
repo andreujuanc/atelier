@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -1131,13 +1132,25 @@ func TestAgents(t *testing.T) {
 	}
 }
 
+// TestCleanup: Cleanup removes atl's task container and what carries the
+// task's label: containers, then images, networks and volumes. Of the
+// images, each tag in the task's namespace (atl_abc123) and by ID each one
+// with no tag, never forced; a tag elsewhere (an image built outside the
+// task on the task's has its label) is left.
 func TestCleanup(t *testing.T) {
 	inspect := "inspect --type container --format {{.Id}} {{.State.Running}} {{.Image}} {{json .Config.Labels}} atl-t-abc123"
+	web, untagged := "sha256:"+strings.Repeat("a", 64), "sha256:"+strings.Repeat("b", 64)
+	images := web + " atl_abc123-web:latest\n" + web + " myapp:latest\n" + untagged + " <none>:<none>\n" +
+		"sha256:" + strings.Repeat("c", 64) + " atl_abc123/tool:1"
 	rest := []string{
 		"ps -aq --filter label=atelier.task=t-abc123",
-		"rm -f -v c1 c2",
 		"network ls -q --filter label=atelier.task=t-abc123",
 		"volume ls -q --filter label=atelier.task=t-abc123",
+		"image ls --no-trunc --filter label=atelier.task=t-abc123 --format {{.ID}} {{.Repository}}:{{.Tag}}",
+		"rm -f -v c1 c2",
+		"image rm atl_abc123-web:latest",
+		"image rm " + untagged,
+		"image rm atl_abc123/tool:1",
 		"volume rm -f v1",
 	}
 	for _, tc := range []struct {
@@ -1158,6 +1171,7 @@ func TestCleanup(t *testing.T) {
 		s.answer("ps", "c1\nc2", nil)
 		s.answer("network ls", "", nil)
 		s.answer("volume ls", "v1", nil)
+		s.answer("image ls", images, nil)
 		err := Cleanup(context.Background(), s.run, "t-abc123")
 		if (err != nil) != tc.wantErr || tc.wantErr && !errors.Is(err, ErrNotAgent) {
 			t.Errorf("%s: Cleanup: %v", tc.name, err)
@@ -1173,6 +1187,31 @@ func TestCleanup(t *testing.T) {
 	s.answer("volume ls", "v1", nil)
 	if err := Cleanup(context.Background(), s.run, "t-abc123"); err == nil || !slices.Contains(s.calls, "volume rm -f v1") {
 		t.Errorf("after a failure: err %v, calls %q", err, s.calls)
+	}
+}
+
+// TestCleanupImageInUse: an image of the task that a container outside it
+// still uses stays, with an error that names those containers and the
+// task of each that has a task's label; docker's own error when docker
+// cannot say which.
+func TestCleanupImageInUse(t *testing.T) {
+	conflict := errors.New(`docker image: Error response from daemon: conflict: unable to remove repository reference "atl_abc123-web:latest" (must force) - container 0123456789ab is using its referenced image aaaaaaaaaaaa`)
+	for _, tc := range []struct {
+		users string
+		err   error
+		want  string
+	}{
+		{"other-web shop-4a2f21\nmine", nil, "image atl_abc123-web:latest is still used by container other-web (task shop-4a2f21), container mine"},
+		{"", errors.New("docker ps: daemon down"), conflict.Error()},
+	} {
+		s := &script{}
+		s.answer("inspect", "", errors.New("docker inspect: Error: No such container: atl-t-abc123"))
+		s.answer("image ls", "sha256:"+strings.Repeat("a", 64)+" atl_abc123-web:latest", nil)
+		s.answer("image rm", "", conflict)
+		s.answer("ps -a --filter ancestor=atl_abc123-web:latest", tc.users, tc.err)
+		if err := Cleanup(context.Background(), s.run, "t-abc123"); err == nil || err.Error() != tc.want {
+			t.Errorf("Cleanup = %v; want %s", err, tc.want)
+		}
 	}
 }
 
@@ -1316,5 +1355,48 @@ func TestBuildImagesScript(t *testing.T) {
 	if err != nil || len(calls) != 1 || calls[0] != "build --target base -t mybase "+root ||
 		!strings.Contains(out, "next: "+BuildImage+" --agents <list> --base mybase") {
 		t.Errorf("ATL_BASE_IMAGE=mybase: %q %q %v", calls, out, err)
+	}
+}
+
+// TestRunning: the running containers of a sandbox are its task container
+// and those it created through its gate, by name.
+func TestRunning(t *testing.T) {
+	s := &script{}
+	s.answer("ps --filter label=atelier.agent=t-abc123", "atl-t-abc123\n", nil)
+	s.answer("ps --filter label=atelier.task=t-abc123", "t-abc123-db-1\nt-abc123-web-1\n", nil)
+	got, err := Running(context.Background(), s.run, "t-abc123")
+	if want := []string{"atl-t-abc123", "t-abc123-db-1", "t-abc123-web-1"}; err != nil || !slices.Equal(got, want) {
+		t.Fatalf("Running = %q, %v; want %q", got, err, want)
+	}
+	s.answer("ps --filter label=atelier.agent=t-abc123", "", errors.New("docker ps: daemon down"))
+	if _, err := Running(context.Background(), s.run, "t-abc123"); err == nil {
+		t.Fatal("Running without a daemon")
+	}
+}
+
+// TestTagged: what carries each sandbox's atelier.task label, counted by
+// kind; an image listed under two tags counts once, by its label.
+func TestTagged(t *testing.T) {
+	img1, img2 := "sha256:"+strings.Repeat("a", 64), "sha256:"+strings.Repeat("b", 64)
+	s := &script{}
+	s.answer("ps -a --filter label=atelier.task", "t-abc123\nt-abc123\nu-def456\n", nil)
+	s.answer("network ls --filter label=atelier.task", "t-abc123\n", nil)
+	s.answer("volume ls --filter label=atelier.task", "u-def456\n", nil)
+	s.answer("image ls -q --no-trunc --filter label=atelier.task", img2+"\n"+img1+"\n"+img2+"\n", nil)
+	s.answer("image inspect", "t-abc123\nt-abc123\n", nil)
+	got, err := Tagged(context.Background(), s.run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"t-abc123": "2 containers, 1 network, 2 images", "u-def456": "1 container, 1 volume"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("Tagged = %q, want %q", got, want)
+	}
+	if last := s.calls[len(s.calls)-1]; last != `image inspect --format {{index .Config.Labels "atelier.task"}} `+img1+" "+img2 {
+		t.Errorf("image inspect call %q", last)
+	}
+	s.answer("volume ls --filter label=atelier.task", "", errors.New("docker volume: daemon down"))
+	if _, err := Tagged(context.Background(), s.run); err == nil {
+		t.Fatal("Tagged without a daemon")
 	}
 }

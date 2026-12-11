@@ -1,7 +1,6 @@
 package gen
 
 import (
-	"errors"
 	"fmt"
 	"os"
 
@@ -92,48 +91,6 @@ func WriteAgyHooks(taskDir, atlBin string) error {
 	}
 	root[AgyHooksName] = AgyHooks(atlBin)
 	return writeAgyHooksFile(d, root)
-}
-
-// RemoveAgyHooks removes atelier's hook definition from
-// <taskDir>/.agents/hooks.json: the file when nothing else is left in it,
-// then .agents if that is empty. A file without atelier's definition (or
-// not a JSON object) is the user's: left exactly as it is. A missing file
-// or dir is no error.
-func RemoveAgyHooks(taskDir string) error {
-	d, err := nofollow.Open(taskDir)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("gen: %w", err)
-	}
-	defer d.Close()
-	data, err := d.ReadFile(AgyHooksRel, maxSettings)
-	switch {
-	case errors.Is(err, os.ErrNotExist):
-	case errors.Is(err, nofollow.ErrSymlink) || errors.Is(err, nofollow.ErrNotRegular) || errors.Is(err, nofollow.ErrTooLarge):
-		// Not a file atelier wrote: left alone.
-	case err != nil:
-		return fmt.Errorf("gen: read %s: %w", AgyHooksRel, err)
-	default:
-		root, perr := ParseJSONObject(data)
-		if _, ours := root[AgyHooksName]; perr != nil || !ours {
-			// No definition of atelier's in it: the user's, left as it is
-			// (not re-encoded).
-			return nil
-		}
-		delete(root, AgyHooksName)
-		if len(root) == 0 {
-			if err := d.Remove(AgyHooksRel); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return fmt.Errorf("gen: %w", err)
-			}
-		} else if err := writeAgyHooksFile(d, root); err != nil {
-			return err
-		}
-	}
-	d.Remove(agyHooksBak)
-	d.Remove(agyHooksDir) // only if empty
-	return nil
 }
 
 // writeAgyHooksFile writes root to d's .agents/hooks.json.

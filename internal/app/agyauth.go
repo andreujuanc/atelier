@@ -200,14 +200,14 @@ func (a *App) AgyLogin(ctx context.Context, attach func(*exec.Cmd) error) error 
 		return err
 	}
 	defer lock.release()
-	a.removeAgyScratch()
+	a.removeAgyScratch(ctx)
 	home, err := os.MkdirTemp(root, agyScratchPrefix) // mode 0700
 	if err != nil {
 		return err
 	}
 	defer func() {
 		if err := os.RemoveAll(home); err != nil {
-			a.warnf("remove %s (it may hold agy's login): %v", home, err)
+			a.warnf(ctx, "remove %s (it may hold agy's login): %v", home, err)
 		}
 	}()
 	work := filepath.Join(home, "work")
@@ -233,11 +233,11 @@ func (a *App) AgyLogin(ctx context.Context, attach func(*exec.Cmd) error) error 
 
 // removeAgyScratch removes the scratch homes of earlier logins (an atl
 // that died before it could): they may hold a login.
-func (a *App) removeAgyScratch() {
+func (a *App) removeAgyScratch(ctx context.Context) {
 	old, _ := filepath.Glob(filepath.Join(a.Paths.RunRoot(), agyScratchPrefix+"*"))
 	for _, p := range old {
 		if err := os.RemoveAll(p); err != nil {
-			a.warnf("remove %s (it may hold agy's login): %v", p, err)
+			a.warnf(ctx, "remove %s (it may hold agy's login): %v", p, err)
 		}
 	}
 }
@@ -582,8 +582,10 @@ func mergeUserAgySettings(d *nofollow.Dir, settings, user map[string]any) error 
 // user's agyUserFiles and rules from their config dir user ("": none):
 // each replaced, or removed when the user has none. A failure is a
 // warning (who names the task).
-func (a *App) seedAgyUser(d *nofollow.Dir, user, who string) {
-	warn := func(what string, err error) { a.warnf("%s: copy %s of your Antigravity config: %v", who, what, err) }
+func (a *App) seedAgyUser(ctx context.Context, d *nofollow.Dir, user, who string) {
+	warn := func(what string, err error) {
+		a.warnf(ctx, "%s: copy %s of your Antigravity config: %v", who, what, err)
+	}
 	for _, rel := range agyUserFiles {
 		var data []byte
 		err := fs.ErrNotExist
@@ -701,17 +703,17 @@ func (a *App) agyConversationIDs(ctx context.Context, t *model.Task) (map[string
 // maxAgyKept, and every directory left empty. The task's container is
 // gone; still, the dir is walked through package nofollow. Failures are
 // warnings.
-func (a *App) pruneAgyDir(t *model.Task, ids map[string]bool) {
+func (a *App) pruneAgyDir(ctx context.Context, t *model.Task, ids map[string]bool) {
 	dir := a.Paths.AgyDir(t.Slug)
 	d, err := nofollow.Open(dir)
 	if errors.Is(err, fs.ErrNotExist) {
 		return
 	}
 	if err != nil {
-		a.warnf("task %s: %v", t.Slug, err)
+		a.warnf(ctx, "task %s: %v", t.Slug, err)
 		return
 	}
-	pruneKept(d, ".", agyKept(ids), maxAgyKept, func(err error) { a.warnf("task %s: %v", t.Slug, err) })
+	pruneKept(d, ".", agyKept(ids), maxAgyKept, func(err error) { a.warnf(ctx, "task %s: %v", t.Slug, err) })
 	d.Close()
 	os.Remove(dir) // only if empty
 }

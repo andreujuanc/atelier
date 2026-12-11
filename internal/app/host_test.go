@@ -207,7 +207,7 @@ func TestStateLogsPrivate(t *testing.T) {
 		t.Fatalf("checkStateDir: %+v", ch)
 	}
 	refused := &gitx.RefusedError{Dir: "/r", Hazard: gitx.Hazard{Key: "core.fsmonitor", Value: "x"}}
-	if err := a.noteRefusal("api", "fetch", refused); err != refused {
+	if err := a.noteRefusal(context.Background(), "api", "fetch", refused); err != refused {
 		t.Fatalf("noteRefusal: %v", err)
 	}
 	for path, want := range map[string]os.FileMode{a.Paths.StateDir: 0o700, a.Paths.HookLog(): 0o600, a.Paths.RefusalLog(): 0o600} {

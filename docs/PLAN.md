@@ -11,7 +11,7 @@ inter-package interfaces and CLI surface so milestones can be built independentl
   - `github.com/spf13/cobra` (interspersed flags: `atl new "title" --project P`)
   - `github.com/BurntSushi/toml`
   - `github.com/charmbracelet/bubbletea` (v1), `github.com/charmbracelet/lipgloss`, `github.com/charmbracelet/bubbles`
-- External tools are invoked with `os/exec` (never via a shell, except project setup/teardown scripts which run with `sh -c`).
+- External tools are invoked with `os/exec`, never via a shell.
 - Tests use real `git` and real `tmux` on an isolated socket (`ATL_TMUX_SOCKET`); `claude`, `gh` and `agy` are stub scripts on `PATH`. Tests that need tmux skip if it is not installed.
 - All timestamps stored as INTEGER unix milliseconds (UTC); Go side uses `time.Time`.
 - `go build ./... && go test ./...` must pass after every milestone.
@@ -29,7 +29,7 @@ internal/app             service layer used by CLI and TUI                      
 internal/hook            `atl hook <event>` handler, state machine, ro guard    (M4); `atl statusline`
 internal/palette         session-state colours shared by tui and `atl statusline`
 internal/gen             CLAUDE.md + .claude/settings.json generation           (M4)
-internal/project         project TOML load (M5), script runner + env (M7)
+internal/project         project TOML load (M5)
 internal/learn           learning: config, static extract (prompts typed, notes blame), input hash (L1)
 internal/cli             cobra commands                                         (M5)
 internal/tui             Bubble Tea UI                                          (M6)
@@ -354,7 +354,7 @@ SessionStart output: for sessions inside a task, after the DB update, print one 
 kept, other control/format chars → spaces, ≤1000 bytes; longer makes app.New and doctor fail, the hook only cuts it) is added as an "Environment notes (ATL_CONTEXT)" section after the
 port offset. Order: task block (sandbox note and mounts line ≤240 bytes when sandboxed), "User preferences", ATL_CONTEXT,
 an atl cheat sheet ("atl in this session (…no need for `atl help`)": `atl note`/`notes`/`push`/`fetch`; sandboxed: "Every
-other atl command is refused here"; host: also `show`/`diff`/`transcript`, and `pr`/`done`/`cancel`/`status`/`add`/`rename`
+other atl command is refused here"; host: also `show`/`diff`/`transcript`, and `pr`/`status`/`repo add`/`rename`
 only when the user asks; ≤1167 bytes), then the notes, last. The whole is ≤9,900 characters (UTF-16 code units, as JavaScript
 counts; Claude Code replaces a hook context over 10,000 characters with a file path and a 2,000-character preview; 100
 spare). The notes get what the rest leaves; those that don't fit keep their END (appended lines are the newest): cut at a
@@ -388,22 +388,14 @@ type RepoSpec struct { Name string `toml:"name"`; Mode model.Mode `toml:"mode"` 
 type Project struct {
     Name     string            `toml:"-"`
     Repos    []RepoSpec        `toml:"repos"`
-    Setup    string            `toml:"setup"`    // sh -c in each rw worktree after creation
-    Teardown string            `toml:"teardown"` // sh -c in each rw worktree before removal
     Env      map[string]string `toml:"env"`
 }
 func Load(p config.Paths, name string) (*Project, error)
 func List(p config.Paths) ([]string, error)
-// M7:
-type ScriptEnv struct { Task model.Task; TaskDir, Repo, Worktree string }
-func (pr *Project) EnvFor(e ScriptEnv) []string // os.Environ + pr.Env + ATL_TASK, ATL_TASK_DIR, ATL_REPO, ATL_WORKTREE, ATL_BRANCH, ATL_PORT_OFFSET
-func RunScript(ctx, script, dir string, env []string, out io.Writer) error // no-op if script == ""
 ```
 
 Example `~/.config/atelier/projects/shop.toml`:
 ```toml
-setup = "make dev-setup"
-teardown = "docker compose down -v"
 [[repos]]
 name = "api"
 mode = "rw"
@@ -430,7 +422,7 @@ func (a *App) Close() error
 
 type RepoArg struct { Name string; Mode model.Mode }
 type NewTaskOpts struct { Title, Description, Project string; Repos []RepoArg; Backlog, NoFetch bool
-    ExactRepos bool } // ExactRepos: Repos is the full list (TUI picker); project still used for setup/env
+    ExactRepos bool } // ExactRepos: Repos is the full list (TUI picker); project still used for env
 type TaskView struct { Task model.Task; Sessions []model.Session; RepoStatus []RepoStatus }
 type RepoStatus struct { Name string; Mode model.Mode; Path string; Dirty bool; Err string }
 
@@ -450,13 +442,12 @@ func (a *App) OpenNew(ctx, ref, harness string) (*exec.Cmd, error)             /
 func (a *App) NewTask(ctx, o NewTaskOpts) (*model.Task, error)
 func (a *App) List(ctx, statuses ...model.Status) ([]TaskView, error) // RepoStatus filled (dirty check) only by Get
 func (a *App) Get(ctx, ref string) (*TaskView, error)
-func (a *App) SetStatus(ctx, ref string, st model.Status) error  // plain status change, no side effects
-func (a *App) Rename(ctx, ref, title string) (*model.Task, error) // any status; NormalizeTitle + UpdateTaskTitle; slug/branch/tmux/dirs never change; open task: rewrites CLAUDE.md if present (under lockTask; failure = warning) with gen.RewriteInstructions, which never creates the task dir (finishTask removes it without the lock): task dir gone → error → warning
-func (a *App) Done(ctx, ref string, force bool) (*model.Task, error)
-func (a *App) Cancel(ctx, ref string, force bool) (*model.Task, error)
+func (a *App) PlanStatus(ctx, ref string, to model.Status) (*StatusPlan, error) // what the change stops and deletes
+func (a *App) ChangeStatus(ctx, p *StatusPlan, force bool) error                // carries it out (see Status change)
+func (a *App) Rename(ctx, ref, title string) (*model.Task, error) // any status; NormalizeTitle + UpdateTaskTitle; slug/branch/tmux/dirs never change; open task: rewrites CLAUDE.md if present (under lockTask; failure = warning) with gen.RewriteInstructions, which never creates the task dir: task dir gone → error → warning
 func (a *App) RepoPathFor(t *model.Task, repo model.TaskRepo) string // worktree (rw) or canonical (ro)
 func (a *App) AvailableRepos(ctx) ([]string, error) // git repos directly under Paths.Repos (symlinks followed)
-func (a *App) AddRepos(ctx, ref string, repos []RepoArg, o AddOpts) (*AddResult, error) // open tasks; per-task flock; each repo (addRepoLocked): rw = fetch + worktree on task branch from origin default; rewrites CLAUDE.md (and AGENTS.md if atl wrote it) if present, as rm (writeRepoFiles: never creates them, nor for ro the task dir); setup for that repo only
+func (a *App) AddRepos(ctx, ref string, repos []RepoArg, o AddOpts) (*AddResult, error) // open tasks; per-task flock; each repo (addRepoLocked): rw = fetch + worktree on task branch from origin default; rewrites CLAUDE.md (and AGENTS.md if atl wrote it) if present, as rm (writeRepoFiles: never creates them, nor for ro the task dir)
 func (a *App) Doctor(ctx) []Check  // type Check struct{ Name string; OK, Warn bool; Detail string }
 // M7
 func (a *App) Diff(ctx, ref string, w io.Writer, color bool) error
@@ -476,13 +467,15 @@ one); ≥1 repo required; every repo must be `gitx.IsRepo(Paths.RepoPath(name))`
 (also must not exist on disk); port = `NextPortOffset`; mkdir task dir; for each rw repo: `gitx.Fetch` (skipped with
 `--no-fetch`), `base_branch` from the task's base ("" auto = gitx.IntegrationBranch: origin/dev → develop → default; ":default" = DefaultBranch; else explicit branch), `base_commit = RevParse("refs/remotes/origin/"+base_branch)`,
 `AddWorktree(repo, wt, "atl/<slug>", base_commit)` → on any failure roll back created worktrees + dir; write CLAUDE.md + settings.json; `CreateTask`
-(status active, or backlog with `--backlog`); then (M7) run project setup in each rw worktree — failure is a warning,
-task stays. Worktrees are created even for backlog tasks.
+(status active, or backlog with `--backlog`). Worktrees are created even for backlog tasks.
 
-Done/Cancel flow: resolve task; if !force and any rw worktree dirty → error listing dirty repos; kill tmux session;
-mark live/stopped sessions ended; (M7) run teardown per rw worktree (failure aborts unless force); RemoveWorktree
-(force passes `--force`); remove generated `CLAUDE.md` and `.claude/`; remove task dir only if empty (else warn);
-status done/cancelled. Branches: after its worktree is removed, `atl/<slug>` is deleted iff gitx.UniqueCommitsAt == 0 (no commits unique to it vs other local branches/remote-tracking refs), else kept and reported.
+Status change: `App.PlanStatus` → `StatusPlan` (sessions to end, running containers, per rw repo `RepoLoss`: uncommitted
+files and unpushed commits, counts only) → shown and confirmed by the caller → `App.ChangeStatus(plan, force)`. A close
+(open → done/cancelled), under the task and launch locks: stop sessions; count the losses again (refuse if any appeared);
+remove what the task has on Docker; per rw repo remove the worktree and delete `atl/<slug>`; remove the task dir; prune
+the Claude and Antigravity dirs; set the status (frees the port offset); end the sessions. Work that would be lost needs
+force; a worktree git cannot check stops the close (an empty dir in its place, left by a killed close, counts as gone and is removed with the worktree). A move to backlog ends sessions and removes Docker objects; a reopen
+makes the worktrees anew from the base at a free port offset.
 
 Diff: for each rw repo, header `==> <repo> (<branch> vs <base_commit[:8]>)` then `git diff <base_commit>`; CLI pipes
 through `$PAGER` when stdout is a TTY.
@@ -521,21 +514,22 @@ Task reference `<task>` = slug, numeric id, or unique slug prefix. Exit codes: 0
 | `atl` | TUI |
 | `atl new <title...> [--project P] [--repo name:rw\|ro ...] [--backlog] [--no-fetch] [-m/--description D]` | create task; prints slug + task dir |
 | `atl ls [--status S[,S...]\|all] [--json]` | default: open statuses. Text columns: `ID SLUG STATUS PROJECT SESSIONS TITLE` (sessions like `2 (1 waiting)`) |
-| `atl add <task> <name>[:rw\|ro]... [--no-fetch] [--force-restart]` | add repos to an open task (`App.AddRepos`); `:rw` on a repo the task has as ro upgrades it (worktree, same row via `Store.UpgradeTaskRepo`); any other repeat is refused; prints `slug\trepo\tmode\tpath` per repo added. Live sessions that would not see a repo (sandboxed, or ro) are restarted around the adds; refused (`BusyError`, nothing changed) while things run unless `--force-restart`; `addRepoLocked` itself refuses under such sessions (`errRestartNeeded`), a guard should that ever fail |
-| `atl rm <task> <name>... [--force] [--force-restart]` | remove repos from an open task (`App.RemoveRepos`; `removeRepoLocked` refuses under live sessions with `errRestartNeeded`, as `addRepoLocked`): ro leaves the task; rw gets done's worktree checks (`closeWorktrees` scoped to the repo) plus a refusal, even forced, of task-branch commits no other ref has, then its teardown, worktree removal and `cleanupBranch`. `CLAUDE.md`/`AGENTS.md`/`.atl-ro` rewritten, then the row deleted (`Store.RemoveTaskRepo`), so a rerun finishes a killed one. Never the last repo. Prints `slug\trepo\tmode` per repo removed; restarts live sessions as `atl add` |
+| `atl repo add <task> <name>[:rw\|ro]... [--no-fetch] [--force-restart]` | add repos to an open task (`App.AddRepos`); `:rw` on a repo the task has as ro upgrades it (worktree, same row via `Store.UpgradeTaskRepo`); any other repeat is refused; prints `slug\trepo\tmode\tpath` per repo added. Live sessions that would not see a repo (sandboxed, or ro) are restarted around the adds; refused (`BusyError`, nothing changed) while things run unless `--force-restart`; `addRepoLocked` itself refuses under such sessions (`errRestartNeeded`), a guard should that ever fail |
+| `atl repo rm <task> <name>... [--yes] [--force] [--force-restart]` | remove repos from an open task: `App.PlanRemove` → `RemovePlan` (per rw repo `RepoLoss`, as `PlanStatus`), confirmed as `atl status` does (`confirmPlan`: the count lines on stderr, a question when an rw repo goes, `--yes` off a terminal, `--force` when the plan deletes work), then `App.RemoveRepos`: under `lockOpenTask`, sessions restarted around it as `atl repo add`; with them stopped `checkLosses` recounts and refuses, removing nothing, what goes beyond the plan (or, without `--force`, any loss); then per repo ro leaves the task, rw gets `deleteWorktree` (worktree and local `atl/<slug>`, as a close). `CLAUDE.md`/`AGENTS.md`/`.atl-ro` rewritten, then the row deleted (`Store.RemoveTaskRepo`), so a rerun finishes a killed one. Never the last repo. Prints `slug\trepo\tmode` per repo removed |
 | `atl restart [<task>...] [--stale] [--force-restart]` | `App.RestartTask` per task (`--stale`: `App.StaleTasks`, open tasks whose container image ID differs from its image name's now): close live sessions, remove the container, resume them in a new one (`restartTask`, shared with add/rm). Never waits: busy tasks (`BusyError`) are listed with the command to rerun, unless `--force-restart`; prints `slug\tcount` per task restarted; bad refs and failures do not stop the rest (exit 1); refs deduped by task ID |
-| `atl repos` | list repos available under `$ATL_REPOS` |
+| `atl repo ls` | list repos available under `$ATL_REPOS` |
+| `atl repo pin <name>...` | accept the origin URL each repo's config now has (`App.RepinOrigin`) |
 | `atl open <task> [--session ID \| --new] [--harness NAME]` | `App.Open` (no flags), `App.OpenSession` (`--session`) or `App.OpenNew` (`--new`), then run attach cmd with stdio attached. `--session` excludes `--new` and `--harness` (the harness of a new session) (usage error) |
 | `atl session <task> [--harness NAME]` | new session (does not attach; prints window) |
 | `atl resume <task>` | `App.Resume`; prints count |
-| `atl status <task> <status>` | `App.SetStatus` |
+| `atl repair <task>` | `App.RepairWorktrees`: registers again, on `atl/<slug>` and locked, the rw worktrees whose registration git lost (`gitx.RepairWorktree`; files untouched, index read from the branch); prints the repos repaired. `atl new`, `open`, `session` and `resume` first run `App.LockWorktrees` (locks the open tasks' unlocked worktrees; what is wrong, lost registrations included, are warnings on stderr), as does the TUI at start; doctor's `worktrees` check finds the same problems (`worktreeProblems`, `gitx.CheckWorktreeLock`) and reports unlocked worktrees instead of locking them |
+| `atl status <task> <status> [--yes] [--force]` | `App.PlanStatus`, shown on stderr; confirmed on a terminal, or `--yes` (needed off one); `--force` when the close loses work; `App.ChangeStatus`; prints `slug\tstatus` |
 | `atl rename <task> <new title...>` | `App.Rename` (words joined with spaces, like `atl note`); prints the new title. Empty/whitespace-only, control characters or over 200 runes → usage error (exit 2; `atl new` rejects an over-long title the same way) |
 | `atl note <task> <text...> [--author user\|assistant\|agent]` | `App.AppendNote`: appends `- YYYY-MM-DD [author] text` to the notes; prints `note added` |
 | `atl notes <task> [--set] [--clear]` | prints the notes text (nothing when empty); `--set` → `App.ReplaceNotes` from stdin, `--clear` alone → `App.ReplaceNotes(“”)` without reading stdin. The task is resolved before stdin is read. `--set` with stdin empty after `SanitizeNotes` → error (exit 1) unless `--clear` is also given (then it clears). The "reading from stdin; end with ctrl-d" hint goes to stderr only when stdin is a terminal (`isTerminal`: a char device other than /dev/null, /dev/zero, /dev/full, /dev/random, /dev/urandom; ioctl-free). Prints `notes replaced (N bytes)` / `notes cleared` |
 | `atl show <task> [--json \| --notes]` | task detail; `--notes` prints only the notes text (read-only spelling of `atl notes <task>`); `--json` + `--notes` → usage error |
 | `atl diff <task>` | `App.Diff` through pager |
 | `atl pr <task>` | prints one line per repo (URL or skipped reason) |
-| `atl done <task> [--force]` / `atl cancel <task> [--force]` | |
 | `atl hook <event>` | internal; handled before cobra in main.go |
 | `atl statusline` | internal (hidden): Claude Code status line for task sessions, see §3 `internal/hook`; handled before cobra |
 | `atl doctor` | checks: git, tmux, claude, gh on PATH (+version), Tasks dir, DB opens + migrated, hook log dir writable, `ATL_CONTEXT` (when set) ≤1000 bytes after sanitising. `$ATL_REPOS` (default ~/repos) missing → **warning** (not a failure). Exit 1 if any check fails (warnings don't) |
@@ -588,8 +582,9 @@ Task reference `<task>` = slug, numeric id, or unique slug prefix. Exit codes: 0
   pane full width while editing.
 - Repo picker (new-task form and `a`): list of `App.AvailableRepos`, type to filter, space cycles none→rw→ro (on a repo already in the task: only ro, toggling an upgrade to rw), enter confirms, esc clears filter then cancels; project repos preselected.
 - Keys: `n` new (form: title, project, repos via picker, description, backlog toggle), `enter` open (`App.OpenOrChoose`;
-  attach cmd → tea.ExecProcess; choices → session picker), `s` new session, `r` resume, `d` done / `c` cancel (y/N confirm; if refused because dirty, offer `F`
-  force), `p` pr, `D` diff (ExecProcess `$PAGER`), `1-5` set status (`AllStatuses` order, plain SetStatus), `a` add or remove repos of the selected task (picker; space cycles),
+  attach cmd → tea.ExecProcess; choices → session picker), `s` new session, `r` resume, `d` done / `c` cancel (close), `p` pr, `D` diff (ExecProcess `$PAGER`), `1-5` set status (`AllStatuses` order; `PlanStatus`, a confirm dialog when it stops or deletes anything, with a
+  "Delete these changes" tick box when the close loses work, then `ChangeStatus` in the background: its steps and warnings
+  (`app.WithOut`), then how it ended, in the details pane), `a` add or remove repos of the selected task (picker; space cycles),
   `m` notes editor (below), `t` rename (single-line input prefilled with the title: enter → `App.Rename` (async, task busy),
   esc cancels; empty/too long → error shown, input stays open; CharLimit = model.MaxTitleLen; submitted as prefilled (the
   input's value right after SetValue, i.e. a legacy over-long title as cut by CharLimit) or normalising to the current
@@ -616,7 +611,7 @@ Task reference `<task>` = slug, numeric id, or unique slug prefix. Exit codes: 0
 - Look (charm v2: bubbletea, bubbles, lipgloss): `theme.go` holds every style, light and dark variants picked from
   `tea.BackgroundColorMsg` (session-state colours from `internal/palette`, shared with `atl statusline`). Top bar
   (workspace, session counts of open tasks); list and details in rounded boxes (`layout` decides sizes; `listHeight` is
-  the list box's inside), the focused one in the primary colour; the new-task form, pickers, done/cancel and the `?` key
+  the list box's inside), the focused one in the primary colour; the new-task form, pickers, the status dialog and the `?` key
   reference are boxes composited over the dimmed screen (`composite`), the status and help lines stay live. A spinner
   ticks only while operations run. Pastes (`tea.PasteMsg`) go to the input that has the keyboard, never to normal mode.
 

@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -107,15 +108,15 @@ const (
 //
 // The dir is the task's to write; what is in it is reached through package
 // nofollow, so a symlink the task left there is never written through.
-func (a *App) seedClaudeDir(t *model.Task) error {
+func (a *App) seedClaudeDir(ctx context.Context, t *model.Task) error {
 	trusted := append([]string{a.Paths.TaskDir(t.Slug)}, a.roPaths(t)...)
-	return a.seedClaudeDirAt(a.Paths.ClaudeDir(t.Slug), trusted, "task "+t.Slug)
+	return a.seedClaudeDirAt(ctx, a.Paths.ClaudeDir(t.Slug), trusted, "task "+t.Slug)
 }
 
 // seedClaudeDirAt is seedClaudeDir for the Claude dir dir of a container
 // whose sessions run in the dirs trusted (the task dir and its ro repos,
 // the assistant dir); who names the container's owner in messages.
-func (a *App) seedClaudeDirAt(dir string, trusted []string, who string) error {
+func (a *App) seedClaudeDirAt(ctx context.Context, dir string, trusted []string, who string) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
@@ -128,7 +129,7 @@ func (a *App) seedClaudeDirAt(dir string, trusted []string, who string) error {
 		c := newSeedCopy(user, d)
 		for _, name := range claudeCopied {
 			if err := c.refresh(filepath.Join(user, name), name); err != nil {
-				a.warnf("%s: copy %s of your Claude config: %v", who, name, err)
+				a.warnf(ctx, "%s: copy %s of your Claude config: %v", who, name, err)
 			}
 		}
 	}
@@ -170,14 +171,14 @@ func (a *App) seedLearnerClaudeDir(dir, trusted string) error {
 // Nothing runs in the task any more. What the task may have left in
 // projects/ for atl to trip over later (symlinks, pipes) goes too: only
 // plain files and directories stay. Failures are warnings.
-func (a *App) pruneClaudeDir(t *model.Task) {
+func (a *App) pruneClaudeDir(ctx context.Context, t *model.Task) {
 	dir := a.Paths.ClaudeDir(t.Slug)
 	entries, err := os.ReadDir(dir)
 	if errors.Is(err, os.ErrNotExist) {
 		return
 	}
 	if err != nil {
-		a.warnf("task %s: %v", t.Slug, err)
+		a.warnf(ctx, "task %s: %v", t.Slug, err)
 		return
 	}
 	for _, e := range entries {
@@ -185,7 +186,7 @@ func (a *App) pruneClaudeDir(t *model.Task) {
 			continue
 		}
 		if err := os.RemoveAll(filepath.Join(dir, e.Name())); err != nil {
-			a.warnf("task %s: %v", t.Slug, err)
+			a.warnf(ctx, "task %s: %v", t.Slug, err)
 		}
 	}
 	projects := filepath.Join(dir, "projects")
@@ -195,7 +196,7 @@ func (a *App) pruneClaudeDir(t *model.Task) {
 			err = os.Remove(path)
 		}
 		if err != nil && !(path == projects && errors.Is(err, os.ErrNotExist)) {
-			a.warnf("task %s: %v", t.Slug, err)
+			a.warnf(ctx, "task %s: %v", t.Slug, err)
 		}
 		return nil
 	})

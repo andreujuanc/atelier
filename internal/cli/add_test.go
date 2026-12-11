@@ -11,7 +11,7 @@ import (
 	"testing"
 )
 
-func TestReposAndAdd(t *testing.T) {
+func TestRepoLsAndAdd(t *testing.T) {
 	root := setup(t)
 	repos := filepath.Join(root, "repos")
 	// A second repo (a clone of the same origin) and a plain dir.
@@ -21,10 +21,10 @@ func TestReposAndAdd(t *testing.T) {
 	}
 	git(t, repos, "clone", "-q", filepath.Join(root, "origin.git"), "web")
 
-	if code, out, errs := atl(t, "repos"); code != 0 || out != "api\ndocs\nweb\n" {
+	if code, out, errs := atl(t, "repo", "ls"); code != 0 || out != "api\ndocs\nweb\n" {
 		t.Fatalf("repos: %d %q %s", code, out, errs)
 	}
-	if code, _, _ := atl(t, "repos", "extra"); code != 2 {
+	if code, _, _ := atl(t, "repo", "ls", "extra"); code != 2 {
 		t.Fatalf("repos extra arg: %d", code)
 	}
 
@@ -33,14 +33,14 @@ func TestReposAndAdd(t *testing.T) {
 	}
 	dir := filepath.Join(root, "tasks", "fix")
 
-	code, out, errs := atl(t, "add", "fix", "docs:ro")
+	code, out, errs := atl(t, "repo", "add", "fix", "docs:ro")
 	if code != 0 || out != "fix\tdocs\tro\t"+filepath.Join(repos, "docs")+"\n" {
 		t.Fatalf("add ro: %d %q %s", code, out, errs)
 	}
 	if !strings.Contains(errs, "added docs (ro) to fix") {
 		t.Fatalf("add ro note: %q", errs)
 	}
-	code, out, errs = atl(t, "add", "fi", "web", "--no-fetch")
+	code, out, errs = atl(t, "repo", "add", "fi", "web", "--no-fetch")
 	if code != 0 || out != "fix\tweb\trw\t"+filepath.Join(dir, "web")+"\n" {
 		t.Fatalf("add rw: %d %q %s", code, out, errs)
 	}
@@ -57,10 +57,10 @@ func TestReposAndAdd(t *testing.T) {
 
 	// Usage errors: exit 2.
 	for _, a := range [][]string{
-		{"add", "fix"},
-		{"add", "fix", "web:rx"},
-		{"add", "fix", ":ro"},
-		{"add", "fix", "web", "--bogus"},
+		{"repo", "add", "fix"},
+		{"repo", "add", "fix", "web:rx"},
+		{"repo", "add", "fix", ":ro"},
+		{"repo", "add", "fix", "web", "--bogus"},
 	} {
 		if code, _, errs := atl(t, a...); code != 2 {
 			t.Errorf("%v: exit %d %s", a, code, errs)
@@ -71,39 +71,78 @@ func TestReposAndAdd(t *testing.T) {
 		args []string
 		want string
 	}{
-		{[]string{"add", "fix", "web"}, "already has repo web"},
-		{[]string{"add", "fix", "notes:ro"}, "not a git repository"},
-		{[]string{"add", "nope", "docs"}, "not found"},
-		{[]string{"add", "fix", "web", "more"}, "more does not exist"}, // several repos: each reported
+		{[]string{"repo", "add", "fix", "web"}, "already has repo web"},
+		{[]string{"repo", "add", "fix", "notes:ro"}, "not a git repository"},
+		{[]string{"repo", "add", "nope", "docs"}, "not found"},
+		{[]string{"repo", "add", "fix", "web", "more"}, "more does not exist"}, // several repos: each reported
 	} {
 		if code, _, errs := atl(t, c.args...); code != 1 || !strings.Contains(errs, c.want) {
 			t.Errorf("%v: exit %d %s", c.args, code, errs)
 		}
 	}
-	if code, _, errs := atl(t, "done", "fix"); code != 0 {
+	if code, _, errs := atl(t, "status", "fix", "done", "--yes"); code != 0 {
 		t.Fatalf("done: %d %s", code, errs)
 	}
-	if code, _, errs := atl(t, "add", "fix", "docs"); code != 1 || !strings.Contains(errs, "is done") {
+	if code, _, errs := atl(t, "repo", "add", "fix", "docs"); code != 1 || !strings.Contains(errs, "is done") {
 		t.Fatalf("add to done task: %d %s", code, errs)
 	}
 }
 
-func TestRm(t *testing.T) {
+// TestRepoRm: atl repo rm removes ro repos without asking; removing an rw
+// repo shows its counts on stderr and asks, which off a terminal needs
+// --yes; work it would delete needs --force. On a terminal a no removes
+// nothing (exit 1), a yes removes it. The old top-level commands are gone.
+func TestRepoRm(t *testing.T) {
 	root := setup(t)
+	old := promptable
+	t.Cleanup(func() { promptable = old })
+	tty := false
+	promptable = func(io.Reader, io.Writer) bool { return tty }
+	rm := func(input string, args ...string) (int, string, string) {
+		t.Helper()
+		var out, errb bytes.Buffer
+		code := runIn(context.Background(), append([]string{"repo", "rm"}, args...), strings.NewReader(input), &out, &errb)
+		return code, out.String(), errb.String()
+	}
 	repos := filepath.Join(root, "repos")
 	git(t, repos, "clone", "-q", filepath.Join(root, "origin.git"), "docs")
 	git(t, repos, "clone", "-q", filepath.Join(root, "origin.git"), "web")
-	if code, _, errs := atl(t, "new", "Fix", "--repo", "api", "--repo", "web", "--repo", "docs:ro", "--no-fetch"); code != 0 {
+	git(t, repos, "clone", "-q", filepath.Join(root, "origin.git"), "site")
+	if code, _, errs := atl(t, "new", "Fix", "--repo", "api", "--repo", "web", "--repo", "site", "--repo", "docs:ro", "--no-fetch"); code != 0 {
 		t.Fatalf("new: %d %s", code, errs)
 	}
 	dir := filepath.Join(root, "tasks", "fix")
 
-	code, out, errs := atl(t, "rm", "fix", "docs", "web")
-	if code != 0 || out != "fix\tdocs\tro\nfix\tweb\trw\n" {
-		t.Fatalf("rm: %d %q %s", code, out, errs)
+	if code, out, errs := rm("", "fix", "docs"); code != 0 || out != "fix\tdocs\tro\n" || !strings.Contains(errs, "removed docs (ro) from fix") {
+		t.Fatalf("ro: %d %q %s", code, out, errs)
 	}
-	if !strings.Contains(errs, "removed docs (ro) from fix") || !strings.Contains(errs, "removed web (rw) from fix") {
-		t.Fatalf("rm notes: %q", errs)
+	if code, _, errs := rm("", "fix", "web"); code != 1 || !strings.Contains(errs, "\nweb  nothing uncommitted or unpushed\n") ||
+		!strings.Contains(errs, "removing web from task fix needs confirming, and stdin is not a terminal: pass --yes") {
+		t.Fatalf("off a terminal: %d %q", code, errs)
+	}
+	if code, out, errs := rm("", "fix", "site", "--yes"); code != 0 || out != "fix\tsite\trw\n" ||
+		!strings.Contains(errs, "\nsite  nothing uncommitted or unpushed\n") || strings.Contains(errs, "?") {
+		t.Fatalf("--yes off a terminal: %d %q %s", code, out, errs)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "site")); !os.IsNotExist(err) {
+		t.Fatalf("worktree left: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "web", "wip.txt"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, errs := rm("", "fix", "web", "--yes"); code != 1 || !strings.Contains(errs, "\nweb  1 uncommitted file\n") || !strings.Contains(errs, "pass --force") {
+		t.Fatalf("lost work: %d %q", code, errs)
+	}
+	tty = true
+	if code, _, errs := rm("n\n", "fix", "web", "--force"); code != 1 || !strings.Contains(errs, `Remove web from "Fix"? [y/N] `) ||
+		!strings.Contains(errs, "nothing removed from task fix") {
+		t.Fatalf("declined: %d %q", code, errs)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "web", "wip.txt")); err != nil {
+		t.Fatalf("a refused removal deleted work: %v", err)
+	}
+	if code, out, errs := rm("y\n", "fix", "web", "--force"); code != 0 || out != "fix\tweb\trw\n" {
+		t.Fatalf("confirmed: %d %q %s", code, out, errs)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "web")); !os.IsNotExist(err) {
 		t.Fatalf("worktree left: %v", err)
@@ -114,9 +153,11 @@ func TestRm(t *testing.T) {
 	}
 
 	for _, a := range [][]string{
-		{"rm", "fix"},
-		{"rm", "fix", "web:rw"},
-		{"rm", "fix", "web", "--bogus"},
+		{"repo", "rm", "fix"},
+		{"repo", "rm", "fix", "web:rw"},
+		{"repo", "rm", "fix", "web", "--bogus"},
+		{"repo", "nope"},
+		{"rm", "fix", "api"}, {"add", "fix", "web"}, {"repos"}, {"pin", "api"},
 	} {
 		if code, _, errs := atl(t, a...); code != 2 {
 			t.Errorf("%v: exit %d %s", a, code, errs)
@@ -126,9 +167,9 @@ func TestRm(t *testing.T) {
 		args []string
 		want string
 	}{
-		{[]string{"rm", "fix", "web"}, "has no repo web"},
-		{[]string{"rm", "fix", "api"}, "would have no repo left"},
-		{[]string{"rm", "nope", "api"}, "not found"},
+		{[]string{"repo", "rm", "fix", "web"}, "has no repo web"},
+		{[]string{"repo", "rm", "fix", "api"}, "would have no repo left"},
+		{[]string{"repo", "rm", "nope", "api"}, "not found"},
 	} {
 		if code, _, errs := atl(t, c.args...); code != 1 || !strings.Contains(errs, c.want) {
 			t.Errorf("%v: exit %d %s", c.args, code, errs)

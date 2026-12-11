@@ -272,7 +272,7 @@ func TestReftableTransport(t *testing.T) {
 	git(t, f.root, "clone", "-q", "--ref-format=reftable", f.origin, repo)
 	base := git(t, repo, "rev-parse", "origin/main")
 	wt := filepath.Join(f.root, "wt-rt")
-	if err := AddWorktree(ctx, repo, wt, "atl/rt", base, to(f.origin)); err != nil {
+	if err := AddWorktree(ctx, repo, wt, "atl/rt", base, to(f.origin), testLock); err != nil {
 		t.Fatal(err)
 	}
 	commitFile(t, wt, "w.txt", "w\n", "work")
@@ -644,7 +644,7 @@ func TestDeleteBranchPackedThenAdvanced(t *testing.T) {
 				git(t, f.repo, "pack-refs", "--all")
 				commitFile(t, wt, "two.txt", "2\n", "two")
 				tip := git(t, wt, "rev-parse", "HEAD")
-				git(t, f.repo, "worktree", "remove", wt)
+				must(t, RemoveWorktree(ctx, f.repo, wt, false))
 				packed := filepath.Join(f.repo, ".git", "packed-refs")
 				if format == "files" {
 					if data, _ := os.ReadFile(packed); !strings.Contains(string(data), old+" refs/heads/atl/p\n") {

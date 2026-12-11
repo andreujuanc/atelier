@@ -52,7 +52,7 @@ func TestOwnsInstructionsClaudeMD(t *testing.T) {
 }
 
 // A dir in place of CLAUDE.md is not atl's: a rename leaves it (no
-// warning) and still rewrites atl's AGENTS.md; closing leaves it as it is.
+// warning) and still rewrites atl's AGENTS.md.
 func TestClaudeMDDirLeftAlone(t *testing.T) {
 	e := newTaskEnv(t)
 	ctx := context.Background()
@@ -88,17 +88,12 @@ func TestClaudeMDDirLeftAlone(t *testing.T) {
 		t.Errorf("AGENTS.md not rewritten:\n%s", md)
 	}
 
-	out.Reset()
-	e.app.removeTaskDir(task.Slug)
-	if w := out.String(); strings.Contains(w, "CLAUDE.md") {
-		t.Errorf("close warned about CLAUDE.md: %q", w)
-	}
 	if got := readFile(t, mine); got != "the user's\n" {
 		t.Errorf("%s = %q", mine, got)
 	}
 }
 
-// atl add and atl rm, like atl rename, rewrite CLAUDE.md only where it is:
+// atl repo add and atl repo rm, like atl rename, rewrite CLAUDE.md only where it is:
 // a deleted one is not made again (the next launch writes it), while
 // atl's AGENTS.md is still rewritten; an ro add does not make a task dir
 // that is gone either.
@@ -124,19 +119,19 @@ func TestRepoChangesDoNotCreateInstructions(t *testing.T) {
 		t.Fatal(err)
 	}
 	if exists(claude) {
-		t.Error("atl add made the deleted CLAUDE.md again")
+		t.Error("atl repo add made the deleted CLAUDE.md again")
 	}
 	if md := readFile(t, agents); !strings.Contains(md, "**docs**") {
-		t.Errorf("atl add did not rewrite AGENTS.md:\n%s", md)
+		t.Errorf("atl repo add did not rewrite AGENTS.md:\n%s", md)
 	}
 	if _, err := removeOneRepo(ctx, e.app, task.Slug, "docs", false); err != nil {
 		t.Fatal(err)
 	}
 	if exists(claude) {
-		t.Error("atl rm made the deleted CLAUDE.md again")
+		t.Error("atl repo rm made the deleted CLAUDE.md again")
 	}
 	if md := readFile(t, agents); strings.Contains(md, "**docs**") {
-		t.Errorf("atl rm did not rewrite AGENTS.md:\n%s", md)
+		t.Errorf("atl repo rm did not rewrite AGENTS.md:\n%s", md)
 	}
 
 	// The task dir is gone (its worktree with it): an ro add warns and

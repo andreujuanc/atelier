@@ -243,19 +243,24 @@ func TestReopenTask(t *testing.T) {
 	}
 
 	// Not an open status, or a repo that is not rw: nothing changes.
-	if err := s.ReopenTask(ctx, task.ID, model.StatusCancelled, nil); err == nil {
+	if err := s.ReopenTask(ctx, task.ID, model.StatusCancelled, 200, nil); err == nil {
 		t.Fatal("reopened as cancelled")
 	}
 	bad := []model.TaskRepo{{Name: "api", Mode: model.ModeRW, BaseBranch: "dev", BaseCommit: "def"}, {Name: "docs", BaseBranch: "x"}}
-	if err := s.ReopenTask(ctx, task.ID, model.StatusActive, bad); !errors.Is(err, ErrNotFound) {
+	if err := s.ReopenTask(ctx, task.ID, model.StatusActive, 200, bad); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("ro repo err = %v", err)
+	}
+	// The port offset of an open task.
+	mkTask(t, s, "other", model.StatusActive, 300)
+	if err := s.ReopenTask(ctx, task.ID, model.StatusActive, 300, nil); !errors.Is(err, ErrPortTaken) {
+		t.Fatalf("taken port err = %v", err)
 	}
 	if g, _ := s.GetTask(ctx, task.ID); g.Status != model.StatusDone || !reflect.DeepEqual(g.Repos, before.Repos) {
 		t.Fatalf("failed reopen changed the task: %+v", g)
 	}
 
 	rebased := model.TaskRepo{Name: "lib", Mode: model.ModeRW, BaseBranch: "dev", BaseCommit: "def"}
-	if err := s.ReopenTask(ctx, task.ID, model.StatusReview, []model.TaskRepo{rebased}); err != nil {
+	if err := s.ReopenTask(ctx, task.ID, model.StatusReview, 200, []model.TaskRepo{rebased}); err != nil {
 		t.Fatal(err)
 	}
 	got, err := s.GetTask(ctx, task.ID)
@@ -263,13 +268,13 @@ func TestReopenTask(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []model.TaskRepo{before.Repos[0], rebased, before.Repos[2]}
-	if got.Status != model.StatusReview || !reflect.DeepEqual(got.Repos, want) {
+	if got.Status != model.StatusReview || got.PortOffset != 200 || !reflect.DeepEqual(got.Repos, want) {
 		t.Fatalf("task = %+v\nwant repos %+v", got, want)
 	}
-	if err := s.ReopenTask(ctx, task.ID, model.StatusActive, nil); !errors.Is(err, ErrTaskOpen) {
+	if err := s.ReopenTask(ctx, task.ID, model.StatusActive, 200, nil); !errors.Is(err, ErrTaskOpen) {
 		t.Fatalf("open task err = %v", err)
 	}
-	if err := s.ReopenTask(ctx, 9999, model.StatusActive, nil); !errors.Is(err, ErrNotFound) {
+	if err := s.ReopenTask(ctx, 9999, model.StatusActive, 200, nil); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("unknown task err = %v", err)
 	}
 }

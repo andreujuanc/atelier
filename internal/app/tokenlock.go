@@ -164,9 +164,9 @@ func (a *App) recoverTokenLogin(ctx context.Context) {
 		}
 		if a.Tmux != nil && a.Tmux.HasSession(ctx, TokenSession) {
 			if err := a.Tmux.KillSession(ctx, TokenSession); err != nil {
-				a.warnf("remove the session of an unfinished atl harness login: %v", err)
+				a.warnf(ctx, "remove the session of an unfinished atl harness login: %v", err)
 			}
 		}
 	}
-	a.removeAgyScratch()
+	a.removeAgyScratch(ctx)
 }

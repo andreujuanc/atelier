@@ -199,7 +199,7 @@ func TestAddRepoNoOrigin(t *testing.T) {
 	}
 	out := e.app.Out.(*bytes.Buffer)
 
-	// AddRepos (atl add): checked and resolved first, then added; one
+	// AddRepos (atl repo add): checked and resolved first, then added; one
 	// warning per repo.
 	out.Reset()
 	res, err := e.app.AddRepos(ctx, task.Slug, []RepoArg{{"solo", model.ModeRW}}, AddOpts{})
@@ -262,12 +262,12 @@ func TestPushFetchNoOrigin(t *testing.T) {
 	e.commitIn(t, task.Slug, "solo", "change")
 	res, err := e.app.Push(ctx, task.Slug, PushOpts{}, nil)
 	if err != nil || len(res) != 1 || res[0].Err == nil ||
-		res[0].Err.Error() != "repo solo has no origin remote; add one (git remote add origin <url>) to push, then run `atl repos pin solo` on the host" {
+		res[0].Err.Error() != "repo solo has no origin remote; add one (git remote add origin <url>) to push, then run `atl repo pin solo` on the host" {
 		t.Fatalf("push: %v %+v", err, res)
 	}
 	res, err = e.app.Fetch(ctx, task.Slug, FetchOpts{}, nil)
 	if err != nil || len(res) != 1 || res[0].Err == nil ||
-		res[0].Err.Error() != "repo solo has no origin remote; add one (git remote add origin <url>) to fetch, then run `atl repos pin solo` on the host" {
+		res[0].Err.Error() != "repo solo has no origin remote; add one (git remote add origin <url>) to fetch, then run `atl repo pin solo` on the host" {
 		t.Fatalf("fetch: %v %+v", err, res)
 	}
 }
@@ -280,7 +280,7 @@ func TestReopenNoOrigin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.app.Done(ctx, task.Slug, false); err != nil {
+	if err := e.app.setStatus(ctx, task.Slug, model.StatusDone, false); err != nil {
 		t.Fatal(err)
 	}
 	if branchExists(e.canonical("api"), "atl/lost") {
@@ -294,16 +294,17 @@ func TestReopenNoOrigin(t *testing.T) {
 		t.Fatal("test setup")
 	}
 	e.app.Out.(*bytes.Buffer).Reset()
-	if err := e.app.SetStatus(ctx, task.Slug, model.StatusActive); err != nil {
+	var steps bytes.Buffer
+	if err := e.app.setStatus(WithOut(ctx, &steps), task.Slug, model.StatusActive, false); err != nil {
 		t.Fatal(err)
 	}
 	got := reopened(t, e, task.Slug, model.StatusActive, tip)
 	if r := got.Repos[0]; r.BaseBranch != "work" || r.BaseCommit != tip || !r.BaseLocal {
 		t.Errorf("base not recorded: %+v", r)
 	}
-	o := e.app.Out.(*bytes.Buffer).String()
-	if want := "warning: repo api: branch atl/lost is gone and the repo has no origin remote; it starts again from local work (" + tip[:8] + "), without the task's earlier commits"; !strings.Contains(o, want) || strings.Contains(o, "fetch") {
-		t.Errorf("output: %q", o)
+	o := steps.String()
+	if want := "warning: repo api has no origin remote; branching from local work (" + tip[:8] + ")"; !strings.Contains(o, want) || strings.Contains(o, "fetch") || e.outString() != "" {
+		t.Errorf("steps %q, App.Out %q", o, e.outString())
 	}
 }
 
@@ -338,7 +339,7 @@ func TestHazardsLFSNoOrigin(t *testing.T) {
 }
 
 // A repo pinned as having no origin whose config gets one (a task can write
-// it) is refused everywhere atl would use or pin it, until `atl repos pin`
+// it) is refused everywhere atl would use or pin it, until `atl repo pin`
 // accepts it; then fetch and push go there.
 func TestNoOriginPinRefusesNewOrigin(t *testing.T) {
 	e := newTaskEnv(t)
@@ -357,7 +358,7 @@ func TestNoOriginPinRefusesNewOrigin(t *testing.T) {
 	bare := filepath.Join(e.root, "origins", "solo.git")
 	git(t, e.root, "init", "-q", "--bare", bare)
 	git(t, dir, "remote", "add", "origin", bare)
-	want := "repo solo: its config now has origin " + bare + ", but atl pinned it as having none; run `atl repos pin solo` on the host to accept it"
+	want := "repo solo: its config now has origin " + bare + ", but atl pinned it as having none; run `atl repo pin solo` on the host to accept it"
 
 	for _, noFetch := range []bool{false, true} {
 		if _, err := e.app.NewTask(ctx, NewTaskOpts{Title: "x", NoFetch: noFetch, Repos: []RepoArg{{"solo", model.ModeRW}}}); err == nil || err.Error() != want {
@@ -384,10 +385,10 @@ func TestNoOriginPinRefusesNewOrigin(t *testing.T) {
 		t.Errorf("doctor does not report the new origin: %+v", e.app.Doctor(ctx))
 	}
 	// A reopen that makes the worktree again is refused too.
-	if _, err := e.app.Done(ctx, task.Slug, false); err != nil {
+	if err := e.app.setStatus(ctx, task.Slug, model.StatusDone, false); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.app.SetStatus(ctx, task.Slug, model.StatusActive); err == nil || !strings.Contains(err.Error(), want) {
+	if err := e.app.setStatus(ctx, task.Slug, model.StatusActive, false); err == nil || !strings.Contains(err.Error(), want) {
 		t.Fatalf("reopen: %v", err)
 	}
 	if pin, ok, err := e.app.loadPin("solo"); err != nil || !ok || !pin.None {
@@ -401,7 +402,7 @@ func TestNoOriginPinRefusesNewOrigin(t *testing.T) {
 	if err != nil || !had || old.String() != "none" || !now.Equal(gitx.Origin{URLs: []string{bare}}) {
 		t.Fatalf("repin: %v %v %v %v", old, had, now, err)
 	}
-	if err := e.app.SetStatus(ctx, task.Slug, model.StatusActive); err != nil {
+	if err := e.app.setStatus(ctx, task.Slug, model.StatusActive, false); err != nil {
 		t.Fatal(err)
 	}
 	sha := e.commitIn(t, task.Slug, "solo", "change")

@@ -73,7 +73,7 @@ func (a *App) Push(ctx context.Context, ref string, o PushOpts, out io.Writer) (
 		repo := a.Paths.RepoPath(r.Name)
 		origin, err := a.remoteOrigin(ctx, r.Name, repo, "push", out)
 		if err == nil {
-			err = a.noteRefusal(r.Name, "git push", gitx.PushBranch(ctx, repo, origin, branch, o.Force, out))
+			err = a.noteRefusal(ctx, r.Name, "git push", gitx.PushBranch(ctx, repo, origin, branch, o.Force, out))
 		}
 		res = append(res, RemoteResult{Repo: r.Name, Err: err})
 	}
@@ -110,7 +110,7 @@ func (a *App) Fetch(ctx context.Context, ref string, o FetchOpts, out io.Writer)
 		dir = a.Paths.RepoPath(r.Name)
 		origin, err := a.remoteOrigin(ctx, r.Name, dir, "fetch", out)
 		if err == nil {
-			err = a.noteRefusal(r.Name, "git fetch", gitx.FetchOrigin(ctx, dir, origin, out))
+			err = a.noteRefusal(ctx, r.Name, "git fetch", gitx.FetchOrigin(ctx, dir, origin, out))
 		}
 		res = append(res, RemoteResult{Repo: r.Name, Err: err})
 	}

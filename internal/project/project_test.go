@@ -27,6 +27,8 @@ func write(t *testing.T, p config.Paths, name, body string) {
 	}
 }
 
+// TestLoadValid: a project file parses, setup and teardown keys of older
+// atl versions included (ignored).
 func TestLoadValid(t *testing.T) {
 	p := paths(t)
 	write(t, p, "shop", `
@@ -54,9 +56,7 @@ COMPOSE_PROJECT_NAME_PREFIX = "shop"
 			{Name: "design-system", Mode: model.ModeRO},
 			{Name: "web", Mode: model.ModeRW}, // default mode
 		},
-		Setup:    "make dev-setup",
-		Teardown: "docker compose down -v",
-		Env:      map[string]string{"COMPOSE_PROJECT_NAME_PREFIX": "shop"},
+		Env: map[string]string{"COMPOSE_PROJECT_NAME_PREFIX": "shop"},
 	}
 	if !reflect.DeepEqual(pr, want) {
 		t.Fatalf("got %+v\nwant %+v", pr, want)

@@ -162,12 +162,13 @@ func (a *App) slugTaken(ctx context.Context, repos []model.TaskRepo) (func(strin
 }
 
 // checkPortOffsets warns about open tasks of this workspace that share a
-// port offset (a reopened task keeps its old one), about each open task of
-// this workspace whose port offset an open task of another workspace has
-// too (see otherWorkspaceTasks), and about other workspaces it could not
-// read. Run where $ATL_WORKSPACE is the user's (a devcontainer box, which
-// sees only its own workspace) with no other workspace read, it says that
-// the other workspaces' offsets were not checked.
+// port offset (an older atl's reopen kept the task's old one), about each
+// open task of this workspace whose port offset an open task of another
+// workspace has too (see otherWorkspaceTasks), and about other workspaces
+// it could not read. Run where $ATL_WORKSPACE is the user's (a
+// devcontainer box, which sees only its own workspace) with no other
+// workspace read, it says that the other workspaces' offsets were not
+// checked.
 func (a *App) checkPortOffsets(ctx context.Context) Check {
 	const name = "port offsets"
 	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
@@ -210,7 +211,7 @@ func (a *App) checkPortOffsets(ctx context.Context) Check {
 	}
 	var parts []string
 	if len(own) > 0 {
-		parts = append(parts, "open tasks of this workspace have the same port offset (a reopened task keeps its old one), so their ports collide while both run: "+
+		parts = append(parts, "open tasks of this workspace have the same port offset (an older atl's reopen kept the task's old one), so their ports collide while both run: "+
 			strings.Join(own, "; ")+"; close one of each (a new task gets a free offset)")
 	}
 	if len(clashes) > 0 {
@@ -227,4 +228,25 @@ func (a *App) checkPortOffsets(ctx context.Context) Check {
 			"may not be under $" + workspace.RootVar + ": their offsets are not checked, nor avoided by new tasks"
 	}
 	return pass(name, detail)
+}
+
+// otherPortOffsets returns the port offsets of the open tasks of the other
+// workspaces (otherWorkspaceTasks), which share the host's ports, with a
+// warning for each workspace it could not read.
+func (a *App) otherPortOffsets(ctx context.Context) []int {
+	others := a.otherWorkspaceTasks(ctx)
+	for _, w := range others.Warnings {
+		a.warnf(ctx, "%s", w)
+	}
+	var offs []int
+	for _, t := range others.Tasks {
+		offs = append(offs, t.PortOffset)
+	}
+	return offs
+}
+
+// freePortOffset returns the lowest port offset that no open task has, of
+// this workspace or another (otherPortOffsets).
+func (a *App) freePortOffset(ctx context.Context) (int, error) {
+	return a.Store.NextPortOffset(ctx, a.otherPortOffsets(ctx)...)
 }

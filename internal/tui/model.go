@@ -68,22 +68,58 @@ const (
 	modeHarnessConfig
 )
 
-// confirmState is the done/cancel dialog: confirming (space ticks the box,
-// then enter) closes the task, with force exactly when the dialog shows
-// the uncommitted-changes line. With rm set it is the removal of repos the
-// `a` picker marked (an rw one among them): the same, but confirming adds
-// what the picker selected, then removes them (rmrepo.go).
+// confirmState is the dialog that asks before something is stopped or
+// deleted: a status change that asks first (plan), or, with rm set, a
+// removal of repos the `a` picker marked that deletes a worktree
+// (rmrepo.go). enter confirms, once its box (tick) is ticked when it has
+// one, with force exactly when the dialog says what work it deletes.
 type confirmState struct {
-	verb string // "done", "cancel" or "remove"
-	id   int64
-	slug string
-	rm   *rmReq // the removal (verb "remove")
-	// dirty: a rw worktree has uncommitted changes; the dialog says they
-	// will be deleted and confirming forces the close.
-	dirty  bool
-	ticked bool // the "Delete them" box
+	id     int64
+	slug   string
+	plan   *app.StatusPlan
+	rm     *rmReq
+	ticked bool // its box (tick)
 	// unticked: enter was pressed with the box unticked (shows a hint).
 	unticked bool
+	// scroll is the first line of the text shown when it does not fit
+	// (lines).
+	scroll int
+}
+
+// confirmPlan is what the confirm dialog shows and asks to confirm:
+// app.StatusPlan, app.RemovePlan.
+type confirmPlan interface {
+	Question() string
+	Lines() []string
+	RepoLines() []string
+	NeedsForce() bool
+}
+
+// asked is the plan c asks to confirm.
+func (c *confirmState) asked() confirmPlan {
+	if c.rm != nil {
+		return c.rm.plan
+	}
+	return c.plan
+}
+
+// tick is the label of c's box, "" when it has none: it has one when
+// confirming deletes work (uncommitted changes, unpushed commits).
+func (c *confirmState) tick() string {
+	if c.asked().NeedsForce() {
+		return "Delete these changes"
+	}
+	return ""
+}
+
+// statusChange is a task's last status change, to status to, as its panel
+// shows it (changeLines): the steps and warnings it told (app.WithOut)
+// while it ran, then how it ended. A plan that failed ended at once.
+type statusChange struct {
+	to    model.Status
+	lines []string
+	done  bool
+	err   error
 }
 
 // Messages.
@@ -110,6 +146,10 @@ type (
 		n   int
 		err error
 	}
+	// lockMsg ends the worktree lock pass (LockWorktrees).
+	lockMsg struct {
+		err error
+	}
 	dirtyMsg struct {
 		dirty map[int64]bool
 		err   error
@@ -126,20 +166,18 @@ type (
 		text string
 		err  error
 	}
-	// closeCheckMsg ends the dirty check `d`/`c` runs before its dialog;
-	// dirty is false when it could not be told.
-	closeCheckMsg struct {
-		id    int64
-		slug  string
-		verb  string
-		dirty bool
+	// planMsg ends the plan of a status change (PlanStatus).
+	planMsg struct {
+		id   int64
+		slug string
+		to   model.Status
+		plan *app.StatusPlan
+		err  error
 	}
-	finishMsg struct {
-		id    int64
-		slug  string
-		verb  string
-		force bool
-		err   error
+	// changeLineMsg is a step or warning a status change of task id told.
+	changeLineMsg struct {
+		id   int64
+		line string
 	}
 	newTaskMsg struct {
 		task *model.Task
@@ -213,9 +251,14 @@ type Model struct {
 	// execing marks the children run on the terminal (signalGuard);
 	// nil: not watched.
 	execing *execState
-	// flushOut, if set, returns once every App.Out line written so far has
-	// been delivered to the program (as warnMsg): an op's result message
-	// sent after it is then handled after the op's output lines (afterOut).
+	// sendOut queues msg for the program behind the App.Out lines written
+	// so far, line its text (orderedSend): the lines of a status change
+	// (changeLineMsg) reach its panel as it runs. flushOut, if set, returns
+	// once every App.Out line written and msg queued so far has been
+	// delivered to the program (App.Out lines as warnMsg): an op's result
+	// message sent after it is then handled after the op's output lines
+	// (afterOut).
+	sendOut  func(msg tea.Msg, line string)
 	flushOut func()
 
 	width, height int
@@ -326,10 +369,12 @@ type Model struct {
 	// renameFill is the input's value right after prefilling: renameOrig
 	// cut to the input's CharLimit (a legacy title may be longer).
 	renameFill string
-	// pending holds done/cancel dialogs (a dirty check's result or a
-	// refusal for uncommitted changes) that arrived outside normal mode;
-	// they are shown once back in normal mode.
+	// pending holds confirm dialogs (a plan's, or a removal's refused for
+	// uncommitted changes) that arrived outside normal mode; they are shown
+	// once back in normal mode.
 	pending []*confirmState
+	// changes holds each task's last status change (statusChange), by id.
+	changes map[int64]*statusChange
 
 	busy     map[int64]string // task id → op in progress
 	creating bool
@@ -434,17 +479,19 @@ func New(ctx context.Context, be Backend) *Model {
 		filterInput:  fi,
 		renameInput:  ri,
 		busy:         map[int64]string{},
+		changes:      map[int64]*statusChange{},
 		dirtyTimeout: dirtyTimeout,
 		width:        80,
 		height:       24,
 	}
 }
 
-// Init loads tasks, projects and runs Recover, and starts the tickers.
-// The dirty check is a single chain: each result arms the next tick.
+// Init loads tasks, projects and runs Recover and the worktree lock pass,
+// and starts the tickers. The dirty check is a single chain: each result
+// arms the next tick.
 func (m *Model) Init() tea.Cmd {
 	m.listing, m.recovering, m.dirtying = true, true, true
-	return tea.Batch(m.listCmd(), m.recoverCmd(), m.projectsCmd(), m.dirtyCmd(),
+	return tea.Batch(m.listCmd(), m.recoverCmd(), m.lockCmd(), m.projectsCmd(), m.dirtyCmd(),
 		m.after(listEvery, listTickMsg{}), m.after(recoverEvery, recoverTickMsg{}),
 		m.updateCheckCmd(), m.countCmd(), m.setupCmd(), m.after(setupEvery, setupTickMsg{}),
 		tea.RequestBackgroundColor)
@@ -466,6 +513,11 @@ func (m *Model) recoverCmd() tea.Cmd {
 		n, err := be.Recover(ctx)
 		return recoverMsg{n, err}
 	}
+}
+
+func (m *Model) lockCmd() tea.Cmd {
+	be, ctx := m.be, m.ctx
+	return func() tea.Msg { return lockMsg{be.LockWorktrees(ctx)} }
 }
 
 func (m *Model) dirtyCmd() tea.Cmd {
@@ -951,6 +1003,11 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 		return m.detailLoaded(msg)
 	case recoverMsg:
 		return m.recovered(msg)
+	case lockMsg:
+		if msg.err != nil {
+			m.setErr(msg.err)
+		}
+		return nil
 	case dirtyMsg:
 		return m.dirtyChecked(msg)
 	case projectsMsg:
@@ -974,6 +1031,8 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 		return nil
 	case addDoneMsg:
 		return m.addDone(msg)
+	case rmPlanMsg:
+		return m.rmPlanned(msg)
 	case rmDoneMsg:
 		return m.rmDone(msg)
 	case restartDoneMsg:
@@ -997,12 +1056,12 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 		return m.notesSaved(msg)
 	case opMsg:
 		return m.opDone(msg)
-	case closeCheckMsg:
-		delete(m.busy, msg.id)
-		m.showConfirm(&confirmState{verb: msg.verb, id: msg.id, slug: msg.slug, dirty: msg.dirty})
+	case planMsg:
+		return m.planned(msg)
+	case changeLineMsg:
+		c := m.changes[msg.id]
+		c.lines = append(c.lines, msg.line)
 		return nil
-	case finishMsg:
-		return m.finished(msg)
 	case newTaskMsg:
 		return m.taskCreated(msg)
 	case openMsg:
@@ -1190,9 +1249,14 @@ func (m *Model) projectReposLoaded(msg projectReposMsg) tea.Cmd {
 	return nil
 }
 
-// opDone reports a finished task operation (startOp, rename).
+// opDone reports a finished task operation (startOp, rename, a status
+// change).
 func (m *Model) opDone(msg opMsg) tea.Cmd {
 	delete(m.busy, msg.id)
+	if msg.op == "status" {
+		c := m.changes[msg.id]
+		c.done, c.err = true, msg.err
+	}
 	if msg.op == "session" && m.askHarness(msg.id, msg.slug, harnessSession, msg.err) {
 		return nil
 	}
@@ -1208,22 +1272,49 @@ func (m *Model) opDone(msg opMsg) tea.Cmd {
 	return m.reload()
 }
 
-// finished reports a done/cancel, asking again if it was refused for
-// changes the dialog did not show.
-func (m *Model) finished(msg finishMsg) tea.Cmd {
+// planStatus plans moving task id (slug) to status to, in the background
+// (planned takes it from there).
+func (m *Model) planStatus(id int64, slug string, to model.Status) tea.Cmd {
+	m.busy[id] = "check " + slug
+	be, ctx := m.be, m.ctx
+	return func() tea.Msg {
+		p, err := be.PlanStatus(ctx, slug, to)
+		return planMsg{id: id, slug: slug, to: to, plan: p, err: err}
+	}
+}
+
+// planned shows the dialog of a planned status change that asks first,
+// or carries out one that does not. A plan that failed is shown as the
+// task's status change that ended so.
+func (m *Model) planned(msg planMsg) tea.Cmd {
 	delete(m.busy, msg.id)
 	if msg.err != nil {
-		m.setErr(fmt.Errorf("%s: %w", msg.verb, msg.err))
-		if !msg.force && isDirtyErr(msg.err) {
-			// Changes the dialog did not show: ask again, now saying
-			// they will be deleted. Never forced without that.
-			m.showConfirm(&confirmState{verb: msg.verb, id: msg.id, slug: msg.slug, dirty: true})
-			return nil
-		}
-		return m.reload()
+		m.changes[msg.id] = &statusChange{to: msg.to, done: true, err: msg.err}
+		m.setErr(fmt.Errorf("status: %w", msg.err))
+		return nil
 	}
-	m.setOK(fmt.Sprintf("%s %s", msg.slug, map[string]string{"done": "done", "cancel": "cancelled"}[msg.verb]))
-	return m.reload()
+	if msg.plan.Confirm() {
+		m.showConfirm(&confirmState{id: msg.id, slug: msg.slug, plan: msg.plan})
+		return nil
+	}
+	return m.changeStatus(msg.plan, false)
+}
+
+// changeStatus carries out plan p (ChangeStatus) in the background, the
+// steps and warnings it tells shown in the task's panel as they come
+// (changeLineMsg); opDone shows how it ended.
+func (m *Model) changeStatus(p *app.StatusPlan, force bool) tea.Cmd {
+	id, slug, ctx, be, send := p.Task.ID, p.Task.Slug, m.ctx, m.be, m.sendOut
+	m.busy[id] = "status " + slug
+	m.changes[id] = &statusChange{to: p.To}
+	return m.afterOut(func() tea.Msg {
+		out := &lineWriter{send: func(s string) { send(changeLineMsg{id: id, line: s}, s) }}
+		msg := opMsg{id: id, slug: slug, op: "status", err: be.ChangeStatus(ctx, p, force, out)}
+		if msg.err == nil {
+			msg.text = fmt.Sprintf("%s → %s", slug, p.To)
+		}
+		return msg
+	})
 }
 
 // taskCreated reports the new-task form's task and selects it.
@@ -1318,15 +1409,7 @@ func (m *Model) execDone(msg execDoneMsg) tea.Cmd {
 	return m.reload()
 }
 
-// isDirtyErr reports whether a done/cancel refusal is about uncommitted
-// changes (also those teardown left), which force deletes.
-func isDirtyErr(err error) bool {
-	s := strings.ToLower(err.Error())
-	return strings.Contains(s, "uncommitted") || strings.Contains(s, "dirty") ||
-		strings.Contains(s, "changes after teardown")
-}
-
-// showConfirm opens the done/cancel dialog c, or queues it while another
+// showConfirm opens the confirm dialog c, or queues it while another
 // mode has the keyboard (Update shows it once back in normal mode).
 func (m *Model) showConfirm(c *confirmState) {
 	if !m.canTakeOver() {
@@ -1338,32 +1421,6 @@ func (m *Model) showConfirm(c *confirmState) {
 		return
 	}
 	m.confirm, m.mode = c, modeConfirm
-}
-
-// closeCheckCmd finds out whether task slug has uncommitted changes in a
-// rw worktree, for the `d`/`c` dialog. When that cannot be told (an error
-// on a repo or the task), dirty is false: the close then runs without
-// force and the app's answer is shown.
-func (m *Model) closeCheckCmd(id int64, slug, verb string) tea.Cmd {
-	m.busy[id] = "check " + slug
-	be, ctx := m.be, m.ctx
-	return func() tea.Msg {
-		v, err := be.Get(ctx, slug)
-		dirty := false
-		if err == nil {
-			for _, r := range v.RepoStatus {
-				if r.Mode != model.ModeRW {
-					continue
-				}
-				if r.Err != "" && r.Err != "missing" {
-					dirty = false
-					break
-				}
-				dirty = dirty || r.Dirty
-			}
-		}
-		return closeCheckMsg{id: id, slug: slug, verb: verb, dirty: dirty}
-	}
 }
 
 // exec runs c with the terminal handed over; stderr is captured for the
@@ -1633,9 +1690,10 @@ func (m *Model) formKey(msg tea.KeyPressMsg) tea.Cmd {
 	return tea.Batch(cmd, m.syncProject())
 }
 
-// confirmKey handles a key in the done/cancel dialog: space ticks the box,
-// enter confirms once it is ticked, esc and n close the dialog; other keys
-// (a stray y too) do nothing.
+// confirmKey handles a key in the confirm dialog: enter confirms, once
+// space ticked its box when it has one; esc and n close the dialog; ↑/↓
+// (k/j) scroll a text that does not fit; other keys (a stray y too) do
+// nothing.
 func (m *Model) confirmKey(key string) tea.Cmd {
 	c := m.confirm
 	if c == nil {
@@ -1648,14 +1706,22 @@ func (m *Model) confirmKey(key string) tea.Cmd {
 		if c.rm != nil {
 			m.setStatus(c.rm.aborted())
 		} else {
-			m.setStatus(c.verb + " " + c.slug + " aborted")
+			m.setStatus(fmt.Sprintf("%s stays %s", c.slug, c.plan.Task.Status))
 		}
 		return nil
+	case "up", "k":
+		c.scroll = max(c.scroll-1, 0)
+		return nil
+	case "down", "j":
+		c.scroll++ // lines keeps it in range
+		return nil
 	case "space":
-		c.ticked, c.unticked = !c.ticked, false
+		if c.tick() != "" {
+			c.ticked, c.unticked = !c.ticked, false
+		}
 		return nil
 	case "enter":
-		if !c.ticked {
+		if c.tick() != "" && !c.ticked {
 			c.unticked = true
 			return nil
 		}
@@ -1663,26 +1729,17 @@ func (m *Model) confirmKey(key string) tea.Cmd {
 		return nil
 	}
 	m.confirm, m.mode = nil, modeNormal
-	// Forced only when the dialog said the uncommitted changes go too.
-	force := c.dirty
-	if op, busy := m.busy[c.id]; busy {
-		m.setStatus("busy: " + op)
+	if m.refuseBusy(c.id) {
 		return nil
 	}
+	// Forced only when the dialog said what work goes too.
+	force := c.asked().NeedsForce()
 	if c.rm != nil {
-		return m.rmStart(*c.rm, force)
+		q := *c.rm
+		q.force = force
+		return m.rmStart(q)
 	}
-	m.busy[c.id] = c.verb + " " + c.slug
-	be, ctx := m.be, m.ctx
-	return m.afterOut(func() tea.Msg {
-		var err error
-		if c.verb == "cancel" {
-			_, err = be.Cancel(ctx, c.slug, force)
-		} else {
-			_, err = be.Done(ctx, c.slug, force)
-		}
-		return finishMsg{id: c.id, slug: c.slug, verb: c.verb, force: force, err: err}
-	})
+	return m.changeStatus(c.plan, force)
 }
 
 func (m *Model) normalKey(key string) tea.Cmd {
@@ -1790,12 +1847,11 @@ func (m *Model) normalKey(key string) tea.Cmd {
 		}
 		return m.askRestart(t.Task.ID, slug)
 	case "d", "c":
-		verb := map[string]string{"d": "done", "c": "cancel"}[key]
 		if !t.Task.Status.Open() {
-			m.setStatusErr(fmt.Sprintf("%s: task %s is already %s", verb, slug, t.Task.Status), true)
+			m.setStatusErr(fmt.Sprintf("close: task %s is already %s", slug, t.Task.Status), true)
 			return nil
 		}
-		return m.closeCheckCmd(t.Task.ID, slug, verb)
+		return m.planStatus(t.Task.ID, slug, map[string]model.Status{"d": model.StatusDone, "c": model.StatusCancelled}[key])
 	case "p":
 		be := m.be
 		return m.startOp(t, "pr", func(ctx context.Context) (string, error) {
@@ -1825,13 +1881,7 @@ func (m *Model) normalKey(key string) tea.Cmd {
 		if st == t.Task.Status {
 			return nil
 		}
-		be := m.be
-		return m.startOp(t, "status", func(ctx context.Context) (string, error) {
-			if err := be.SetStatus(ctx, slug, st); err != nil {
-				return "", err
-			}
-			return fmt.Sprintf("%s → %s", slug, st), nil
-		})
+		return m.planStatus(t.Task.ID, slug, st)
 	}
 	return nil
 }

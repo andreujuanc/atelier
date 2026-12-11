@@ -64,7 +64,7 @@ func gzipped(t *testing.T, s string) string {
 // the daemon's fallback to "dockerfile") and refuses such a build before
 // the daemon sees it, however the URL is spelled: continued lines, the
 // escape directive, quotes, escapes, a JSON form with escapes, a variable.
-// Normal Dockerfiles are forwarded unchanged.
+// Normal Dockerfiles are forwarded, labelled (see stageLabels).
 func TestGateBuildRefusesHostFetches(t *testing.T) {
 	df := func(s string) string { return contextTar(t, tarEntry{name: "Dockerfile", body: s}) }
 	refused := []struct{ name, uri, body string }{
@@ -161,33 +161,36 @@ COPY --from=build /app /app
 LABEL url="http://example.com"
 CMD ["node", "http://not-fetched"]
 `
-	forwarded := []struct{ name, uri, body string }{
-		{"empty context", "/build", ""},
-		{"no Dockerfile", "/build", contextTar(t, tarEntry{name: "a.txt", body: "x"})},
-		{"plain", "/build", df(plain)},
-		{"lowercase", "/build", contextTar(t, tarEntry{name: "dockerfile", body: "FROM scratch\nADD a /a\n"})},
+	// Forwarded: the Dockerfile at path with its base images pinned and
+	// the task's label after each FROM and at the end of each stage but the
+	// last (see TestGateBuildPinsBaseImages); with no path, the very bytes.
+	L := "LABEL " + LabelTask + "=" + testID + "\n"
+	added := "FROM scratch\n" + L + "ADD a /a\n"
+	forwarded := []struct{ name, uri, body, path, want string }{
+		{"empty context", "/build", "", "", ""},
+		{"no Dockerfile", "/build", contextTar(t, tarEntry{name: "a.txt", body: "x"}), "", ""},
+		{"plain", "/build", df(plain), "Dockerfile", strings.NewReplacer("FROM ${BASE} AS build\n", "FROM "+nodeID+" AS build\n"+L,
+			"FROM scratch\n", L+"FROM scratch\n"+L).Replace(plain)},
+		{"lowercase", "/build", contextTar(t, tarEntry{name: "dockerfile", body: "FROM scratch\nADD a /a\n"}), "dockerfile", added},
 		{"named", "/build?dockerfile=" + url.QueryEscape(".dockerfile.1234"), contextTar(t,
 			tarEntry{name: "Dockerfile", body: "FROM scratch\nADD http://127.0.0.1/x /x\n"}, // not the one built
-			tarEntry{name: ".dockerfile.1234", body: "FROM scratch\nADD a /a\n"})},
+			tarEntry{name: ".dockerfile.1234", body: "FROM scratch\nADD a /a\n"}), ".dockerfile.1234", added},
 		{"symlinks elsewhere", "/build", contextTar(t,
 			tarEntry{name: "Dockerfile", body: "FROM scratch\nCOPY . /\n"},
 			tarEntry{name: "lib", typ: tar.TypeSymlink, link: "/usr/lib"},
-			tarEntry{name: "same", typ: tar.TypeLink, link: "Dockerfile"})},
-		{"gzip", "/build", gzipped(t, df("FROM scratch\nADD a /a\n"))},
+			tarEntry{name: "same", typ: tar.TypeLink, link: "Dockerfile"}), "Dockerfile", "FROM scratch\n" + L + "COPY . /\n"},
+		{"gzip", "/build", gzipped(t, df("FROM scratch\nADD a /a\n")), "Dockerfile", added},
 	}
 	for _, tc := range forwarded {
 		if status, out := c.do("POST", tc.uri, tc.body); status >= 400 {
 			t.Errorf("%s: status %d (%s), want it forwarded", tc.name, status, out)
 			continue
 		}
-		if tc.name == "plain" {
-			want := strings.Replace(plain, "FROM ${BASE} AS", "FROM "+nodeID+" AS", 1)
-			if got := sentDockerfile(t, c, "Dockerfile"); got != want {
-				t.Errorf("plain: the daemon got\n%s", got)
+		if tc.path != "" {
+			if got := sentDockerfile(t, c, tc.path); got != tc.want {
+				t.Errorf("%s: the daemon got\n%s\nwant\n%s", tc.name, got, tc.want)
 			}
-			continue
-		}
-		if got := c.d.body("POST /build"); got != tc.body {
+		} else if got := c.d.body("POST /build"); got != tc.body {
 			t.Errorf("%s: the daemon got a context of %d bytes, want the %d sent", tc.name, len(got), len(tc.body))
 		}
 	}
@@ -219,8 +222,8 @@ func TestCheckDockerfile(t *testing.T) {
 
 // TestGateBuildContextLimit: the gate keeps a build context in a file of
 // its own until the daemon gets it, so it refuses one over maxBuildContext,
-// and one that is over it once uncompressed when it writes it again to pin
-// its base images (a small gzip of zeros is a large file).
+// and one that is over it once uncompressed when it writes it again with
+// its Dockerfile rewritten (a small gzip of zeros is a large file).
 func TestGateBuildContextLimit(t *testing.T) {
 	old := maxBuildContext
 	maxBuildContext = 1 << 20
@@ -232,7 +235,7 @@ func TestGateBuildContextLimit(t *testing.T) {
 	c := newBuildGate(t)
 	refused := []struct{ name, body, why string }{
 		{"as sent", ctx("FROM scratch\n"), "the build context is over 1 MiB"},
-		{"uncompressed to pin", gzipped(t, ctx("FROM alpine:3\n")), "the build context, uncompressed to pin its base images, is over 1 MiB"},
+		{"uncompressed to rewrite", gzipped(t, ctx("FROM alpine:3\n")), "the build context, uncompressed to rewrite its Dockerfile, is over 1 MiB"},
 	}
 	for _, tc := range refused {
 		before := len(c.d.requests)
@@ -246,12 +249,13 @@ func TestGateBuildContextLimit(t *testing.T) {
 		}
 	}
 
-	// Nothing to pin: the gzip goes to the daemon as it is.
-	body := gzipped(t, ctx("FROM scratch\n"))
+	// No Dockerfile to rewrite (the daemon fails the build): the gzip goes
+	// to the daemon as it is.
+	body := gzipped(t, contextTar(t, tarEntry{name: "zeros", body: zeros}))
 	if len(body) >= 1<<20 {
 		t.Fatalf("the gzipped context is %d bytes", len(body))
 	}
 	if status, out := c.do("POST", "/build", body); status >= 400 || c.d.body("POST /build") != body {
-		t.Errorf("gzip, nothing to pin: status %d (%s); the daemon got another context", status, out)
+		t.Errorf("gzip, no Dockerfile: status %d (%s); the daemon got another context", status, out)
 	}
 }

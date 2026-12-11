@@ -693,3 +693,52 @@ func TestSandboxImageOnlyStaleWaitsForActivity(t *testing.T) {
 		t.Fatalf("spec change not replaced: %d rm", n)
 	}
 }
+
+// TestRestartBacklogTask: a backlog task with a live session (an older atl
+// let a backlog task run) is restarted as a session start would: it moves
+// to active and the session is resumed. The assistant's restart of it is
+// refused before anything stops.
+func TestRestartBacklogTask(t *testing.T) {
+	e, fd := sandboxEnv(t)
+	ctx := context.Background()
+	task := e.task(t, "legacy", model.StatusActive, true)
+	s, err := e.app.NewSession(ctx, "legacy", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.argv(t, s.ID)
+	if err := e.app.Store.SetClaudeSessionID(ctx, s.ID, "cid-1", e.app.now()); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := e.app.Store.SetLiveState(ctx, s.ID, -1, model.StateIdle, "", e.app.now()); !ok || err != nil {
+		t.Fatalf("SetLiveState = %v, %v", ok, err)
+	}
+	fd.ps = "1\t0\t\t/sbin/docker-init -- sleep infinity\n8\t0\t" + fmt.Sprint(s.ID) + "\tclaude --resume x\n"
+	if err := e.app.Store.SetTaskStatus(ctx, task.ID, model.StatusBacklog); err != nil {
+		t.Fatal(err)
+	}
+
+	e.app.ForAssistant = true
+	target := e.session(t, s.ID).TmuxTarget
+	if _, err := e.app.RestartTask(ctx, "legacy", false); err == nil || !strings.Contains(err.Error(), "the assistant changes no task's status") {
+		t.Fatalf("assistant's restart: %v", err)
+	}
+	if got := e.session(t, s.ID); got.TmuxTarget != target || !got.State.Live() || len(fd.find("rm")) != 0 {
+		t.Fatalf("a refused restart changed things: %+v %q", got, fd.find("rm"))
+	}
+	e.app.ForAssistant = false
+
+	os.Remove(filepath.Join(e.out, "argv-"+fmt.Sprint(s.ID)))
+	if res, err := e.app.RestartTask(ctx, "legacy", false); err != nil || res.Resumed != 1 {
+		t.Fatalf("RestartTask = %+v, %v", res, err)
+	}
+	if got, _ := e.app.Store.GetTask(ctx, task.ID); got.Status != model.StatusActive {
+		t.Errorf("status %s, want active", got.Status)
+	}
+	if got := e.session(t, s.ID); got.TmuxTarget == target || !got.State.Live() {
+		t.Errorf("session not resumed: %+v", got)
+	}
+	if out := e.app.Out.(*bytes.Buffer).String(); !strings.Contains(out, "task legacy moved from backlog to active") {
+		t.Errorf("output %q", out)
+	}
+}

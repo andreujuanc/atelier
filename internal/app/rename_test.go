@@ -119,8 +119,8 @@ func TestRenameTitleCap(t *testing.T) {
 	}
 }
 
-// TestRenameTaskDirGone checks that a rename racing done/cancel (which
-// removes the task dir before it sets the status, without the task lock)
+// TestRenameTaskDirGone checks that a rename of an open task whose dir is
+// gone (a close killed after it deleted the dir, before it set the status)
 // never recreates the dir or its CLAUDE.md: it warns and the rename stands.
 func TestRenameTaskDirGone(t *testing.T) {
 	e := newTaskEnv(t)
@@ -131,7 +131,7 @@ func TestRenameTaskDirGone(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := e.app.Paths.TaskDir(task.Slug)
-	if err := os.RemoveAll(dir); err != nil { // as finishTask does, status still open
+	if err := os.RemoveAll(dir); err != nil { // as a close killed part way leaves it
 		t.Fatal(err)
 	}
 	out := e.app.Out.(*bytes.Buffer)

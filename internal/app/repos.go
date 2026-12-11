@@ -36,7 +36,7 @@ func (a *App) AvailableRepos(ctx context.Context) ([]string, error) {
 }
 
 // taskLockWait is how long lockTask waits for another operation on the
-// same task (atl add or rm, done/cancel, a CLAUDE.md rewrite) to finish, and
+// same task (atl repo add or rm, a status change, a CLAUDE.md rewrite) to finish, and
 // lockLaunches for the task's launches.
 const taskLockWait = 30 * time.Second
 
@@ -101,11 +101,20 @@ func (a *App) lockOpenTask(ctx context.Context, ref, why string) (*model.Task, f
 	if err != nil {
 		return nil, nil, err
 	}
-	if !t.Status.Open() {
+	if err := checkOpen(t, why); err != nil {
 		unlock()
-		return nil, nil, fmt.Errorf("task %s is %s; %s", t.Slug, t.Status, why)
+		return nil, nil, err
 	}
 	return t, unlock, nil
+}
+
+// checkOpen refuses task t when it is closed ("task <slug> is <status>; "
+// and why).
+func checkOpen(t *model.Task, why string) error {
+	if !t.Status.Open() {
+		return fmt.Errorf("task %s is %s; %s", t.Slug, t.Status, why)
+	}
+	return nil
 }
 
 // launchLock takes task id's launch lock (see lockLaunches) of kind how.
@@ -171,9 +180,7 @@ func lockFile(ctx context.Context, path string, how int, wait time.Duration, bus
 // repo with no origin starts from a local branch); ro needs nothing on
 // disk. The repo is then recorded (a failed insert, e.g. because the task
 // was closed meanwhile, undoes the worktree and, if this call created it,
-// the branch), CLAUDE.md is regenerated and the project's setup script
-// runs in the new worktree (a failure is a warning). It returns the
-// updated task.
+// the branch) and CLAUDE.md is regenerated. It returns the updated task.
 //
 // Adding a repo the task has as ro again as rw upgrades it: the worktree is
 // created as above and the same repo row becomes rw. Any other repeat is an
@@ -224,7 +231,7 @@ func (a *App) addRepoLocked(ctx context.Context, id int64, name string, mode mod
 		if err := os.MkdirAll(a.Paths.TaskDir(t.Slug), 0o755); err != nil {
 			return nil, fmt.Errorf("create task dir: %w", err)
 		}
-		if createdBranch, err = a.addTaskWorktree(ctx, name, wt, t.Branch, tr.BaseCommit, false); err != nil {
+		if createdBranch, err = a.addTaskWorktree(ctx, t, name, wt, tr.BaseCommit, false); err != nil {
 			return nil, fmt.Errorf("repo %s: %w", name, err)
 		}
 		if afterWorktreeAdd != nil {
@@ -262,12 +269,7 @@ func (a *App) addRepoLocked(ctx context.Context, id int64, name string, mode mod
 	}
 
 	// Rewrite what the task's sessions are told so it lists the new repo.
-	a.writeRepoFiles(t, name, "added")
-	if mode == model.ModeRW {
-		if err := a.runSetup(ctx, t, func(x model.TaskRepo) bool { return x.Name == name }); err != nil {
-			a.warnf("setup for %s in task %s failed (repo kept): %v", name, t.Slug, err)
-		}
-	}
+	a.writeRepoFiles(ctx, t, name, "added")
 	msg := fmt.Sprintf("added %s (%s) to %s", name, mode, t.Slug)
 	if upgrade {
 		msg = fmt.Sprintf("upgraded %s to rw in %s", name, t.Slug)
@@ -275,7 +277,7 @@ func (a *App) addRepoLocked(ctx context.Context, id int64, name string, mode mod
 	if mode == model.ModeRW {
 		msg += ": worktree at " + wt
 	}
-	fmt.Fprintln(a.out(), msg)
+	fmt.Fprintln(a.out(ctx), msg)
 	// No session can have started since the addNeedsRestart check above:
 	// the caller holds the launch lock exclusive (lockLaunches).
 	return t, nil
@@ -285,24 +287,25 @@ func (a *App) addRepoLocked(ctx context.Context, id int64, name string, mode mod
 // worktree's creation and the repo's insert.
 var afterWorktreeAdd func(wt string)
 
-// addTaskWorktree adds worktree wt of rw repo name on the task branch:
-// the existing local branch (existing) or a new one at start. It reports
-// whether it created the branch. On failure it undoes only what it
-// verifiably created: git may create the branch (and worktree) before
-// failing, e.g. when the checkout fails; "already exists" means git
-// refused up front and whatever is there belongs to someone else. If it
-// cannot tell whether the branch exists beforehand, it adds nothing: a
-// branch that is there would otherwise be deleted as its own.
-func (a *App) addTaskWorktree(ctx context.Context, name, wt, branch, start string, existing bool) (createdBranch bool, err error) {
-	repo := a.Paths.RepoPath(name)
+// addTaskWorktree adds worktree wt of rw repo name of task t on the task
+// branch: the existing local branch (existing) or a new one at start,
+// locked (worktreeLock). It reports whether it created the branch. On
+// failure it undoes only what it verifiably created: git may create the
+// branch (and worktree) before failing, e.g. when the checkout fails;
+// "already exists" means git refused up front and whatever is there
+// belongs to someone else. If it cannot tell whether the branch exists
+// beforehand, it adds nothing: a branch that is there would otherwise be
+// deleted as its own.
+func (a *App) addTaskWorktree(ctx context.Context, t *model.Task, name, wt, start string, existing bool) (createdBranch bool, err error) {
+	repo, branch := a.Paths.RepoPath(name), t.Branch
 	branchExisted, err := gitx.RefExists(ctx, repo, "refs/heads/"+branch)
 	if err != nil {
 		return false, err
 	}
 	if existing {
-		err = a.addBranchWorktree(ctx, name, repo, wt, branch)
+		err = a.addBranchWorktree(ctx, name, repo, wt, branch, worktreeLock(t))
 	} else {
-		err = a.addWorktree(ctx, name, repo, wt, branch, start)
+		err = a.addWorktree(ctx, name, repo, wt, branch, start, worktreeLock(t))
 	}
 	if err == nil {
 		return !branchExisted, nil
@@ -326,7 +329,7 @@ func (a *App) undoWorktree(ctx context.Context, name, wt, branch string, removeW
 	repo := a.Paths.RepoPath(name)
 	if removeWT {
 		if err := gitx.RemoveWorktree(bg, repo, wt, true); err != nil {
-			a.warnf("rollback: remove worktree %s: %v", wt, err)
+			a.warnf(ctx, "rollback: remove worktree %s: %v", wt, err)
 		}
 	}
 	if !deleteBranch {
@@ -334,7 +337,7 @@ func (a *App) undoWorktree(ctx context.Context, name, wt, branch string, removeW
 	}
 	if _, err := gitx.RevParse(bg, repo, "refs/heads/"+branch); err == nil {
 		if derr := gitx.DeleteBranch(bg, repo, branch); derr != nil {
-			a.warnf("rollback: delete branch %s in %s: %v", branch, name, derr)
+			a.warnf(ctx, "rollback: delete branch %s in %s: %v", branch, name, derr)
 		}
 	}
 }
@@ -415,7 +418,7 @@ func (a *App) undoKilledAdd(ctx context.Context, t *model.Task, name string, mod
 	if dirty, err := gitx.IsDirty(ctx, wt); err != nil || dirty {
 		return nil
 	}
-	fmt.Fprintf(a.out(), "repo %s: removing %s and branch %s, left by an add that did not finish\n", name, wt, t.Branch)
+	fmt.Fprintf(a.out(ctx), "repo %s: removing %s and branch %s, left by an add that did not finish\n", name, wt, t.Branch)
 	if err := gitx.RemoveWorktree(ctx, repo, wt, false); err != nil {
 		return fmt.Errorf("repo %s: remove the worktree an unfinished add left: %w", name, err)
 	}

@@ -43,10 +43,10 @@ func (h Hazard) Blocks() string {
 		s = append(s, "atl diff")
 	}
 	if h.ops&opCheckout != 0 {
-		s = append(s, "atl new", "atl add")
+		s = append(s, "atl new", "atl repo add")
 	}
 	if h.ops&opTransport != 0 {
-		s = append(s, "atl push", "atl fetch", "atl pr", "the fetch of atl new/add")
+		s = append(s, "atl push", "atl fetch", "atl pr", "the fetch of atl new/repo add")
 	}
 	return strings.Join(s, ", ")
 }

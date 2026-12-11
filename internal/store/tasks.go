@@ -375,11 +375,16 @@ func (s *Store) SetTaskStatus(ctx context.Context, id int64, st model.Status) er
 // closed (any more).
 var ErrTaskOpen = errors.New("task is open")
 
+// ErrPortTaken is returned (wrapped) by ReopenTask when an open task has
+// the port offset asked for.
+var ErrPortTaken = errors.New("an open task has that port offset")
+
 // ReopenTask sets closed (done or cancelled) task id to the open status to
-// and, in the same transaction, the base branch and commit of each of its rw
-// repos named in rebased. A task that is not closed is ErrTaskOpen, an
-// unknown one ErrNotFound, and nothing changes.
-func (s *Store) ReopenTask(ctx context.Context, id int64, to model.Status, rebased []model.TaskRepo) error {
+// with port offset port and, in the same transaction, the base branch and
+// commit of each of its rw repos named in rebased. A task that is not
+// closed is ErrTaskOpen, an unknown one ErrNotFound, a port offset an open
+// task has ErrPortTaken, and nothing changes.
+func (s *Store) ReopenTask(ctx context.Context, id int64, to model.Status, port int, rebased []model.TaskRepo) error {
 	if !to.Open() {
 		return fmt.Errorf("store: reopen task %d as %q: not an open status", id, to)
 	}
@@ -388,8 +393,8 @@ func (s *Store) ReopenTask(ctx context.Context, id int64, to model.Status, rebas
 		return err
 	}
 	defer tx.Rollback()
-	res, err := tx.ExecContext(ctx, `UPDATE tasks SET status = ?, updated_at = ?
-		WHERE id = ? AND `+closedStatus, string(to), toMS(now()), id)
+	res, err := tx.ExecContext(ctx, `UPDATE tasks SET status = ?, port_offset = ?, updated_at = ?
+		WHERE id = ? AND `+closedStatus, string(to), port, toMS(now()), id)
 	if err != nil {
 		return err
 	}
@@ -405,6 +410,13 @@ func (s *Store) ReopenTask(ctx context.Context, id int64, to model.Status, rebas
 			return err
 		}
 		return fmt.Errorf("store: task %d is %s: %w", id, st, ErrTaskOpen)
+	}
+	var taken int
+	switch err := tx.QueryRowContext(ctx, `SELECT 1 FROM tasks WHERE port_offset = ? AND id != ? AND `+openStatus+` LIMIT 1`, port, id).Scan(&taken); {
+	case err == nil:
+		return fmt.Errorf("store: port offset %d: %w", port, ErrPortTaken)
+	case !errors.Is(err, sql.ErrNoRows):
+		return err
 	}
 	for _, r := range rebased {
 		res, err := tx.ExecContext(ctx, `UPDATE task_repos SET base_branch = ?, base_commit = ?, base_local = ?

@@ -490,7 +490,7 @@ func (a *App) settingsTable(ctx context.Context, n harness.Name) error {
 	}
 	added, err := workspace.EnableHarness(a.Workspace.Dir, string(n))
 	if added {
-		fmt.Fprintf(a.out(), "==> added [harnesses.%s] to %s for its settings\n", n, workspace.File)
+		fmt.Fprintf(a.out(ctx), "==> added [harnesses.%s] to %s for its settings\n", n, workspace.File)
 	}
 	return err
 }

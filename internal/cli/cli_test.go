@@ -216,18 +216,15 @@ func TestFlow(t *testing.T) {
 	if code, _, _ := atl(t, "frobnicate"); code != 2 {
 		t.Fatalf("unknown command: %d", code)
 	}
-	if code, _, errs := atl(t, "done", "nope"); code != 1 || !strings.HasPrefix(errs, "atl: ") {
+	if code, _, errs := atl(t, "status", "nope", "done", "--yes"); code != 1 || !strings.HasPrefix(errs, "atl: ") {
 		t.Fatalf("done unknown: %d %s", code, errs)
 	}
 
-	if code, out, errs := atl(t, "done", "fix-the-login"); code != 0 || out != "fix-the-login\tdone\n" {
+	if code, out, errs := atl(t, "status", "fix-the-login", "done", "--yes"); code != 0 || out != "fix-the-login\tdone\n" {
 		t.Fatalf("done: %d %q %s", code, out, errs)
 	}
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
 		t.Fatalf("task dir still there: %v", err)
-	}
-	if code, _, errs := atl(t, "done", "fix-the-login"); code != 1 || !strings.Contains(errs, "already done") {
-		t.Fatalf("done twice: %d %s", code, errs)
 	}
 
 	_, out, _ = atl(t, "ls")
@@ -243,7 +240,7 @@ func TestFlow(t *testing.T) {
 		t.Fatalf("done list: %v %s", err, out)
 	}
 
-	if code, out, _ := atl(t, "cancel", "second"); code != 0 || out != "second\tcancelled\n" {
+	if code, out, _ := atl(t, "status", "second", "cancelled", "--yes"); code != 0 || out != "second\tcancelled\n" {
 		t.Fatalf("cancel: %d %q", code, out)
 	}
 	_, out, _ = atl(t, "ls", "--json")
@@ -258,10 +255,9 @@ func TestRootAndDoctor(t *testing.T) {
 	if code != 0 || !strings.Contains(out, "Usage:") {
 		t.Fatalf("root: %d %s", code, out)
 	}
-	// done and cancel delete a task branch that has nothing unpushed
-	// (docs/tasks.md); the help must not say branches are kept.
-	if strings.Contains(out, "branches kept") || !strings.Contains(out, "remove worktrees and the branches with nothing unpushed") {
-		t.Errorf("root help on done/cancel branches:\n%s", out)
+	// Closing a task deletes all of it but its record (docs/tasks.md).
+	if !strings.Contains(out, "done or cancelled close it, deleting all of it but its record and transcripts") {
+		t.Errorf("root help on closing:\n%s", out)
 	}
 	code, out, _ = atl(t, "doctor")
 	if !strings.Contains(out, "repos dir") || !strings.Contains(out, "database") {
@@ -471,25 +467,25 @@ func TestPRExitCode(t *testing.T) {
 func TestReposPin(t *testing.T) {
 	root := setup(t)
 	origin := filepath.Join(root, "origin.git")
-	if code, out, errs := atl(t, "repos", "pin", "api"); code != 0 || out != "api: pinned "+origin+"\n" {
-		t.Fatalf("repos pin: %d %q %s", code, out, errs)
+	if code, out, errs := atl(t, "repo", "pin", "api"); code != 0 || out != "api: pinned "+origin+"\n" {
+		t.Fatalf("repo pin: %d %q %s", code, out, errs)
 	}
 	git(t, filepath.Join(root, "repos", "api"), "remote", "set-url", "origin", "/elsewhere.git")
-	if code, out, errs := atl(t, "repos", "pin", "api"); code != 0 || out != "api: pinned /elsewhere.git (was "+origin+")\n" {
-		t.Fatalf("repos pin after set-url: %d %q %s", code, out, errs)
+	if code, out, errs := atl(t, "repo", "pin", "api"); code != 0 || out != "api: pinned /elsewhere.git (was "+origin+")\n" {
+		t.Fatalf("repo pin after set-url: %d %q %s", code, out, errs)
 	}
-	if code, _, errs := atl(t, "repos", "pin", "nope"); code != 1 || !strings.Contains(errs, "does not exist") {
-		t.Fatalf("repos pin nope: %d %s", code, errs)
+	if code, _, errs := atl(t, "repo", "pin", "nope"); code != 1 || !strings.Contains(errs, "does not exist") {
+		t.Fatalf("repo pin nope: %d %s", code, errs)
 	}
 	// A failing repo does not stop the others: each is pinned or reported.
 	git(t, filepath.Join(root, "repos", "api"), "remote", "set-url", "origin", "/third.git")
-	code, out, errs := atl(t, "repos", "pin", "nope", "api", "nada")
+	code, out, errs := atl(t, "repo", "pin", "nope", "api", "nada")
 	if code != 1 || out != "api: pinned /third.git (was /elsewhere.git)\n" ||
 		!strings.Contains(errs, "nope") || !strings.Contains(errs, "nada") {
-		t.Fatalf("repos pin nope api nada: %d %q %s", code, out, errs)
+		t.Fatalf("repo pin nope api nada: %d %q %s", code, out, errs)
 	}
-	if code, _, _ := atl(t, "repos", "pin"); code != 2 {
-		t.Fatalf("repos pin without a repo: %d", code)
+	if code, _, _ := atl(t, "repo", "pin"); code != 2 {
+		t.Fatalf("repo pin without a repo: %d", code)
 	}
 }
 
@@ -608,5 +604,37 @@ func TestDoctorPrintsNoControlCharacters(t *testing.T) {
 	}
 	if strings.ContainsAny(out, "\x1b\x07") {
 		t.Errorf("doctor printed control characters: %q", out)
+	}
+}
+
+// TestLockPassWarnings: a command that starts work warns of a worktree
+// whose registration git lost, with how to repair it (atl ls does not),
+// and atl repair repairs it, printing its repo.
+func TestLockPassWarnings(t *testing.T) {
+	root := setup(t)
+	if code, _, errs := atl(t, "new", "Lost", "--repo", "api", "--no-fetch"); code != 0 {
+		t.Fatalf("new: %d %s", code, errs)
+	}
+	repo, wt := filepath.Join(root, "repos", "api"), filepath.Join(root, "tasks", "lost", "api")
+	git(t, repo, "worktree", "unlock", wt)
+	if err := os.Rename(wt, wt+".hidden"); err != nil {
+		t.Fatal(err)
+	}
+	git(t, repo, "worktree", "prune")
+	if err := os.Rename(wt+".hidden", wt); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, errs := atl(t, "ls"); code != 0 || errs != "" {
+		t.Fatalf("ls: %d %q", code, errs)
+	}
+	code, _, errs := atl(t, "resume", "lost")
+	if code != 0 || !strings.HasPrefix(errs, "atl: warning: task lost, repo api: ") || !strings.HasSuffix(errs, " repair lost`\n") {
+		t.Fatalf("resume: %d %q", code, errs)
+	}
+	if code, out, errs := atl(t, "repair", "lost"); code != 0 || out != "api\n" {
+		t.Fatalf("repair: %d %q %s", code, out, errs)
+	}
+	if code, _, errs := atl(t, "resume", "lost"); code != 0 || errs != "" {
+		t.Fatalf("resume after the repair: %d %q", code, errs)
 	}
 }

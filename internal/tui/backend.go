@@ -4,6 +4,7 @@ package tui
 
 import (
 	"context"
+	"io"
 	"os/exec"
 
 	"github.com/andreujuanc/atelier/internal/app"
@@ -34,11 +35,17 @@ type Backend interface {
 	OpenNew(ctx context.Context, ref, harness string) (*exec.Cmd, error)
 	NewSession(ctx context.Context, ref, harness string) (*model.Session, error)
 	Resume(ctx context.Context, ref string) (int, error)
-	SetStatus(ctx context.Context, ref string, st model.Status) error
-	Done(ctx context.Context, ref string, force bool) (*model.Task, error)
-	Cancel(ctx context.Context, ref string, force bool) (*model.Task, error)
+	// PlanStatus finds what moving the task to a status does
+	// (app.PlanStatus); it changes nothing. ChangeStatus carries the plan
+	// out (app.ChangeStatus), telling its steps and warnings to out
+	// (app.WithOut).
+	PlanStatus(ctx context.Context, ref string, to model.Status) (*app.StatusPlan, error)
+	ChangeStatus(ctx context.Context, p *app.StatusPlan, force bool, out io.Writer) error
 	PR(ctx context.Context, ref string) ([]app.PRResult, error)
 	Recover(ctx context.Context) (int, error)
+	// LockWorktrees locks the open tasks' worktrees that are not, and
+	// returns what is wrong with them (app.LockWorktrees).
+	LockWorktrees(ctx context.Context) error
 	// DirtyTasks maps open task ids to true when any of their rw worktrees
 	// has uncommitted changes.
 	DirtyTasks(ctx context.Context) (map[int64]bool, error)
@@ -52,10 +59,12 @@ type Backend interface {
 	// AddCheck is what AddRepos without force would find running there
 	// (app.AddCheck); it changes nothing.
 	AddCheck(ctx context.Context, ref string, repos []app.RepoArg) ([]string, error)
-	// RemoveRepos removes repos from the task, restarting its sessions if
-	// they would go on seeing them (app.RemoveRepos); *app.BusyError while
-	// things run there.
-	RemoveRepos(ctx context.Context, ref string, names []string, o app.RemoveOpts) (*app.RemoveResult, error)
+	// PlanRemove finds what removing repos from the task does
+	// (app.PlanRemove); it changes nothing. RemoveRepos carries the plan
+	// out, restarting the task's sessions if they would go on seeing the
+	// repos (app.RemoveRepos); *app.BusyError while things run there.
+	PlanRemove(ctx context.Context, ref string, names []string, adding int) (*app.RemovePlan, error)
+	RemoveRepos(ctx context.Context, p *app.RemovePlan, o app.RemoveOpts) (*app.RemoveResult, error)
 	// RemoveCheck is what RemoveRepos without ForceRestart would find
 	// running there (app.RemoveCheck); it changes nothing.
 	RemoveCheck(ctx context.Context, ref string, names []string) ([]string, error)
@@ -131,6 +140,10 @@ func (b appBackend) List(ctx context.Context) ([]app.TaskView, error) { return b
 func (b appBackend) ProjectNames() ([]string, error) { return project.List(b.Paths) }
 
 func (b appBackend) TaskDir(slug string) string { return b.Paths.TaskDir(slug) }
+
+func (b appBackend) ChangeStatus(ctx context.Context, p *app.StatusPlan, force bool, out io.Writer) error {
+	return b.App.ChangeStatus(app.WithOut(ctx, out), p, force)
+}
 
 func (b appBackend) SetupStatus(ctx context.Context) (app.SetupStatus, error) {
 	return b.App.SetupStatus(ctx), nil

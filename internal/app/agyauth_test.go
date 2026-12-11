@@ -673,7 +673,7 @@ func TestSeedAgyUser(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := e.app.seedAgyDir(task); err != nil {
+	if err := e.app.seedAgyDir(context.Background(), task); err != nil {
 		t.Fatal(err)
 	}
 	if got := readFile(t, victim); got != "keep" {
@@ -736,7 +736,7 @@ func TestSeedAgyUser(t *testing.T) {
 	put(user, agySettingsRel, `{"showTips":false}`)
 	os.Remove(filepath.Join(user, "AGENTS.md"))
 	os.RemoveAll(filepath.Join(user, "config", "rules"))
-	if err := e.app.seedAgyDir(task); err != nil {
+	if err := e.app.seedAgyDir(context.Background(), task); err != nil {
 		t.Fatal(err)
 	}
 	settings, _ = gen.ParseJSONObject([]byte(readFile(t, sf)))
@@ -810,7 +810,7 @@ func TestPruneAgyDir(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	a.pruneAgyDir(task, ids)
+	a.pruneAgyDir(context.Background(), task, ids)
 	var left []string
 	filepath.WalkDir(agy, func(p string, d fs.DirEntry, err error) error {
 		if err == nil && !d.IsDir() {
@@ -849,8 +849,52 @@ func TestPruneAgyDir(t *testing.T) {
 	os.RemoveAll(agy)
 	put(agySettingsRel)
 	link("antigravity-cli/history.jsonl", victim)
-	a.pruneAgyDir(task, ids)
+	a.pruneAgyDir(context.Background(), task, ids)
 	if exists(agy) {
 		t.Error("an empty agy dir was left")
+	}
+}
+
+// TestCloseKeepsAgyDirUnknownConversations: when the task's Antigravity
+// conversations cannot be told (the database fails), a closed task's
+// Antigravity dir is left whole rather than pruned as if it had none, and
+// a warning says so; it and the Claude dir's prune warnings go to the
+// writer WithOut gave the close, not to App.Out.
+func TestCloseKeepsAgyDirUnknownConversations(t *testing.T) {
+	e := newTaskEnv(t)
+	ctx := context.Background()
+	e.addRepo(t, "api", "main")
+	task, err := e.app.NewTask(ctx, NewTaskOpts{Title: "agy", Repos: []RepoArg{{"api", model.ModeRW}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := filepath.Join(e.app.Paths.AgyDir(task.Slug), "antigravity-cli", "brain", "c1", ".system_generated", "logs", "transcript_full.jsonl")
+	if err := os.MkdirAll(filepath.Dir(log), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(log, []byte("conversation"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := &model.Session{TaskID: task.ID, State: model.StateEnded, Harness: string(harness.Antigravity), ClaudeSessionID: "c1"}
+	if err := e.app.Store.CreateSession(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	claude := e.app.Paths.ClaudeDir(task.Slug) // a file, not a dir: its prune warns
+	if err := os.MkdirAll(filepath.Dir(claude), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(claude, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e.app.Store.Close() // agyConversationIDs fails
+	e.app.Out.(*bytes.Buffer).Reset()
+	var steps bytes.Buffer
+	e.app.pruneConfigDirs(WithOut(ctx, &steps), task)
+	if readFile(t, log) != "conversation" {
+		t.Fatal("the conversation log was deleted")
+	}
+	if out := steps.String(); !strings.Contains(out, "warning: task agy: open "+claude) ||
+		!strings.Contains(out, "cannot tell its Antigravity conversations") || e.outString() != "" {
+		t.Errorf("steps %q, App.Out %q", out, e.outString())
 	}
 }

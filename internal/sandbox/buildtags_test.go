@@ -79,3 +79,16 @@ func TestGateBuildTagNamespace(t *testing.T) {
 		t.Errorf("reserved name in the namespace: %d %s", status, out)
 	}
 }
+
+// TestGateBuildRemovesItsContainers: the builder's own containers carry no
+// label (the task cannot reach them, nor its cleanup find them), so they
+// go even when the build fails: forcerm=1, whatever the task asks.
+func TestGateBuildRemovesItsContainers(t *testing.T) {
+	c := newGate(t)
+	if status, out := c.do("POST", "/build?rm=0&forcerm=0", ""); status >= 400 {
+		t.Fatalf("build: %d %s", status, out)
+	}
+	if got := c.d.saw("POST /build"); !strings.Contains(got, "forcerm=1") || strings.Contains(got, "forcerm=0") {
+		t.Errorf("the daemon got %s, want forcerm=1 only", got)
+	}
+}

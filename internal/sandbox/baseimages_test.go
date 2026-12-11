@@ -84,13 +84,17 @@ func sentDockerfile(t *testing.T, c *gateClient, name string) string {
 // moved meanwhile changes nothing. Names are read as the builder reads
 // them: ARGs before the first FROM and build args expanded (FROM only),
 // stages by name (in any case) or index, scratch, continued lines, the
-// escape directive.
+// escape directive. Every image the build commits carries the task's label
+// (L): it follows each FROM instruction (after its last continued line)
+// and ends each stage but the last (the builder labels the last one's).
 func TestGateBuildPinsBaseImages(t *testing.T) {
 	A, N, T := alpineID, nodeID, toolID
+	L := "LABEL " + LabelTask + "=" + testID + "\n"
 	ok := []struct {
 		name, uri, df, want string
 	}{
-		{"FROM", "/build", "FROM alpine:3\nRUN true\n", "FROM " + A + "\nRUN true\n"},
+		{"FROM", "/build", "FROM alpine:3\nRUN true\n", "FROM " + A + "\n" + L + "RUN true\n"},
+		{"scratch, no final newline", "/build", "FROM scratch", "FROM scratch\n" + L},
 		{"stages", "/build", `FROM node:22 AS build
 RUN make
 from alpine:3 as Final
@@ -102,16 +106,16 @@ COPY --from="ghcr.io/you/builder:1" /t /t
 COPY --from= /d /d
 FROM final
 `, `FROM ` + N + ` AS build
-RUN make
-from ` + A + ` as Final
-COPY --from=build /a /a
+` + L + `RUN make
+` + L + `from ` + A + ` as Final
+` + L + `COPY --from=build /a /a
 COPY --from=BUILD /b /b
 COPY --from=0 /c /c
 COPY --chown=1:1 --from=` + T + ` /t /t
 COPY --from=` + T + ` /t /t
 COPY --from= /d /d
-FROM final
-`},
+` + L + `FROM final
+` + L},
 		{"meta ARGs", "/build", `ARG REG=docker.io
 ARG NODE=22
 ARG FLAVOR
@@ -132,26 +136,27 @@ ARG X
 ARG E=
 ARG Q="alpine:3"
 FROM ` + N + `
-FROM ` + A + `
-FROM ` + A + `
-`},
+` + L + `FROM ` + A + `
+` + L + `FROM ` + A + `
+` + L},
 		{"build args", "/build?buildargs=" + url.QueryEscape(`{"V":"3","FLAVOR":null,"HTTP_PROXY":"node:22","UNDECLARED":"x"}`),
 			"ARG V=99\nARG FLAVOR=x\nFROM alpine:$V${FLAVOR:+}\nFROM ${HTTP_PROXY}\nFROM alpine:3$UNDECLARED\n",
-			"ARG V=99\nARG FLAVOR=x\nFROM " + A + "\nFROM " + N + "\nFROM " + A + "\n"},
+			"ARG V=99\nARG FLAVOR=x\nFROM " + A + "\n" + L + "FROM " + N + "\n" + L + "FROM " + A + "\n" + L},
 		{"stage and scratch by variable", "/build", "ARG S=BUILD\nARG Z=scratch\nFROM alpine:3 AS build\nFROM ${S}\nFROM $Z\nFROM scratch\n",
-			"ARG S=BUILD\nARG Z=scratch\nFROM " + A + " AS build\nFROM build\nFROM scratch\nFROM scratch\n"},
-		{"stage ARG not for FROM", "/build", "FROM alpine:3\nARG N=node\nFROM alpine:3${N}\n", "FROM " + A + "\nARG N=node\nFROM " + A + "\n"},
+			"ARG S=BUILD\nARG Z=scratch\nFROM " + A + " AS build\n" + L + "FROM build\n" + L + "FROM scratch\n" + L + "FROM scratch\n" + L},
+		{"stage ARG not for FROM", "/build", "FROM alpine:3\nARG N=node\nFROM alpine:3${N}\n",
+			"FROM " + A + "\n" + L + "ARG N=node\n" + L + "FROM " + A + "\n" + L},
 		{"continued", "/build", "FROM \\\n# a comment\n\n  alpine:3 \\\n  AS base\nCOPY \\\n  --from=node:22 /a /a\n",
-			"FROM \\\n# a comment\n\n  " + A + " \\\n  AS base\nCOPY \\\n  --from=" + N + " /a /a\n"},
+			"FROM \\\n# a comment\n\n  " + A + " \\\n  AS base\n" + L + "COPY \\\n  --from=" + N + " /a /a\n"},
 		{"escape directive", "/build", "# escape=`\nFROM `\n  alpine:3 `\n  AS base\nRUN dir c:\\ \nFROM base\n",
-			"# escape=`\nFROM `\n  " + A + " `\n  AS base\nRUN dir c:\\ \nFROM base\n"},
-		{"BOM CRLF", "/build", "\ufeffFROM alpine:3\r\nRUN x\r\n", "\ufeffFROM " + A + "\r\nRUN x\r\n"},
+			"# escape=`\nFROM `\n  " + A + " `\n  AS base\n" + L + "RUN dir c:\\ \n" + L + "FROM base\n" + L},
+		{"BOM CRLF", "/build", "\ufeffFROM alpine:3\r\nRUN x\r\n", "\ufeffFROM " + A + "\r\n" + L + "RUN x\r\n"},
 		{"heredocs", "/build", "FROM alpine:3 AS a\nRUN <<EOF\necho from here\nEOF\nCOPY <<-'X' /x\n\tfrom here and there\n\tX\nFROM a\n",
-			"FROM " + A + " AS a\nRUN <<EOF\necho from here\nEOF\nCOPY <<-'X' /x\n\tfrom here and there\n\tX\nFROM a\n"},
+			"FROM " + A + " AS a\n" + L + "RUN <<EOF\necho from here\nEOF\nCOPY <<-'X' /x\n\tfrom here and there\n\tX\n" + L + "FROM a\n" + L},
 		{"platform", "/build", "FROM --platform=$BUILDPLATFORM alpine:3\nFROM --platform=linux/amd64 alpine:3\nFROM --platform=LINUX/x86_64 node:22\n",
-			"FROM --platform=$BUILDPLATFORM " + A + "\nFROM --platform=linux/amd64 " + A + "\nFROM --platform=LINUX/x86_64 " + N + "\n"},
+			"FROM --platform=$BUILDPLATFORM " + A + "\n" + L + "FROM --platform=linux/amd64 " + A + "\n" + L + "FROM --platform=LINUX/x86_64 " + N + "\n" + L},
 		{"target", "/build?target=A", "FROM alpine:3 AS a\nFROM missing:1 AS b\nFROM 127.0.0.1:5300/onb:1\n",
-			"FROM " + A + " AS a\nFROM missing:1 AS b\nFROM 127.0.0.1:5300/onb:1\n"},
+			"FROM " + A + " AS a\n" + L + "FROM missing:1 AS b\n" + L + "FROM 127.0.0.1:5300/onb:1\n" + L},
 	}
 	c := newBuildGate(t)
 	for _, tc := range ok {
@@ -168,17 +173,11 @@ FROM ` + A + `
 		}
 	}
 
-	// Nothing to pin: the very bytes sent.
-	body := contextTar(t, tarEntry{name: "Dockerfile", body: "FROM scratch AS s\nFROM scratch\nCOPY --from=s a /a\n"})
-	if status, out := c.do("POST", "/build", body); status >= 400 || c.d.body("POST /build") != body {
-		t.Errorf("scratch: %d %s; the daemon got another context", status, out)
-	}
-
 	// A gzipped context, a named Dockerfile, the last of two entries: the
 	// daemon gets the context uncompressed, with each entry at the
 	// Dockerfile's path pinned and the rest as it was.
 	named := "/build?dockerfile=" + url.QueryEscape("./docker/app.Dockerfile")
-	body = gzipped(t, contextTar(t,
+	body := gzipped(t, contextTar(t,
 		tarEntry{name: "Dockerfile", body: "FROM missing:1\n"},
 		tarEntry{name: "docker/", typ: tar.TypeDir},
 		tarEntry{name: "docker/app.Dockerfile", body: "FROM node:22\n"},
@@ -187,10 +186,10 @@ FROM ` + A + `
 	if status, out := c.do("POST", named, body); status >= 400 {
 		t.Fatalf("gzip: %d %s", status, out)
 	}
-	if got := sentDockerfile(t, c, "docker/app.Dockerfile"); got != "FROM "+A+"\n" {
+	if got := sentDockerfile(t, c, "docker/app.Dockerfile"); got != "FROM "+A+"\n"+L {
 		t.Errorf("gzip: first entry (also replaced, by what the last one becomes) %q", got)
 	}
-	if got := sentDockerfile(t, c, "docker/./app.Dockerfile"); got != "FROM "+A+"\n" {
+	if got := sentDockerfile(t, c, "docker/./app.Dockerfile"); got != "FROM "+A+"\n"+L {
 		t.Errorf("gzip: last entry %q", got)
 	}
 	if got := sentDockerfile(t, c, "Dockerfile"); got != "FROM missing:1\n" {

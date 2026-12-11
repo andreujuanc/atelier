@@ -601,11 +601,11 @@ func TestLearnerAuthAgy(t *testing.T) {
 	t.Setenv("AGY_ADC_AUTH", "1")
 	t.Setenv("GOOGLE_CLOUD_QUOTA_PROJECT", "proj")
 	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", "/creds/adc.json")
-	if vars, err := e.app.learnerAuth(harness.Antigravity); !errors.Is(err, errNoAgyLearnAuth) {
+	if vars, err := e.app.learnerAuth(context.Background(), harness.Antigravity); !errors.Is(err, errNoAgyLearnAuth) {
 		t.Fatalf("ADC alone: %v %v", vars, err)
 	}
 	t.Setenv("GEMINI_API_KEY", "secret-key")
-	vars, err := e.app.learnerAuth(harness.Antigravity)
+	vars, err := e.app.learnerAuth(context.Background(), harness.Antigravity)
 	if err != nil || len(vars) != 1 || vars["GEMINI_API_KEY"] != "secret-key" {
 		t.Errorf("key with ADC: %v %v", vars, err)
 	}
@@ -616,7 +616,7 @@ func TestLearnerAuthAgy(t *testing.T) {
 	if err := os.WriteFile(e.app.Paths.AgyAuthToken(), []byte(agyTestToken), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if vars, err := e.app.learnerAuth(harness.Antigravity); err != nil || len(vars) != 0 {
+	if vars, err := e.app.learnerAuth(context.Background(), harness.Antigravity); err != nil || len(vars) != 0 {
 		t.Errorf("stored login with ADC: %v %v", vars, err)
 	}
 }

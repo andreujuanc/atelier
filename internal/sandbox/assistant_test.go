@@ -21,13 +21,13 @@ import (
 func TestCheckAssistantArgs(t *testing.T) {
 	for _, args := range [][]string{
 		{"ls"}, {"ls", "--status", "all", "--json"}, {"show", "alpha", "--json"}, {"show", "alpha", "--notes"},
-		{"transcript", "alpha", "--tail", "30"}, {"repos"}, {"repos", "--help"}, {"diff", "alpha"},
+		{"transcript", "alpha", "--tail", "30"}, {"repo"}, {"repo", "ls"}, {"repo", "--help"}, {"repo", "--help", "ls"}, {"diff", "alpha"},
 		{"new", "Fix", "login", "--project", "shop", "--repo", "api:rw", "-m", "why"}, {"new", "x", "-p", "shop"},
-		{"add", "alpha", "docs:ro"}, {"status", "alpha", "review"}, {"session", "alpha"}, {"resume", "alpha"},
+		{"repo", "add", "alpha", "docs:ro"}, {"repo", "add", "alpha", "web", "--no-fetch"}, {"session", "alpha"}, {"resume", "alpha"},
 		{"pr", "alpha"}, {"note", "alpha", "waiting", "on", "review", "--author", "assistant"},
 		{"note", "alpha", "x", "--author=assistant"}, {"note", "--author", "assistant", "alpha", "x"},
 		{"notes", "alpha"}, {"notes", "alpha", "--set"}, {"notes", "alpha", "--clear"}, {"rename", "alpha", "New", "title"},
-		{"doctor"}, {"help"}, {"help", "open"}, {"help", "done"}, {"ls", "-h"}, {"ls", "--help"}, {"status", "alpha", "backlog"},
+		{"doctor"}, {"help"}, {"help", "open"}, {"help", "status"}, {"ls", "-h"}, {"ls", "--help"},
 		// Learnings: read only.
 		{"learnings"}, {"learnings", "--json"}, {"learnings", "--all", "--json"}, {"learnings", "ls"}, {"learnings", "ls", "--all", "--json"},
 		{"learnings", "--json", "ls"}, {"learnings", "show", "3"}, {"learnings", "show", "3", "--json"}, {"learnings", "show", "--json", "3"},
@@ -43,14 +43,10 @@ func TestCheckAssistantArgs(t *testing.T) {
 	}{
 		{nil, "TUI"},
 		{[]string{"open", "alpha"}, "select the task and press Enter"},
-		// Closing a task removes its worktrees: the user's.
-		{[]string{"done", "alpha"}, "removes the task's worktrees"},
-		{[]string{"cancel", "alpha"}, "removes the task's worktrees"},
-		{[]string{"done", "--help"}, "removes the task's worktrees"},
-		// So is closing it with atl status; reopening it is refused by atl
-		// itself (the gate's --for-assistant).
-		{[]string{"status", "alpha", "done"}, "closing a task is the user's"},
-		{[]string{"status", "alpha", "cancelled"}, "closing a task is the user's"},
+		// A task's status is the user's to change.
+		{[]string{"status", "alpha", "review"}, "a task's status is the user's"},
+		{[]string{"status", "alpha", "done"}, "a task's status is the user's"},
+		{[]string{"status", "--help"}, "a task's status is the user's"},
 		{[]string{"status", "alpha", "active", "--for-assistant=false"}, "the gate sets it"},
 		{[]string{"ls", "--for-assistant"}, "the gate sets it"},
 		{[]string{"assistant"}, "does not run for the assistant"},
@@ -89,14 +85,16 @@ func TestCheckAssistantArgs(t *testing.T) {
 		{[]string{"fetch", "alpha"}, "does not run for the assistant"},
 		{[]string{"completion", "bash"}, "does not run for the assistant"},
 		{[]string{"LS"}, "does not run for the assistant"},
-		{[]string{"repos", "pin", "api"}, "re-pinning"},
+		{[]string{"repo", "pin", "api"}, "does not run for the assistant"},
+		{[]string{"repo", "rm", "alpha", "api"}, "does not run for the assistant"},
+		{[]string{"repo", "--json", "rm", "alpha", "api"}, "does not run for the assistant"},
 		{[]string{"--json", "ls"}, "before the command"},
 		// A leading flag: cobra takes the next argument as its value and
 		// runs what follows.
 		{[]string{"--help"}, "not accepted"},
 		{[]string{"-h"}, "not accepted"},
 		{[]string{"--help", "--help=false", "token", "--paste"}, "not accepted"},
-		{[]string{"--help", "--help=false", "repos", "pin", "api"}, "not accepted"},
+		{[]string{"--help", "--help=false", "repo", "pin", "api"}, "not accepted"},
 		{[]string{"-h", "-h=false", "push", "alpha"}, "not accepted"},
 		{[]string{"--help=true", "--help=false", "open", "alpha"}, "not accepted"},
 		{[]string{"--json", "--help", "--help=false", "gate", "--assistant"}, "not accepted"},
@@ -109,17 +107,15 @@ func TestCheckAssistantArgs(t *testing.T) {
 		{[]string{"--workspace=/home/you/atelier/workspaces/beta", "ls"}, "--workspace"},
 		{[]string{"note", "alpha", "x", "--", "-w", "beta"}, "--workspace"},
 		{[]string{"new", "x", "-m", "--", "-w", "beta"}, "--workspace"},
-		{[]string{"done", "alpha", "-hw", "beta"}, "--workspace"},
+		{[]string{"status", "alpha", "-hw", "beta"}, "--workspace"},
 		// --force discards uncommitted work.
-		{[]string{"done", "alpha", "--force"}, "--force"},
-		{[]string{"done", "--force", "alpha"}, "--force"},
-		{[]string{"done", "alpha", "--force=true"}, "--force"},
-		{[]string{"done", "alpha", "--force=false"}, "--force"},
-		{[]string{"done", "alpha", "-f"}, "--force"},
-		{[]string{"cancel", "alpha", "-f"}, "--force"},
-		{[]string{"cancel", "alpha", "-hf"}, "--force"},
-		{[]string{"cancel", "-f", "alpha"}, "--force"},
-		{[]string{"cancel", "alpha", "--force"}, "--force"},
+		{[]string{"status", "alpha", "done", "--force"}, "--force"},
+		{[]string{"status", "--force", "alpha", "done"}, "--force"},
+		{[]string{"status", "alpha", "done", "--force=true"}, "--force"},
+		{[]string{"status", "alpha", "done", "--force=false"}, "--force"},
+		{[]string{"repo", "rm", "alpha", "api", "-f"}, "--force"},
+		{[]string{"repo", "rm", "alpha", "api", "-hf"}, "--force"},
+		{[]string{"repo", "rm", "-f", "alpha", "api"}, "--force"},
 		{[]string{"note", "alpha", "a\x00b"}, "not valid text"},
 		// The assistant's notes are its own.
 		{[]string{"note", "alpha", "x", "--author", "user"}, "--author user"},
@@ -254,7 +250,7 @@ func TestControlAtlForTheAssistant(t *testing.T) {
 
 	// Refused: nothing runs, exit 2, the reason on stderr.
 	for _, args := range [][]string{{"open", "alpha"}, {"token"}, {"ls", "-w", "beta"}, {"ls", "--workspace=beta"},
-		{"done", "alpha", "--force"}, {"cancel", "alpha", "-f"}, {"gate", "--assistant"}, {}} {
+		{"status", "alpha", "done"}, {"repo", "rm", "alpha", "api", "-f"}, {"gate", "--assistant"}, {}} {
 		code, ran, out, errs := ask(args, "")
 		if code != 2 || ran || out != "" || !strings.HasPrefix(errs, "atelier gate: ") {
 			t.Errorf("%q: %d %v %q %q", args, code, ran, out, errs)
@@ -340,7 +336,7 @@ func fakeResolve(argv []string) (string, bool, error) {
 func TestControlAtlResolved(t *testing.T) {
 	for _, resolve := range []func([]string) (string, bool, error){
 		func([]string) (string, bool, error) { return "atl token", false, nil },
-		func([]string) (string, bool, error) { return "atl repos pin", false, nil },
+		func([]string) (string, bool, error) { return "atl repo pin", false, nil },
 		func([]string) (string, bool, error) { return "atl learnings accept", false, nil },
 		func([]string) (string, bool, error) { return "atl learnings rm", false, nil },
 		func([]string) (string, bool, error) { return "atl", false, nil },
@@ -465,15 +461,15 @@ func TestControlAtlClientNotReading(t *testing.T) {
 }
 
 // TestAssistantCommandPath: the commands cobra may resolve a line to that
-// the assistant's gate runs; of learnings only the bare command, ls and
-// show.
+// the assistant's gate runs; of repo only the bare command, ls and add,
+// of learnings only the bare command, ls and show.
 func TestAssistantCommandPath(t *testing.T) {
-	for _, p := range []string{"atl ls", "atl notes", "atl help", "atl learnings", "atl learnings ls", "atl learnings show"} {
+	for _, p := range []string{"atl ls", "atl notes", "atl help", "atl repo", "atl repo ls", "atl repo add", "atl learnings", "atl learnings ls", "atl learnings show"} {
 		if !AssistantCommandPath(p) {
 			t.Errorf("%q refused", p)
 		}
 	}
-	for _, p := range []string{"atl", "atl token", "atl repos pin", "atl learn", "atl learnings accept", "atl learnings reject",
+	for _, p := range []string{"atl", "atl token", "atl repo pin", "atl repo rm", "atl learn", "atl learnings accept", "atl learnings reject",
 		"atl learnings edit", "atl learnings rm", "atl learnings show x", "atl ls ls", "ls", "atl  ls", "atl workspace new"} {
 		if AssistantCommandPath(p) {
 			t.Errorf("%q allowed", p)

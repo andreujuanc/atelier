@@ -238,7 +238,7 @@ func TestShowNotesTranscript(t *testing.T) {
 	}
 
 	// closed tasks still take notes
-	if code, _, errs := atl(t, "cancel", "fix", "--force"); code != 0 {
+	if code, _, errs := atl(t, "status", "fix", "cancelled", "--yes", "--force"); code != 0 {
 		t.Fatalf("cancel: %d %s", code, errs)
 	}
 	if code, _, errs := atl(t, "note", "fix", "post-mortem"); code != 0 {
@@ -337,7 +337,7 @@ func TestNotesSet(t *testing.T) {
 		t.Fatalf("--set --clear empty: %d %q %s", code, out, errs)
 	}
 	// closed tasks too
-	if code, _, errs := atl(t, "done", "fix", "--force"); code != 0 {
+	if code, _, errs := atl(t, "status", "fix", "done", "--yes", "--force"); code != 0 {
 		t.Fatalf("done: %d %s", code, errs)
 	}
 	if code, _, errs := set("after done\n", "fix", "--set"); code != 0 || notes() != "after done\n" {
@@ -463,10 +463,8 @@ func TestPushedText(t *testing.T) {
 }
 
 // TestForAssistant: as the assistant's gate runs them (--for-assistant,
-// which it always adds), atl status only moves an open task between open
-// statuses: closing a task, or reopening a closed one (which removes its
-// Docker objects), is refused and nothing changes, as is atl pr on a
-// closed task (it would set review); atl notes --set and
+// which it always adds), atl status is refused and nothing changes, as is
+// atl pr on a closed task; atl notes --set and
 // --clear first append the notes they replace, dated, to a file under the
 // state dir, so the user's text is never lost.
 func TestForAssistant(t *testing.T) {
@@ -490,20 +488,17 @@ func TestForAssistant(t *testing.T) {
 		}
 		return ""
 	}
-	if code, _, errs := atl(t, "status", "--for-assistant", "alpha", "review"); code != 0 || status("alpha") != "review" {
-		t.Fatalf("open to open: %d %s", code, errs)
-	}
-	for _, st := range []string{"done", "cancelled"} {
-		if code, _, errs := atl(t, "status", "--for-assistant", "alpha", st); code != 1 || !strings.Contains(errs, "closes the task") ||
-			status("alpha") != "review" {
+	for _, st := range []string{"review", "backlog", "done"} {
+		if code, _, errs := atl(t, "status", "--for-assistant", "alpha", st, "--yes"); code != 1 ||
+			!strings.Contains(errs, "the assistant changes no task's status") || status("alpha") != "active" {
 			t.Errorf("to %s: %d %s", st, code, errs)
 		}
 	}
-	if code, _, errs := atl(t, "status", "alpha", "done"); code != 0 {
+	if code, _, errs := atl(t, "status", "alpha", "done", "--yes"); code != 0 {
 		t.Fatalf("user closes: %d %s", code, errs)
 	}
-	if code, _, errs := atl(t, "status", "--for-assistant", "alpha", "active"); code != 1 || !strings.Contains(errs, "reopening it") ||
-		status("alpha") != "done" {
+	if code, _, errs := atl(t, "status", "--for-assistant", "alpha", "active"); code != 1 ||
+		!strings.Contains(errs, "the assistant changes no task's status") || status("alpha") != "done" {
 		t.Errorf("reopen: %d %s (status %s)", code, errs, status("alpha"))
 	}
 	if code, _, errs := atl(t, "pr", "--for-assistant", "alpha"); code != 1 || !strings.Contains(errs, "open tasks only") {

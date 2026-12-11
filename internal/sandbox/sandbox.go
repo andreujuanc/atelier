@@ -340,9 +340,7 @@ func WindowArgv(attach bool, exec []string) []string {
 // have). atl reads nothing of what it prints (the container is the task's).
 //
 // Arguments: mode (kill or end), session, and for tests the parent PID of
-// a root (default 0) and how long end waits (default 120 seconds); then the
-// variable that marks the processes (default ATL_SESSION; ScriptVar for a
-// project script's, see KillScriptArgs).
+// a root (default 0) and how long end waits (default 120 seconds).
 //
 // kill ends them all. end is for a session whose Claude is ending: the
 // session's roots, the processes docker exec started for it (their parent
@@ -352,7 +350,7 @@ func WindowArgv(attach bool, exec []string) []string {
 // anew). A root that is still there after the wait means the session goes
 // on (a SessionEnd for /clear, or a nested claude): nothing is touched.
 // Processes of other sessions never carry this session's ATL_SESSION.
-const sessionScript = `mode=$1 s="${5:-ATL_SESSION}=$2" rootppid=${3:-0} wait=${4:-120}
+const sessionScript = `mode=$1 s="ATL_SESSION=$2" rootppid=${3:-0} wait=${4:-120}
 # scan: the session's processes but this script, one per line, roots as r<pid>
 scan() {
 	for d in /proc/[0-9]*; do
@@ -408,86 +406,6 @@ func EndSessionCmd(session int64) []string { return sessionCmd("end", session) }
 
 func sessionCmd(mode string, session int64) []string {
 	return []string{"sh", "-c", sessionScript, "atl-" + mode + "-session", mode, strconv.FormatInt(session, 10)}
-}
-
-// ScriptVar marks the processes of one run of a project's setup or
-// teardown script in a task container (ScriptArgs), with a value of its
-// own per run, for KillScriptArgs to find them.
-const ScriptVar = "ATL_SCRIPT"
-
-// scriptKiller is $0 of the script that ends a script run's processes
-// (sessionScript, mode kill). ParseActivity does not leave it out as it
-// does the session clean-ups: scriptWrapper has the name in its text, and a
-// script that runs is activity.
-const scriptKiller = "atl-kill-script"
-
-// scriptWrapper runs, in a task container, a project script ($3) with sh
-// -c, its processes marked with ScriptVar=$2 and the run dir's atl first on
-// PATH (as in a session, see ExecArgv), and exits with its status. When the
-// script's shell exits, what it left running ends (sessionScript, $1, mode
-// kill); the wrapper and its copier are not marked, so that leaves them
-// alone.
-//
-// docker exec returns only once nothing in the container holds its output
-// open, and a process the script started without the mark (env -u) would
-// hold it, and atl, for as long as it runs. So the script writes to a FIFO
-// of the wrapper's, which cat copies to docker exec's output; once the
-// script's shell has exited, cat gets 5 seconds to copy what is left (it
-// ends at once when no writer is left), then it is killed, and the wrapper
-// exits: then nothing holds docker exec's output. Without a FIFO (no
-// mktemp or mkfifo, or no writable /tmp in the image) the script writes
-// to docker exec's output itself.
-const scriptWrapper = `k=$1 run=$2
-d=$(mktemp -d 2> /dev/null) && mkfifo "$d/out" 2> /dev/null || { [ -z "$d" ] || rmdir "$d"; d=; }
-if [ -n "$d" ]; then
-	cat "$d/out" &
-	c=$!
-	PATH=` + RunMount + `/bin:$PATH ` + ScriptVar + `=$run sh -c "$3" > "$d/out" 2>&1
-else
-	PATH=` + RunMount + `/bin:$PATH ` + ScriptVar + `=$run sh -c "$3"
-fi
-st=$?
-sh -c "$k" ` + scriptKiller + ` kill "$run" 0 0 ` + ScriptVar + ` > /dev/null 2>&1
-if [ -n "$d" ]; then
-	i=0
-	while [ $i -lt 50 ] && kill -0 $c 2> /dev/null; do
-		sleep 0.1 2> /dev/null || { sleep 1; i=$((i + 9)); }
-		i=$((i + 1))
-	done
-	kill $c 2> /dev/null
-	rm -rf "$d"
-fi
-exit $st`
-
-// ScriptArgs are the docker arguments that run a project's setup or
-// teardown script in the task container (by the full ID Ensure returned) as
-// user ("uid:gid"), in workdir, with the variables named in envKeys as its
-// only ones besides the container's own (whose DOCKER_HOST is the task's
-// gate): nothing else of the docker client's environment goes in. They are
-// passed on from that environment by name, so their values are on no
-// command line; an entry NAME=VALUE sets NAME to VALUE. run marks the
-// script's processes (ScriptVar, which envKeys cannot set) for
-// KillScriptArgs; what the script leaves running ends when it exits
-// (scriptWrapper). No terminal, no stdin.
-func ScriptArgs(container, user, workdir string, envKeys []string, run, script string) []string {
-	args := []string{"exec", "-u", user, "-w", workdir}
-	keys := slices.DeleteFunc(slices.Clone(envKeys), func(k string) bool {
-		return k == ScriptVar || strings.HasPrefix(k, ScriptVar+"=")
-	})
-	sort.Strings(keys)
-	for _, k := range slices.Compact(keys) {
-		args = append(args, "-e", k)
-	}
-	return append(args, container, "sh", "-c", scriptWrapper, "atl-script", sessionScript, run, script)
-}
-
-// KillScriptArgs are the docker arguments that end, in the task container,
-// every process of the script run run (ScriptArgs): TERM, then KILL after
-// 5 seconds (sessionScript, mode kill). A docker exec client that is
-// killed leaves what it started running in the container: this is what
-// stops an interrupted script.
-func KillScriptArgs(container, run string) []string {
-	return []string{"exec", container, "sh", "-c", sessionScript, scriptKiller, "kill", run, "0", "0", ScriptVar}
 }
 
 // Runner runs the docker CLI with args and returns its trimmed stdout; a
@@ -894,9 +812,11 @@ func (s Spec) makeHomeOnce(ctx context.Context, run Runner, id string) error {
 
 // Cleanup removes the task container of sandbox id (only atl's own, see
 // Agent: one that merely has its name is left alone, and reported) and
-// everything the task created through its gate: containers (with their
-// anonymous volumes), networks and volumes. It keeps going on errors and
-// returns them joined.
+// everything the task created through its gate (taskObjects): containers
+// (with their anonymous volumes), the images it built, networks and
+// volumes. An image is never forced: one that a container still uses
+// stays, with an error that names the containers. It keeps going on errors
+// and returns them joined.
 func Cleanup(ctx context.Context, run Runner, id string) error {
 	var errs []error
 	if c, err := Agent(ctx, run, id); err == nil {
@@ -906,24 +826,181 @@ func Cleanup(ctx context.Context, run Runner, id string) error {
 	} else if !noSuch(err) {
 		errs = append(errs, err)
 	}
+	o, err := taskObjects(ctx, run, id)
+	if err != nil {
+		errs = append(errs, err)
+	}
+	remove := func(ids []string, args ...string) {
+		if len(ids) > 0 {
+			if _, err := run(ctx, append(args, ids...)...); err != nil {
+				errs = append(errs, err)
+			}
+		}
+	}
+	remove(o.containers, "rm", "-f", "-v")
+	for _, img := range o.images {
+		if _, err := run(ctx, "image", "rm", img); err != nil && !noSuch(err) {
+			if users := imageUsers(ctx, run, img); users != "" {
+				err = fmt.Errorf("image %s is still used by %s", img, users)
+			}
+			errs = append(errs, err)
+		}
+	}
+	remove(o.networks, "network", "rm")
+	remove(o.volumes, "volume", "rm", "-f")
+	return errors.Join(errs...)
+}
+
+// Running returns the names of the running containers of sandbox id: its
+// task container (by LabelAgent) and those it created through its gate
+// (LabelTask).
+func Running(ctx context.Context, run Runner, id string) ([]string, error) {
+	var names []string
+	for _, label := range []string{LabelAgent, LabelTask} {
+		out, err := run(ctx, "ps", "--filter", "label="+label+"="+id, "--format", "{{.Names}}")
+		if err != nil {
+			return nil, err
+		}
+		names = append(names, strings.Fields(out)...)
+	}
+	return names, nil
+}
+
+// Tagged returns, by sandbox ID, what carries that sandbox's LabelTask on
+// the Docker daemon, as counts by kind ("2 containers, 1 volume"): its
+// containers, networks, volumes and images (an image built outside the
+// task on one of its own carries the label too).
+func Tagged(ctx context.Context, run Runner) (map[string]string, error) {
+	filter, format := "label="+LabelTask, `{{.Label "`+LabelTask+`"}}`
+	kinds := []struct {
+		noun string
+		list []string
+	}{
+		{"container", []string{"ps", "-a", "--filter", filter, "--format", format}},
+		{"network", []string{"network", "ls", "--filter", filter, "--format", format}},
+		{"volume", []string{"volume", "ls", "--filter", filter, "--format", format}},
+		{"image", []string{"image", "ls", "-q", "--no-trunc", "--filter", filter}},
+	}
+	counts := map[string][]int{}
+	for i, k := range kinds {
+		out, err := run(ctx, k.list...)
+		if err != nil {
+			return nil, err
+		}
+		ids := strings.Fields(out)
+		if k.noun == "image" && len(ids) > 0 {
+			// An image is listed once per tag; its label is read by ID.
+			slices.Sort(ids)
+			args := append([]string{"image", "inspect", "--format", `{{index .Config.Labels "` + LabelTask + `"}}`}, slices.Compact(ids)...)
+			if out, err = run(ctx, args...); err != nil {
+				return nil, err
+			}
+			ids = strings.Fields(out)
+		}
+		for _, id := range ids {
+			if counts[id] == nil {
+				counts[id] = make([]int, len(kinds))
+			}
+			counts[id][i]++
+		}
+	}
+	tagged := map[string]string{}
+	for id, n := range counts {
+		var parts []string
+		for i, k := range kinds {
+			switch {
+			case n[i] == 1:
+				parts = append(parts, "1 "+k.noun)
+			case n[i] > 1:
+				parts = append(parts, strconv.Itoa(n[i])+" "+k.noun+"s")
+			}
+		}
+		tagged[id] = strings.Join(parts, ", ")
+	}
+	return tagged, nil
+}
+
+// objects are the Docker objects of a task that carry its label
+// (LabelTask): what it created through its gate. Containers, networks and
+// volumes are by ID, images as builtImages has them.
+type objects struct {
+	containers, images, networks, volumes []string
+}
+
+// taskObjects lists the objects of sandbox id. A kind that docker fails to
+// list is left empty and the others are listed; the errors are joined.
+func taskObjects(ctx context.Context, run Runner, id string) (objects, error) {
+	var o objects
+	var errs []error
 	filter := "label=" + LabelTask + "=" + id
-	for _, kind := range []struct{ list, remove []string }{
-		{[]string{"ps", "-aq", "--filter", filter}, []string{"rm", "-f", "-v"}},
-		{[]string{"network", "ls", "-q", "--filter", filter}, []string{"network", "rm"}},
-		{[]string{"volume", "ls", "-q", "--filter", filter}, []string{"volume", "rm", "-f"}},
+	for _, kind := range []struct {
+		list []string
+		to   *[]string
+	}{
+		{[]string{"ps", "-aq", "--filter", filter}, &o.containers},
+		{[]string{"network", "ls", "-q", "--filter", filter}, &o.networks},
+		{[]string{"volume", "ls", "-q", "--filter", filter}, &o.volumes},
 	} {
 		out, err := run(ctx, kind.list...)
 		if err != nil {
 			errs = append(errs, err)
 			continue
 		}
-		if ids := strings.Fields(out); len(ids) > 0 {
-			if _, err := run(ctx, append(kind.remove, ids...)...); err != nil {
-				errs = append(errs, err)
-			}
+		*kind.to = strings.Fields(out)
+	}
+	out, err := run(ctx, "image", "ls", "--no-trunc", "--filter", filter, "--format", "{{.ID}} {{.Repository}}:{{.Tag}}")
+	if err != nil {
+		errs = append(errs, err)
+	} else {
+		o.images = builtImages(out, ComposeProject(id))
+	}
+	return o, errors.Join(errs...)
+}
+
+// builtImages reads out, docker image ls's lines ("<ID> <repository>:<tag>")
+// of the images that carry a task's label, and returns what to remove of
+// them: each tag in the task's namespace ns that a build may make
+// (buildRepo), and the ID of each image with no tag. A tag elsewhere is
+// left: an image built outside the task on one of the task's has its label
+// too. Removing a tag only untags an image that has another.
+func builtImages(out, ns string) []string {
+	var imgs []string
+	for _, line := range strings.Split(out, "\n") {
+		id, ref, _ := strings.Cut(line, " ")
+		i := strings.LastIndexByte(ref, ':')
+		if i < 0 {
+			continue
+		}
+		switch repo, tag := ref[:i], ref[i+1:]; {
+		case tag == "<none>":
+			imgs = append(imgs, id)
+		case buildRepo(ns, repo):
+			imgs = append(imgs, ref)
 		}
 	}
-	return errors.Join(errs...)
+	return imgs
+}
+
+// imageUsers names the containers made from image img or from an image
+// built on it, each with its task if it has a task's label: "container
+// web-1 (task shop-4a2f21), container db"; "" when docker names none.
+func imageUsers(ctx context.Context, run Runner, img string) string {
+	out, err := run(ctx, "ps", "-a", "--filter", "ancestor="+img, "--format", `{{.Names}} {{.Label "`+LabelTask+`"}}`)
+	if err != nil {
+		return ""
+	}
+	var users []string
+	for _, line := range strings.Split(out, "\n") {
+		name, task, _ := strings.Cut(line, " ")
+		if name == "" {
+			continue
+		}
+		if task != "" {
+			name += " (task " + task + ")"
+		}
+		users = append(users, "container "+name)
+	}
+	return strings.Join(users, ", ")
 }
 
 // InstallBin copies the atl binary src to <runDir>/bin/atl unless that copy

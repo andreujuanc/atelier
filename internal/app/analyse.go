@@ -195,7 +195,7 @@ func (a *App) analyse(ctx context.Context, pts []PrecleanTask, ls *learnerSessio
 		return res
 	}
 	l := ls.learner
-	fmt.Fprintf(a.out(), "learn: analyse of %d new occurrence(s) with %s (effort %s)\n", len(todo), l.ModelName(l.AnalyseModel), l.AnalyseEffort)
+	fmt.Fprintf(a.out(ctx), "learn: analyse of %d new occurrence(s) with %s (effort %s)\n", len(todo), l.ModelName(l.AnalyseModel), l.AnalyseEffort)
 	run, err := ls.get()
 	if err != nil {
 		res.Err, res.Unassigned = err, len(todo)

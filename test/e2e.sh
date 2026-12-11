@@ -2,14 +2,14 @@
 # End-to-end test for atelier: builds atl, creates fake repos and a project in
 # a temp dir, and exercises doctor → new → session → hooks → ro guard → status
 # line → copy relay → crash recovery → resume → open --session → diff → pr →
-# done → notes → cancel → reopen → done from the task's own session →
+# close (done) → notes → close (cancelled) → reopen → close from the task's own session →
 # antigravity against an isolated tmux server (the copy relay is the real
 # `atl gate`, with a second tmux server as the terminal). `claude`, `gh` and
 # `agy` are stub scripts (test/stubs, test/stubs/antigravity). Requires bash,
 # go, git, tmux and jq or python3. Run from anywhere: test/e2e.sh. Prints
 # "E2E OK" on success.
 
-# `done` is an atl command here (atl done), not the end of a loop.
+# `done` is a status here (atl status <task> done), not the end of a loop.
 # shellcheck disable=SC1010
 set -euo pipefail
 
@@ -271,7 +271,8 @@ CANON_HEAD="$(git -C "$ATL_REPOS/api" rev-parse HEAD)"
 
 mkdir -p "$WS/config/projects"
 cat >"$WS/config/projects/shop.toml" <<'EOF'
-setup = 'printf "%s\n" "$ATL_PORT_OFFSET" > "$E2E_OUT/setup-$ATL_TASK"'
+# An older atl ran these scripts; atl ignores them now.
+setup = 'touch "$E2E_OUT/setup-$ATL_TASK"'
 teardown = 'touch "$E2E_OUT/teardown-$ATL_TASK"'
 
 [env]
@@ -329,14 +330,13 @@ $(cat "$T/.claude/settings.json")"
 grep -q "hook PreToolUse" "$T/.claude/settings.json" || fail "settings.json lacks the PreToolUse hook"
 grep -qF "\"command\": \"'$W/bin/atl' statusline\"" "$T/.claude/settings.json" || fail "settings.json lacks the statusLine:
 $(cat "$T/.claude/settings.json")"
-expect_eq "setup port offset" "$(cat "$E2E_OUT/setup-fix-login")" "0"
+[[ ! -e "$E2E_OUT/setup-fix-login" ]] || fail "the project's setup ran"
 expect_eq "task status" "$(task_field fix-login status)" "active"
 
 # docs is rw here (overriding the project's ro): it has no dev/develop on
 # origin, so auto falls back to its default branch.
 out="$(atl new "Second task" --project shop --repo docs:rw)" || fail "atl new (second) failed: $out"
 expect_eq "second port offset" "$(task_field second-task port_offset)" "100"
-expect_eq "second setup port offset" "$(cat "$E2E_OUT/setup-second-task")" "100"
 expect_eq "second api base_branch" "$(repo_base second-task api)" "dev"
 expect_eq "docs base_branch (fallback)" "$(repo_base second-task docs)" "main"
 expect_eq "docs worktree base (origin main)" "$(git -C "$ATL_TASKS/second-task/docs" rev-parse HEAD)" \
@@ -346,7 +346,11 @@ expect_eq "docs worktree base (origin main)" "$(git -C "$ATL_TASKS/second-task/d
 out="$(atl new "Hotfix" --repo api --base production)" || fail "atl new --base production failed: $out"
 expect_eq "hotfix api base_branch" "$(repo_base hotfix api)" "main"
 expect_eq "hotfix worktree base (origin main)" "$(git -C "$ATL_TASKS/hotfix/api" rev-parse HEAD)" "$ORIGIN_MAIN"
-out="$(atl cancel hotfix 2>&1)" || fail "atl cancel hotfix failed: $out"
+if out="$(atl status hotfix cancelled </dev/null 2>&1)"; then fail "a close off a terminal ran without --yes: $out"; fi
+[[ "$out" == *"delete its worktrees, its branch atl/hotfix and its task dir"* && "$out" == *"pass --yes"* ]] ||
+	fail "atl status hotfix cancelled without --yes: $out"
+expect_eq "hotfix status after a close not confirmed" "$(task_field hotfix status)" "active"
+out="$(atl status hotfix cancelled --yes 2>&1)" || fail "atl status hotfix cancelled failed: $out"
 
 # ---- session + hooks -------------------------------------------------------
 
@@ -437,7 +441,7 @@ kill "$GATE_PID"
 wait "$GATE_PID" 2>/dev/null || true
 GATE_PID=
 tmux -L "$OUTER" kill-server
-rm -rf "$(dirname "$CTL")" # as before the gate: no run dir, nothing for atl done to clean up
+rm -rf "$(dirname "$CTL")" # as before the gate: no run dir, nothing for the close to clean up
 
 # ---- crash recovery + resume -----------------------------------------------
 
@@ -526,22 +530,21 @@ expect_eq "second-task status after skipped pr" "$(task_field second-task status
 
 step done
 echo "dirty" >>"$T/api/login.txt"
-if out="$(atl done fix-login 2>&1)"; then fail "atl done succeeded on a dirty worktree: $out"; fi
-[[ "$out" == *"uncommitted changes"* ]] || fail "atl done refusal message: $out"
+if out="$(atl status fix-login done --yes 2>&1)"; then fail "a close of a dirty worktree ran without --force: $out"; fi
+[[ "$out" == *"api  1 uncommitted file"* && "$out" == *"pass --force"* ]] || fail "atl status done refusal message: $out"
 expect_eq "status after refused done" "$(task_field fix-login status)" "review"
 [[ -d "$T/api" ]] || fail "refused done removed the worktree"
 
-out="$(atl done fix-login --force 2>&1)" || fail "atl done --force failed: $out"
-[[ -e "$E2E_OUT/teardown-fix-login" ]] || fail "teardown did not run"
+out="$(atl status fix-login done --yes --force 2>&1)" || fail "atl status done --force failed: $out"
+[[ ! -e "$E2E_OUT/teardown-fix-login" ]] || fail "the project's teardown ran"
 [[ ! -e "$T/api" ]] || fail "worktree still exists"
 if git -C "$ATL_REPOS/api" worktree list --porcelain | grep -qx "worktree $T/api"; then
 	fail "api worktree still registered: $(git -C "$ATL_REPOS/api" worktree list)"
 fi
-# Its commit was pushed (origin/atl/fix-login), so the branch is deleted.
 if git -C "$ATL_REPOS/api" rev-parse -q --verify refs/heads/atl/fix-login >/dev/null; then
-	fail "pushed branch atl/fix-login was kept"
+	fail "branch atl/fix-login was kept"
 fi
-[[ "$out" == *"deleted branch atl/fix-login in api"* ]] || fail "atl done branch message: $out"
+[[ "$out" == *"fix-login: delete its worktrees and branch atl/fix-login"* ]] || fail "atl status done progress: $out"
 if tm has-session -t "=atl-fix-login" 2>/dev/null; then fail "tmux session atl-fix-login still exists"; fi
 expect_eq "status after done" "$(task_field fix-login status)" "done"
 
@@ -575,66 +578,58 @@ step cancel
 echo "wip" >"$ATL_TASKS/second-task/api/wip.txt"
 git -C "$ATL_TASKS/second-task/api" add wip.txt
 git -C "$ATL_TASKS/second-task/api" commit -q -m "unpushed work"
-out="$(atl cancel second-task 2>&1)" || fail "atl cancel failed: $out"
-[[ "$out" == *"kept branch atl/second-task in api (1 unpushed commit(s))"* ]] || fail "atl cancel branch message: $out"
-git -C "$ATL_REPOS/api" rev-parse -q --verify refs/heads/atl/second-task >/dev/null || fail "unpushed branch atl/second-task was deleted"
+if out="$(atl status second-task cancelled --yes 2>&1)"; then fail "a close losing a commit ran without --force: $out"; fi
+[[ "$out" == *"api   1 unpushed commit"* && "$out" == *"pass --force"* ]] || fail "atl status cancelled refusal message: $out"
+out="$(atl status second-task cancelled --yes --force 2>&1)" || fail "atl status cancelled --force failed: $out"
+if git -C "$ATL_REPOS/api" rev-parse -q --verify refs/heads/atl/second-task >/dev/null; then
+	fail "branch atl/second-task was kept"
+fi
 expect_eq "status after cancel" "$(task_field second-task status)" "cancelled"
-[[ -e "$E2E_OUT/teardown-second-task" ]] || fail "teardown did not run for second-task"
 [[ ! -e "$ATL_TASKS/second-task/api" ]] || fail "second-task worktree still exists"
 expect_eq "worktrees of api" "$(git -C "$ATL_REPOS/api" worktree list --porcelain | grep -c '^worktree ')" "1"
 
 # ---- reopen ----------------------------------------------------------------
 
-# An open status brings a closed task back: api on the branch cancel kept,
-# docs (pushed, so cancel deleted its branch) on a new one from origin's.
+# An open status brings a closed task back, anew: each rw repo on a new
+# task branch from its base, at a free port offset (no task is open now).
 step reopen
 S="$ATL_TASKS/second-task"
-rm -f "$E2E_OUT/setup-second-task"
 out="$(atl status second-task active 2>&1)" || fail "atl status (reopen) failed: $out"
-[[ "$out" == *"repo docs: branch atl/second-task is gone here; made again from origin/atl/second-task"* ]] ||
-	fail "reopen did not say where docs' branch came from: $out"
 [[ "$out" != *"warning"* ]] || fail "reopen warned: $out"
 expect_eq "status after reopen" "$(task_field second-task status)" "active"
+expect_eq "port offset after reopen" "$(task_field second-task port_offset)" "0"
 expect_eq "reopened api branch" "$(git -C "$S/api" rev-parse --abbrev-ref HEAD)" "atl/second-task"
-expect_eq "reopened api commit" "$(git -C "$S/api" log -1 --format=%s)" "unpushed work"
+expect_eq "reopened api commit" "$(git -C "$S/api" rev-parse HEAD)" "$ORIGIN_DEV"
 expect_eq "reopened docs branch" "$(git -C "$S/docs" rev-parse --abbrev-ref HEAD)" "atl/second-task"
-expect_eq "reopened docs commit" "$(git -C "$S/docs" log -1 --format=%s)" "docs change"
+expect_eq "reopened docs commit" "$(git -C "$S/docs" rev-parse HEAD)" "$(git -C "$W/origin/docs.git" rev-parse main)"
 [[ -f "$S/CLAUDE.md" && -f "$S/.claude/settings.json" ]] || fail "reopen did not write CLAUDE.md and settings.json"
-expect_eq "setup after reopen" "$(cat "$E2E_OUT/setup-second-task")" "100"
+grep -q "ATL_PORT_OFFSET=0" "$S/CLAUDE.md" || fail "reopened CLAUDE.md lacks ATL_PORT_OFFSET=0"
 out="$(atl session second-task)" || fail "atl session after reopen failed: $out"
 has_cid2() { [[ -n "$(sess_field second-task claude_session_id)" ]]; }
 wait_for "SessionStart hook in the reopened task" has_cid2
-out="$(atl cancel second-task 2>&1)" || fail "atl cancel (after reopen) failed: $out"
-[[ "$out" == *"kept branch atl/second-task in api (1 unpushed commit(s))"* &&
-	"$out" == *"deleted branch atl/second-task in docs"* ]] || fail "atl cancel (after reopen) branch messages: $out"
+out="$(atl status second-task cancelled --yes 2>&1)" || fail "atl status cancelled (after reopen) failed: $out"
+[[ "$out" == *"second-task: end its sessions"* ]] || fail "atl status cancelled (after reopen) progress: $out"
+for repo in api docs; do
+	if git -C "$ATL_REPOS/$repo" rev-parse -q --verify refs/heads/atl/second-task >/dev/null; then
+		fail "branch atl/second-task was kept in $repo"
+	fi
+done
 [[ ! -e "$S" ]] || fail "second-task dir still exists"
 expect_eq "worktrees of api after the second cancel" "$(git -C "$ATL_REPOS/api" worktree list --porcelain | grep -c '^worktree ')" "1"
 
-# ---- done from inside the task's tmux session ------------------------------
+# ---- close from inside the task's tmux session -----------------------------
 
-# A shell in a window of the task's own tmux session runs atl done: closing
-# kills that session, which hangs up on the shell and atl; atl still finishes.
-# Its teardown gets SIGHUP's default disposition (not atl's ignoring it):
-# it records the mask of ignored signals of its shell.
-step "done from the task's own tmux session"
-cat >"$WS/config/projects/selfclose.toml" <<'EOF'
-teardown = 'grep "^SigIgn:" /proc/$$/status >"$E2E_OUT/self-close-sigign"'
-
-[[repos]]
-name = "api"
-mode = "rw"
-EOF
-out="$(atl new "Self close" --project selfclose --no-fetch)" || fail "atl new (self close) failed: $out"
+# A shell in a window of the task's own tmux session closes the task: that
+# kills the session, which hangs up on the shell and atl; atl still finishes.
+step "close from the task's own tmux session"
+out="$(atl new "Self close" --repo api --no-fetch)" || fail "atl new (self close) failed: $out"
 out="$(atl session self-close)" || fail "atl session self-close failed: $out"
-tm new-window -d -t "=atl-self-close:" "atl done self-close >'$E2E_OUT/self-close.log' 2>&1; sleep 60" ||
+tm new-window -d -t "=atl-self-close:" "atl status self-close done --yes >'$E2E_OUT/self-close.log' 2>&1; sleep 60" ||
 	fail "start a shell window in atl-self-close"
 self_closed() { [[ "$(task_field self-close status)" == done ]]; }
-wait_for "atl done run from the task's own tmux session" self_closed
+wait_for "a close run from the task's own tmux session" self_closed
 [[ ! -e "$ATL_TASKS/self-close" ]] || fail "self-close dir still exists: $(cat "$E2E_OUT/self-close.log")"
-expect_eq "worktrees of api after done from inside" "$(git -C "$ATL_REPOS/api" worktree list --porcelain | grep -c '^worktree ')" "1"
-sigign="$(sed -n 's/^SigIgn:[[:space:]]*//p' "$E2E_OUT/self-close-sigign")"
-[[ -n $sigign ]] || fail "teardown did not record its ignored signals: $(cat "$E2E_OUT/self-close.log")"
-((((16#$sigign) & 1) == 0)) || fail "teardown inherited an ignored SIGHUP (SigIgn $sigign)"
+expect_eq "worktrees of api after a close from inside" "$(git -C "$ATL_REPOS/api" worktree list --porcelain | grep -c '^worktree ')" "1"
 
 # ---- Antigravity -----------------------------------------------------------
 
@@ -710,7 +705,7 @@ out="$(agy_atl resume agy-task)" || fail "atl resume agy-task after quitting fai
 expect_eq "atl resume agy-task count after quitting agy" "$out" "0"
 expect_state agy-task ended "after atl resume of a quit agy session"
 
-out="$(agy_atl cancel agy-task 2>&1)" || fail "atl cancel agy-task failed: $out"
+out="$(agy_atl status agy-task cancelled --yes 2>&1)" || fail "atl status agy-task cancelled failed: $out"
 [[ ! -e "$G" ]] || fail "agy-task dir still exists ($(ls -A "$G")): $out"
 
 echo "E2E OK"
