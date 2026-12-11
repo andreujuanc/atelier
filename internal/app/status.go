@@ -290,9 +290,9 @@ func (p *StatusPlan) Question() string {
 	return fmt.Sprintf("Move %q to %s?", p.Task.Title, p.To)
 }
 
-// Lines say what p ends and deletes, a line each: the sessions; what
-// carries the task's Docker tag, with the containers that run; for a
-// close, the worktrees, branch and task dir.
+// Lines say, short, what p ends and deletes, a line each: the sessions;
+// what carries the task's Docker tag; for a close, the worktrees, branch
+// and task dir.
 func (p *StatusPlan) Lines() []string {
 	var lines []string
 	if n := len(p.Sessions); n > 0 {
@@ -307,15 +307,10 @@ func (p *StatusPlan) Lines() []string {
 		lines = append(lines, line)
 	}
 	if p.dockerTag != "" {
-		line := "remove its containers, volumes, networks and the images it built (the task's Docker tag " +
-			sandbox.LabelTask + "=" + p.dockerTag + ")"
-		if len(p.Containers) > 0 {
-			line += "; running now: " + strings.Join(p.Containers, ", ")
-		}
-		lines = append(lines, line)
+		lines = append(lines, "remove its Docker containers, volumes, networks and images")
 	}
 	if p.transition() == closing {
-		lines = append(lines, "delete its worktrees, its branch "+p.Task.Branch+" and its task dir")
+		lines = append(lines, "delete its worktrees, branch and task dir")
 	}
 	return lines
 }

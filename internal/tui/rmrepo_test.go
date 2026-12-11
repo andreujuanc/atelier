@@ -81,7 +81,7 @@ func TestPickerRemoveRWConfirm(t *testing.T) {
 	key(m, "enter")
 	v := plainView(m)
 	for _, want := range []string{"Remove repo", `Remove api from "Title of beta"?`, "• delete the worktree and branch atl/beta of api",
-		"api  nothing uncommitted or unpushed", "enter confirm"} {
+		"api  nothing uncommitted or unpushed", "enter confirm   esc cancel"} {
 		if !strings.Contains(v, want) {
 			t.Fatalf("dialog lacks %q:\n%s", want, v)
 		}
@@ -109,7 +109,7 @@ func TestPickerRemoveRWConfirm(t *testing.T) {
 	pickSpace(t, m, "api")
 	key(m, "enter")
 	v = plainView(m)
-	for _, want := range []string{"api  1 uncommitted file · 2 unpushed commits", lossLine, "[ ] Delete these changes"} {
+	for _, want := range []string{"api  1 uncommitted file · 2 unpushed commits", lossLine, "[ ] Delete these changes", "space tick/untick   enter confirm   esc cancel"} {
 		if !strings.Contains(v, want) {
 			t.Fatalf("dialog lacks %q:\n%s", want, v)
 		}

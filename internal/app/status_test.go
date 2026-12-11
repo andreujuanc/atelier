@@ -78,7 +78,7 @@ func TestPlanStatus(t *testing.T) {
 	if !reflect.DeepEqual(p.Repos, want) || !p.Confirm() || !p.NeedsForce() || p.Question() != `Close "plan" as done?` {
 		t.Fatalf("plan %+v: confirm %v, force %v, %q", p.Repos, p.Confirm(), p.NeedsForce(), p.Question())
 	}
-	if got := p.Lines(); !slices.Equal(got, []string{"delete its worktrees, its branch atl/plan and its task dir"}) {
+	if got := p.Lines(); !slices.Equal(got, []string{"delete its worktrees, branch and task dir"}) {
 		t.Errorf("lines %q", got)
 	}
 	if got := p.RepoLines(); !slices.Equal(got, []string{"api  2 uncommitted files · 2 unpushed commits", "web  nothing uncommitted or unpushed"}) {
@@ -296,8 +296,7 @@ func TestCloseDocker(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tag := sandbox.LabelTask + "=" + e.app.sandboxID(task)
-	if l := p.Lines(); len(l) != 2 || l[0] != "remove its containers, volumes, networks and the images it built (the task's Docker tag "+tag+")" {
+	if l := p.Lines(); !slices.Equal(l, []string{"remove its Docker containers, volumes, networks and images", "delete its worktrees, branch and task dir"}) {
 		t.Errorf("lines %q", l)
 	}
 	fd.mu.Lock()
