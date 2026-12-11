@@ -1400,3 +1400,29 @@ func TestTagged(t *testing.T) {
 		t.Fatal("Tagged without a daemon")
 	}
 }
+
+// SameImage reads both references as dockerd does: the default domain,
+// library/ and latest are implied; the domain is in any case.
+func TestSameImage(t *testing.T) {
+	for _, c := range []struct {
+		a, b string
+		want bool
+	}{
+		{"postgres", "postgres:latest", true},
+		{"postgres", "docker.io/library/postgres:latest", true},
+		{"index.docker.io/library/postgres:16", "postgres:16", true},
+		{"GHCR.io/andreujuanc/atelier-base:v1", "ghcr.io/andreujuanc/atelier-base:v1", true},
+		{"postgres:16", "postgres:15", false},
+		{"postgres:16", "postgres", false},
+		{"me/postgres", "postgres", false},
+		{"postgres@sha256:" + strings.Repeat("a", 64), "postgres", false},
+		{"postgres:16@sha256:" + strings.Repeat("a", 64), "postgres:16", true},
+		{"postgres:16@sha256:" + strings.Repeat("a", 64), "postgres:16@sha256:" + strings.Repeat("b", 64), false},
+		{"Not A Ref", "Not A Ref", false},
+		{"", "", false},
+	} {
+		if got := SameImage(c.a, c.b); got != c.want {
+			t.Errorf("SameImage(%q, %q) = %v, want %v", c.a, c.b, got, c.want)
+		}
+	}
+}

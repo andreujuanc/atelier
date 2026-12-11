@@ -96,6 +96,28 @@ func parseImageRef(s string) (imageRef, error) {
 	return r, nil
 }
 
+// SameImage reports whether a and b, image references, name the same tag as
+// dockerd reads them: "postgres", "postgres:latest" and
+// "docker.io/library/postgres:latest" are one, the domain in any case (see
+// imageRef.same). No tag and no digest is latest. Two digests must agree.
+// Not when either is no valid reference.
+func SameImage(a, b string) bool {
+	ra, err := parseImageRef(a)
+	if err != nil {
+		return false
+	}
+	rb, err := parseImageRef(b)
+	if err != nil {
+		return false
+	}
+	for _, r := range []*imageRef{&ra, &rb} {
+		if r.tag == "" && r.digest == "" {
+			r.tag = "latest"
+		}
+	}
+	return ra.same(rb) && (ra.digest == "" || rb.digest == "" || ra.digest == rb.digest)
+}
+
 // reservedImages are the tags atl's own containers run from, which no
 // task may create or move: DefaultImage, BoxImage, BaseImage and those of
 // Gate.Reserved (the workspace's task image, every project's).

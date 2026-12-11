@@ -80,10 +80,15 @@ map. The slug and the task dir never change, not even on `atl rename`
 A container with both labels was created by the task (its image carried `atelier.agent`). It
 is attributed by `atelier.task`, never as the task container. A label value not in the map
 hides the object. A ledger volume that now carries another ID's `atelier.task` label is hidden.
+So is an image with another ID's `atelier.task` label, whatever the ledger says. A ledger row
+with a ref and no image ID attributes nothing (the tag may have moved to another image). An
+image a ledger row knows by a shared or reserved ref is Shared. Attribution fails closed: when
+the reserved names cannot be read no image is shown, and when a container listing or inspect
+fails no marker is derived.
 
 ### Groups
 
-- **Task**: open tasks (active, review) that have objects.
+- **Task**: open tasks (active, review; backlog with a live session) that have objects.
 - **Finished**: closed tasks, and backlog tasks with no live session, that still have Docker
   objects (labelled with `atelier.task`, or a task container with `atelier.agent`). Moving to
   backlog and closing remove everything, and a failure keeps the old status
@@ -450,6 +455,7 @@ type Total struct {
 
 type Config struct {
 	Run      sandbox.Runner
+	Sandbox  bool // Inventory.Sandbox
 	Tasks    func(ctx context.Context) ([]Task, error)
 	Images   func(ctx context.Context) ([]ImageRow, error)
 	Volumes  func(ctx context.Context) ([]VolumeRow, error)
@@ -470,25 +476,30 @@ var ErrBusy = errors.New("a refresh of this part runs")
 
 func Collect(ctx context.Context, c Config, disk bool) (Inventory, error) // Host, Objects, Disk if disk; Total included
 func (inv Inventory) Find(ref string, kind Kind) []Object // only objects of inv
-func Attribute(raw Raw, tasks []Task, images []ImageRow, volumes []VolumeRow, reserved []string) Inventory
+func Attribute(raw Raw, tasks []Task, images []ImageRow, volumes []VolumeRow, reserved []string) Inventory // Raw: what the parts read (RawObject with labels, Measure), no I/O
 func DirSize(ctx context.Context, path string) (int64, bool, error) // no symlinks, one device, the worktree's .git file skipped
 func Bytes(n int64) string
 ```
 
 What `Objects` runs:
 
-1. `ps -a --no-trunc --filter label=atelier.task` and `--filter label=atelier.agent`, then
-   `container inspect` (Id, Name, Image, Config.Image, Created, State, Labels, Mounts) of
-   those. Only labelled containers are ever listed.
-2. `network ls` and `volume ls` with `--filter label=atelier.task`, then inspect.
-3. `volume inspect` of the ledger's names; missing ones are dropped.
+1. `ps -a --no-trunc --filter label=atelier.task` and `--filter label=atelier.agent`, each
+   with the label's value, then `container inspect` (Id, Name, Image, Config.Image, Created,
+   State, Labels, Mounts) of those whose value is one of the workspace's IDs. Only labelled
+   containers are ever listed.
+2. `network ls --filter label=atelier.task` with the label's value, then inspect of ours.
+3. `volume ls` (every name, with its `atelier.task` value), then one `volume inspect` of ours,
+   and of the unlabelled ones the ledger or our containers' mounts name; a ledger name
+   not listed is gone and never inspected.
 4. `image ls --no-trunc --filter label=atelier.task` (as `taskObjects` lists them,
-   sandbox.go:932), then `image inspect` of those, of the ledger's images and of the reserved
-   names (Id, RepoTags, Size, Created, Labels).
+   sandbox.go:932), and `image ls --no-trunc` (ID and tag of every image) to find which of
+   the ledger's image IDs and the reserved names are there; then one `image inspect`
+   of those, and of the images our containers run (Id, RepoTags, Size, Created, Labels).
 5. `stats --no-stream` of the running attributed containers.
 
 `Disk` runs `system df -v --format '{{json .}}'` (volume sizes, container writable layers) and
-`DirSize` of each worktree, on demand only. Image sizes come from `image inspect` and include
+`DirSize` of each worktree the last object scan found, on demand only; no `df` before an object scan or while that
+scan found Docker unreachable; `DiskAt` moves only when `df` was read. Image sizes come from `image inspect` and include
 shared layers, so a total over several images is shown with `≈`.
 
 `Host` runs `docker info` once: when the view opens, and once per `Collect`. The host's CPUs
@@ -890,16 +901,17 @@ so nothing new is ledgered.
 2. **Store**: migration v18 and the ledger API.
 3. **Gate ledger**: pull and create hook points, `TaskServer.RecordLedger`, wiring.
 4. **internal/resource**: attribution with markers and `Total`, scanner (`Host` included),
-   parsers, `Collect`, `Find`, `DirSize`.
+   parsers, `Collect`, `Find`, `DirSize`, and `sandbox.SameImage`, which it matches names with.
 5. **app, read only**: `Resources`, `CollectResources`, seeding, `ResolveResource`, the reserved
-   list moved from the CLI, `sandbox.SameImage`.
+   list moved from the CLI.
 6. **CLI, read only**: `atl res [ls] [task] [--disk] [--json]` with the TOTAL line and `total`,
    `logs`, `shell`.
 7. **Levels 1 and 2**: `stopSessions` takes how to close the container; level 3 unchanged. Levels
    1 and 2 refuse closed tasks (`lockOpenTask`, `checkOpen`, repos.go:99); a plan with `EndTmux`
    says that it kills the task's tmux session.
 8. **Per-object actions and prune**: `stop`, `start`, `rm`, `prune` (level 3 for finished tasks,
-   then images), with the plan pattern.
+   then images), with the plan pattern. Image removal keeps `builtImages`' rule (only tags in
+   the task's namespace): a host image built `FROM` a task's image inherits `atelier.task`.
 9. **TUI panel**: the chain, the Resources block, markers, release steps.
 10. **TUI view**: `M`, the TOTAL row, the collapsed tree, the images list, on-demand disk, `o`, `x`, `P`, `l`, `!`, the
     optional dialog box, help.
