@@ -140,7 +140,7 @@ type ReleasePlan struct {
 
 func (a *App) PlanRelease(ctx context.Context, t *model.Task, level ReleaseLevel, o ReleaseOpts) (*ReleasePlan, error)
 func (a *App) Release(ctx context.Context, p *ReleasePlan) error                          // locks, re-checks, runs release
-func (a *App) release(ctx context.Context, t *model.Task, level ReleaseLevel, o ReleaseOpts) error // under the caller's locks
+func (a *App) release(ctx context.Context, t *model.Task, level ReleaseLevel, o ReleaseOpts, check func(context.Context) error) error // under the caller's locks
 
 func (p *ReleasePlan) Confirm() bool    // level 1: something runs, as park's Confirm; level 2: something is removed
 func (p *ReleasePlan) Question() string // "Suspend %q?", "Free the disk of %q?"
@@ -148,9 +148,13 @@ func (p *ReleasePlan) Lines() []string  // what ends, stops, is removed and free
 ```
 
 Everything runs under `lockTask`, then `lockLaunches` (internal/app/repos.go:46, :62). That is
-what `ChangeStatus` (status.go:355) holds when it calls `park` and `closeTask`, so those two call
-the unexported `release`. Once the sessions are closed, the rest runs to its end even if ctx is
-cancelled, as `closeTask` does today.
+what `ChangeStatus` (status.go:352) holds when it calls `park` and `closeTask`, so those two call
+the unexported `release`. `Release` refuses the assistant, as `ChangeStatus` does. A release
+stays interruptible: cancelling ctx stops it at the step it is at, and running it again goes on.
+The exception is a `check` (`closeTask` passes `checkLosses`): it runs once the sessions are
+closed and before anything is removed, and once it has passed the rest runs to its end even if
+ctx is cancelled, as a close does today. A move to backlog keeps today's interruptible
+behaviour.
 
 ### What each level does
 
@@ -163,8 +167,9 @@ cancelled, as `closeTask` does today.
    so its session becomes `stopped`, as with `rm -f`; the container and what is installed in
    it stay. The windows are then killed and the sessions marked stopped. On a failure, what was
    closed is resumed, as today.
-2. tmux: only with `EndTmux`, `Tmux.KillSession`, as `endSessions` (status.go:534) does today.
-   Suspend leaves the task's tmux session and your other windows in it alone.
+2. tmux: only with `EndTmux`, `Tmux.KillSession`, which `endSessions` (status.go:528) runs
+   when its `endTmux` is set. Suspend leaves the task's tmux session and your other windows in
+   it alone.
 3. Gate: `sandbox.StopAndWait(runDir, 15s)` (internal/sandbox/serve.go:345). It goes before
    the task-created containers, so none of them can create another through it meanwhile.
 4. Task-created containers: `docker stop <ids>` of the running ones, by full ID.
@@ -175,12 +180,12 @@ cancelled, as `closeTask` does today.
 of the task's labelled and ledger-known anonymous volumes.
 
 **Level 3, Docker:** today's `park` steps, unchanged: `endSessions` (`stopSessions` with
-`rm -f`, then the tmux session), then `removeSandbox` (status.go:555): gate, `sandbox.Cleanup`
-(sandbox.go:820, which removes containers with `rm -f -v`, built images, networks and volumes),
-run dir, gate log. Sessions and the gate are handled as in level 1. Containers, though, are
-removed at once rather than stopped gracefully first: their volumes go in the same step, so a
-clean shutdown would save nothing. It also keeps a move to backlog or a close as fast as today,
-with the same `docker` calls.
+`rm -f`, then the tmux session with `EndTmux`), then `removeSandbox` (status.go:552): gate,
+`sandbox.Cleanup` (sandbox.go:820, which removes containers with `rm -f -v`, built images,
+networks and volumes), run dir, gate log. Sessions and the gate are handled as in level 1.
+Containers, though, are removed at once rather than stopped gracefully first: their volumes go
+in the same step, so a clean shutdown would save nothing. It also keeps a move to backlog or a
+close as fast as today, with the same `docker` calls.
 
 The run dir and the gate log come back at the next launch. `ensureContainer`
 (internal/app/sandbox.go:415) runs `sandbox.MakeRunDir` (sandbox.go:417 there), writes the
@@ -188,7 +193,7 @@ run dir's `task` file and installs atl in it. `startGate` then opens the gate lo
 `O_CREATE` (`sandbox.start`, internal/sandbox/serve.go:269).
 
 With `ATL_SANDBOX=off`, every Docker step runs only when the task may have something there
-(`onDocker`, status.go:546), as today.
+(`onDocker`, status.go:543), as today.
 
 ### Who calls it
 
@@ -196,8 +201,8 @@ With `ATL_SANDBOX=off`, every Docker step runs only when the task may have somet
 |---|---|
 | Suspend: view `s`, `atl suspend <task>` | 1 |
 | Free disk: view `f`, `atl res free <task> [--volumes]` | 2 (on a running task it suspends first: one plan, one question) |
-| `park` (status.go:416), a move to backlog | 3 with `EndTmux`, then the status |
-| `closeTask` (status.go:443), a close | 3 with `EndTmux`, after `checkLosses` as today, then its file steps |
+| `park` (status.go:414), a move to backlog | 3 with `EndTmux`, then the status |
+| `closeTask` (status.go:438), a close | 3 with `EndTmux` and `checkLosses` as its `check`, as today, then its file steps |
 | prune | 3 with `EndTmux`, per finished task with leftovers, no status change |
 
 `PlanStatus` (status.go:226) gets its sessions, containers and tag from
@@ -890,7 +895,9 @@ so nothing new is ledgered.
    list moved from the CLI, `sandbox.SameImage`.
 6. **CLI, read only**: `atl res [ls] [task] [--disk] [--json]` with the TOTAL line and `total`,
    `logs`, `shell`.
-7. **Levels 1 and 2**: `stopSessions` takes how to close the container; level 3 unchanged.
+7. **Levels 1 and 2**: `stopSessions` takes how to close the container; level 3 unchanged. Levels
+   1 and 2 refuse closed tasks (`lockOpenTask`, `checkOpen`, repos.go:99); a plan with `EndTmux`
+   says that it kills the task's tmux session.
 8. **Per-object actions and prune**: `stop`, `start`, `rm`, `prune` (level 3 for finished tasks,
    then images), with the plan pattern.
 9. **TUI panel**: the chain, the Resources block, markers, release steps.

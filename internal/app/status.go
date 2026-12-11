@@ -219,10 +219,10 @@ type StatusPlan struct {
 }
 
 // PlanStatus finds what changing task ref's status to `to` does
-// (StatusPlan): for a move to backlog and a close, what runs in the task;
-// for a close, what each rw repo would lose (repoLoss: an error for a
-// worktree git cannot check, which keeps the task from closing). It
-// changes nothing.
+// (StatusPlan): for a move to backlog and a close, what runs in the task
+// (PlanRelease at ReleaseDocker); for a close, what each rw repo would
+// lose (repoLoss: an error for a worktree git cannot check, which keeps
+// the task from closing). It changes nothing.
 func (a *App) PlanStatus(ctx context.Context, ref string, to model.Status) (*StatusPlan, error) {
 	if !to.Valid() {
 		return nil, fmt.Errorf("invalid status %q", to)
@@ -237,15 +237,11 @@ func (a *App) PlanStatus(ctx context.Context, ref string, to model.Status) (*Sta
 	default:
 		return p, nil
 	}
-	if p.Sessions, err = a.liveSessions(ctx, t); err != nil {
-		return nil, fmt.Errorf("task %s: find its running sessions: %w", t.Slug, err)
+	rp, err := a.PlanRelease(ctx, t, ReleaseDocker, ReleaseOpts{EndTmux: true})
+	if err != nil {
+		return nil, err
 	}
-	if a.onDocker(t) {
-		p.dockerTag = a.sandboxID(t)
-		if p.Containers, err = sandbox.Running(ctx, a.docker(), p.dockerTag); err != nil {
-			return nil, fmt.Errorf("task %s: list its containers: %w", t.Slug, err)
-		}
-	}
+	p.Sessions, p.Containers, p.dockerTag = rp.Sessions, rp.Running, rp.dockerTag
 	if p.transition() == closing {
 		if p.Repos, err = a.repoLosses(ctx, t, t.Repos); err != nil {
 			return nil, fmt.Errorf("task %s cannot be closed: %w", t.Slug, err)
@@ -295,16 +291,8 @@ func (p *StatusPlan) Question() string {
 // and task dir.
 func (p *StatusPlan) Lines() []string {
 	var lines []string
-	if n := len(p.Sessions); n > 0 {
-		names := make([]string, n)
-		for i, s := range p.Sessions {
-			names[i] = sessionName(s)
-		}
-		line := "end " + count(n, "session") + ": " + strings.Join(names, ", ")
-		if p.transition() == park {
-			line += " (they can be resumed)"
-		}
-		lines = append(lines, line)
+	if len(p.Sessions) > 0 {
+		lines = append(lines, endLine(p.Sessions, p.transition() == park))
 	}
 	if p.dockerTag != "" {
 		lines = append(lines, "remove its Docker containers, volumes, networks and images")
@@ -313,6 +301,20 @@ func (p *StatusPlan) Lines() []string {
 		lines = append(lines, "delete its worktrees, branch and task dir")
 	}
 	return lines
+}
+
+// endLine is a plan's line for ending sessions, which says they can be
+// resumed if resumable.
+func endLine(sessions []model.Session, resumable bool) string {
+	names := make([]string, len(sessions))
+	for i, s := range sessions {
+		names[i] = sessionName(s)
+	}
+	line := "end " + count(len(sessions), "session") + ": " + strings.Join(names, ", ")
+	if resumable {
+		line += " (they can be resumed)"
+	}
+	return line
 }
 
 // RepoLines are, for a close, a line per rw repo with what it loses
@@ -406,26 +408,24 @@ func (a *App) progress(ctx context.Context, t *model.Task, step string) {
 	fmt.Fprintf(a.out(ctx), "%s: %s\n", t.Slug, step)
 }
 
-// park moves open task t to backlog: its sessions end, resumable
-// (endSessions), and what it has on Docker goes (removeSandbox).
+// park moves open task t to backlog: it is released at ReleaseDocker, its
+// tmux session included (its sessions end, resumable, and what it has on
+// Docker goes), then its status is set.
 func (a *App) park(ctx context.Context, t *model.Task) error {
 	if err := outsideSandbox("move a task to backlog"); err != nil {
 		return err
 	}
-	a.progress(ctx, t, "end its sessions")
-	if err := a.endSessions(ctx, t); err != nil {
-		return err
-	}
-	if err := a.removeSandbox(ctx, t); err != nil {
+	if err := a.release(ctx, t, ReleaseDocker, ReleaseOpts{EndTmux: true}, nil); err != nil {
 		return err
 	}
 	return a.Store.SetTaskStatus(ctx, t.ID, model.StatusBacklog)
 }
 
-// closeTask closes open task t as `to`. Its sessions end first
-// (endSessions: stopped, resumable while the close is not through); then,
-// with nothing of the task running, what each rw repo would lose is
-// counted again (checkLosses): a loss beyond what deletable allows (the
+// closeTask closes open task t as `to`. It is released at ReleaseDocker,
+// its tmux session included. Its sessions end first (endSessions: stopped,
+// resumable while the close is not through); then, with nothing of the
+// task running, what each rw repo would lose is counted again
+// (checkLosses, release's check): a loss beyond what deletable allows (the
 // plan's losses, confirmed with force) stops the close, as does a
 // worktree git cannot check. From there the close runs to its end
 // even if ctx is cancelled: what it has on Docker goes (removeSandbox),
@@ -439,18 +439,17 @@ func (a *App) closeTask(ctx context.Context, t *model.Task, to model.Status, del
 	if err := outsideSandbox("close a task"); err != nil {
 		return err
 	}
-	a.progress(ctx, t, "end its sessions")
-	if err := a.endSessions(ctx, t); err != nil {
-		return err
+	check := func(ctx context.Context) error {
+		if err := a.checkLosses(ctx, t, t.Repos, deletable); err != nil {
+			return fmt.Errorf("%w; nothing was deleted (its sessions are stopped: %s resume %s resumes them)",
+				err, a.AtlCommand(), t.Slug)
+		}
+		return nil
 	}
-	if err := a.checkLosses(ctx, t, t.Repos, deletable); err != nil {
-		return fmt.Errorf("%w; nothing was deleted (its sessions are stopped: %s resume %s resumes them)",
-			err, a.AtlCommand(), t.Slug)
+	if err := a.release(ctx, t, ReleaseDocker, ReleaseOpts{EndTmux: true}, check); err != nil {
+		return err
 	}
 	ctx = context.WithoutCancel(ctx)
-	if err := a.removeSandbox(ctx, t); err != nil {
-		return err
-	}
 	a.progress(ctx, t, "delete its worktrees and branch "+t.Branch)
 	for _, r := range t.Repos {
 		if r.Mode != model.ModeRW {
@@ -522,13 +521,16 @@ func (a *App) deleteWorktree(ctx context.Context, t *model.Task, name string) er
 	return nil
 }
 
-// endSessions ends the sessions of t for a move to backlog or a close
+// endSessions ends the sessions of t for a release at ReleaseDocker
 // (stopSessions: its container goes first, then their windows; each is
-// stopped, so it can be resumed), and then the task's tmux session with
-// whatever else runs in it.
-func (a *App) endSessions(ctx context.Context, t *model.Task) error {
+// stopped, so it can be resumed), and then, if endTmux, the task's tmux
+// session with whatever else runs in it.
+func (a *App) endSessions(ctx context.Context, t *model.Task, endTmux bool) error {
 	if _, err := a.stopSessions(ctx, t); err != nil {
 		return err
+	}
+	if !endTmux {
+		return nil
 	}
 	if err := a.Tmux.KillSession(ctx, tmux.SessionName(t.Slug)); err != nil {
 		return fmt.Errorf("kill tmux session %s: %w", tmux.SessionName(t.Slug), err)
