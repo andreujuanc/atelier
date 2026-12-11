@@ -347,7 +347,7 @@ out="$(atl new "Hotfix" --repo api --base production)" || fail "atl new --base p
 expect_eq "hotfix api base_branch" "$(repo_base hotfix api)" "main"
 expect_eq "hotfix worktree base (origin main)" "$(git -C "$ATL_TASKS/hotfix/api" rev-parse HEAD)" "$ORIGIN_MAIN"
 if out="$(atl status hotfix cancelled </dev/null 2>&1)"; then fail "a close off a terminal ran without --yes: $out"; fi
-[[ "$out" == *"delete its worktrees, its branch atl/hotfix and its task dir"* && "$out" == *"pass --yes"* ]] ||
+[[ "$out" == *"delete its worktrees, branch and task dir"* && "$out" == *"pass --yes"* ]] ||
 	fail "atl status hotfix cancelled without --yes: $out"
 expect_eq "hotfix status after a close not confirmed" "$(task_field hotfix status)" "active"
 out="$(atl status hotfix cancelled --yes 2>&1)" || fail "atl status hotfix cancelled failed: $out"
