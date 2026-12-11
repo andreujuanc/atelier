@@ -364,7 +364,7 @@ func (c *cli) rootCmd() *cobra.Command {
 		c.diffCmd(), c.prCmd(), c.doctorCmd(), c.repairCmd(), c.hookCmd(), c.statuslineCmd(), c.gateCmd(),
 		c.remoteCmd(true), c.remoteCmd(false), c.tokenCmd(), c.harnessCmd(),
 		c.showCmd(), c.transcriptCmd(), c.noteCmd(), c.notesCmd(), c.learnCmd(), c.learningsCmd(), c.assistantCmd(), c.workspaceCmd(),
-		c.imageCmd(), c.versionCmd(), c.updateCmd(),
+		c.imageCmd(), c.resCmd(), c.versionCmd(), c.updateCmd(),
 	)
 	return root
 }

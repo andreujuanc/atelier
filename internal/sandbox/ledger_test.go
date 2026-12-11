@@ -170,7 +170,7 @@ func TestGateLedger(t *testing.T) {
 // in the log.
 func TestGateLedgerBestEffort(t *testing.T) {
 	defer func(q int, l time.Duration) { ledgerQueue, ledgerLookup = q, l }(ledgerQueue, ledgerLookup)
-	ledgerQueue, ledgerLookup = 2, 200*time.Millisecond
+	ledgerQueue = 2
 
 	entered := make(chan LedgerEvent, 10)
 	release := make(chan struct{})
@@ -205,8 +205,12 @@ func TestGateLedgerBestEffort(t *testing.T) {
 		t.Errorf("%d drops logged:\n%s", n, logs.String())
 	}
 	close(release)
+	// Job 2 leaves the queue before pull 5, so that 5 fits in it.
+	if ev := nextEvent(t, entered); ev.Ref != "docker.io/library/postgres:2" {
+		t.Errorf("recorded %s, want postgres:2", ev.Ref)
+	}
 	pull("5")
-	for _, want := range []string{"2", "3", "5"} {
+	for _, want := range []string{"3", "5"} {
 		if ev := nextEvent(t, entered); ev.Ref != "docker.io/library/postgres:"+want {
 			t.Errorf("recorded %s, want postgres:%s", ev.Ref, want)
 		}
@@ -224,6 +228,10 @@ func TestGateLedgerBestEffort(t *testing.T) {
 	waitLog(t, logs, "fail  ledger: pull of docker.io/library/postgres:2: panic: boom")
 	pull("3")
 
+	// A short lookup for this gate only (startLedger takes it as a gate
+	// starts): the gates above make real lookups, which must not time out
+	// under load.
+	ledgerLookup = 200 * time.Millisecond
 	ch, record := ledgerEvents()
 	c, logs = newLedgerGate(t, record)
 	hold := make(chan struct{})

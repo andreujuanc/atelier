@@ -691,15 +691,19 @@ nothing changes and they exit 1.
   next to `atl resume`, its way back.
 - `logs`: `docker logs [--follow] [--tail N] <full ID>`, default `--tail 200`.
 - `shell`:
-  - task container: `sandbox.ExecArgv(id, taskDir, nil, [sh -c 'exec bash 2>/dev/null || exec
-    sh'])` (sandbox.go:257), as your user;
+  - task container: `sandbox.ExecArgv(id, taskDir, nil, [sh -c 'command -v bash >/dev/null
+    2>&1 && exec bash; exec sh'])` (sandbox.go:257), as your user (a failed `exec` ends `sh`, so
+    `exec bash || exec sh` would never reach `sh`);
   - task-created container: `docker exec -it <id> sh -c '…'`;
   - `--root` adds `-u 0`; needs a terminal.
 - All of these are refused inside a task container (`outsideSandbox`), and are not on the
   assistant's allowlist.
 
 `--json` is stable snake_case, as `atl show --json` (internal/cli/info.go). Sizes are in bytes,
-`null` when unknown:
+`null` when unknown. `cpu_percent` and `mem_bytes` of `total` and of a `summary` are `null` when a
+running container they add up has no stats sample. `total` is always the whole workspace, also
+with `<task>`, whose `tasks` and `shared` are only that task and the shared images its containers
+run. A use names its task by `task` (slug) and `task_id`, any task of the workspace:
 
 ```json
 {
@@ -718,7 +722,7 @@ nothing changes and they exit 1.
         "stats": {"cpu_percent": 9.0, "mem_bytes": 1181116006, "mem_limit_bytes": 16106127360, "pids": 41}},
        {"kind": "volume", "id": "3c9e1f…a07b", "name": "3c9e1f…a07b", "anonymous": true, "size_bytes": null},
        {"kind": "image", "id": "sha256:…", "name": "postgres:16", "refs": ["postgres:16"], "built": false,
-        "uses": [{"task": "atelier-resource-management", "kind": "pulled", "at": "…", "seeded": false}],
+        "uses": [{"task": "atelier-resource-management", "task_id": 7, "kind": "pulled", "at": "…", "seeded": false}],
         "size_bytes": 459276288}
      ]}
   ],

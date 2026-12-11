@@ -1,11 +1,14 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -370,6 +373,73 @@ func (a *App) ResolveResource(ctx context.Context, ref string, kind resource.Kin
 		hint = "; name its kind"
 	}
 	return resource.Object{}, fmt.Errorf("%q names %d objects: %s%s: %w", ref, len(found), strings.Join(names, ", "), hint, store.ErrAmbiguous)
+}
+
+// DefaultLogTail is how many of a container's last log lines atl res logs
+// shows when not told (docker logs --tail).
+const DefaultLogTail = 200
+
+// shellScript is the shell atl res shell starts in a container: bash if it
+// has one, else sh. It looks for bash first, since an exec that fails ends
+// sh at once (`exec bash || exec sh` never gets to sh).
+const shellScript = "command -v bash >/dev/null 2>&1 && exec bash; exec sh"
+
+// ResourceLogs returns the command line that shows the logs of the
+// container ref names (docs/resources.md, CLI): docker logs of its full ID,
+// its last tail lines, and with follow what comes next too. Only a
+// container of the workspace's inventory resolves (ResolveResource): the
+// task container or one a task created. It only reads.
+func (a *App) ResourceLogs(ctx context.Context, ref string, follow bool, tail int) ([]string, error) {
+	if err := outsideSandbox("show a container's logs"); err != nil {
+		return nil, err
+	}
+	if tail < 0 {
+		return nil, fmt.Errorf("a tail of %d lines: it takes 0 or more", tail)
+	}
+	o, err := a.ResolveResource(ctx, ref, resource.KindContainer)
+	if err != nil {
+		return nil, err
+	}
+	argv := []string{"docker", "logs"}
+	if follow {
+		argv = append(argv, "--follow")
+	}
+	return append(argv, "--tail", strconv.Itoa(tail), o.ID), nil
+}
+
+// ResourceShell returns the command line that opens an interactive shell
+// (shellScript) in the running container ref names, by its full ID
+// (docs/resources.md, CLI): in the task container as a session runs there
+// (sandbox.ExecArgv: your user, in the task dir); in one a task created,
+// as its image's user; with root, as root (-u 0). Only a container of the
+// workspace's inventory resolves (ResolveResource). It needs a terminal,
+// which the caller gives it.
+func (a *App) ResourceShell(ctx context.Context, ref string, root bool) ([]string, error) {
+	if err := outsideSandbox("open a shell in a container"); err != nil {
+		return nil, err
+	}
+	o, err := a.ResolveResource(ctx, ref, resource.KindContainer)
+	if err != nil {
+		return nil, err
+	}
+	if o.State != "running" {
+		return nil, fmt.Errorf("container %s is %s, not running: a shell needs it running", o.Name, cmp.Or(o.State, "in no known state"))
+	}
+	shell := []string{"sh", "-c", shellScript}
+	var argv []string
+	if o.Agent {
+		t, err := a.Store.GetTaskBrief(ctx, o.TaskID)
+		if err != nil {
+			return nil, err
+		}
+		argv = sandbox.ExecArgv(o.ID, a.Paths.TaskDir(t.Slug), nil, shell)
+	} else {
+		argv = append([]string{"docker", "exec", "-it", o.ID}, shell...)
+	}
+	if root {
+		argv = slices.Insert(argv, 2, "-u", "0") // right after docker exec
+	}
+	return argv, nil
 }
 
 // shortObjectID is o's ID as docker shows it short: 12 hex digits.
