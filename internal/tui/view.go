@@ -830,42 +830,57 @@ func (m *Model) statusLine(w int) string {
 const confirmWrap = 72
 
 // lines renders the confirm dialog's text (width w, height h): its box
-// and the hint under it stay at the bottom; a text too long for the rest
+// and the keys under it stay at the bottom; a text too long for the rest
 // scrolls (scroll, kept in range here), a line saying where it is.
 func (c *confirmState) lines(w, h int) []string {
 	if w <= 0 || h <= 0 {
 		return nil
 	}
-	wrap := func(s string, st lipgloss.Style) []string { return wrapText(s, min(w, confirmWrap), w, st) }
+	ww := min(w, confirmWrap)
+	wrap := func(s string, st lipgloss.Style) []string { return wrapText(s, ww, w, st) }
+	bullet := func(s string) []string { return hangText("• ", s, ww, w, lipgloss.NewStyle()) }
 	p := c.asked()
-	var what []string
+	var what, repos []string
 	if c.rm != nil && len(c.rm.add) > 0 {
-		what = wrap("• first add "+clean(summary(c.rm.add)), lipgloss.NewStyle())
+		what = bullet("first add " + clean(summary(c.rm.add)))
 	}
 	for _, l := range p.Lines() {
-		what = append(what, wrap("• "+clean(l), lipgloss.NewStyle())...)
+		what = append(what, bullet(clean(l))...)
 	}
 	for _, l := range p.RepoLines() {
-		what = append(what, trunc(l, w)) // repo names are checked: no clean, which would collapse the padding
+		// repo names are checked: no clean, which would collapse the padding
+		name, _, _ := strings.Cut(l, " ")
+		loss := strings.TrimLeft(l[len(name):], " ")
+		repos = append(repos, hangText(l[:len(l)-len(loss)], loss, ww, w, lipgloss.NewStyle())...)
 	}
-	blocks := [][]string{wrap(clean(p.Question()), titleStyle), what}
+	blocks := [][]string{wrap(clean(p.Question()), titleStyle), what, repos}
 	if p.NeedsForce() {
 		blocks = append(blocks, wrap("There is work that is not committed or not pushed. It will be deleted.", errStyle.Bold(true)))
 	}
-	var foot []string
-	if tick := c.tick(); tick != "" {
-		foot = append(foot, trunc(checkbox(c.ticked, tick), w))
+	var tick []string
+	keys := []helpItem{{"enter", "confirm"}, {"esc", "cancel"}}
+	if label := c.tick(); label != "" {
+		tick = append(tick, trunc(checkbox(c.ticked, label), w))
 		if c.unticked {
-			foot = append(foot, wrap("Tick the box with space to confirm.", markStyle)...)
+			tick = append(tick, wrap("Tick the box with space to confirm.", markStyle)...)
 		}
+		keys = slices.Insert(keys, 0, helpItem{"space", "tick/untick"})
 	}
-	blocks = append(blocks, foot)
+	parts := make([]string, len(keys))
+	for i, k := range keys {
+		parts[i] = k.styled()
+	}
+	blocks = append(blocks, tick, []string{trunc(strings.Join(parts, "   "), w)})
 	for _, sep := range []bool{true, false} {
 		if out := joinBlocks(blocks, sep); len(out) <= h {
 			return out
 		}
 	}
-	text := joinBlocks(blocks[:len(blocks)-1], false)
+	text := joinBlocks(blocks[:len(blocks)-2], false)
+	foot := joinBlocks(blocks[len(blocks)-2:], false)
+	if h-len(foot)-1 < 1 {
+		foot = tick // no room for the keys: the help line under the dialog has them
+	}
 	room := h - len(foot) - 1 // the line that says where the text is
 	if room < 1 {
 		out := append(text, foot...)
@@ -915,6 +930,25 @@ func wrapText(s string, ww, w int, st lipgloss.Style) []string {
 	var out []string
 	for _, l := range strings.Split(ansi.Wrap(s, ww, ""), "\n") {
 		out = append(out, st.Render(trunc(strings.TrimRight(l, " "), w)))
+	}
+	return out
+}
+
+// hangText wraps s as wrapText does after lead, which starts its first
+// line: the lines after it start under s, as wide in as lead. A lead that
+// leaves s too little room (under 20 cells and under half of ww) does not
+// hang: lead and s wrap together at ww.
+func hangText(lead, s string, ww, w int, st lipgloss.Style) []string {
+	n := ansi.StringWidth(lead)
+	if ww-n < min(20, ww/2) {
+		return wrapText(lead+s, ww, w, st)
+	}
+	out := wrapText(s, max(ww-n, 1), max(w-n, 1), st)
+	for i, l := range out {
+		if i > 0 {
+			lead = strings.Repeat(" ", n)
+		}
+		out[i] = trunc(lead+l, w)
 	}
 	return out
 }

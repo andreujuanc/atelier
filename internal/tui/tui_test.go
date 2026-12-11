@@ -1095,8 +1095,8 @@ func TestCloseDialog(t *testing.T) {
 		t.Fatalf("no plan: %+v", fb.calls)
 	}
 	v := plainView(m)
-	for _, want := range []string{`Close "Title of beta" as done?`, "delete its worktrees, its branch atl/beta and its task dir",
-		"api  nothing uncommitted or unpushed", "enter confirm  esc/n cancel"} {
+	for _, want := range []string{`Close "Title of beta" as done?`, "• delete its worktrees, branch and task dir",
+		"api  nothing uncommitted or unpushed", "enter confirm   esc cancel", "enter confirm  esc/n cancel"} {
 		if !strings.Contains(v, want) {
 			t.Fatalf("dialog misses %q:\n%s", want, v)
 		}
@@ -1147,22 +1147,39 @@ func TestCloseDialogLines(t *testing.T) {
 		return &app.StatusPlan{Task: model.Task{Slug: "beta", Title: "Beta", Branch: "atl/beta", Status: model.StatusActive}, To: model.StatusDone,
 			Repos: []app.RepoLoss{{Repo: "api"}, design}}
 	}
-	head := []string{`Close "Beta" as done?`, "", "• delete its worktrees, its branch atl/beta and its task dir",
+	head := []string{`Close "Beta" as done?`, "", "• delete its worktrees, branch and task dir", "",
 		"api     nothing uncommitted or unpushed"}
 	c := &confirmState{id: 2, slug: "beta", plan: plan(app.RepoLoss{Repo: "design"})}
-	want := slices.Concat(head, []string{"design  nothing uncommitted or unpushed"})
+	want := slices.Concat(head, []string{"design  nothing uncommitted or unpushed", "", "enter confirm   esc cancel"})
 	if got := plainLines(c.lines(80, 20)); !reflect.DeepEqual(got, want) {
 		t.Fatalf("clean dialog:\n%s", strings.Join(got, "\n"))
 	}
 	c = &confirmState{id: 2, slug: "beta", plan: plan(app.RepoLoss{Repo: "design", Uncommitted: 2, Unpushed: 1}), unticked: true}
 	want = slices.Concat(head, []string{"design  2 uncommitted files · 1 unpushed commit", "", lossLine, "",
-		"[ ] Delete these changes", "Tick the box with space to confirm."})
+		"[ ] Delete these changes", "Tick the box with space to confirm.", "", "space tick/untick   enter confirm   esc cancel"})
 	lines := c.lines(80, 20)
 	if got := plainLines(lines); !reflect.DeepEqual(got, want) {
 		t.Fatalf("dirty dialog:\n%s", strings.Join(got, "\n"))
 	}
-	if lines[6] != errStyle.Bold(true).Render(lossLine) {
-		t.Fatalf("warning line not in the error style: %q", lines[6])
+	if lines[7] != errStyle.Bold(true).Render(lossLine) {
+		t.Fatalf("warning line not in the error style: %q", lines[7])
+	}
+
+	// narrow: a bullet's and a repo's lines that wrap start under their text
+	want = []string{`Close "Beta" as done?`, "", "• delete its worktrees,", "  branch and task dir", "",
+		"api     nothing", "        uncommitted or", "        unpushed",
+		"design  2 uncommitted", "        files · 1 unpushed", "        commit"}
+	if got := plainLines(c.lines(26, 40)); !reflect.DeepEqual(got[:len(want)], want) {
+		t.Fatalf("narrow dialog:\n%s", strings.Join(got, "\n"))
+	}
+	// a repo name that leaves its loss too little room: no hang, the line
+	// wraps whole
+	c = &confirmState{plan: &app.StatusPlan{Task: model.Task{Status: model.StatusActive}, To: model.StatusDone,
+		Repos: []app.RepoLoss{{Repo: "frontend-dashboard-service", Uncommitted: 3, Unpushed: 2}, {Repo: "api"}}}}
+	want = []string{"frontend-dashboard-service  3", "uncommitted files · 2 unpushed", "commits",
+		"api", "nothing uncommitted or unpushed"}
+	if got := plainLines(c.lines(34, 40)); !reflect.DeepEqual(got[5:5+len(want)], want) {
+		t.Fatalf("wide repo name:\n%s", strings.Join(got, "\n"))
 	}
 }
 
@@ -1201,6 +1218,12 @@ func TestCloseDialogSmall(t *testing.T) {
 	c := &confirmState{plan: &app.StatusPlan{To: model.StatusDone, Repos: fb.losses}}
 	if got := plainLines(c.lines(40, 1)); !reflect.DeepEqual(got, []string{"[ ] Delete these changes"}) {
 		t.Fatalf("one line: %q", got)
+	}
+	// two lines, no box: the keys go (the help line has them), the text
+	// still scrolls from the question
+	c = &confirmState{plan: &app.StatusPlan{Task: model.Task{Title: "Beta", Status: model.StatusActive}, To: model.StatusDone, Repos: []app.RepoLoss{{Repo: "api"}}}}
+	if got := plainLines(c.lines(60, 2)); !reflect.DeepEqual(got, []string{`Close "Beta" as done?`, "↑/↓ 1-1 of 3"}) {
+		t.Fatalf("two lines: %q", got)
 	}
 }
 

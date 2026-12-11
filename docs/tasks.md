@@ -107,9 +107,9 @@ ended, shown in the task's details pane, and the task takes no other change mean
 
 ## Closing
 
-A close shows the sessions it ends, the task's Docker tag (`atelier.task=<id>`) whose
-containers, volumes, networks and built images it removes, and a line per rw repo with what
-deleting its worktree and branch loses, as counts:
+A close shows the sessions it ends, that it removes the task's Docker containers, volumes,
+networks and images (what carries its Docker tag `atelier.task=<id>`), and a line per rw repo
+with what deleting its worktree and branch loses, as counts:
 
 ```
 api   12 uncommitted files · 3 unpushed commits
