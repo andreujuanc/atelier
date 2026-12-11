@@ -247,7 +247,14 @@ func gateImagePull(g *Gate, w http.ResponseWriter, r *http.Request, _ []string) 
 			return
 		}
 	}
-	g.forward(w, r, nil)
+	// The ledger records the pull once the reply is written. A pull that
+	// fails once under way still replies 200, with the error in the
+	// stream (which the ledgerWriter watches for): an image of that name
+	// may be there from before.
+	lw := &ledgerWriter{watch: true}
+	if g.forwardLedger(w, r, nil, lw) && lw.status == http.StatusOK && !lw.failed {
+		g.queueLedger(ledgerJob{kind: LedgerPulled, ref: ref.String()})
+	}
 }
 
 // gateDistribution allows a look at an image in its registry (the daemon

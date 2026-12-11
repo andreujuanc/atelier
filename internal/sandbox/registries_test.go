@@ -26,9 +26,11 @@ func TestParseRegistries(t *testing.T) {
 // of [sandbox] registries: a domain (with its port, if any) in any case,
 // Docker Hub by any of its names, or "*." and a domain for those under it.
 // A look at an image in its registry (/distribution) too.
-func TestGatePullRegistries(t *testing.T) {
+func TestGatePullRegistries(t *testing.T) { eachLedger(t, gatePullRegistries) }
+
+func gatePullRegistries(t *testing.T, ledger func(*Gate)) {
 	extra := []string{"registry.corp:5000", "*.pkg.dev", "*.lan:5000"}
-	c := newGateWith(t, func(g *Gate) { g.Registries = func() ([]string, error) { return extra, nil } })
+	c := newGateWith(t, func(g *Gate) { ledger(g); g.Registries = func() ([]string, error) { return extra, nil } })
 	pull := func(ref string) string { return "/images/create?fromImage=" + ref + "&tag=1" }
 	for _, ref := range []string{"postgres", "library/postgres", "docker.io/library/postgres", "index.docker.io/x/y",
 		"registry-1.docker.io/library/alpine", "Docker.IO/x/y", "GHCR.IO/a/b", "quay.io/a/b", "mcr.microsoft.com/a/b",
@@ -63,7 +65,7 @@ func TestGatePullRegistries(t *testing.T) {
 	}
 
 	// Without extras: the defaults only; an unreadable setting refuses.
-	c = newGate(t)
+	c = newGateWith(t, ledger)
 	if status, _ := c.do("POST", pull("registry.corp:5000/x"), ""); status != http.StatusForbidden {
 		t.Errorf("extra registry with no setting: %d", status)
 	}

@@ -1019,6 +1019,7 @@ func (c *cli) taskGate(ctx context.Context, p config.Paths, slug string, taskID 
 		ROMounts:   roMounts,
 		Reserved:   reservedImages(p, os.Getenv("ATL_SANDBOX_IMAGE"), os.Getenv("ATL_BOX_IMAGE")),
 		Registries: registries(p, workspace.UserEnv(sandbox.RegistriesVar)),
+		Ledger:     ts.RecordLedger, // the images it pulls and runs, its volumes: as the task's
 	}
 	ts.SetROMounts(roMounts)
 	// A session ended (its agent exits): what it left running in the

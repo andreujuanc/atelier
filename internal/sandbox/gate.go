@@ -75,6 +75,10 @@ type Gate struct {
 	// network's subnet may not overlap (see checkIPAM); nil: hostRoutes,
 	// read where the gate runs.
 	HostRoutes func() ([]netip.Prefix, error)
+	// Ledger, if not nil, records an event (see LedgerEvent) of a pull or
+	// container create the daemon accepted, in the gate's ledger goroutine,
+	// never in a request's; its error is logged. A NoDocker gate has none.
+	Ledger func(LedgerEvent) error
 
 	once   sync.Once
 	client *http.Client
@@ -99,6 +103,17 @@ type Gate struct {
 	// forward fail, and the requests that stream (attach, exec start,
 	// logs, events, builds, pulls) hold nothing.
 	volumes sync.RWMutex
+
+	// The ledger goroutine's queue and lifetime (see startLedger); nil
+	// without a Ledger.
+	ledgerQ    chan ledgerJob
+	ledgerCtx  context.Context
+	ledgerStop func()
+	// The jobs dropped since the last log line about them, and when that
+	// line was written (see logDrops).
+	dropMu     sync.Mutex
+	dropped    int
+	droppedLog time.Time
 }
 
 type gateHandler func(g *Gate, w http.ResponseWriter, r *http.Request, m []string)
@@ -167,6 +182,9 @@ func (g *Gate) init() {
 			Director:      func(r *http.Request) { r.URL.Scheme, r.URL.Host, r.Host = "http", "docker", "docker" },
 			Transport:     transport,
 			FlushInterval: -1, // logs, events and pull progress are streams
+		}
+		if g.Ledger != nil && !g.NoDocker {
+			g.startLedger()
 		}
 	})
 }
@@ -335,12 +353,17 @@ func (g *Gate) forward(w http.ResponseWriter, r *http.Request, body any) {
 
 // call talks to the host daemon on the gate's own behalf.
 func (g *Gate) call(method, uri string, body any) (int, []byte, error) {
+	return g.callCtx(context.Background(), method, uri, body)
+}
+
+// callCtx is call, given up when ctx ends.
+func (g *Gate) callCtx(ctx context.Context, method, uri string, body any) (int, []byte, error) {
 	var rd io.Reader
 	if body != nil {
 		b, _ := json.Marshal(body)
 		rd = bytes.NewReader(b)
 	}
-	req, err := http.NewRequest(method, "http://docker"+uri, rd)
+	req, err := http.NewRequestWithContext(ctx, method, "http://docker"+uri, rd)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -1125,7 +1148,13 @@ func gateContainerCreate(g *Gate, w http.ResponseWriter, r *http.Request, _ []st
 	if labels := body["Labels"].(map[string]any); labels[composeProject] == nil {
 		labels[composeProject] = ""
 	}
-	g.forward(w, r, body)
+	// The ledger records the image and volumes of what was created, once
+	// the reply is written.
+	lw := &ledgerWriter{keep: true}
+	var created struct{ Id string }
+	if g.forwardLedger(w, r, body, lw) && lw.status == http.StatusCreated && json.Unmarshal(lw.head, &created) == nil && created.Id != "" {
+		g.queueLedger(ledgerJob{kind: LedgerUsed, container: created.Id})
+	}
 }
 
 // HostConfig settings that are harmless whatever their value. Every other
