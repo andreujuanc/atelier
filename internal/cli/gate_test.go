@@ -3,11 +3,8 @@ package cli
 import (
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
-
-	"github.com/andreujuanc/atelier/internal/config"
 )
 
 // TestGateArgs: atl gate refuses a bad command line before it opens
@@ -40,38 +37,5 @@ func TestGateArgs(t *testing.T) {
 	// A task that is not there: no gate.
 	if code, _, errs := atl(t, "gate", "nope", "--task-id", "1"); code != exitErr || !strings.Contains(errs, "task dir") {
 		t.Errorf("gate of a missing task: %d %q", code, errs)
-	}
-}
-
-// TestReservedImages: a task gate reserves the images it started with, the
-// workspace's sandbox.image and every project's image, read again on each
-// call; a project file it cannot read makes it refuse.
-func TestReservedImages(t *testing.T) {
-	root := setup(t)
-	ws := filepath.Join(root, "ws")
-	if err := os.WriteFile(filepath.Join(ws, "atelier.toml"), []byte("[sandbox]\nimage = \"ws-img\"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	p := config.Paths{Workspace: ws, ConfigDir: filepath.Join(root, "cfg")}
-	reserved := reservedImages(p, "start-task", "start-box")
-	got, err := reserved()
-	if err != nil || !slices.Equal(got, []string{"start-task", "start-box", "ws-img"}) {
-		t.Fatalf("reserved = %q, %v", got, err)
-	}
-	pf := p.ProjectFile("shop")
-	if err := os.MkdirAll(filepath.Dir(pf), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(pf, []byte("image = \"shop-img\"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if got, err = reserved(); err != nil || !slices.Contains(got, "shop-img") {
-		t.Fatalf("reserved after a project = %q, %v", got, err)
-	}
-	if err := os.WriteFile(pf, []byte("image = [\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if got, err = reserved(); err == nil {
-		t.Fatalf("reserved with a broken project file = %q, no error", got)
 	}
 }

@@ -249,6 +249,12 @@ func ledgerRef(given, imageID string) string {
 	return r.String()
 }
 
+// LedgerRef is the ref a ledger row records for a container made from
+// given (its Config.Image) that runs image imageID, as the gate records it
+// (ledgerRef): for the one-off seeding of the ledger, which finds the
+// containers on the daemon.
+func LedgerRef(given, imageID string) string { return ledgerRef(given, imageID) }
+
 // forwardLedger is forward for a call the ledger records: with a ledger,
 // through lw (which wraps w), which then holds what it saw of the reply;
 // false without one.

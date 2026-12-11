@@ -86,6 +86,9 @@ type App struct {
 	// windows of this workspace's sessions (see windowTag); tagMu guards it.
 	tagMu    sync.Mutex
 	tagToken string
+	// res is the TUI's inventory of the tasks' resources and the ledger
+	// seeding's state (see Resources).
+	res resourceState
 }
 
 // New resolves paths from the environment, opens the store and returns an
@@ -146,8 +149,10 @@ func NewTmux(paths config.Paths, out io.Writer) *tmux.Client {
 	return c
 }
 
-// Close closes the store.
+// Close closes the store, once a background seeding of the ledgers is
+// cancelled and has ended (stopSeeding).
 func (a *App) Close() error {
+	a.stopSeeding()
 	if a.Store == nil {
 		return nil
 	}

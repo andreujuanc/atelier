@@ -98,8 +98,8 @@ fails no marker is derived.
 - **Shared**: the images atl runs its own containers from: `atelier-task`, `atelier`,
   `atelier-base`, `ghcr.io/andreujuanc/atelier-base`, every workspace's own task image
   (`sandbox.WorkspaceImageName`, images.go:163), the workspace's `[sandbox] image` and every
-  project's `image` (the list `reservedImages` builds for the gate,
-  internal/cli/commands.go:1066), and any image with `image.TaskLayerLabel`. Only those this
+  project's `image` (the list `app.ReservedImages` builds for the gate,
+  internal/app/resources.go), and any image with `image.TaskLayerLabel`. Only those this
   workspace's tasks use, plus the workspace's own names. Shown with size, never removable here.
 - Hidden: everything else, the assistant's and learner's containers included.
 
@@ -502,7 +502,7 @@ What `Objects` runs:
 scan found Docker unreachable; `DiskAt` moves only when `df` was read. Image sizes come from `image inspect` and include
 shared layers, so a total over several images is shown with `≈`.
 
-`Host` runs `docker info` once: when the view opens, and once per `Collect`. The host's CPUs
+`Host` runs `docker info` once: in the TUI at the App's first object scan (`Resources` runs it until it has read it once; after a failure with Docker reachable, not again for a minute), and once per `Collect`. The host's CPUs
 and memory do not change while atl runs, so the result is kept for later scans.
 
 `Total` adds up the workspace. Containers and running containers are counted across every
@@ -517,7 +517,7 @@ Any size not measured yet makes the total partial: its Disk is then a lower boun
 - **CLI**: `Collect` once per command, with one stats sample. Disk only with `--disk`.
 - **TUI**: one Scanner owned by the `App`. Object scan and stats run as a chain while the TUI
   runs: every 4s with the view open, 8s otherwise, each tick armed by the previous result (the
-  dirty check's pattern, internal/tui/model.go:958). `docker info` runs once per view opening. The chain is not armed while another
+  dirty check's pattern, internal/tui/model.go:958). `docker info` runs once (see `Host`). The chain is not armed while another
   program runs. The disk pass runs when the view opens (not again within 30s), on `d`, and
   on `f` (if none in the last 60s). Timeouts: 10s per object or stats call, 90s for df, 5 min
   for du.
@@ -528,11 +528,17 @@ never measured.
 ### Seeding the ledgers
 
 Seeding runs once per workspace, on the first inventory after the migration
-(`LedgerSeeded` is false). For each attributed container it records `used` (image ID,
-`Config.Image`, created time, `seeded = 1`) and each `volume` mount. An image it cannot
-resolve is recorded by ref, or skipped, with one line in `<StateDir>/resource.log`.
-`MarkLedgerSeeded` comes at the end. With Docker unreachable, no flag is set and the next
-inventory retries. It never fails a command or the TUI. The TUI runs it in the background;
+(`LedgerSeeded` is false) that read everything without an error (else a container may be
+missing). For each attributed container it records `used` (image ID,
+`Config.Image`, created time, `seeded = 1`) and each `volume` mount, as attribution would
+give them to its task, as its gate would have: not the task container's image, no Shared or reserved image,
+no image with another ID's label, no volume but one with the task's
+label or an anonymous one, no row by ref only. An image or volume that is gone or cannot be
+inspected is skipped, with one line in `<StateDir>/resource.log`; a call that times out leaves the
+seeding unfinished.
+`MarkLedgerSeeded` comes at the end. Unfinished, or with Docker unreachable, no flag is set and the next
+inventory retries. It never fails a command or the TUI. The TUI runs it in the background, for at
+most 2 min, and `App.Close` cancels it and waits for it (5s at most);
 `atl res` runs it after printing, bounded to 5s. Pulled images that no container uses, and
 anonymous volumes whose container is already gone, cannot be seeded.
 
@@ -604,8 +610,8 @@ With one task expanded (`enter`), and before any disk pass:
   each opening starts collapsed. Collapsing is display only, and collects no less data: one
   `docker stats` call covers every running container, and disk stays on demand.
 - **TOTAL** is the whole workspace (`Inventory.Total`): tasks, containers (running), CPU as a
-  share of the host's CPUs, memory against the host's total (both from `docker info`, read when
-  the view opens), and DISK = container writable layers + volumes + images + worktrees. An
+  share of the host's CPUs, memory against the host's total (both from `docker info`, read once
+  per App: see `Host`), and DISK = container writable layers + volumes + images + worktrees. An
   image shared by several tasks, and each Shared image, counts once (by image ID). A size not
   measured yet shows as `?` in its row; the total then shows `≥` and a `?`, meaning it is
   partial. `d` measures.
@@ -733,6 +739,7 @@ type ResourceOp string // "stop" | "start" | "rm"
 
 func (a *App) Resources(ctx context.Context, part resource.Part) (resource.Inventory, error) // TUI, cached
 func (a *App) CollectResources(ctx context.Context, disk bool) (resource.Inventory, error)  // CLI, then seeding
+func (a *App) SeedLedger(ctx context.Context) error // the seeding: the CLI's after printing, bounded; Resources starts it itself
 func (a *App) ResolveResource(ctx context.Context, ref string, kind resource.Kind) (resource.Object, error)
 func (a *App) PlanResource(ctx context.Context, op ResourceOp, objs []resource.Object) (*ResourcePlan, error) // Confirm: rm
 func (a *App) ResourceAction(ctx context.Context, p *ResourcePlan) (string, error)
@@ -742,7 +749,7 @@ func (a *App) Prune(ctx context.Context, p *PrunePlan) (*PruneResult, error)
 
 `resource.Config` comes from the app: `a.docker()`, `Store.ListTasks` (all statuses) with
 `a.sandboxID` and session states, the two ledgers. `Reserved` is the gate's list, moved from
-internal/cli/commands.go:1066 into the app. Shared names are matched with a new exported
+internal/cli/commands.go into the app (`app.ReservedImages`, internal/app/resources.go). Shared names are matched with a new exported
 `sandbox.SameImage(a, b string) bool` over the unexported `parseImageRef` (images.go:64).
 
 ## Prune
@@ -879,7 +886,7 @@ so nothing new is ledgered.
   `--yes` off a terminal, declined → exit 1); `atl suspend` on an idle task asks nothing.
 - **TUI** (`fakeBackend`, `key`/`press`, internal/tui/tui_test.go:568):
   - panel lines and markers, never a disk pass from the panel;
-  - `M` opens with one disk pass and one `docker info`, every row collapsed; `enter` expands
+  - `M` opens with one disk pass, every row collapsed (`docker info` is read once per App, not per opening); `enter` expands
     one, which stays expanded across rescans and is collapsed again on the next opening;
     expanding changes no backend call;
   - the TOTAL row: `?`/`≥` while partial, the host's CPUs and memory;

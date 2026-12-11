@@ -179,6 +179,13 @@ func anonymousVolume(name string, labels map[string]string) bool {
 	return anon || fullID(name)
 }
 
+// AnonymousVolume reports whether Docker made up the name of volume name,
+// with labels, for a container (anonymousVolume): the only volume with no
+// task label the inventory attributes to a task, by a mount or the ledger.
+func AnonymousVolume(name string, labels map[string]string) bool {
+	return anonymousVolume(name, labels)
+}
+
 // parseVolumes reads docker volume inspect --format '{{json .}}'.
 func parseVolumes(out string) ([]RawObject, error) {
 	var objs []RawObject
