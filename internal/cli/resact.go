@@ -304,3 +304,131 @@ func resultJSON(r *app.PruneResult, slugs map[int64]string) jsonPrune {
 	out.FreedBytes = r.Freed
 	return out
 }
+
+// suspendCmd is atl suspend: a task's release at app.ReleaseRuntime, its
+// status unchanged (docs/resources.md, "Release levels"). It follows atl
+// status: the plan on stderr when something runs, a question there, --yes
+// off a terminal; declined, nothing changes and atl exits 1.
+func (c *cli) suspendCmd() *cobra.Command {
+	var yes bool
+	cmd := &cobra.Command{
+		Use:   "suspend <task> [--yes]",
+		Short: "Give back a task's CPU and memory: end its sessions (resumable) and stop its containers (kept); atl resume brings it back",
+		Long: "Suspend an open task, its status unchanged: its sessions end (resumable: their windows close,\n" +
+			"the conversations stay), its container stops (kept, with what is installed in it), its\n" +
+			"gate stops, then the containers it created that run (kept). Its tmux session, volumes,\n" +
+			"worktrees and images stay; nothing is removed. When something runs it lists what ending it\n" +
+			"loses and asks first; off a terminal it needs --yes. atl resume <task> brings the sessions\n" +
+			"back, starting the same container; atl res free <task> frees its disk.",
+		Args: args(cobra.ExactArgs(1)),
+		RunE: func(cmd *cobra.Command, a []string) error {
+			ap, err := c.App()
+			if err != nil {
+				return err
+			}
+			ctx := cmd.Context()
+			t, err := ap.Store.ResolveTask(ctx, a[0])
+			if err != nil {
+				return err
+			}
+			p, err := ap.PlanRelease(ctx, t, app.ReleaseRuntime, app.ReleaseOpts{})
+			if err != nil {
+				return err
+			}
+			if err := c.confirmPlan(cmd, p, yes, false, "atl suspend "+t.Slug, fmt.Errorf("task %s: nothing suspended", t.Slug)); err != nil {
+				return err
+			}
+			// Its sessions' windows close: run from one of them, this
+			// process gets its SIGHUP.
+			defer catchHangup()()
+			res, err := ap.ReleaseReport(ctx, p)
+			if res != nil {
+				fmt.Fprintln(c.stdout, res.Summary())
+			}
+			return err
+		},
+	}
+	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "do not ask before ending sessions (needed when stdin is not a terminal)")
+	return cmd
+}
+
+// resFreeCmd is atl res free: a task's release at app.ReleaseContainers,
+// suspending it first when something runs, its status unchanged; with
+// --volumes its volumes go too. One plan, one question, as atl status.
+func (c *cli) resFreeCmd() *cobra.Command {
+	var volumes, yes, asJSON bool
+	cmd := &cobra.Command{
+		Use:   "free <task> [--volumes] [--yes] [--json]",
+		Short: "Free a task's disk: suspend it if anything runs, then remove its containers (asks first)",
+		Long: "Free the disk of an open task, its status unchanged: when something runs it is suspended first\n" +
+			"(as atl suspend), then its containers are removed (docker rm -v, never forced: with what was\n" +
+			"installed in them and their anonymous volumes). Its volumes, networks, worktrees,\n" +
+			"conversations and images are kept. --volumes also removes its volumes, and their data: those\n" +
+			"that carry its Docker tag and the anonymous ones it made (docker volume rm, never forced: one\n" +
+			"a container uses is kept), measuring their sizes first. It lists what goes and asks first;\n" +
+			"off a terminal it needs --yes. --json prints the result as JSON (sizes in bytes). atl resume\n" +
+			"<task> brings the sessions back, in a new container made from the image.",
+		Args: args(cobra.ExactArgs(1)),
+		RunE: func(cmd *cobra.Command, a []string) error {
+			ap, err := c.App()
+			if err != nil {
+				return err
+			}
+			ctx := cmd.Context()
+			t, err := ap.Store.ResolveTask(ctx, a[0])
+			if err != nil {
+				return err
+			}
+			o := app.ReleaseOpts{Volumes: volumes}
+			if err := ap.CheckRelease(t, app.ReleaseContainers, o); err != nil {
+				return err
+			}
+			if volumes {
+				// A disk pass, for the sizes of the volumes the plan lists.
+				if _, err := ap.CollectResources(ctx, true); err != nil {
+					fmt.Fprintf(c.stderr, "atl: warning: the volumes' sizes: %s\n", oneLine(err.Error()))
+				}
+			}
+			p, err := ap.PlanRelease(ctx, t, app.ReleaseContainers, o)
+			if err != nil {
+				return err
+			}
+			if err := c.confirmPlan(cmd, p, yes, false, "atl res free "+t.Slug, fmt.Errorf("task %s: nothing freed", t.Slug)); err != nil {
+				return err
+			}
+			// Suspending it first closes its sessions' windows: run from
+			// one of them, this process gets its SIGHUP.
+			defer catchHangup()()
+			res, err := ap.ReleaseReport(ctx, p)
+			if res == nil {
+				return err
+			}
+			if asJSON {
+				slugs, serr := c.taskSlugs(cmd, ap)
+				if serr != nil {
+					return errors.Join(err, serr)
+				}
+				if perr := c.printJSON(freeJSON(res, slugs)); perr != nil {
+					return errors.Join(err, perr)
+				}
+			} else {
+				fmt.Fprintln(c.stdout, res.Summary())
+			}
+			return err
+		},
+	}
+	f := cmd.Flags()
+	f.BoolVar(&volumes, "volumes", false, "also remove the task's volumes, and their data")
+	f.BoolVarP(&yes, "yes", "y", false, "do not ask first (needed when stdin is not a terminal)")
+	f.BoolVar(&asJSON, "json", false, "print JSON")
+	return cmd
+}
+
+// freeJSON is the result r of atl res free as --json prints it, in the
+// shape of atl res prune --json's: removed, the containers and volumes
+// removed; kept, those kept ("in use", or "not in the plan": made after
+// it); failed, an object's failure or the task's (object null); skipped is
+// always empty, dry_run false.
+func freeJSON(r *app.ReleaseResult, slugs map[int64]string) jsonPrune {
+	return resultJSON(&app.PruneResult{Removed: r.Removed, Kept: r.Kept, Failed: r.Failed, Freed: r.Freed, Partial: r.Partial}, slugs)
+}

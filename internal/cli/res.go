@@ -28,15 +28,15 @@ const resSeedTimeout = 5 * time.Second
 // resCmd is `atl res`: what the workspace's tasks hold on Docker and on
 // disk, and what it costs (docs/resources.md, CLI). Its commands here only
 // read: ls, logs and shell run no docker command that changes anything;
-// stop, start, rm and prune (resact.go) change Docker, rm and prune once
-// confirmed. Like every command that opens the database, they are refused in a task
-// container (insideContainer, and the app's outsideSandbox for logs and
-// shell); the assistant's gate does not run them (res is not in
-// sandbox.AssistantCommands).
+// stop, start, rm, prune and free (resact.go) change Docker, rm, prune and
+// free once confirmed. Like every command that opens the database, they
+// are refused in a task container (insideContainer, and the app's
+// outsideSandbox for logs, shell and the releases); the assistant's gate
+// does not run them (res is not in sandbox.AssistantCommands).
 func (c *cli) resCmd() *cobra.Command {
 	var disk, asJSON bool
 	cmd := &cobra.Command{
-		Use:   "res [ls|stop|start|rm|prune|logs|shell] [<task>] [--disk] [--json]",
+		Use:   "res [ls|stop|start|rm|prune|free|logs|shell] [<task>] [--disk] [--json]",
 		Short: "Show what each task holds on Docker and on disk, and what it costs (default: ls)",
 		Long:  resLsLong,
 		Args:  args(cobra.MaximumNArgs(1)),
@@ -58,7 +58,7 @@ func (c *cli) resCmd() *cobra.Command {
 	}
 	resListFlags(ls, &lsDisk, &lsJSON)
 	cmd.AddCommand(ls, c.resStopStartCmd(app.ResourceStop), c.resStopStartCmd(app.ResourceStart), c.resRmCmd(),
-		c.resPruneCmd(), c.resLogsCmd(), c.resShellCmd())
+		c.resPruneCmd(), c.resFreeCmd(), c.resLogsCmd(), c.resShellCmd())
 	return cmd
 }
 

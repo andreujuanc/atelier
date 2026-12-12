@@ -477,7 +477,7 @@ func TestMonitorKeysAreItsOwn(t *testing.T) {
 	fb := &fakeBackend{tasks: resTasks(), inv: monScene(resScene{at: now, sandbox: true})}
 	m := openMonitor(t, fb, nil)
 	calls := len(fb.calls)
-	for _, k := range []string{"n", "s", "S", "r", "c", "p", "a", "m", "t", "D", "1", "5", "A", "L", "w", "U", "H", "R", "g", "/", "f"} {
+	for _, k := range []string{"n", "S", "r", "c", "p", "a", "m", "t", "D", "1", "5", "A", "L", "w", "U", "H", "R", "g", "/"} {
 		if cmd := press(m, k); cmd != nil {
 			t.Errorf("%s in the view returned a command", k)
 		}

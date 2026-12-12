@@ -243,31 +243,202 @@ func (p *ReleasePlan) changes(now *ReleasePlan) []string {
 }
 
 // scope is what the user confirmed with p, which its release acts on
-// alone (releaseScope).
-func (p *ReleasePlan) scope() *releaseScope {
-	s := &releaseScope{stop: map[string]bool{}, remove: map[string]bool{}}
+// alone (releaseScope), telling what it does to res.
+func (p *ReleasePlan) scope(res *ReleaseResult) *releaseScope {
+	s := &releaseScope{stop: map[string]bool{}, remove: map[string]resource.Object{}, res: res}
 	for _, o := range p.stop {
 		s.stop[o.ID] = true
 	}
 	for _, o := range p.removed() {
-		s.remove[string(o.Kind)+" "+o.ID] = true
+		s.remove[scopeKey(o)] = o
 	}
 	return s
 }
 
 // releaseScope is the objects a release below ReleaseDocker may act on, by
 // full ID (a volume by name): the containers it stops, and the containers
-// and volumes it removes. A nil *releaseScope allows whatever is found.
+// and volumes it removes, as the plan has them (with their sizes). A nil
+// *releaseScope allows whatever is found. res, if not nil, is told what
+// the release does to the objects it removes.
 type releaseScope struct {
-	stop, remove map[string]bool
+	stop   map[string]bool
+	remove map[string]resource.Object
+	res    *ReleaseResult
 }
+
+// scopeKey is object o's key in releaseScope.remove.
+func scopeKey(o resource.Object) string { return string(o.Kind) + " " + o.ID }
 
 // stops reports whether s allows stopping container id.
 func (s *releaseScope) stops(id string) bool { return s == nil || s.stop[id] }
 
 // removes reports whether s allows removing object o.
 func (s *releaseScope) removes(o resource.Object) bool {
-	return s == nil || s.remove[string(o.Kind)+" "+o.ID]
+	if s == nil {
+		return true
+	}
+	_, ok := s.remove[scopeKey(o)]
+	return ok
+}
+
+// tellRemoved tells s's result that o was removed, with its size of the
+// plan.
+func (s *releaseScope) tellRemoved(o resource.Object) {
+	if s == nil || s.res == nil {
+		return
+	}
+	if planned, ok := s.remove[scopeKey(o)]; ok {
+		o = planned
+	}
+	s.res.Removed = append(s.res.Removed, o)
+	if o.Size >= 0 {
+		s.res.Freed += o.Size
+	} else {
+		s.res.Partial = true
+	}
+}
+
+// tellKept tells s's result that o was kept, and why (a Kept reason).
+func (s *releaseScope) tellKept(o resource.Object, reason string) {
+	if s != nil && s.res != nil {
+		s.res.Kept = append(s.res.Kept, PruneKept{Object: o, Reason: reason})
+	}
+}
+
+// failed is err, the release's failure on object o, told to s's result:
+// the error returned reads as err does, marked as o's (objectFailure) so
+// that the result has it once.
+func (s *releaseScope) failed(o resource.Object, err error) error {
+	if s == nil || s.res == nil {
+		return err
+	}
+	s.res.Failed = append(s.res.Failed, PruneFailure{Object: &o, Err: err})
+	return &objectFailure{err}
+}
+
+// objectFailure is a release's failure on one object, which its
+// ReleaseResult has already (releaseScope.failed).
+type objectFailure struct{ err error }
+
+func (e *objectFailure) Error() string { return e.err.Error() }
+func (e *objectFailure) Unwrap() error { return e.err }
+
+// ReleaseResult is what ReleaseReport did of a plan below ReleaseDocker:
+// the containers and volumes it removed, with their sizes of the plan, and
+// what that freed (Partial: some size was not known, Freed is a lower
+// bound); what it kept, and why (KeptInUse, KeptNotPlanned); what failed,
+// on an object or else (Object nil, Task the task's slug). What was gone
+// already is in none of them. Ended and Stopped count the sessions ended
+// and the running containers stopped, as the plan had them.
+type ReleaseResult struct {
+	Task    model.Task
+	Level   ReleaseLevel
+	Opts    ReleaseOpts
+	Ended   int
+	Stopped int
+	Removed []resource.Object
+	Kept    []PruneKept
+	Failed  []PruneFailure
+	Freed   int64
+	Partial bool
+}
+
+// KeptNotPlanned is why a release kept an object: it came after the plan
+// the user confirmed.
+const KeptNotPlanned = "not in the plan"
+
+// failedTask tells r the failures in err, a release's error, that are not
+// an object's (objectFailure): the task's.
+func (r *ReleaseResult) failedTask(err error) {
+	if err == nil {
+		return
+	}
+	if j, ok := err.(interface{ Unwrap() []error }); ok {
+		for _, e := range j.Unwrap() {
+			r.failedTask(e)
+		}
+		return
+	}
+	var of *objectFailure
+	if !errors.As(err, &of) {
+		r.Failed = append(r.Failed, PruneFailure{Task: r.Task.Slug, Err: err})
+	}
+}
+
+// Summary is r in a line. A suspend: "suspended shop-checkout: 1 session
+// ended (resumable), 3 containers stopped (kept)", and how many failed. A
+// free: "freed 1.8G from shop-checkout: 3 containers removed; volumes,
+// worktrees, conversations and images kept", then what was kept and what
+// failed.
+func (r *ReleaseResult) Summary() string {
+	slug := r.Task.Slug
+	if r.Level == ReleaseRuntime {
+		var parts []string
+		if r.Ended > 0 {
+			parts = append(parts, count(r.Ended, "session")+" ended (resumable)")
+		}
+		// At this level an object fails only to stop.
+		stopped := r.Stopped
+		for _, f := range r.Failed {
+			if f.Object != nil {
+				stopped--
+			}
+		}
+		if stopped > 0 {
+			parts = append(parts, count(stopped, "container")+" stopped (kept)")
+		}
+		if len(r.Failed) > 0 {
+			parts = append(parts, fmt.Sprintf("%d failed", len(r.Failed)))
+		}
+		if len(parts) == 0 {
+			parts = append(parts, "nothing ran")
+		}
+		return "suspended " + slug + ": " + strings.Join(parts, ", ")
+	}
+	var containers, volumes, inUse int
+	for _, o := range r.Removed {
+		if o.Kind == resource.KindVolume {
+			volumes++
+		} else {
+			containers++
+		}
+	}
+	for _, k := range r.Kept {
+		if k.Reason == KeptInUse {
+			inUse++
+		}
+	}
+	var s string
+	if containers == 0 && volumes == 0 {
+		s = "nothing to free in " + slug + ": nothing removed"
+	} else {
+		var removed []string
+		if containers > 0 {
+			removed = append(removed, count(containers, "container"))
+		}
+		if volumes > 0 {
+			removed = append(removed, count(volumes, "volume"))
+		}
+		s = "freed the disk of " + slug
+		if size := sizeText(r.Freed, r.Partial); size != "" {
+			s = "freed " + size + " from " + slug
+		}
+		kept := "worktrees, conversations and images kept"
+		if !r.Opts.Volumes {
+			kept = "volumes, " + kept
+		}
+		s += ": " + strings.Join(removed, " and ") + " removed; " + kept
+	}
+	if inUse > 0 {
+		s += "; " + count(inUse, "volume") + " in use, kept"
+	}
+	if n := len(r.Kept) - inUse; n > 0 {
+		s += fmt.Sprintf("; %d made after the plan, kept", n)
+	}
+	if len(r.Failed) > 0 {
+		s += fmt.Sprintf("; %d failed", len(r.Failed))
+	}
+	return s
 }
 
 // removed are the containers and volumes p removes.
@@ -375,6 +546,21 @@ func objectNames(objs []resource.Object) string {
 	return strings.Join(names, ", ")
 }
 
+// VolumesOption is the label of the box that, at ReleaseContainers,
+// removes the task's volumes too (Option).
+const VolumesOption = "Also remove its volumes (their data is lost)"
+
+// Option is the label of the box the TUI's confirm dialog shows with p,
+// which may stay unticked: at ReleaseContainers, whether the task's
+// volumes go too (Opts.Volumes; ticking it plans again with them). "" at
+// the other levels: no box.
+func (p *ReleasePlan) Option() string {
+	if p.Level == ReleaseContainers {
+		return VolumesOption
+	}
+	return ""
+}
+
 // RepoLines are none: a release touches no repo.
 func (p *ReleasePlan) RepoLines() []string { return nil }
 
@@ -395,47 +581,78 @@ func (p *ReleasePlan) RepoLines() []string { return nil }
 // ReleaseDocker, a move to backlog's release, the task is released as it
 // is now, as a status change does.
 func (a *App) Release(ctx context.Context, p *ReleasePlan) error {
+	_, err := a.ReleaseReport(ctx, p)
+	return err
+}
+
+// refuseRelease refuses a release of task t by whoever may not release a
+// task's resources: the assistant (they are the user's to release), and
+// atl in a task container.
+func (a *App) refuseRelease(t *model.Task) error {
 	if a.ForAssistant {
-		return fmt.Errorf("task %s: the assistant releases no task's resources; ask the user to", p.Task.Slug)
+		return fmt.Errorf("task %s: the assistant releases no task's resources; ask the user to", t.Slug)
 	}
-	if err := outsideSandbox("release a task's resources"); err != nil {
+	return outsideSandbox("release a task's resources")
+}
+
+// CheckRelease refuses, changing nothing and running no docker command, a
+// release of task t at level with o that Release refuses whatever t holds
+// (refuseRelease, checkRelease: a closed task below ReleaseDocker among
+// them): a command checks it before what it does for the plan (atl res
+// free --volumes measures the sizes first).
+func (a *App) CheckRelease(t *model.Task, level ReleaseLevel, o ReleaseOpts) error {
+	if err := a.refuseRelease(t); err != nil {
 		return err
+	}
+	return checkRelease(t, level, o)
+}
+
+// ReleaseReport is Release, which it carries out, telling what the
+// release did (ReleaseResult): below ReleaseDocker, what it removed, kept
+// and failed to; at ReleaseDocker nothing but the task. The result is nil
+// when nothing was done: the release was refused (a plan the task no
+// longer matches among the refusals), or could not start.
+func (a *App) ReleaseReport(ctx context.Context, p *ReleasePlan) (*ReleaseResult, error) {
+	if err := a.refuseRelease(&p.Task); err != nil {
+		return nil, err
 	}
 	unlock, err := a.lockTask(ctx, p.Task.ID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer unlock()
 	unlockLaunches, err := a.lockLaunches(ctx, p.Task.ID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer unlockLaunches()
 	t, err := a.Store.GetTask(ctx, p.Task.ID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if t.Status != p.Task.Status {
-		return fmt.Errorf("task %s is %s now, no longer %s: nothing changed", t.Slug, t.Status, p.Task.Status)
+		return nil, fmt.Errorf("task %s is %s now, no longer %s: nothing changed", t.Slug, t.Status, p.Task.Status)
 	}
 	if err := checkRelease(t, p.Level, p.Opts); err != nil {
-		return err
+		return nil, err
 	}
+	res := &ReleaseResult{Task: *t, Level: p.Level, Opts: p.Opts, Ended: len(p.Sessions), Stopped: len(p.Running)}
 	var scope *releaseScope
 	if p.Level < ReleaseDocker {
 		now, err := a.planRelease(ctx, t, p.Level, p.Opts, false)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if changed := p.changes(now); len(changed) > 0 {
-			return fmt.Errorf("task %s changed since the plan (%s): nothing was done; run it again", t.Slug, strings.Join(changed, "; "))
+			return nil, fmt.Errorf("task %s changed since the plan (%s): nothing was done; run it again", t.Slug, strings.Join(changed, "; "))
 		}
-		scope = p.scope()
+		scope = p.scope(res)
 	}
 	if err := a.releaseIn(ctx, t, p.Level, p.Opts, nil, scope); err != nil {
-		return fmt.Errorf("task %s: %w", t.Slug, err)
+		res.failedTask(err)
+		return res, fmt.Errorf("task %s: %w", t.Slug, err)
 	}
-	return nil
+	return res, nil
 }
 
 // release releases task t's resources at level, its caller holding the
@@ -539,7 +756,7 @@ func (a *App) stopSandbox(ctx context.Context, t *model.Task, scope *releaseScop
 		case sandbox.IsNoSuch(err):
 			a.progress(ctx, t, "container "+c.Name+": already gone")
 		case err != nil:
-			errs = append(errs, fmt.Errorf("stop container %s: %w", c.Name, err))
+			errs = append(errs, scope.failed(c, fmt.Errorf("stop container %s: %w", c.Name, err)))
 		}
 	}
 	return errors.Join(errs...)
@@ -572,6 +789,7 @@ func (a *App) removeContainers(ctx context.Context, t *model.Task, volumes bool,
 		}
 		if !scope.removes(c) {
 			a.progress(ctx, t, "container "+c.Name+": not in the plan, kept")
+			scope.tellKept(c, KeptNotPlanned)
 			continue
 		}
 		_, err := a.docker()(ctx, "rm", "-v", c.ID)
@@ -579,7 +797,9 @@ func (a *App) removeContainers(ctx context.Context, t *model.Task, volumes bool,
 		case sandbox.IsNoSuch(err):
 			a.progress(ctx, t, "container "+c.Name+": already gone")
 		case err != nil:
-			errs = append(errs, fmt.Errorf("remove container %s: %w", c.Name, err))
+			errs = append(errs, scope.failed(c, fmt.Errorf("remove container %s: %w", c.Name, err)))
+		default:
+			scope.tellRemoved(c)
 		}
 	}
 	if !volumes {
@@ -596,6 +816,7 @@ func (a *App) removeContainers(ctx context.Context, t *model.Task, volumes bool,
 		}
 		if !scope.removes(v) {
 			a.progress(ctx, t, "volume "+v.Name+": not in the plan, kept")
+			scope.tellKept(v, KeptNotPlanned)
 			continue
 		}
 		_, err := a.docker()(ctx, "volume", "rm", v.ID)
@@ -604,8 +825,11 @@ func (a *App) removeContainers(ctx context.Context, t *model.Task, volumes bool,
 			a.progress(ctx, t, "volume "+v.Name+": already gone")
 		case sandbox.IsInUse(err):
 			a.progress(ctx, t, "volume "+v.Name+": in use, kept")
+			scope.tellKept(v, KeptInUse)
 		case err != nil:
-			errs = append(errs, fmt.Errorf("remove volume %s: %w", v.Name, err))
+			errs = append(errs, scope.failed(v, fmt.Errorf("remove volume %s: %w", v.Name, err)))
+		default:
+			scope.tellRemoved(v)
 		}
 	}
 	return errors.Join(errs...)

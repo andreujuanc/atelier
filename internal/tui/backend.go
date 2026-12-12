@@ -150,6 +150,9 @@ type Backend interface {
 	// on the terminal; they change nothing.
 	ResourceLogs(ctx context.Context, ref string, follow bool, tail int) ([]string, error)
 	ResourceShell(ctx context.Context, ref string, root bool) ([]string, error)
+	// PlanRelease finds what releasing the task's resources at level does
+	// (app.PlanRelease: s suspends, f frees the disk); it changes nothing.
+	PlanRelease(ctx context.Context, ref string, level app.ReleaseLevel, o app.ReleaseOpts) (*app.ReleasePlan, error)
 	// Release carries out a confirmed release plan (app.Release), telling
 	// its steps and warnings to out (app.WithOut), shown in the task's
 	// panel as a status change's are.
@@ -172,6 +175,14 @@ func (b appBackend) TaskDir(slug string) string { return b.Paths.TaskDir(slug) }
 
 func (b appBackend) ChangeStatus(ctx context.Context, p *app.StatusPlan, force bool, out io.Writer) error {
 	return b.App.ChangeStatus(app.WithOut(ctx, out), p, force)
+}
+
+func (b appBackend) PlanRelease(ctx context.Context, ref string, level app.ReleaseLevel, o app.ReleaseOpts) (*app.ReleasePlan, error) {
+	t, err := b.Store.ResolveTask(ctx, ref)
+	if err != nil {
+		return nil, err
+	}
+	return b.App.PlanRelease(ctx, t, level, o)
 }
 
 func (b appBackend) Release(ctx context.Context, p *app.ReleasePlan, out io.Writer) error {

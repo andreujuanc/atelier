@@ -396,6 +396,10 @@ func (b *trackedBackend) ChangeStatus(ctx context.Context, p *app.StatusPlan, fo
 	return b.call(func() error { return b.Backend.ChangeStatus(ctx, p, force, out) })
 }
 
+func (b *trackedBackend) PlanRelease(ctx context.Context, ref string, level app.ReleaseLevel, o app.ReleaseOpts) (*app.ReleasePlan, error) {
+	return tracked(b, func() (*app.ReleasePlan, error) { return b.Backend.PlanRelease(ctx, ref, level, o) })
+}
+
 // Release writes its steps and changes the task's containers: it is
 // tracked as a status change is.
 func (b *trackedBackend) Release(ctx context.Context, p *app.ReleasePlan, out io.Writer) error {

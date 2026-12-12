@@ -75,21 +75,48 @@ const (
 // deleted: a status change that asks first (plan), or, with rm set, a
 // removal of repos the `a` picker marked that deletes a worktree
 // (rmrepo.go), or, with res set, an action of the monitor view (an
-// object's removal, a prune: monitor.go). enter confirms, once its box
-// (tick) is ticked when it has one, with force exactly when the dialog
-// says what work it deletes.
+// object's removal, a prune, a suspend, a free: monitor.go). enter
+// confirms, once its box (tick) is ticked when it has one, with force
+// exactly when the dialog says what work it deletes. A plan may instead
+// name an optional box (option): ticking it plans again (resAsk.replan),
+// unticking it puts the first plan back, and enter goes on either way.
 type confirmState struct {
 	id     int64
 	slug   string
 	plan   *app.StatusPlan
 	rm     *rmReq
 	res    *resAsk
-	ticked bool // its box (tick)
+	ticked bool // its box (tick), or its optional box as asked (option)
 	// unticked: enter was pressed with the box unticked (shows a hint).
 	unticked bool
+	// replanning: the optional box changed and the plan is being made
+	// again; enter waits for it (waiting: it was pressed meanwhile, which
+	// shows a hint). optErr is why the plan could not be made again (the
+	// box went back as it was).
+	replanning, waiting bool
+	optErr              string
 	// scroll is the first line of the text shown when it does not fit
 	// (lines).
 	scroll int
+}
+
+// optionPlan is a plan that names an optional box (app.ReleasePlan.Option:
+// whether a free removes the volumes too); "" for none.
+type optionPlan interface {
+	Option() string
+}
+
+// option is the label of c's optional box, "" when it has none: its plan
+// names one, it can be planned again (resAsk.replan), and it has no box
+// that must be ticked (tick).
+func (c *confirmState) option() string {
+	if c.res == nil || c.res.replan == nil || c.tick() != "" {
+		return ""
+	}
+	if p, ok := c.asked().(optionPlan); ok {
+		return p.Option()
+	}
+	return ""
 }
 
 // confirmPlan is what the confirm dialog shows and asks to confirm:
@@ -1006,6 +1033,10 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 		return m.scanned(msg)
 	case diskMsg:
 		return m.measured(msg)
+	case releasePlanMsg:
+		return m.releasePlanned(msg)
+	case replanMsg:
+		return m.replanned(msg)
 	case resPlanMsg:
 		return m.resPlanned(msg)
 	case resDoneMsg:
@@ -1751,7 +1782,9 @@ func (m *Model) formKey(msg tea.KeyPressMsg) tea.Cmd {
 }
 
 // confirmKey handles a key in the confirm dialog: enter confirms, once
-// space ticked its box when it has one; esc and n close the dialog; ↑/↓
+// space ticked its box when it has one (tick); ticking an optional box
+// (option) plans again, and enter waits for that plan; esc and n close the
+// dialog; ↑/↓
 // (k/j) scroll a text that does not fit; other keys (a stray y too) do
 // nothing.
 func (m *Model) confirmKey(key string) tea.Cmd {
@@ -1782,10 +1815,24 @@ func (m *Model) confirmKey(key string) tea.Cmd {
 		if c.tick() != "" {
 			c.ticked, c.unticked = !c.ticked, false
 		}
+		if c.option() != "" && !c.replanning {
+			c.waiting, c.optErr = false, ""
+			if c.ticked {
+				// Unticked: the plan without it, as the dialog opened.
+				c.ticked, c.res.plan = false, c.res.unticked
+				return nil
+			}
+			c.ticked, c.replanning = true, true
+			return c.res.replan(c)
+		}
 		return nil
 	case "enter":
 		if c.tick() != "" && !c.ticked {
 			c.unticked = true
+			return nil
+		}
+		if c.replanning {
+			c.waiting = true
 			return nil
 		}
 	default:

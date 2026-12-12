@@ -25,12 +25,15 @@ import (
 // lists the images flat. It shows the scan chain's last inventory (which
 // scans every scanEveryOpen while the view is open), and measures the
 // disk on demand only: once as it opens (not within diskAgain of the
-// last pass) and on d. Collapsing is display only: it changes nothing of
-// what is read. The actions, o and x on an object and P on the workspace,
-// are planned and run in the background (one at a time: resBusy), x and
-// P after the confirm dialog; l and ! run atl res logs and atl res shell
-// on the terminal (their docker commands, as those find them), as D runs
-// atl diff.
+// last pass), on d, and on f (not within freeMeasureAgain). Collapsing is
+// display only: it changes nothing of what is read. The actions, s and f
+// on a task (or one of its objects), o and x on an object and P on the
+// workspace, are planned and run in the background (one at a time:
+// resBusy; a release as the task's operation, its steps in its panel), x
+// and P, and s and f when they ask, after the confirm dialog; f's has an
+// optional box that removes the volumes too. l and ! run atl res logs and
+// atl res shell on the terminal (their docker commands, as those find
+// them), as D runs atl diff.
 
 // diskAgain is how long after a disk pass started opening the view does
 // not start another (d always does).
@@ -79,6 +82,22 @@ type (
 		what, text string
 		err        error
 	}
+	// releasePlanMsg ends the plan of a suspend or a free (s, f; what:
+	// how the status line names it), with the disk pass f made first, if
+	// it made one.
+	releasePlanMsg struct {
+		what string
+		plan *app.ReleasePlan
+		err  error
+		disk *diskMsg
+	}
+	// replanMsg ends the plan made again for the confirm dialog c, its
+	// optional box changed.
+	replanMsg struct {
+		c    *confirmState
+		plan *app.ReleasePlan
+		err  error
+	}
 	// resCommandMsg ends resCommand: the docker command to run on the
 	// terminal, or why there is none.
 	resCommandMsg struct {
@@ -90,12 +109,18 @@ type (
 
 // resAsk is a confirm dialog's action on the resources: its plan, the
 // dialog's title, what the status line says when it is cancelled, and
-// what enter starts.
+// what enter starts (with the plan as it is then). replan, if not nil,
+// plans again as the dialog's optional box (confirmState.option) is
+// ticked: its result (replanMsg) replaces plan. unticked is the dialog's
+// first plan, made with the box unticked, which unticking it puts back
+// at once, planning nothing.
 type resAsk struct {
-	plan   confirmPlan
-	title  string
-	cancel string
-	run    func() tea.Cmd
+	plan     confirmPlan
+	unticked confirmPlan
+	title    string
+	cancel   string
+	run      func() tea.Cmd
+	replan   func(c *confirmState) tea.Cmd
 }
 
 // --- opening, closing, measuring ---
@@ -242,6 +267,8 @@ func (m *Model) resourcesKey(key string) tea.Cmd {
 			c.resolve(m.resRows())
 		}
 		return nil
+	case "s", "f":
+		return m.releaseKey(key, r)
 	case "o", "x", "l", "!":
 		return m.objectKey(key, r)
 	}
@@ -281,8 +308,8 @@ func (m *Model) objectKey(key string, r *resRow) tea.Cmd {
 		m.setStatusErr(fmt.Sprintf("shell: container %s is not running", name), true)
 		return nil
 	case (key == "o" || key == "x") && o.Agent:
-		m.setStatusErr(fmt.Sprintf("%s: %s is the task container of %s, not stopped or removed here: S in the task list restarts it onto a new one",
-			what, name, clean(r.slug)), true)
+		m.setStatusErr(fmt.Sprintf("%s: %s is the task container of %s, not stopped or removed alone: s suspends the task, f frees its disk; "+
+			"S in the task list restarts it onto a new one", what, name, clean(r.slug)), true)
 		return nil
 	case key == "x" && o.TaskID == 0:
 		m.setStatusErr(fmt.Sprintf("remove: image %s is a shared image (atl runs its own containers from it): it is not removed here", name), true)
@@ -339,6 +366,127 @@ func (m *Model) planPrune() tea.Cmd {
 		p, err := be.PlanPrune(ctx)
 		return resPlanMsg{what: "prune", pplan: p, err: err}
 	}
+}
+
+// freeMeasureAgain is how long after a disk pass started f plans without
+// measuring first.
+const freeMeasureAgain = 60 * time.Second
+
+// releaseKey handles s (suspend) and f (free disk) on the selected row r,
+// a task's or one of its objects', in the tree: the task's release is
+// planned in the background (app.ReleaseRuntime, app.ReleaseContainers),
+// f measuring the sizes first unless a disk pass started less than
+// freeMeasureAgain ago (or runs: the plan does not wait for it).
+func (m *Model) releaseKey(key string, r *resRow) tea.Cmd {
+	level, what := app.ReleaseRuntime, "suspend"
+	if key == "f" {
+		level, what = app.ReleaseContainers, "free disk"
+	}
+	if m.res.images || r == nil || r.id == 0 {
+		m.setStatus(what + ": select a task, or one of its objects, in the tree")
+		return nil
+	}
+	if m.refuseRes() || m.refuseBusy(r.id) {
+		return nil
+	}
+	label := what + " " + clean(r.slug)
+	m.resBusy = "check " + label
+	measure := level == app.ReleaseContainers && !m.measuring &&
+		(m.measureAt.IsZero() || m.now().Sub(m.measureAt) >= freeMeasureAgain)
+	if measure {
+		m.measuring, m.measureAt = true, m.now()
+	}
+	be, ctx, slug := m.be, m.ctx, r.slug
+	return func() tea.Msg {
+		msg := releasePlanMsg{what: label}
+		if measure {
+			inv, err := be.Resources(ctx, resource.PartDisk)
+			msg.disk = &diskMsg{inv: inv, err: err}
+		}
+		msg.plan, msg.err = be.PlanRelease(ctx, slug, level, app.ReleaseOpts{})
+		return msg
+	}
+}
+
+// releasePlanned asks, in the confirm dialog, to confirm a planned suspend
+// or free that asks first (something runs; a free removes something), or
+// a free of a task with volumes (its optional box removes them too), or
+// carries out one that does not. It takes the disk pass made first, if
+// any.
+func (m *Model) releasePlanned(msg releasePlanMsg) tea.Cmd {
+	m.resBusy = ""
+	var measured tea.Cmd
+	if msg.disk != nil {
+		measured = m.measured(*msg.disk)
+	}
+	if msg.err != nil {
+		m.setErr(fmt.Errorf("%s: %w", msg.what, msg.err))
+		return measured
+	}
+	p := msg.plan
+	free := p.Level == app.ReleaseContainers
+	if !p.Confirm() && !(free && m.hasVolumes(p.Task.ID)) {
+		return tea.Batch(measured, m.startRelease(p))
+	}
+	ask := &resAsk{plan: p, unticked: p, title: "Suspend", cancel: msg.what + " cancelled"}
+	ask.run = func() tea.Cmd { return m.startRelease(ask.plan.(*app.ReleasePlan)) }
+	if free {
+		ask.title = "Free disk"
+		ask.replan = m.replan
+	}
+	m.showConfirm(&confirmState{id: p.Task.ID, slug: p.Task.Slug, res: ask})
+	return measured
+}
+
+// hasVolumes reports whether the last inventory has volumes of task id.
+func (m *Model) hasVolumes(id int64) bool {
+	if m.inv == nil {
+		return false
+	}
+	for _, tr := range m.inv.Tasks {
+		if tr.Task.ID == id {
+			return slices.ContainsFunc(tr.Objects, func(o resource.Object) bool { return o.Kind == resource.KindVolume })
+		}
+	}
+	return false
+}
+
+// startRelease carries out the release p (Model.release: its steps shown
+// in the task's panel), unless the task is busy with another operation.
+func (m *Model) startRelease(p *app.ReleasePlan) tea.Cmd {
+	if m.refuseBusy(p.Task.ID) {
+		return nil
+	}
+	return m.release(p)
+}
+
+// replan plans the free of dialog c again in the background, its
+// optional box just ticked: with the task's volumes.
+func (m *Model) replan(c *confirmState) tea.Cmd {
+	p := c.res.unticked.(*app.ReleasePlan)
+	o := p.Opts
+	o.Volumes = true
+	be, ctx, slug, level := m.be, m.ctx, p.Task.Slug, p.Level
+	return func() tea.Msg {
+		plan, err := be.PlanRelease(ctx, slug, level, o)
+		return replanMsg{c: c, plan: plan, err: err}
+	}
+}
+
+// replanned takes the plan made again, with the volumes, for dialog c:
+// its lines are now the new plan's, which enter carries out. One that
+// could not be made leaves the box unticked and the dialog's first plan
+// (without the volumes) armed, and says why in the dialog.
+func (m *Model) replanned(msg replanMsg) tea.Cmd {
+	c := msg.c
+	c.replanning, c.waiting = false, false
+	if msg.err != nil {
+		c.ticked, c.res.plan = false, c.res.unticked
+		c.optErr = firstLine(msg.err.Error())
+		return nil
+	}
+	c.res.plan, c.ticked = msg.plan, msg.plan.Opts.Volumes
+	return nil
 }
 
 // resPlanned asks to confirm a planned action that asks first (a removal,
@@ -1319,8 +1467,8 @@ func (m *Model) resHelp() []helpItem {
 	if m.res != nil && m.res.images {
 		tab = "tree"
 	}
-	return []helpItem{{"enter", "expand"}, {"o", "start/stop"}, {"x", "remove"}, {"P", "prune"}, {"l", "logs"},
-		{"!", "shell"}, {"tab", tab}, {"d", "measure"}, {"esc", "close"}}
+	return []helpItem{{"enter", "expand"}, {"s", "suspend"}, {"f", "free disk"}, {"o", "start/stop"}, {"x", "remove"},
+		{"P", "prune"}, {"l", "logs"}, {"!", "shell"}, {"tab", tab}, {"d", "measure"}, {"esc", "close"}}
 }
 
 // resHelpSections is the key reference (?) of the monitor view.
@@ -1328,6 +1476,8 @@ var resHelpSections = []helpSection{
 	{"Monitor", []helpItem{{"↑/↓ j/k", "move"}, {"pgup/pgdn", "page"}, {"home/end", "first/last row"},
 		{"enter/space", "expand or collapse a task, the shared images"}, {"tab", "the tree or the images list"},
 		{"d", "measure the sizes now (volumes, container layers, worktrees)"}, {"esc/q/M", "back to the tasks"}}},
+	{"Tasks", []helpItem{{"s", "suspend a task: end its sessions (resumable), stop its containers (asks)"},
+		{"f", "free a task's disk: suspend it, remove its containers; its volumes if ticked (asks)"}}},
 	{"Objects", []helpItem{{"o", "start or stop a container a task created"},
 		{"x", "remove a container, network, volume or image (asks)"},
 		{"P", "prune what finished tasks left, and the images no container uses (asks)"},

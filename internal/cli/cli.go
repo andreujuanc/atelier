@@ -360,7 +360,7 @@ func (c *cli) rootCmd() *cobra.Command {
 	root.PersistentFlags().MarkHidden(sandbox.ForAssistantFlag)
 	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return usageError{err} })
 	root.AddCommand(
-		c.newCmd(), c.repoCmd(), c.restartCmd(), c.lsCmd(), c.openCmd(), c.sessionCmd(), c.resumeCmd(), c.statusCmd(), c.renameCmd(),
+		c.newCmd(), c.repoCmd(), c.restartCmd(), c.lsCmd(), c.openCmd(), c.sessionCmd(), c.resumeCmd(), c.suspendCmd(), c.statusCmd(), c.renameCmd(),
 		c.diffCmd(), c.prCmd(), c.doctorCmd(), c.repairCmd(), c.hookCmd(), c.statuslineCmd(), c.gateCmd(),
 		c.remoteCmd(true), c.remoteCmd(false), c.tokenCmd(), c.harnessCmd(),
 		c.showCmd(), c.transcriptCmd(), c.noteCmd(), c.notesCmd(), c.learnCmd(), c.learningsCmd(), c.assistantCmd(), c.workspaceCmd(),

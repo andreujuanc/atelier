@@ -885,6 +885,19 @@ func (c *confirmState) lines(w, h int) []string {
 		}
 		keys = slices.Insert(keys, 0, helpItem{"space", "tick/untick"})
 	}
+	if label := c.option(); label != "" {
+		// Optional: its label wraps under itself, after the box.
+		tick = append(tick, hangText(checkGlyph(c.ticked)+" ", clean(label), ww, w, lipgloss.NewStyle())...)
+		switch {
+		case c.replanning && c.waiting:
+			tick = append(tick, wrap("Checking what that removes… enter goes on once it is known.", markStyle)...)
+		case c.replanning:
+			tick = append(tick, wrap("Checking what that removes…", dimStyle)...)
+		case c.optErr != "":
+			tick = append(tick, wrap(clean(c.optErr), errStyle)...)
+		}
+		keys = slices.Insert(keys, 0, helpItem{"space", "tick/untick"})
+	}
 	parts := make([]string, len(keys))
 	for i, k := range keys {
 		parts[i] = k.styled()
@@ -975,10 +988,15 @@ func hangText(lead, s string, ww, w int, st lipgloss.Style) []string {
 // checkbox is a dialog's tick box and its label; ticked, the box is drawn
 // as the warning it is.
 func checkbox(ticked bool, label string) string {
+	return checkGlyph(ticked) + " " + label
+}
+
+// checkGlyph is a dialog's tick box, drawn as checkbox draws it.
+func checkGlyph(ticked bool) string {
 	if ticked {
-		return errStyle.Bold(true).Render("[x]") + " " + label
+		return errStyle.Bold(true).Render("[x]")
 	}
-	return dimStyle.Render("[ ]") + " " + label
+	return dimStyle.Render("[ ]")
 }
 
 // baseSuffix shows the origin branch a rw repo's task branch started from
@@ -1134,8 +1152,11 @@ func (m *Model) helpLine(w int) string {
 			{"enter", "save"}, {"esc", "cancel"}}
 	case modeConfirm:
 		items = []helpItem{{"enter", "confirm"}, {"esc/n", "cancel"}}
-		if m.confirm != nil && m.confirm.tick() != "" {
+		switch {
+		case m.confirm != nil && m.confirm.tick() != "":
 			items = []helpItem{{"space", "tick/untick"}, {"enter", "confirm (box ticked)"}, {"esc/n", "cancel"}}
+		case m.confirm != nil && m.confirm.option() != "":
+			items = []helpItem{{"space", "tick/untick"}, {"enter", "confirm"}, {"esc/n", "cancel"}}
 		}
 	case modeRestart:
 		items = []helpItem{{"space", "tick/untick"}, {"enter", "force restart (box ticked)"}, {"esc/n", "cancel"}}
@@ -1314,7 +1335,7 @@ var helpSections = []helpSection{
 	{"Tasks", []helpItem{{"n", "new task"}, {"t", "rename (the title)"}, {"1-5", "status: backlog … cancelled"},
 		{"d", "done (closes, asks first)"}, {"c", "cancel (closes, asks first)"}, {"a", "add or remove repos (or ro → rw)"},
 		{"m", "edit the notes"}, {"p", "open pull requests"}, {"D", "diff in a pager"},
-		{"M", "monitor: resources; remove, prune"}}},
+		{"M", "monitor: resources; suspend, free disk, prune"}}},
 	{"Learning", []helpItem{{"L", "review learnings"}, {"l", "run atl learn (asks first)"}}},
 	{"Sessions", []helpItem{{"enter", "open (attach or pick)"}, {"s", "new session"}, {"r", "resume stopped sessions"},
 		{"S", "restart onto a new container (the image as it is now)"}, {"A", "the atelier assistant"}}},

@@ -640,7 +640,7 @@ With one task expanded (`enter`), and before any disk pass:
 
 Each key is bound once in the view. `s` and `f` act on the task, so starting and stopping a
 single container moves to `o`. On the task container, `o` and `x` point to `s`/`f` (and to `S`
-in the task list for a restart; to `S` only until `s` and `f` exist, milestones 11 and 12).
+in the task list for a restart).
 
 The dialogs are the confirm dialog (`confirmState`, internal/tui/model.go:76), whose
 `confirmPlan` interface `ReleasePlan` and the other plans implement. Its box today appears only
@@ -650,7 +650,6 @@ hold; `enter` goes on either way. This is the only change to the dialog: a plan 
 optional box.
 
 Help (`helpSections`, view.go:1249): `{"M", "monitor: resources; suspend, free disk, prune"}`
-(`remove, prune` in place of `suspend, free disk` until milestones 11 and 12).
 
 Backend (internal/tui/backend.go:19) grows `Resources`, `PlanRelease`/`Release`,
 `PlanResource`/`ResourceAction`, `PlanPrune`/`Prune` and `ResourceLogs`/`ResourceShell`.
@@ -739,7 +738,9 @@ object, "reason": "in use"}], "skipped": [{"task": "…", "reason": "…"}], "fa
 "object": object, "error": "…"}], "freed_bytes": n}`. A kept image's reason is `in use`,
 `other tags` (it lost the workspace's tags and keeps others), `tagged since` (untagged at the plan,
 tagged now) or `tag gone` (the workspace's tags were no longer on it); a failed task has `object` null,
-a failed object `task` "".
+a failed object `task` "". In `free --json`, `skipped` is always an empty list and `dry_run` always
+false; a container or volume it kept is `in use` or `not in the plan` (made after the plan the user
+confirmed).
 
 ## app layer
 

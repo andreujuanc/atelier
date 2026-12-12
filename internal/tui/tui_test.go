@@ -107,6 +107,10 @@ type fakeBackend struct {
 	// tell steps and warnings); releaseErr is its error.
 	releaseOut func(p *app.ReleasePlan, out io.Writer)
 	releaseErr error
+	// planRelease, if set, is PlanRelease's answer; else its plan is the
+	// task as f.tasks has it, at the level and with the options asked,
+	// with nothing in it. Recorded as calls.
+	planRelease func(ref string, level app.ReleaseLevel, o app.ReleaseOpts) (*app.ReleasePlan, error)
 	// resPlanErr is PlanResource's error (its plan: the objects as they
 	// are); resText and resErr ResourceAction's result. prunePlan is
 	// PlanPrune's plan (nil: nothing to do), prunePlanErr its error;
@@ -318,6 +322,19 @@ func (f *fakeBackend) ChangeStatus(ctx context.Context, p *app.StatusPlan, force
 func (f *fakeBackend) Resources(ctx context.Context, part resource.Part) (resource.Inventory, error) {
 	f.parts = append(f.parts, part)
 	return f.inv, f.invErr
+}
+
+func (f *fakeBackend) PlanRelease(ctx context.Context, ref string, level app.ReleaseLevel, o app.ReleaseOpts) (*app.ReleasePlan, error) {
+	f.rec("PlanRelease", ref, level, o)
+	if f.planRelease != nil {
+		return f.planRelease(ref, level, o)
+	}
+	for _, t := range f.tasks {
+		if t.Task.Slug == ref {
+			return &app.ReleasePlan{Task: t.Task, Level: level, Opts: o}, nil
+		}
+	}
+	return nil, fmt.Errorf("no task %q", ref)
 }
 
 func (f *fakeBackend) Release(ctx context.Context, p *app.ReleasePlan, out io.Writer) error {
