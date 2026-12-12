@@ -209,6 +209,11 @@ func (p Paths) EnsureStateDir() error { return os.MkdirAll(p.StateDir, 0o700) }
 // HookLog returns StateDir/hook.log.
 func (p Paths) HookLog() string { return filepath.Join(p.StateDir, "hook.log") }
 
+// ResourceLog returns StateDir/resource.log, where atl notes what the
+// inventory of the tasks' resources could not read and what the one-off
+// seeding of the ledgers skipped (docs/resources.md).
+func (p Paths) ResourceLog() string { return filepath.Join(p.StateDir, "resource.log") }
+
 // TmuxConf returns StateDir/tmux.conf, the config atl starts its tmux
 // server with (tmux.Client.UseConfig).
 func (p Paths) TmuxConf() string { return filepath.Join(p.StateDir, "tmux.conf") }

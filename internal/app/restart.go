@@ -529,16 +529,37 @@ func (a *App) taskActivity(ctx context.Context, t *model.Task) ([]string, error)
 	return out, nil
 }
 
+// containerClose is how closeSessions closes the task's container.
+type containerClose int
+
+const (
+	// removeContainer: docker rm -f, as a restart and a release at
+	// ReleaseDocker do (stopSessions).
+	removeContainer containerClose = iota
+	// stopContainer: docker stop of a running container, which is kept,
+	// as a release at ReleaseRuntime or ReleaseContainers does.
+	stopContainer
+)
+
 // stopSessions closes the live sessions of t for a restart, a move to
-// backlog or a close, and returns their ids: the task's container goes
-// first, if the task may have one (onDocker) and has it (docker rm -f:
-// what runs in it ends at once, and no Claude in there gets to report its
-// end, which would make the session ended rather than stopped); then the
-// sessions' windows are killed and the sessions marked stopped. A
-// container that has the task container's name but is not atl's own
-// (sandbox.Agent) stops it all, before anything is closed. On a failure
-// what was closed is resumed and the error says so.
+// backlog or a close, and returns their ids: closeSessions, the task's
+// container removed (docker rm -f).
 func (a *App) stopSessions(ctx context.Context, t *model.Task) ([]int64, error) {
+	return a.closeSessions(ctx, t, removeContainer)
+}
+
+// closeSessions closes the live sessions of t for a restart or a release,
+// and returns their ids: the task's container is closed first, as how
+// says, if the task may have one (onDocker) and has it. Either way what
+// runs in it ends: docker rm -f ends it at once, and docker stop ends the
+// container's init and with it every process in it, each docker exec'd
+// agent included. No Claude in there gets to report its end, which would
+// make the session ended rather than stopped. Then the sessions' windows
+// are killed and the sessions marked stopped. A container that has the
+// task container's name but is not atl's own (sandbox.Agent) stops it
+// all, before anything is closed. On a failure what was closed is resumed
+// and the error says so.
+func (a *App) closeSessions(ctx context.Context, t *model.Task, how containerClose) ([]int64, error) {
 	live, err := a.liveSessions(ctx, t)
 	if err != nil {
 		return nil, fmt.Errorf("task %s: find its running sessions: %w", t.Slug, err)
@@ -547,13 +568,23 @@ func (a *App) stopSessions(ctx context.Context, t *model.Task) ([]int64, error) 
 	if a.onDocker(t) {
 		c, err = a.agentContainer(ctx, t)
 	}
+	verb := "remove"
+	if how == stopContainer {
+		verb = "stop"
+	}
 	if err == nil && c != nil {
-		if _, err = a.docker()(ctx, "rm", "-f", c.ID); sandbox.IsNoSuch(err) {
+		switch {
+		case how == removeContainer:
+			_, err = a.docker()(ctx, "rm", "-f", c.ID)
+		case c.Running:
+			_, err = a.docker()(ctx, "stop", c.ID)
+		}
+		if sandbox.IsNoSuch(err) {
 			err = nil
 		}
 	}
 	if err != nil {
-		return nil, fmt.Errorf("task %s: remove its container: %w", t.Slug, err)
+		return nil, fmt.Errorf("task %s: %s its container: %w", t.Slug, verb, err)
 	}
 	bg := context.WithoutCancel(ctx)
 	var ids []int64

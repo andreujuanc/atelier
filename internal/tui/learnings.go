@@ -754,13 +754,16 @@ func (m *Model) learnDone(msg execDoneMsg) tea.Cmd {
 // cost, the new proposals) can be read before the TUI comes back. What it
 // writes to stderr is also kept (its tail) for the status line. The
 // Harnesses screen runs its atl commands the same way (what names the
-// command; "": atl learn).
+// command; "": atl learn), and the monitor view atl res logs and shell
+// (prompt: what the line after them says, given how the command ended; ""
+// goes back at once).
 type learnExec struct {
 	cmd    *exec.Cmd
 	what   string
 	stderr io.Writer
 	in     io.Reader
 	out    io.Writer
+	prompt func(err error) string
 }
 
 func (c *learnExec) SetStdin(r io.Reader) {
@@ -801,11 +804,17 @@ func (c *learnExec) Run() error {
 		if name == "" {
 			name = "atl learn"
 		}
-		what := name + " finished"
+		what := name + " finished."
 		if err != nil {
-			what = name + " failed (" + err.Error() + ")"
+			what = name + " failed (" + err.Error() + ")."
 		}
-		fmt.Fprintf(c.out, "\n%s. Press enter to go back to atelier. ", what)
+		if c.prompt != nil {
+			what = c.prompt(err)
+		}
+		if what == "" {
+			return err
+		}
+		fmt.Fprintf(c.out, "\n%s Press enter to go back to atelier. ", what)
 		readLine(c.in)
 	}
 	return err

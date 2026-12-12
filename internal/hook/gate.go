@@ -233,6 +233,37 @@ func (s *TaskServer) OnSessionEnd(f func(session int64)) { s.d.ended = f }
 // sandbox.Gate.ROMounts), which its sessions' start context names.
 func (s *TaskServer) SetROMounts(paths []string) { s.d.roMounts = paths }
 
+// ledgerTimeout bounds RecordLedger's writes.
+const ledgerTimeout = 2 * time.Second
+
+// RecordLedger records ev in the ledger (docs/resources.md) as its own
+// task's: an event names no task. It is the gate's sandbox.Gate.Ledger. A
+// used event records its image, if the gate resolved one, and each of its
+// volumes.
+func (s *TaskServer) RecordLedger(ev sandbox.LedgerEvent) error {
+	ctx, cancel := context.WithTimeout(context.Background(), ledgerTimeout)
+	defer cancel()
+	var kind string
+	switch ev.Kind {
+	case sandbox.LedgerPulled:
+		kind = store.LedgerPulled
+	case sandbox.LedgerUsed:
+		kind = store.LedgerUsed
+	default:
+		return fmt.Errorf("ledger: unknown kind %q", ev.Kind)
+	}
+	var errs []error
+	if ev.ImageID != "" || ev.Ref != "" {
+		errs = append(errs, s.d.st.RecordImage(ctx, store.ImageUse{TaskID: s.d.scope, ImageID: ev.ImageID, Ref: ev.Ref, Kind: kind, At: ev.At}))
+	}
+	if kind == store.LedgerUsed {
+		for _, name := range ev.Volumes {
+			errs = append(errs, s.d.st.RecordVolume(ctx, store.VolumeUse{TaskID: s.d.scope, Name: name, ContainerID: ev.ContainerID, At: ev.At}))
+		}
+	}
+	return errors.Join(errs...)
+}
+
 // Gone reports whether the server's task no longer exists (as the id and
 // slug it was opened for).
 func (s *TaskServer) Gone(ctx context.Context) (bool, error) {

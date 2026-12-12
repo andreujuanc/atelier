@@ -1,0 +1,300 @@
+#!/usr/bin/env bash
+# Stub `docker` for test/e2e.sh's resource steps (atl res, atl suspend). Like
+# test/stubs/antigravity it lives outside test/stubs, so that it is not on
+# the e2e's PATH: put this directory on PATH for the commands that should
+# reach it. Its daemon is the directory $E2E_DOCKER, which the test fills:
+# containers/<full ID> and images/<64 hex digits>, each a file of shell
+# assignments (a container: name, state, label, sandbox, image, ref, size;
+# an image: tags, label, sandbox, size; label is the one atl label the
+# object carries, sandbox its value). It has no networks and no volumes.
+# It answers the docker calls atl makes in those steps from that state, and
+# changes it as docker would; any other call fails, so that it shows. Each
+# argv goes to $E2E_DOCKER/calls, a line each: [arg][arg]...
+set -euo pipefail
+
+daemon="${E2E_DOCKER:?E2E_DOCKER is not set}"
+mkdir -p "$daemon/containers" "$daemon/images"
+{
+	printf '[%s]' "$@"
+	printf '\n'
+} >>"$daemon/calls"
+
+die() {
+	echo "$*" >&2
+	exit 1
+}
+unsupported() { die "docker stub: unsupported call: $*"; }
+
+# The object loaded last (load_container, load_image).
+id="" name="" cstate="" label="" sandbox="" image="" ref="" size=0 tags=""
+
+# load_container FILE / load_image FILE read an object's assignments.
+load_container() {
+	name="" label="" sandbox="" image="" ref="" size=0 tags=""
+	local state="" # the file's word for cstate
+	# shellcheck disable=SC1090
+	source "$1"
+	cstate="$state"
+	id="$(basename "$1")"
+}
+load_image() {
+	name="" cstate="" label="" sandbox="" image="" ref="" size=0 tags=""
+	# shellcheck disable=SC1090
+	source "$1"
+	id="sha256:$(basename "$1")"
+}
+
+# labels_json is the JSON of the loaded object's labels; null when none.
+labels_json() {
+	if [[ -n $label ]]; then printf '{"%s":"%s"}' "$label" "$sandbox"; else printf 'null'; fi
+}
+
+# label_value KEY is the loaded object's value of label KEY, "" if none.
+label_value() { if [[ $label == "$1" ]]; then printf '%s' "$sandbox"; fi; }
+
+# matches FILTER: the loaded object passes --filter FILTER (label=K[=V]).
+matches() {
+	local f="$1"
+	[[ -n $f ]] || return 0
+	[[ $f == label=* ]] || unsupported "--filter $f"
+	f="${f#label=}"
+	if [[ $f == *=* ]]; then
+		[[ $label == "${f%%=*}" && $sandbox == "${f#*=}" ]]
+	else
+		[[ $label == "$f" ]]
+	fi
+}
+
+# fill FORMAT prints the --format template FORMAT with the fields atl asks
+# for filled in from the loaded object (an image's repository and tag from
+# $ref).
+fill() {
+	local out="$1" running=false l
+	[[ $cstate == running ]] && running=true
+	out="${out//'{{.ID}}'/$id}"
+	out="${out//'{{.Id}}'/$id}"
+	out="${out//'{{.Names}}'/$name}"
+	out="${out//'{{.State}}'/$cstate}"
+	out="${out//'{{.State.Running}}'/$running}"
+	out="${out//'{{.Image}}'/$image}"
+	out="${out//'{{.SizeRw}}'/$size}"
+	out="${out//'{{.Repository}}'/${ref%:*}}"
+	out="${out//'{{.Tag}}'/${ref##*:}}"
+	out="${out//'{{json .Config.Labels}}'/$(labels_json)}"
+	for l in atelier.task atelier.agent; do
+		out="${out//"{{.Label \"$l\"}}"/$(label_value "$l")}"
+	done
+	[[ $out != *'{{'* ]] || unsupported "--format $1"
+	printf '%s\n' "$out"
+}
+
+container_json() {
+	local running=false
+	[[ $cstate == running ]] && running=true
+	printf '{"Id":"%s","Name":"/%s","Image":"%s","Created":"2026-12-01T10:00:00Z","State":{"Status":"%s","Running":%s},"Config":{"Image":"%s","Labels":%s},"Mounts":[]}\n' \
+		"$id" "$name" "$image" "$cstate" "$running" "$ref" "$(labels_json)"
+}
+
+image_json() {
+	local t list=""
+	for t in $tags; do list+="${list:+,}\"$t\""; done
+	printf '{"Id":"%s","RepoTags":[%s],"Created":"2026-11-01T10:00:00Z","Size":%s,"Config":{"Labels":%s}}\n' \
+		"$id" "$list" "$size" "$(labels_json)"
+}
+
+# find_container REF / find_image REF print the file of the object docker
+# takes REF for, and load it: a container by its full ID or name; an image
+# by its ID (with or without sha256:) or a tag (:latest when REF has none).
+find_container() {
+	local f
+	for f in "$daemon"/containers/*; do
+		[[ -e $f ]] || continue
+		load_container "$f"
+		if [[ $1 == "$id" || $1 == "$name" ]]; then
+			printf '%s' "$f"
+			return
+		fi
+	done
+	return 1
+}
+find_image() {
+	local f t r
+	r="$(tagged "$1")"
+	for f in "$daemon"/images/*; do
+		[[ -e $f ]] || continue
+		load_image "$f"
+		if [[ $1 == "$id" || "sha256:$1" == "$id" ]]; then
+			printf '%s' "$f"
+			return
+		fi
+		for t in $tags; do
+			if [[ $t == "$r" ]]; then
+				printf '%s' "$f"
+				return
+			fi
+		done
+	done
+	return 1
+}
+
+# tagged REF is image REF with :latest when it has no tag.
+tagged() {
+	local r="$1"
+	if [[ $r != sha256:* && ${r##*/} != *:* ]]; then r="$r:latest"; fi
+	printf '%s' "$r"
+}
+
+# set_line FILE KEY VALUE sets the assignment KEY in an object's file.
+set_line() {
+	local tmp
+	tmp="$(mktemp "$daemon/.tmp.XXXXXX")"
+	grep -v "^$2=" "$1" >"$tmp" || true
+	printf '%s=%q\n' "$2" "$3" >>"$tmp"
+	mv "$tmp" "$1"
+}
+
+# The command (two words for a management command), then its flags.
+cmd="${1:-}"
+shift || true
+case "$cmd" in
+container | image | network | volume | system)
+	cmd="$cmd ${1:-}"
+	shift || true
+	;;
+esac
+all=false quiet=false filter="" format="" kind="" args=()
+while [[ $# -gt 0 ]]; do
+	case "$1" in
+	-a | --all) all=true ;;
+	-q | --quiet) quiet=true ;;
+	-aq | -qa) all=true quiet=true ;;
+	--no-trunc | --no-stream | -s | --size) ;;
+	--filter)
+		[[ -z $filter ]] || unsupported "two filters"
+		filter="$2"
+		shift
+		;;
+	--format)
+		format="$2"
+		shift
+		;;
+	--type)
+		kind="$2"
+		shift
+		;;
+	*) args+=("$1") ;; # rm's -f and -v too
+	esac
+	shift
+done
+
+case "$cmd" in
+version) echo "27.0.0" ;;
+info) echo "4 8589934592" ;; # {{.NCPU}} {{.MemTotal}}: the one format atl asks for
+ps)
+	for f in "$daemon"/containers/*; do
+		[[ -e $f ]] || continue
+		load_container "$f"
+		[[ $all == true || $cstate == running ]] || continue
+		matches "$filter" || continue
+		if [[ $quiet == true ]]; then echo "$id"; else fill "$format"; fi
+	done
+	;;
+inspect | "container inspect")
+	[[ -z $kind || $kind == container ]] || unsupported "inspect --type $kind"
+	for r in "${args[@]}"; do
+		f="$(find_container "$r")" || die "Error: No such container: $r"
+		load_container "$f"
+		if [[ $format == '{{json .}}' ]]; then container_json; else fill "$format"; fi
+	done
+	;;
+"image ls")
+	for f in "$daemon"/images/*; do
+		[[ -e $f ]] || continue
+		load_image "$f"
+		matches "$filter" || continue
+		if [[ $quiet == true ]]; then
+			echo "$id"
+			continue
+		fi
+		# shellcheck disable=SC2086 # a tag per word
+		set -- $tags
+		[[ $# -gt 0 ]] || set -- "<none>:<none>"
+		for ref in "$@"; do fill "$format"; done
+	done
+	;;
+"image inspect")
+	for r in "${args[@]}"; do
+		f="$(find_image "$r")" || die "Error: No such image: $r"
+		load_image "$f"
+		if [[ $format == '{{json .}}' ]]; then image_json; else fill "$format"; fi
+	done
+	;;
+"image rm")
+	# Untags; the image goes with its last tag, unless a container uses it.
+	for r in "${args[@]}"; do
+		[[ $r != -* ]] || unsupported "image rm $r"
+		f="$(find_image "$r")" || die "Error response from daemon: No such image: $r"
+		load_image "$f"
+		full="$(tagged "$r")" left=""
+		for t in $tags; do [[ $t == "$full" ]] || left+="${left:+ }$t"; done
+		if [[ -n $left ]]; then
+			set_line "$f" tags "$left"
+			echo "Untagged: $full"
+			continue
+		fi
+		if users="$(grep -lx "image=$id" "$daemon"/containers/* 2>/dev/null)"; then
+			user="$(basename "$(head -n1 <<<"$users")")"
+			die "Error response from daemon: conflict: unable to remove repository reference \"$r\" (must force) - container ${user:0:12} is using its referenced image ${id:7:12}"
+		fi
+		[[ $full == sha256:* ]] || echo "Untagged: $full"
+		echo "Deleted: $id"
+		rm -f "$f"
+	done
+	;;
+"network ls" | "volume ls") ;; # none
+"network inspect") die "Error: No such network: ${args[0]:-}" ;;
+"volume inspect") die "Error: No such volume: ${args[0]:-}" ;;
+stats)
+	[[ $format == '{{json .}}' ]] || unsupported "stats --format $format"
+	for r in "${args[@]}"; do
+		f="$(find_container "$r")" || die "Error response from daemon: No such container: $r"
+		load_container "$f"
+		printf '{"ID":"%s","Name":"%s","CPUPerc":"2.50%%","MemUsage":"100MiB / 7.5GiB","PIDs":"4"}\n' "$id" "$name"
+	done
+	;;
+exec)
+	# What runs in a task container (sandbox.ActivityArgs): its init and
+	# sleep only, which atl leaves out.
+	f="$(find_container "${args[0]:-}")" || die "Error response from daemon: No such container: ${args[0]:-}"
+	load_container "$f"
+	[[ $cstate == running ]] || die "Error response from daemon: container $id is not running"
+	printf '1\t0\t\t/sbin/docker-init -- sleep infinity\n7\t1\t\tsleep infinity\n'
+	;;
+stop | start)
+	for r in "${args[@]}"; do
+		f="$(find_container "$r")" || die "Error response from daemon: No such container: $r"
+		if [[ $cmd == stop ]]; then set_line "$f" state exited; else set_line "$f" state running; fi
+		echo "$r"
+	done
+	;;
+rm)
+	force=false
+	for r in "${args[@]}"; do
+		case "$r" in
+		-f) force=true ;;
+		-v) ;;
+		-*) unsupported "rm $r" ;;
+		*)
+			f="$(find_container "$r")" || die "Error response from daemon: No such container: $r"
+			load_container "$f"
+			if [[ $cstate == running && $force != true ]]; then
+				die "Error response from daemon: cannot remove container \"/$name\": container is running: stop the container before removing or force remove"
+			fi
+			rm -f "$f"
+			echo "$r"
+			;;
+		esac
+	done
+	;;
+*) unsupported "$cmd ${args[*]:-}" ;;
+esac

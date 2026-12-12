@@ -238,6 +238,38 @@ CREATE INDEX tasks_status ON tasks(status);`,
 	// v17, which added a table port_holds that nothing here reads: a
 	// database of it opens as current, the table left unused.
 	`DROP TABLE IF EXISTS port_holds;`,
+	// v18: the ledger (docs/resources.md). image_ledger: which task pulled or
+	// ran which image, as its gate saw it, or as the one-off seeding found it
+	// on containers (seeded = 1). image_id: full ID, '' when unresolved. ref:
+	// the reference the task named, normalised, '' for a container made from an
+	// ID. One row per (task, image, ref, kind): later events only move at.
+	// volume_ledger: the volumes (Type volume) mounted by containers a task
+	// created, so an anonymous one stays the task's after its container is
+	// gone. ledger_seed: one row once seeding has finished in this workspace;
+	// no row, not yet.
+	`CREATE TABLE image_ledger (
+  task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  image_id TEXT NOT NULL DEFAULT '',
+  ref TEXT NOT NULL DEFAULT '',
+  kind TEXT NOT NULL CHECK (kind IN ('pulled','used')),
+  seeded INTEGER NOT NULL DEFAULT 0,
+  at INTEGER NOT NULL,
+  PRIMARY KEY (task_id, image_id, ref, kind)
+);
+CREATE INDEX image_ledger_image ON image_ledger(image_id);
+CREATE TABLE volume_ledger (
+  task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  container_id TEXT NOT NULL DEFAULT '',
+  seeded INTEGER NOT NULL DEFAULT 0,
+  at INTEGER NOT NULL,
+  PRIMARY KEY (task_id, name)
+);
+CREATE INDEX volume_ledger_name ON volume_ledger(name);
+CREATE TABLE ledger_seed (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  done_at INTEGER NOT NULL
+);`,
 }
 
 // maxSessionTranscripts caps the session_transcripts rows of one session

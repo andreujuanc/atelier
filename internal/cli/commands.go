@@ -25,7 +25,6 @@ import (
 	"github.com/andreujuanc/atelier/internal/harness"
 	"github.com/andreujuanc/atelier/internal/hook"
 	"github.com/andreujuanc/atelier/internal/model"
-	"github.com/andreujuanc/atelier/internal/project"
 	"github.com/andreujuanc/atelier/internal/sandbox"
 	"github.com/andreujuanc/atelier/internal/textutil"
 	"github.com/andreujuanc/atelier/internal/tmux"
@@ -1017,8 +1016,9 @@ func (c *cli) taskGate(ctx context.Context, p config.Paths, slug string, taskID 
 		Verbose:    os.Getenv("ATL_GATE_DEBUG") != "",
 		Ident:      sandbox.Ident(taskID, bin, roMounts),
 		ROMounts:   roMounts,
-		Reserved:   reservedImages(p, os.Getenv("ATL_SANDBOX_IMAGE"), os.Getenv("ATL_BOX_IMAGE")),
+		Reserved:   app.ReservedImages(p, os.Getenv("ATL_SANDBOX_IMAGE"), os.Getenv("ATL_BOX_IMAGE")),
 		Registries: registries(p, workspace.UserEnv(sandbox.RegistriesVar)),
+		Ledger:     ts.RecordLedger, // the images it pulls and runs, its volumes: as the task's
 	}
 	ts.SetROMounts(roMounts)
 	// A session ended (its agent exits): what it left running in the
@@ -1054,40 +1054,6 @@ func (c *cli) taskGate(ctx context.Context, p config.Paths, slug string, taskID 
 	tc, session := tmux.New(), tmux.SessionName(slug)
 	ctl.Copy = func(ctx context.Context, text []byte) error { return tc.Copy(ctx, session, text) }
 	return sandbox.Serve(ctx, g, ctl, runDir)
-}
-
-// reservedImages is a task gate's sandbox.Gate.Reserved: the image names
-// atl runs its own containers from, besides the default task image, every
-// workspace's own (sandbox.WorkspaceImageName) and the box image. The task image and box image the gate was started with (its
-// environment is atl's, the workspace applied) are fixed; the workspace's
-// sandbox.image and every project's image are read again on each call, so
-// a name the user sets while the gate runs is reserved at once. A file
-// that cannot be read is an error: the gate then refuses.
-func reservedImages(p config.Paths, startImages ...string) func() ([]string, error) {
-	return func() ([]string, error) {
-		names := append([]string(nil), startImages...)
-		if p.Workspace != "" {
-			c, err := workspace.ReadConfig(p.Workspace)
-			if err != nil {
-				return nil, err
-			}
-			if c.Sandbox != nil {
-				names = append(names, c.Sandbox.Image)
-			}
-		}
-		projects, err := project.List(p)
-		if err != nil {
-			return nil, err
-		}
-		for _, n := range projects {
-			pr, err := project.Load(p, n)
-			if err != nil {
-				return nil, err
-			}
-			names = append(names, pr.Image)
-		}
-		return names, nil
-	}
 }
 
 // registries is a task gate's sandbox.Gate.Registries: the registries

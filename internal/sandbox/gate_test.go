@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net"
 	"net/http"
 	"net/netip"
@@ -46,6 +47,14 @@ type daemon struct {
 	attached []net.Conn
 	// onBuild are the ONBUILD triggers of images, by ID.
 	onBuild map[string][]string
+	// created are the inspect fields (Image, Config.Image, Mounts) of the
+	// containers created through the daemon, by ID; pulls and creates
+	// count what was pulled and created, for new IDs.
+	created        map[string]map[string]any
+	pulls, creates int
+	// pullHold, if set, holds a pull after its first progress line until
+	// it is closed; imageHold an image inspect.
+	pullHold, imageHold chan struct{}
 }
 
 type object struct {
@@ -116,6 +125,16 @@ func (d *daemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	if p := versionPrefix.ReplaceAllString(r.URL.Path, ""); r.Method == "GET" && strings.HasPrefix(p, "/images/") && strings.HasSuffix(p, "/json") {
 		// An image inspect: by name as dockerd reads it.
+		d.mu.Lock()
+		hold := d.imageHold
+		d.mu.Unlock()
+		if hold != nil {
+			select {
+			case <-hold:
+			case <-r.Context().Done():
+				return
+			}
+		}
 		if o := d.findImage(strings.TrimSuffix(strings.TrimPrefix(p, "/images/"), "/json")); o != nil {
 			json.NewEncoder(w).Encode(map[string]any{"Id": o.id, "Config": map[string]any{"Labels": o.labels, "OnBuild": d.triggers(o.id)}})
 		} else {
@@ -151,6 +170,15 @@ func (d *daemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if obj.kind == "containers" {
 			out["Name"] = "/" + obj.name
+			d.mu.Lock()
+			for k, v := range d.created[obj.id] {
+				if k == "Config.Image" {
+					out["Config"].(map[string]any)["Image"] = v
+				} else {
+					out[k] = v
+				}
+			}
+			d.mu.Unlock()
 		}
 		if obj.kind == "networks" {
 			out["Containers"] = map[string]any{"c1": map[string]any{"Name": "agent"}, "c2": map[string]any{"Name": "db"}}
@@ -201,12 +229,131 @@ func (d *daemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"Connection: Upgrade\r\nUpgrade: tcp\r\n\r\n")
 	case r.Method == "GET" && len(parts) == 1 && parts[0] == "version":
 		io.WriteString(w, `{"Os":"linux","Arch":"amd64"}`)
+	case r.Method == "POST" && len(parts) == 2 && parts[0] == "images" && parts[1] == "create":
+		d.pull(w, r)
+	case r.Method == "POST" && len(parts) == 2 && parts[0] == "containers" && parts[1] == "create":
+		d.create(w, body)
 	case r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/create"):
 		w.WriteHeader(http.StatusCreated)
 		io.WriteString(w, `{"Id":"new1"}`)
 	default:
 		io.WriteString(w, `{}`)
 	}
+}
+
+// pull answers an image pull as dockerd does: 200 and a stream of progress
+// lines, an error in the stream for a pull that fails under way ("broken"
+// in the name, even of an image the daemon has), 404 before the stream for
+// an image the registry does not have ("missing" in the name). A pull of
+// an image the daemon does not have makes one.
+func (d *daemon) pull(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	name := q.Get("fromImage")
+	if tag := q.Get("tag"); tag != "" {
+		if strings.HasPrefix(tag, "sha256:") {
+			name += "@" + tag
+		} else {
+			name += ":" + tag
+		}
+	}
+	if strings.Contains(name, "missing") {
+		w.WriteHeader(http.StatusNotFound)
+		io.WriteString(w, `{"message":"manifest unknown"}`)
+		return
+	}
+	io.WriteString(w, `{"status":"Pulling from `+name+`"}`+"\n")
+	w.(http.Flusher).Flush()
+	d.mu.Lock()
+	hold := d.pullHold
+	d.mu.Unlock()
+	if hold != nil {
+		select {
+		case <-hold:
+		case <-r.Context().Done():
+			return
+		}
+	}
+	if strings.Contains(name, "broken") {
+		// The error key split between two writes, as a stream may cut it.
+		io.WriteString(w, `{"errorDe`)
+		w.(http.Flusher).Flush()
+		io.WriteString(w, `tail":{"message":"unexpected EOF"}}`+"\n")
+		return
+	}
+	if d.findImage(name) == nil {
+		d.mu.Lock()
+		d.pulls++
+		d.objects = append(d.objects, &object{"images", fmt.Sprintf("sha256:p%d", d.pulls), name, map[string]string{}})
+		d.mu.Unlock()
+	}
+	io.WriteString(w, `{"status":"Downloaded newer image for `+name+`"}`+"\n")
+}
+
+// create answers a container create as dockerd does: the new container's
+// ID, which its inspect then knows with its image (by name or ID prefix;
+// "missing:1" is none, a 404) and its mounts: a bind, or a volume (named,
+// or anonymous: a Mounts volume without a Source, or one of Volumes).
+func (d *daemon) create(w http.ResponseWriter, body []byte) {
+	var c struct {
+		Image      string
+		Labels     map[string]string
+		Volumes    map[string]any
+		HostConfig struct {
+			Binds  []string
+			Mounts []struct{ Type, Source, Target string }
+		}
+	}
+	json.Unmarshal(body, &c)
+	if c.Image == "missing:1" {
+		w.WriteHeader(http.StatusNotFound)
+		io.WriteString(w, `{"message":"No such image: missing:1"}`)
+		return
+	}
+	imageID := ""
+	if o := d.findImage(c.Image); o != nil {
+		imageID = o.id
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, o := range d.objects {
+		if p := strings.TrimPrefix(c.Image, "sha256:"); imageID == "" && p != "" && o.kind == "images" && strings.HasPrefix(strings.TrimPrefix(o.id, "sha256:"), p) {
+			imageID = o.id
+		}
+	}
+	d.creates++
+	id := fmt.Sprintf("c%063d", d.creates)
+	var mounts []any
+	anon := func(dst string) {
+		mounts = append(mounts, map[string]any{"Type": "volume", "Name": fmt.Sprintf("anon%d-%d", d.creates, len(mounts)), "Destination": dst})
+	}
+	for _, b := range c.HostConfig.Binds {
+		src, dst, _ := strings.Cut(b, ":")
+		if strings.HasPrefix(src, "/") {
+			mounts = append(mounts, map[string]any{"Type": "bind", "Source": src, "Destination": dst})
+		} else {
+			mounts = append(mounts, map[string]any{"Type": "volume", "Name": src, "Destination": dst})
+		}
+	}
+	for _, m := range c.HostConfig.Mounts {
+		switch {
+		case m.Type == "volume" && m.Source == "":
+			anon(m.Target)
+		case m.Type == "volume":
+			mounts = append(mounts, map[string]any{"Type": "volume", "Name": m.Source, "Destination": m.Target})
+		default:
+			mounts = append(mounts, map[string]any{"Type": m.Type, "Source": m.Source, "Destination": m.Target})
+		}
+	}
+	for _, dst := range slices.Sorted(maps.Keys(c.Volumes)) {
+		anon(dst)
+	}
+	d.objects = append(d.objects, &object{"containers", id, fmt.Sprintf("created%d", d.creates), c.Labels})
+	if d.created == nil {
+		d.created = map[string]map[string]any{}
+	}
+	d.created[id] = map[string]any{"Image": imageID, "Config.Image": c.Image, "Mounts": mounts}
+	w.WriteHeader(http.StatusCreated)
+	fmt.Fprintf(w, `{"Id":%q,"Warnings":[]}`, id)
 }
 
 // noteMissingVolumes records the volumes a container create names (in
@@ -345,7 +492,7 @@ func newGateWith(t *testing.T, setup func(*Gate)) *gateClient {
 	}
 	srv := &http.Server{Handler: g}
 	go srv.Serve(l)
-	t.Cleanup(func() { srv.Close() })
+	t.Cleanup(func() { srv.Close(); g.stopLedger() })
 	client := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "unix", sock)
 	}}}
@@ -369,7 +516,11 @@ func (c *gateClient) do(method, uri, body string) (int, string) {
 }
 
 func TestGateRefusesHostReachingContainers(t *testing.T) {
-	c := newGate(t)
+	eachLedger(t, gateRefusesHostReachingContainers)
+}
+
+func gateRefusesHostReachingContainers(t *testing.T, ledger func(*Gate)) {
+	c := newGateWith(t, ledger)
 	outside := t.TempDir()
 	if err := os.Symlink("/", filepath.Join(c.root, "rootlink")); err != nil {
 		t.Fatal(err)
@@ -455,8 +606,10 @@ func TestGateRefusesHostReachingContainers(t *testing.T) {
 	}
 }
 
-func TestGateForwardsTaskContainers(t *testing.T) {
-	c := newGate(t)
+func TestGateForwardsTaskContainers(t *testing.T) { eachLedger(t, gateForwardsTaskContainers) }
+
+func gateForwardsTaskContainers(t *testing.T, ledger func(*Gate)) {
+	c := newGateWith(t, ledger)
 	work := filepath.Join(c.root, "repo")
 	if err := os.Mkdir(work, 0o755); err != nil {
 		t.Fatal(err)
@@ -1359,9 +1512,11 @@ func TestGateKeysInAnyCase(t *testing.T) {
 // --platform: the builder would store FROM images under their names); and
 // every image a task builds carries its label. The other endpoints that
 // name images (tag, import, load, commit) stay refused.
-func TestGateImageNames(t *testing.T) {
+func TestGateImageNames(t *testing.T) { eachLedger(t, gateImageNames) }
+
+func gateImageNames(t *testing.T, ledger func(*Gate)) {
 	reserved := []string{"ghcr.io/you/alpha-dev:2", ""}
-	c := newGateWith(t, func(g *Gate) { g.Reserved = func() ([]string, error) { return reserved, nil } })
+	c := newGateWith(t, func(g *Gate) { ledger(g); g.Reserved = func() ([]string, error) { return reserved, nil } })
 	for _, uri := range []string{
 		"/build?t=atelier-task",
 		"/build?t=ok-name&t=atelier-task:latest",

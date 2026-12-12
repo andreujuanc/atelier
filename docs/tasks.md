@@ -105,6 +105,25 @@ nothing changes and `atl status` exits 1. The TUI asks in a dialog (`enter` conf
 declines); the change then runs in the background, its steps and warnings, then how it
 ended, shown in the task's details pane, and the task takes no other change meanwhile.
 
+## Suspending and freeing disk
+
+A task you will not work on for a while (any but a closed one) can give back what it holds
+and keep its status ([resources.md](resources.md)):
+
+- `atl suspend <task> [--yes]` (monitor `M`, then `s`) ends its sessions (resumable) and stops
+  its container and the containers it created (kept). Its volumes, worktrees and images stay,
+  and its tmux session is not killed: your other windows in it stay.
+- `atl res free <task> [--volumes] [--yes]` (monitor `f`) suspends it if anything runs, then
+  removes its containers (what was installed in them goes). `--volumes` (in the TUI, the
+  dialog's box) also removes its volumes, with their data.
+
+Both ask as a move to backlog does: when something runs, listing what ending it loses (`free`
+also when it removes something); off a terminal they need `--yes`. `atl resume <task>` (TUI
+`r`) brings the sessions back: in the same container after a suspend, in a new one from the
+image after a free. Moving to backlog does more: it also removes the volumes, networks and
+built images and kills the task's tmux session. The TUI shows `suspended` or `freed` in the
+task's Resources line.
+
 ## Closing
 
 A close shows the sessions it ends, that it removes the task's Docker containers, volumes,

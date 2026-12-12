@@ -12,6 +12,7 @@ import (
 	"github.com/andreujuanc/atelier/internal/learn"
 	"github.com/andreujuanc/atelier/internal/model"
 	"github.com/andreujuanc/atelier/internal/project"
+	"github.com/andreujuanc/atelier/internal/resource"
 	"github.com/andreujuanc/atelier/internal/store"
 )
 
@@ -125,6 +126,37 @@ type Backend interface {
 	// SetHarnessSettings replaces them (app.SetHarnessSettings, as atl
 	// harness config): refused when atl would not apply them.
 	SetHarnessSettings(ctx context.Context, n harness.Name, s harness.Settings) error
+
+	// Resources refreshes part of the workspace's resource inventory, which
+	// the App keeps between calls, and returns it with what could not be
+	// read (app.Resources). It only reads. The scan chain asks for
+	// resource.PartObjects only: the disk is measured on demand, by the
+	// monitor view.
+	Resources(ctx context.Context, part resource.Part) (resource.Inventory, error)
+	// PlanResource finds what op does to objects of the inventory
+	// (app.PlanResource), from a scan made now; it changes nothing.
+	// ResourceAction carries the plan out (app.ResourceAction): a line
+	// per object, and the errors of those that failed.
+	PlanResource(ctx context.Context, op app.ResourceOp, objs []resource.Object) (*app.ResourcePlan, error)
+	ResourceAction(ctx context.Context, p *app.ResourcePlan) (string, error)
+	// PlanPrune finds what a prune does now (app.PlanPrune); it changes
+	// nothing. Prune carries the plan out (app.Prune): what it did, with
+	// its failures joined in the error.
+	PlanPrune(ctx context.Context) (*app.PrunePlan, error)
+	Prune(ctx context.Context, p *app.PrunePlan) (*app.PruneResult, error)
+	// ResourceLogs and ResourceShell are the docker commands atl res logs
+	// and atl res shell run for a container of the inventory
+	// (app.ResourceLogs, app.ResourceShell), which the monitor view runs
+	// on the terminal; they change nothing.
+	ResourceLogs(ctx context.Context, ref string, follow bool, tail int) ([]string, error)
+	ResourceShell(ctx context.Context, ref string, root bool) ([]string, error)
+	// PlanRelease finds what releasing the task's resources at level does
+	// (app.PlanRelease: s suspends, f frees the disk); it changes nothing.
+	PlanRelease(ctx context.Context, ref string, level app.ReleaseLevel, o app.ReleaseOpts) (*app.ReleasePlan, error)
+	// Release carries out a confirmed release plan (app.Release), telling
+	// its steps and warnings to out (app.WithOut), shown in the task's
+	// panel as a status change's are.
+	Release(ctx context.Context, p *app.ReleasePlan, out io.Writer) error
 }
 
 // appBackend adapts *app.App to Backend.
@@ -143,6 +175,18 @@ func (b appBackend) TaskDir(slug string) string { return b.Paths.TaskDir(slug) }
 
 func (b appBackend) ChangeStatus(ctx context.Context, p *app.StatusPlan, force bool, out io.Writer) error {
 	return b.App.ChangeStatus(app.WithOut(ctx, out), p, force)
+}
+
+func (b appBackend) PlanRelease(ctx context.Context, ref string, level app.ReleaseLevel, o app.ReleaseOpts) (*app.ReleasePlan, error) {
+	t, err := b.Store.ResolveTask(ctx, ref)
+	if err != nil {
+		return nil, err
+	}
+	return b.App.PlanRelease(ctx, t, level, o)
+}
+
+func (b appBackend) Release(ctx context.Context, p *app.ReleasePlan, out io.Writer) error {
+	return b.App.Release(app.WithOut(ctx, out), p)
 }
 
 func (b appBackend) SetupStatus(ctx context.Context) (app.SetupStatus, error) {

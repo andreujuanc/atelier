@@ -15,6 +15,7 @@ import (
 
 	"github.com/andreujuanc/atelier/internal/app"
 	"github.com/andreujuanc/atelier/internal/model"
+	"github.com/andreujuanc/atelier/internal/resource"
 	"github.com/andreujuanc/atelier/internal/textutil"
 )
 
@@ -66,28 +67,60 @@ const (
 	// modeHarnessConfig: the Harnesses screen's settings form (c) is open
 	// (Model.harnConfig).
 	modeHarnessConfig
+	// modeResources: the monitor view (M) has the keyboard (Model.res).
+	modeResources
 )
 
 // confirmState is the dialog that asks before something is stopped or
 // deleted: a status change that asks first (plan), or, with rm set, a
 // removal of repos the `a` picker marked that deletes a worktree
-// (rmrepo.go). enter confirms, once its box (tick) is ticked when it has
-// one, with force exactly when the dialog says what work it deletes.
+// (rmrepo.go), or, with res set, an action of the monitor view (an
+// object's removal, a prune, a suspend, a free: monitor.go). enter
+// confirms, once its box (tick) is ticked when it has one, with force
+// exactly when the dialog says what work it deletes. A plan may instead
+// name an optional box (option): ticking it plans again (resAsk.replan),
+// unticking it puts the first plan back, and enter goes on either way.
 type confirmState struct {
 	id     int64
 	slug   string
 	plan   *app.StatusPlan
 	rm     *rmReq
-	ticked bool // its box (tick)
+	res    *resAsk
+	ticked bool // its box (tick), or its optional box as asked (option)
 	// unticked: enter was pressed with the box unticked (shows a hint).
 	unticked bool
+	// replanning: the optional box changed and the plan is being made
+	// again; enter waits for it (waiting: it was pressed meanwhile, which
+	// shows a hint). optErr is why the plan could not be made again (the
+	// box went back as it was).
+	replanning, waiting bool
+	optErr              string
 	// scroll is the first line of the text shown when it does not fit
 	// (lines).
 	scroll int
 }
 
+// optionPlan is a plan that names an optional box (app.ReleasePlan.Option:
+// whether a free removes the volumes too); "" for none.
+type optionPlan interface {
+	Option() string
+}
+
+// option is the label of c's optional box, "" when it has none: its plan
+// names one, it can be planned again (resAsk.replan), and it has no box
+// that must be ticked (tick).
+func (c *confirmState) option() string {
+	if c.res == nil || c.res.replan == nil || c.tick() != "" {
+		return ""
+	}
+	if p, ok := c.asked().(optionPlan); ok {
+		return p.Option()
+	}
+	return ""
+}
+
 // confirmPlan is what the confirm dialog shows and asks to confirm:
-// app.StatusPlan, app.RemovePlan.
+// app.StatusPlan, app.RemovePlan, app.ResourcePlan, app.PrunePlan.
 type confirmPlan interface {
 	Question() string
 	Lines() []string
@@ -97,8 +130,11 @@ type confirmPlan interface {
 
 // asked is the plan c asks to confirm.
 func (c *confirmState) asked() confirmPlan {
-	if c.rm != nil {
+	switch {
+	case c.rm != nil:
 		return c.rm.plan
+	case c.res != nil:
+		return c.res.plan
 	}
 	return c.plan
 }
@@ -112,11 +148,13 @@ func (c *confirmState) tick() string {
 	return ""
 }
 
-// statusChange is a task's last status change, to status to, as its panel
+// statusChange is a task's last status change, to status to, or, with
+// level set, its last release (app.Release) at that level, as its panel
 // shows it (changeLines): the steps and warnings it told (app.WithOut)
 // while it ran, then how it ended. A plan that failed ended at once.
 type statusChange struct {
 	to    model.Status
+	level app.ReleaseLevel
 	lines []string
 	done  bool
 	err   error
@@ -373,8 +411,35 @@ type Model struct {
 	// uncommitted changes) that arrived outside normal mode; they are shown
 	// once back in normal mode.
 	pending []*confirmState
-	// changes holds each task's last status change (statusChange), by id.
+	// changes holds each task's last status change or release
+	// (statusChange), by id.
 	changes map[int64]*statusChange
+
+	// inv is the last inventory of the workspace's resources the scan
+	// chain read (resources.go), nil until the first scan ends; invErr is
+	// the last error a scan reported on the status line, until one has
+	// none. scanning: a scan is in flight, started at scanStart; lastStart:
+	// when the last scan that ended started; rescan: scan again as soon as
+	// it ends; scanSeq numbers the chain's links (a tick armed by an older
+	// one is dropped).
+	inv                  *resource.Inventory
+	invErr               string
+	scanning, rescan     bool
+	scanStart, lastStart time.Time
+	scanSeq              int
+	// scanEnd is when the last scan ended (the monitor view, opening,
+	// brings the next one within scanEveryOpen of it).
+	scanEnd time.Time
+	// measuring: a disk pass (resource.PartDisk) is in flight, started at
+	// measureAt (the last one's start once it ended).
+	measuring bool
+	measureAt time.Time
+
+	// res is the monitor view (M), nil while closed; resBusy: an action
+	// on the resources in flight, or its plan ("remove volume x",
+	// "prune"), one at a time.
+	res     *resView
+	resBusy string
 
 	busy     map[int64]string // task id → op in progress
 	creating bool
@@ -487,11 +552,11 @@ func New(ctx context.Context, be Backend) *Model {
 }
 
 // Init loads tasks, projects and runs Recover and the worktree lock pass,
-// and starts the tickers. The dirty check is a single chain: each result
-// arms the next tick.
+// and starts the tickers. The dirty check and the resource scan are
+// single chains: each result arms the next tick.
 func (m *Model) Init() tea.Cmd {
 	m.listing, m.recovering, m.dirtying = true, true, true
-	return tea.Batch(m.listCmd(), m.recoverCmd(), m.lockCmd(), m.projectsCmd(), m.dirtyCmd(),
+	return tea.Batch(m.listCmd(), m.recoverCmd(), m.lockCmd(), m.projectsCmd(), m.dirtyCmd(), m.startScan(),
 		m.after(listEvery, listTickMsg{}), m.after(recoverEvery, recoverTickMsg{}),
 		m.updateCheckCmd(), m.countCmd(), m.setupCmd(), m.after(setupEvery, setupTickMsg{}),
 		tea.RequestBackgroundColor)
@@ -851,7 +916,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if m.forceQuit {
 		return m, tea.Quit
 	}
-	if m.mode == modeNormal && len(m.pending) > 0 && !m.quitRequested {
+	if (m.mode == modeNormal || m.mode == modeResources) && len(m.pending) > 0 && !m.quitRequested {
 		m.confirm, m.pending = m.pending[0], m.pending[1:]
 		m.mode = modeConfirm
 	}
@@ -962,6 +1027,22 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 		}
 		m.dirtying = true
 		return m.dirtyCmd()
+	case scanTickMsg:
+		return m.scanTicked(msg)
+	case scanMsg:
+		return m.scanned(msg)
+	case diskMsg:
+		return m.measured(msg)
+	case releasePlanMsg:
+		return m.releasePlanned(msg)
+	case replanMsg:
+		return m.replanned(msg)
+	case resPlanMsg:
+		return m.resPlanned(msg)
+	case resDoneMsg:
+		return m.resDone(msg)
+	case resCommandMsg:
+		return m.resCommanded(msg)
 	case selTickMsg:
 		if msg.seq != m.selSeq {
 			return nil
@@ -1250,12 +1331,15 @@ func (m *Model) projectReposLoaded(msg projectReposMsg) tea.Cmd {
 }
 
 // opDone reports a finished task operation (startOp, rename, a status
-// change).
+// change, a release). A status change or a release changed what the task
+// holds on Docker: the resources are scanned again at once.
 func (m *Model) opDone(msg opMsg) tea.Cmd {
 	delete(m.busy, msg.id)
-	if msg.op == "status" {
+	var scan tea.Cmd
+	if msg.op == "status" || msg.op == "release" {
 		c := m.changes[msg.id]
 		c.done, c.err = true, msg.err
+		scan = m.scanNow()
 	}
 	if msg.op == "session" && m.askHarness(msg.id, msg.slug, harnessSession, msg.err) {
 		return nil
@@ -1269,7 +1353,7 @@ func (m *Model) opDone(msg opMsg) tea.Cmd {
 	} else {
 		m.setOK(msg.text)
 	}
-	return m.reload()
+	return tea.Batch(m.reload(), scan)
 }
 
 // planStatus plans moving task id (slug) to status to, in the background
@@ -1394,6 +1478,9 @@ func (m *Model) execDone(msg execDoneMsg) tea.Cmd {
 	if msg.op == "harness" {
 		return m.harnessExecDone(msg)
 	}
+	if strings.HasPrefix(msg.op, "res ") {
+		return m.resExecDone(msg)
+	}
 	if msg.err != nil {
 		prefix := strings.TrimSpace(msg.op + " " + msg.slug)
 		text := prefix + ": " + msg.err.Error()
@@ -1409,10 +1496,11 @@ func (m *Model) execDone(msg execDoneMsg) tea.Cmd {
 	return m.reload()
 }
 
-// showConfirm opens the confirm dialog c, or queues it while another
-// mode has the keyboard (Update shows it once back in normal mode).
+// showConfirm opens the confirm dialog c, over the task list or the
+// monitor view, or queues it while another mode has the keyboard (Update
+// shows it once back in one of those).
 func (m *Model) showConfirm(c *confirmState) {
-	if !m.canTakeOver() {
+	if m.quitRequested || m.mode != modeNormal && m.mode != modeResources {
 		// Don't yank the user out of the form/filter/another prompt.
 		if m.form != nil {
 			m.lastForm = m.form
@@ -1458,7 +1546,7 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 	// replay them one key at a time (the mode may change on the way, e.g.
 	// "/abc"). Pastes arrive as tea.PasteMsg and are ignored there.
 	replay := m.mode == modeNormal || m.mode == modeSessions || m.mode == modeLearnings || m.mode == modeHarness ||
-		m.mode == modeSetup || m.mode == modeHarnesses
+		m.mode == modeSetup || m.mode == modeHarnesses || m.mode == modeResources
 	if replay {
 		if cmd, ok := replayRunes(msg, m.handleKey); ok {
 			return cmd
@@ -1499,10 +1587,13 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 		return m.harnessesKey(key)
 	case modeHarnessConfig:
 		return m.harnessConfigKey(msg)
+	case modeResources:
+		return m.resourcesKey(key)
 	case modeHelp:
 		// Any key closes the key reference; it never acts on a task.
-		// Back where it was opened (the task list or the learnings view).
-		m.mode = modeNormal
+		// Back where it was opened (the task list, the learnings view or
+		// the monitor view).
+		m.mode = m.baseMode()
 		if m.learn != nil {
 			m.mode = modeLearnings
 		}
@@ -1691,21 +1782,26 @@ func (m *Model) formKey(msg tea.KeyPressMsg) tea.Cmd {
 }
 
 // confirmKey handles a key in the confirm dialog: enter confirms, once
-// space ticked its box when it has one; esc and n close the dialog; ↑/↓
+// space ticked its box when it has one (tick); ticking an optional box
+// (option) plans again, and enter waits for that plan; esc and n close the
+// dialog; ↑/↓
 // (k/j) scroll a text that does not fit; other keys (a stray y too) do
 // nothing.
 func (m *Model) confirmKey(key string) tea.Cmd {
 	c := m.confirm
 	if c == nil {
-		m.mode = modeNormal
+		m.mode = m.baseMode()
 		return nil
 	}
 	switch key {
 	case "esc", "n", "N":
-		m.confirm, m.mode = nil, modeNormal
-		if c.rm != nil {
+		m.confirm, m.mode = nil, m.baseMode()
+		switch {
+		case c.rm != nil:
 			m.setStatus(c.rm.aborted())
-		} else {
+		case c.res != nil:
+			m.setStatus(c.res.cancel)
+		default:
 			m.setStatus(fmt.Sprintf("%s stays %s", c.slug, c.plan.Task.Status))
 		}
 		return nil
@@ -1719,16 +1815,36 @@ func (m *Model) confirmKey(key string) tea.Cmd {
 		if c.tick() != "" {
 			c.ticked, c.unticked = !c.ticked, false
 		}
+		if c.option() != "" && !c.replanning {
+			c.waiting, c.optErr = false, ""
+			if c.ticked {
+				// Unticked: the plan without it, as the dialog opened.
+				c.ticked, c.res.plan = false, c.res.unticked
+				return nil
+			}
+			c.ticked, c.replanning = true, true
+			return c.res.replan(c)
+		}
 		return nil
 	case "enter":
 		if c.tick() != "" && !c.ticked {
 			c.unticked = true
 			return nil
 		}
+		if c.replanning {
+			c.waiting = true
+			return nil
+		}
 	default:
 		return nil
 	}
-	m.confirm, m.mode = nil, modeNormal
+	m.confirm, m.mode = nil, m.baseMode()
+	if c.res != nil {
+		if m.refuseRes() {
+			return nil
+		}
+		return c.res.run()
+	}
 	if m.refuseBusy(c.id) {
 		return nil
 	}
@@ -1785,6 +1901,8 @@ func (m *Model) normalKey(key string) tea.Cmd {
 		return m.assistant()
 	case "L":
 		return m.openLearnings()
+	case "M":
+		return m.openResources()
 	case "l":
 		return m.askLearn(modeNormal)
 	case "H", "R", "g":
@@ -1971,6 +2089,9 @@ func (m *Model) busyOps() []string {
 	if m.learnBusy != "" {
 		ops = append(ops, m.learnBusy)
 	}
+	if m.resBusy != "" {
+		ops = append(ops, m.resBusy)
+	}
 	sort.Strings(ops)
 	return ops
 }
@@ -1988,6 +2109,9 @@ func (m *Model) opsRunning() int {
 		n++
 	}
 	if m.learnBusy != "" {
+		n++
+	}
+	if m.resBusy != "" {
 		n++
 	}
 	return n

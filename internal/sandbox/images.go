@@ -96,6 +96,28 @@ func parseImageRef(s string) (imageRef, error) {
 	return r, nil
 }
 
+// SameImage reports whether a and b, image references, name the same tag as
+// dockerd reads them: "postgres", "postgres:latest" and
+// "docker.io/library/postgres:latest" are one, the domain in any case (see
+// imageRef.same). No tag and no digest is latest. Two digests must agree.
+// Not when either is no valid reference.
+func SameImage(a, b string) bool {
+	ra, err := parseImageRef(a)
+	if err != nil {
+		return false
+	}
+	rb, err := parseImageRef(b)
+	if err != nil {
+		return false
+	}
+	for _, r := range []*imageRef{&ra, &rb} {
+		if r.tag == "" && r.digest == "" {
+			r.tag = "latest"
+		}
+	}
+	return ra.same(rb) && (ra.digest == "" || rb.digest == "" || ra.digest == rb.digest)
+}
+
 // reservedImages are the tags atl's own containers run from, which no
 // task may create or move: DefaultImage, BoxImage, BaseImage and those of
 // Gate.Reserved (the workspace's task image, every project's).
@@ -207,6 +229,12 @@ func buildRepo(ns, repo string) bool {
 	return InNamespace(ns, repo) || strings.HasPrefix(repo, ns+"/")
 }
 
+// BuildRepo reports whether repo, an image repository with no tag or
+// digest, is in namespace ns as a build of that task may tag it
+// (buildRepo): the tags of a task's image that atl may remove, as
+// Cleanup does (builtImages).
+func BuildRepo(ns, repo string) bool { return buildRepo(ns, repo) }
+
 // gateImagePull allows a pull from a registry tasks may pull from
 // (checkRegistry; never an import, fromSrc) whose tag is not reserved
 // (checkTag); a pull by digest moves no tag. A pull of every tag of a
@@ -247,7 +275,14 @@ func gateImagePull(g *Gate, w http.ResponseWriter, r *http.Request, _ []string) 
 			return
 		}
 	}
-	g.forward(w, r, nil)
+	// The ledger records the pull once the reply is written. A pull that
+	// fails once under way still replies 200, with the error in the
+	// stream (which the ledgerWriter watches for): an image of that name
+	// may be there from before.
+	lw := &ledgerWriter{watch: true}
+	if g.forwardLedger(w, r, nil, lw) && lw.status == http.StatusOK && !lw.failed {
+		g.queueLedger(ledgerJob{kind: LedgerPulled, ref: ref.String()})
+	}
 }
 
 // gateDistribution allows a look at an image in its registry (the daemon

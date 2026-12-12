@@ -20,6 +20,7 @@ import (
 
 	"github.com/andreujuanc/atelier/internal/model"
 	"github.com/andreujuanc/atelier/internal/sandbox"
+	"github.com/andreujuanc/atelier/internal/store"
 )
 
 // gated serves task "fix" of f through a gate's control socket, as its task
@@ -883,5 +884,73 @@ func TestGateStrayClaudeCap(t *testing.T) {
 				t.Errorf("atl's session: %+v", g)
 			}
 		})
+	}
+}
+
+// TestTaskServerRecordLedger: the gate's ledger events are recorded as the
+// server's own task's, the other task's rows untouched: an event names no
+// task. A used event records its image and volumes, a pulled one only its
+// image; an unknown kind records nothing.
+func TestTaskServerRecordLedger(t *testing.T) {
+	ctx := context.Background()
+	f := setup(t)
+	o, err := f.st.GetTaskBySlug(ctx, "other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.st.RecordVolume(ctx, store.VolumeUse{TaskID: o.ID, Name: "theirs"}); err != nil {
+		t.Fatal(err)
+	}
+	ts, err := OpenTaskServer(f.p, f.task.ID, "fix")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ts.Close()
+	at := now.Add(-time.Minute)
+	for _, ev := range []sandbox.LedgerEvent{
+		{Kind: sandbox.LedgerPulled, Ref: "docker.io/library/postgres:16", ImageID: "sha256:p", Volumes: []string{"ignored"}, At: at},
+		{Kind: sandbox.LedgerUsed, Ref: "docker.io/library/postgres:16", ImageID: "sha256:p", ContainerID: "c1", Volumes: []string{"atl_abc123_data", "theirs"}, At: at},
+		{Kind: sandbox.LedgerUsed, ContainerID: "c2", Volumes: []string{"anon"}, At: at}, // no image resolved
+	} {
+		if err := ts.RecordLedger(ev); err != nil {
+			t.Fatalf("%+v: %v", ev, err)
+		}
+	}
+	if err := ts.RecordLedger(sandbox.LedgerEvent{Kind: "built", Ref: "x"}); err == nil {
+		t.Error("unknown kind: no error")
+	}
+	images, err := f.st.ImageLedger(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, u := range images {
+		got = append(got, fmt.Sprintf("%d %s %s %s %v", u.TaskID, u.Kind, u.Ref, u.ImageID, u.At.Equal(at)))
+	}
+	want := []string{
+		fmt.Sprintf("%d pulled docker.io/library/postgres:16 sha256:p true", f.task.ID),
+		fmt.Sprintf("%d used docker.io/library/postgres:16 sha256:p true", f.task.ID),
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("image ledger:\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	vols, err := f.st.VolumeLedger(ctx, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got = nil
+	for _, v := range vols {
+		got = append(got, fmt.Sprintf("%d %s %s", v.TaskID, v.Name, v.ContainerID))
+	}
+	sort.Strings(got)
+	want = []string{
+		fmt.Sprintf("%d anon c2", f.task.ID),
+		fmt.Sprintf("%d atl_abc123_data c1", f.task.ID),
+		fmt.Sprintf("%d theirs c1", f.task.ID),
+		fmt.Sprintf("%d theirs ", o.ID),
+	}
+	sort.Strings(want)
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("volume ledger:\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }

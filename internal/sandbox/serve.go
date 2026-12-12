@@ -166,6 +166,7 @@ func Serve(ctx context.Context, g *Gate, ctl *Control, runDir string) error {
 		}
 	}
 
+	defer g.stopLedger() // after the requests under way: what they queue is dropped
 	srv := &http.Server{Handler: g, ReadHeaderTimeout: gateHeaderTimeout, IdleTimeout: gateIdleTimeout}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()

@@ -22,6 +22,7 @@ import (
 	"github.com/andreujuanc/atelier/internal/harness"
 	"github.com/andreujuanc/atelier/internal/learn"
 	"github.com/andreujuanc/atelier/internal/model"
+	"github.com/andreujuanc/atelier/internal/resource"
 	"github.com/andreujuanc/atelier/internal/store"
 )
 
@@ -97,6 +98,33 @@ type fakeBackend struct {
 	// saved; settingsErr its refusal.
 	settings    map[harness.Name]harness.Settings
 	settingsErr error
+	// inv and invErr are what Resources returns; parts the parts it was
+	// asked for, in order (not recorded as calls: the chain asks).
+	inv    resource.Inventory
+	invErr error
+	parts  []resource.Part
+	// releaseOut, if set, is called by Release with p and its out (to
+	// tell steps and warnings); releaseErr is its error.
+	releaseOut func(p *app.ReleasePlan, out io.Writer)
+	releaseErr error
+	// planRelease, if set, is PlanRelease's answer; else its plan is the
+	// task as f.tasks has it, at the level and with the options asked,
+	// with nothing in it. Recorded as calls.
+	planRelease func(ref string, level app.ReleaseLevel, o app.ReleaseOpts) (*app.ReleasePlan, error)
+	// resPlanErr is PlanResource's error (its plan: the objects as they
+	// are); resText and resErr ResourceAction's result. prunePlan is
+	// PlanPrune's plan (nil: nothing to do), prunePlanErr its error;
+	// pruneRes and pruneErr Prune's result. Recorded as calls.
+	resPlanErr   error
+	resText      string
+	resErr       error
+	prunePlan    *app.PrunePlan
+	prunePlanErr error
+	pruneRes     *app.PruneResult
+	pruneErr     error
+	// cmdErr is ResourceLogs' and ResourceShell's error; else they
+	// return the command they would (recorded as calls).
+	cmdErr error
 }
 
 func (f *fakeBackend) rec(name string, args ...any) { f.calls = append(f.calls, call{name, args}) }
@@ -289,6 +317,77 @@ func (f *fakeBackend) ChangeStatus(ctx context.Context, p *app.StatusPlan, force
 		f.changeOut(p, out)
 	}
 	return f.changeErr
+}
+
+func (f *fakeBackend) Resources(ctx context.Context, part resource.Part) (resource.Inventory, error) {
+	f.parts = append(f.parts, part)
+	return f.inv, f.invErr
+}
+
+func (f *fakeBackend) PlanRelease(ctx context.Context, ref string, level app.ReleaseLevel, o app.ReleaseOpts) (*app.ReleasePlan, error) {
+	f.rec("PlanRelease", ref, level, o)
+	if f.planRelease != nil {
+		return f.planRelease(ref, level, o)
+	}
+	for _, t := range f.tasks {
+		if t.Task.Slug == ref {
+			return &app.ReleasePlan{Task: t.Task, Level: level, Opts: o}, nil
+		}
+	}
+	return nil, fmt.Errorf("no task %q", ref)
+}
+
+func (f *fakeBackend) Release(ctx context.Context, p *app.ReleasePlan, out io.Writer) error {
+	f.rec("Release", p.Task.Slug, p.Level)
+	if f.releaseOut != nil {
+		f.releaseOut(p, out)
+	}
+	return f.releaseErr
+}
+
+func (f *fakeBackend) PlanResource(ctx context.Context, op app.ResourceOp, objs []resource.Object) (*app.ResourcePlan, error) {
+	f.rec("PlanResource", op, objs)
+	if f.resPlanErr != nil {
+		return nil, f.resPlanErr
+	}
+	return &app.ResourcePlan{Op: op, Objects: objs}, nil
+}
+
+func (f *fakeBackend) ResourceAction(ctx context.Context, p *app.ResourcePlan) (string, error) {
+	f.rec("ResourceAction", p.Op, p.Objects)
+	return f.resText, f.resErr
+}
+
+func (f *fakeBackend) PlanPrune(ctx context.Context) (*app.PrunePlan, error) {
+	f.rec("PlanPrune")
+	if f.prunePlanErr != nil {
+		return nil, f.prunePlanErr
+	}
+	if f.prunePlan == nil {
+		return &app.PrunePlan{}, nil
+	}
+	return f.prunePlan, nil
+}
+
+func (f *fakeBackend) Prune(ctx context.Context, p *app.PrunePlan) (*app.PruneResult, error) {
+	f.rec("Prune", p)
+	return f.pruneRes, f.pruneErr
+}
+
+func (f *fakeBackend) ResourceLogs(ctx context.Context, ref string, follow bool, tail int) ([]string, error) {
+	f.rec("ResourceLogs", ref, follow, tail)
+	if f.cmdErr != nil {
+		return nil, f.cmdErr
+	}
+	return []string{"docker", "logs", "--follow", "--tail", fmt.Sprint(tail), ref}, nil
+}
+
+func (f *fakeBackend) ResourceShell(ctx context.Context, ref string, root bool) ([]string, error) {
+	f.rec("ResourceShell", ref, root)
+	if f.cmdErr != nil {
+		return nil, f.cmdErr
+	}
+	return []string{"docker", "exec", "-it", ref, "sh"}, nil
 }
 
 func (f *fakeBackend) PR(ctx context.Context, ref string) ([]app.PRResult, error) {

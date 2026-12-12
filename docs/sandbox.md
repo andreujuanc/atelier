@@ -60,6 +60,12 @@ Other containers on Docker's default bridge, other tasks' included, are reachabl
 
 - Created on the task's first session; reused by later ones (installed tools persist);
   restarted after a reboot; removed when the task moves to backlog or is closed.
+- Suspended or freed without a status change ([resources.md](resources.md#release-levels)):
+  `atl suspend <task>` (monitor `s`) ends the sessions (resumable) and stops the container and
+  the containers the task created, kept; `atl res free <task>` (monitor `f`) then removes them
+  (`docker rm -v`, never forced), and the next session start makes a new container from the
+  image as it is now. A move to backlog does both and more: it also removes the volumes,
+  networks and built images, and kills the task's tmux session.
 - Replaced when the task's repos, image, mounts or environment change, at the next session
   start while no other session runs in it. A rebuilt image (`atl image build`, with or
   without `--update`) counts: the container's image ID (`docker inspect`) is compared with
@@ -107,13 +113,22 @@ Other containers on Docker's default bridge, other tasks' included, are reachabl
 
 Moving a task to backlog or closing it (see [tasks.md](tasks.md#status)) removes everything
 that carries the task's Docker tag `atelier.task=<id>`: its containers, the images it built
-(pulled images stay), networks and volumes (their data included), and its gate. A compose
-project a session started needs no `docker compose down -v`. Docker not answering fails the
-change, and the task keeps its status: run it again once Docker answers. With the sandbox
-off, a task that ran while it was on is cleaned up the same way.
+(pulled images stay), networks and volumes (their data included), and its gate. Then the
+anonymous volumes of containers the task created that an earlier removal without `-v` left
+behind, as its volume ledger knows them ([resources.md](resources.md#the-ledger)): a plain
+`docker volume rm`, so one a container still uses is kept, with a warning. A compose project
+a session started needs no `docker compose down -v`. Docker not answering fails the change,
+and the task keeps its status: run it again once Docker answers. With the sandbox off, a task
+that ran while it was on is cleaned up the same way. To give back a task's CPU, memory or disk
+without moving it to backlog, suspend it or free its disk ([Lifecycle](#lifecycle)).
 
-`atl doctor` lists what a closed task, or a backlog task none of whose sessions runs, still
-has on Docker (an older atl left it, say), with the `docker` commands that list it.
+What a closed task, or a backlog task none of whose sessions runs, still has on Docker (an
+older atl left it, say) is the Finished group of `atl res` and the monitor (`M`), and `atl res
+prune` (`P`) removes it as the status change would have; pulled images stay until prune's
+image step finds no container using them. `atl doctor` lists it too, with the `docker`
+commands that list it. A container you run on the host from a task's image carries the task's
+Docker tag as well, and goes with it; an image built on one keeps its own tags
+([resources.md](resources.md#known-limits)).
 
 ## Image and tools
 

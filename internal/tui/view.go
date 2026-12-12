@@ -233,9 +233,12 @@ func (m *Model) render() string {
 	if l.header {
 		lines = append(lines, m.headerLine(w))
 	}
-	if m.learn != nil {
+	switch {
+	case m.learn != nil:
 		lines = append(lines, m.learnBody(l, w)...)
-	} else {
+	case m.res != nil:
+		lines = append(lines, m.resBody(l, w)...)
+	default:
 		lines = append(lines, m.bodyLines(l, w)...)
 	}
 	if over := m.overlay(w, len(lines)); over != nil {
@@ -355,6 +358,25 @@ func (m *Model) headerLine(w int) string {
 	if hint := m.setupHint(w >= minSplitWidth); hint != "" {
 		left += "  " + hint
 	}
+	parts := m.sessionCounts()
+	if m.res != nil {
+		// The monitor view's: whether docker answers, how old the sizes are.
+		parts = m.resHeader()
+	}
+	// Drop items from the left of the right side until it fits.
+	for len(parts) > 0 {
+		right := strings.Join(parts, dimStyle.Render("  "))
+		if pad := w - ansi.StringWidth(left) - ansi.StringWidth(right) - 1; pad >= 2 {
+			return left + strings.Repeat(" ", pad) + right + " "
+		}
+		parts = parts[1:]
+	}
+	return trunc(left, w)
+}
+
+// sessionCounts are the top bar's right: how many sessions of the open
+// tasks are in each state, and how many open tasks there are.
+func (m *Model) sessionCounts() []string {
 	counts := map[model.SessionState]int{}
 	open := 0
 	for _, t := range m.tasks {
@@ -381,15 +403,7 @@ func (m *Model) headerLine(w int) string {
 		}
 		parts = append(parts, dimStyle.Render(strconv.Itoa(open)+" "+noun))
 	}
-	// Drop items from the left of the right side until it fits.
-	for len(parts) > 0 {
-		right := strings.Join(parts, dimStyle.Render("  "))
-		if pad := w - ansi.StringWidth(left) - ansi.StringWidth(right) - 1; pad >= 2 {
-			return left + strings.Repeat(" ", pad) + right + " "
-		}
-		parts = parts[1:]
-	}
-	return trunc(left, w)
+	return parts
 }
 
 func (m *Model) listLines(w, h int) []string {
@@ -540,7 +554,8 @@ func (m *Model) detailLines(w, h int) []string {
 	return out
 }
 
-// infoLines renders task t's details (title … sessions) at width w.
+// infoLines renders task t's details (title … sessions, resources) at
+// width w.
 func (m *Model) infoLines(t *app.TaskView, w int) []string {
 	if t == nil {
 		return nil
@@ -581,14 +596,18 @@ func (m *Model) infoLines(t *app.TaskView, w int) []string {
 	out = append(out, m.repoLines(task, w)...)
 	add(rule("Sessions", w))
 	out = append(out, m.sessionLines(t.Sessions, w)...)
-	return out
+	return append(out, m.resourceLines(task, w)...)
 }
 
-// changeLines renders c, a task's last status change, at width w for the
-// details pane: the steps and warnings it told, then a spinner while it
-// runs, else how it ended (its error whole).
+// changeLines renders c, a task's last status change or release, at width
+// w for the details pane: the steps and warnings it told, then a spinner
+// while it runs, else how it ended (its error whole).
 func (m *Model) changeLines(c *statusChange, w int) []string {
-	out := []string{rule("Status → "+string(c.to), w)}
+	heading, running, done := "Status → "+string(c.to), "changing…", "✓ changed"
+	if c.level != 0 {
+		heading, running, done = releaseTexts(c.level)
+	}
+	out := []string{rule(heading, w)}
 	add := func(s string, st lipgloss.Style) {
 		for _, l := range wrapText(clean(s), max(w-1, 1), max(w-1, 1), st) {
 			out = append(out, " "+l)
@@ -603,11 +622,11 @@ func (m *Model) changeLines(c *statusChange, w int) []string {
 	}
 	switch {
 	case !c.done:
-		add(m.spinner()+" changing…", keyStyle)
+		add(m.spinner()+" "+running, keyStyle)
 	case c.err != nil:
 		add("✗ "+c.err.Error(), errStyle)
 	default:
-		add("✓ changed", okStyle)
+		add(done, okStyle)
 	}
 	return out
 }
@@ -813,7 +832,7 @@ func (m *Model) statusLine(w int) string {
 	if m.filter != "" {
 		tags = append(tags, dimStyle.Render("filter /"+clean(m.filter))+descStyle.Render(" (esc clears)"))
 	}
-	if m.mode == modeNormal {
+	if m.mode == modeNormal || m.mode == modeResources {
 		tags = append(tags, keyStyle.Render("?")+descStyle.Render(" all keys"))
 	}
 	for len(tags) > 0 {
@@ -863,6 +882,19 @@ func (c *confirmState) lines(w, h int) []string {
 		tick = append(tick, trunc(checkbox(c.ticked, label), w))
 		if c.unticked {
 			tick = append(tick, wrap("Tick the box with space to confirm.", markStyle)...)
+		}
+		keys = slices.Insert(keys, 0, helpItem{"space", "tick/untick"})
+	}
+	if label := c.option(); label != "" {
+		// Optional: its label wraps under itself, after the box.
+		tick = append(tick, hangText(checkGlyph(c.ticked)+" ", clean(label), ww, w, lipgloss.NewStyle())...)
+		switch {
+		case c.replanning && c.waiting:
+			tick = append(tick, wrap("Checking what that removes… enter goes on once it is known.", markStyle)...)
+		case c.replanning:
+			tick = append(tick, wrap("Checking what that removes…", dimStyle)...)
+		case c.optErr != "":
+			tick = append(tick, wrap(clean(c.optErr), errStyle)...)
 		}
 		keys = slices.Insert(keys, 0, helpItem{"space", "tick/untick"})
 	}
@@ -956,10 +988,15 @@ func hangText(lead, s string, ww, w int, st lipgloss.Style) []string {
 // checkbox is a dialog's tick box and its label; ticked, the box is drawn
 // as the warning it is.
 func checkbox(ticked bool, label string) string {
+	return checkGlyph(ticked) + " " + label
+}
+
+// checkGlyph is a dialog's tick box, drawn as checkbox draws it.
+func checkGlyph(ticked bool) string {
 	if ticked {
-		return errStyle.Bold(true).Render("[x]") + " " + label
+		return errStyle.Bold(true).Render("[x]")
 	}
-	return dimStyle.Render("[ ]") + " " + label
+	return dimStyle.Render("[ ]")
 }
 
 // baseSuffix shows the origin branch a rw repo's task branch started from
@@ -1034,6 +1071,9 @@ func (m *Model) helpLines(w int) []string {
 			r = m.harnesses.report
 		}
 		return helpRows(harnessKeys(r), w, 2)
+	}
+	if m.mode == modeResources && m.height >= 8 {
+		return helpRows(m.resHelp(), w, 2)
 	}
 	if m.mode != modeNormal || m.height < 8 || ansi.StringWidth(listKeys) <= w {
 		return []string{m.helpLine(w)}
@@ -1112,13 +1152,18 @@ func (m *Model) helpLine(w int) string {
 			{"enter", "save"}, {"esc", "cancel"}}
 	case modeConfirm:
 		items = []helpItem{{"enter", "confirm"}, {"esc/n", "cancel"}}
-		if m.confirm != nil && m.confirm.tick() != "" {
+		switch {
+		case m.confirm != nil && m.confirm.tick() != "":
 			items = []helpItem{{"space", "tick/untick"}, {"enter", "confirm (box ticked)"}, {"esc/n", "cancel"}}
+		case m.confirm != nil && m.confirm.option() != "":
+			items = []helpItem{{"space", "tick/untick"}, {"enter", "confirm"}, {"esc/n", "cancel"}}
 		}
 	case modeRestart:
 		items = []helpItem{{"space", "tick/untick"}, {"enter", "force restart (box ticked)"}, {"esc/n", "cancel"}}
 	case modeLearnings:
 		items = m.learnHelp()
+	case modeResources:
+		items = m.resHelp()
 	case modeLearnEdit:
 		if m.learnAsking() {
 			items = []helpItem{{"y", "quit atl (the edit is lost)"}, {"", "any other key: back to editing"}}
@@ -1179,6 +1224,9 @@ func (m *Model) overlay(w, h int) *dialog {
 	case m.mode == modeHelp:
 		if m.learn != nil {
 			return helpDialog(learnHelpSections, false, w, h)
+		}
+		if m.res != nil {
+			return helpDialog(resHelpSections, false, w, h)
 		}
 		return helpDialog(m.listHelpSections(), true, w, h)
 	case m.mode == modeAsk && m.ask != nil:
@@ -1265,11 +1313,14 @@ func dialogWidth(want, w int) int {
 func (c *confirmState) dialog(w, h int) *dialog {
 	iw := dialogWidth(confirmWrap, w)
 	title := "Status"
-	if c.rm != nil {
+	switch {
+	case c.rm != nil:
 		title = "Remove repo"
 		if len(c.rm.repos) > 1 {
 			title = "Remove repos"
 		}
+	case c.res != nil:
+		title = c.res.title
 	}
 	return box(title, c.lines(iw, max(h-2, 1)), iw, errColor)
 }
@@ -1283,7 +1334,8 @@ type helpSection struct {
 var helpSections = []helpSection{
 	{"Tasks", []helpItem{{"n", "new task"}, {"t", "rename (the title)"}, {"1-5", "status: backlog … cancelled"},
 		{"d", "done (closes, asks first)"}, {"c", "cancel (closes, asks first)"}, {"a", "add or remove repos (or ro → rw)"},
-		{"m", "edit the notes"}, {"p", "open pull requests"}, {"D", "diff in a pager"}}},
+		{"m", "edit the notes"}, {"p", "open pull requests"}, {"D", "diff in a pager"},
+		{"M", "monitor: resources; suspend, free disk, prune"}}},
 	{"Learning", []helpItem{{"L", "review learnings"}, {"l", "run atl learn (asks first)"}}},
 	{"Sessions", []helpItem{{"enter", "open (attach or pick)"}, {"s", "new session"}, {"r", "resume stopped sessions"},
 		{"S", "restart onto a new container (the image as it is now)"}, {"A", "the atelier assistant"}}},
