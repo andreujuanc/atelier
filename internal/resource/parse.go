@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/andreujuanc/atelier/internal/sandbox"
 )
 
 // The docker answers are read leniently: a line that cannot be read is
@@ -169,14 +171,14 @@ func parseNetworks(out string) ([]RawObject, error) {
 
 // anonymousLabel is the label docker (23 and later) gives the volumes it
 // makes up for a container.
-const anonymousLabel = "com.docker.volume.anonymous"
+const anonymousLabel = sandbox.AnonymousVolumeLabel
 
 // anonymousVolume reports whether Docker made the volume name up for a
 // container: it has anonymousLabel, or its name is a full ID (docker
-// before 23).
+// before 23). It is sandbox.AnonymousVolume, the check level 3's
+// sandbox.RemoveVolumes makes too.
 func anonymousVolume(name string, labels map[string]string) bool {
-	_, anon := labels[anonymousLabel]
-	return anon || fullID(name)
+	return sandbox.AnonymousVolume(name, labels)
 }
 
 // AnonymousVolume reports whether Docker made up the name of volume name,

@@ -32,7 +32,8 @@ const (
 	// ReleaseDocker is a move to backlog's release: the sessions end
 	// (resumable) and the task container is removed at once (endSessions),
 	// then everything that carries the task's Docker tag, its run dir and
-	// its gate log (removeSandbox).
+	// its gate log (removeSandbox), then the anonymous volumes its volume
+	// ledger knows (removeLedgerVolumes: warnings only).
 	ReleaseDocker
 )
 
@@ -664,7 +665,9 @@ func (a *App) ReleaseReport(ctx context.Context, p *ReleasePlan) (*ReleaseResult
 // its end even if ctx is cancelled (a close's checkLosses). Without check,
 // ctx holds throughout, as for a move to backlog. Then, at ReleaseDocker,
 // what the task has on Docker goes (removeSandbox), with its run dir and
-// gate log; below it, only Docker objects are touched, never a file: the
+// gate log, and then the anonymous volumes its volume ledger knows
+// (removeLedgerVolumes, whose failures are warnings, never the release's
+// error); below it, only Docker objects are touched, never a file: the
 // gate and the running containers the task created stop (stopSandbox) and,
 // at ReleaseContainers, the containers go, and the volumes with
 // o.Volumes (removeContainers). Its error is that of the first step that
@@ -696,7 +699,14 @@ func (a *App) releaseIn(ctx context.Context, t *model.Task, level ReleaseLevel, 
 		ctx = context.WithoutCancel(ctx)
 	}
 	if level == ReleaseDocker {
-		return a.removeSandbox(ctx, t)
+		docker := a.onDocker(t) // before removeSandbox removes the run dir
+		if err := a.removeSandbox(ctx, t); err != nil {
+			return err
+		}
+		if docker {
+			a.removeLedgerVolumes(ctx, t)
+		}
+		return nil
 	}
 	if !a.releasesDocker(ctx, t) {
 		return nil
@@ -708,6 +718,43 @@ func (a *App) releaseIn(ctx context.Context, t *model.Task, level ReleaseLevel, 
 		return nil
 	}
 	return a.removeContainers(ctx, t, o.Volumes, scope)
+}
+
+// removeLedgerVolumes is ReleaseDocker's last step, after removeSandbox
+// (docs/resources.md, "Anonymous volumes at level 3"): the anonymous
+// volumes task t's volume ledger names that are still there, which
+// sandbox.Cleanup does not list (they carry no label), are removed with a
+// plain docker volume rm (sandbox.RemoveVolumes: each inspected just
+// before, never a named one nor one with a task's label). Nothing it does
+// fails the release: a volume in use is kept, and that and every failure
+// are warnings. A task whose ledger names no volume makes no docker call.
+func (a *App) removeLedgerVolumes(ctx context.Context, t *model.Task) {
+	rows, err := a.Store.VolumeLedger(ctx, t.ID)
+	if err != nil {
+		a.warnf(ctx, "task %s: read its volume ledger: %v; its anonymous volumes are kept", t.Slug, err)
+		return
+	}
+	if len(rows) == 0 {
+		return
+	}
+	names := make([]string, len(rows))
+	for i, r := range rows {
+		names[i] = r.Name
+	}
+	a.progress(ctx, t, "remove its anonymous volumes")
+	inUse, err := sandbox.RemoveVolumes(ctx, a.docker(), names)
+	for _, name := range inUse {
+		a.warnf(ctx, "task %s: volume %s: in use, kept", t.Slug, name)
+	}
+	errs := []error{err}
+	if j, ok := err.(interface{ Unwrap() []error }); ok {
+		errs = j.Unwrap()
+	}
+	for _, err := range errs {
+		if err != nil {
+			a.warnf(ctx, "task %s: remove its anonymous volumes: %v", t.Slug, err)
+		}
+	}
 }
 
 // releasesDocker reports whether a release of t below ReleaseDocker has

@@ -19,7 +19,8 @@ import (
 // change would have, with no status change: sandbox.Cleanup, unchanged,
 // removes its containers (rm -f -v, the task container rm -f), networks,
 // labelled volumes (volume rm -f) and built images, then its run dir and
-// gate log go (the next launch makes both again). These are the only
+// gate log go (the next launch makes both again), and then the anonymous
+// volumes its volume ledger knows (plain volume rm). These are the only
 // forced removals; a task with a container that runs is left alone, since
 // a container made on the host from an image built on a task's one carries
 // the task's label too. Then each image of the workspace's tasks loses the
@@ -48,7 +49,8 @@ type PruneTask struct {
 	// Objects are what its release removes, as sandbox.Cleanup does: its
 	// containers (the task container and those it created), networks, the
 	// volumes with its label, and the anonymous volumes a container it
-	// created mounts (rm -v; the task container's rm -f keeps its own).
+	// created mounts (rm -v; the task container's rm -f keeps its own);
+	// then the anonymous ones its volume ledger knows (removeLedgerVolumes).
 	Objects []resource.Object
 	// Built are the tags (or IDs) of the images it built that its release
 	// removes (builtTargets, as sandbox.Cleanup's builtImages).
@@ -159,8 +161,16 @@ func (a *App) planPrune(ctx context.Context, measure bool) (*PrunePlan, resource
 		if tr.Group != resource.GroupFinished {
 			continue
 		}
-		pt := pruneCandidate(tr)
-		if len(pt.Objects) == 0 && len(pt.Built) == 0 {
+		rows, err := a.Store.VolumeLedger(ctx, tr.Task.ID)
+		if err != nil {
+			return nil, inv, err
+		}
+		ledgered := map[string]bool{}
+		for _, r := range rows {
+			ledgered[r.Name] = true
+		}
+		pt, cleans := pruneCandidate(tr, ledgered)
+		if !cleans {
 			continue // its release would remove nothing on Docker
 		}
 		t, err := a.Store.GetTask(ctx, tr.Task.ID)
@@ -235,15 +245,17 @@ func (a *App) planPrune(ctx context.Context, measure bool) (*PrunePlan, resource
 }
 
 // pruneCandidate is what releasing finished task tr.Task at ReleaseDocker
-// removes of its objects, by the rules of sandbox.Cleanup: every container
-// (the task container rm -f, those it created rm -f -v), every network
-// and labelled volume, the anonymous volumes a container it created
-// mounts (rm -v takes them; the task container's are kept), and the tags
-// of its built images in its namespace, or their IDs when untagged
-// (builtTargets). Not its images pulled or used (the image step tries
-// those), nor an anonymous volume only the ledger knows.
-func pruneCandidate(tr resource.TaskResources) PruneTask {
-	var pt PruneTask
+// removes of its objects: by the rules of sandbox.Cleanup, every
+// container (the task container rm -f, those it created rm -f -v), every
+// network and labelled volume, the anonymous volumes a container it
+// created mounts (rm -v takes them; the task container's are kept), and
+// the tags of its built images in its namespace, or their IDs when
+// untagged (builtTargets); then the anonymous volumes ledgered names
+// (its volume ledger), which removeLedgerVolumes tries after Cleanup.
+// Not its images pulled or used (the image step tries those). cleans
+// reports whether Cleanup removes anything: only then is the task
+// pruned, a ledgered volume alone does not make it one to prune.
+func pruneCandidate(tr resource.TaskResources, ledgered map[string]bool) (pt PruneTask, cleans bool) {
 	createdMounts := map[string]bool{}
 	for _, o := range tr.Objects {
 		if o.Kind == resource.KindContainer && !o.Agent {
@@ -255,9 +267,12 @@ func pruneCandidate(tr resource.TaskResources) PruneTask {
 	for _, o := range tr.Objects {
 		switch o.Kind {
 		case resource.KindContainer, resource.KindNetwork:
-			pt.Objects = append(pt.Objects, o)
+			pt.Objects, cleans = append(pt.Objects, o), true
 		case resource.KindVolume:
-			if !o.Anonymous || createdMounts[o.ID] {
+			switch {
+			case !o.Anonymous || createdMounts[o.ID]:
+				pt.Objects, cleans = append(pt.Objects, o), true
+			case ledgered[o.ID]:
 				pt.Objects = append(pt.Objects, o)
 			}
 		case resource.KindImage:
@@ -266,7 +281,7 @@ func pruneCandidate(tr resource.TaskResources) PruneTask {
 			}
 		}
 	}
-	return pt
+	return pt, cleans || len(pt.Built) > 0
 }
 
 // runningReason is why a prune leaves a finished task whose containers

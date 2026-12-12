@@ -865,6 +865,64 @@ func Cleanup(ctx context.Context, run Runner, id string) error {
 	return errors.Join(errs...)
 }
 
+// AnonymousVolumeLabel is the label docker (23 and later) gives the
+// volumes it makes up for a container.
+const AnonymousVolumeLabel = "com.docker.volume.anonymous"
+
+// AnonymousVolume reports whether Docker made up volume name, with
+// labels, for a container: it has AnonymousVolumeLabel, or its name is a
+// full ID (docker before 23). A volume someone named is not one.
+func AnonymousVolume(name string, labels map[string]string) bool {
+	_, anon := labels[AnonymousVolumeLabel]
+	return anon || fullID(name)
+}
+
+// RemoveVolumes removes, after Cleanup, the anonymous volumes of names (a
+// task's volume ledger: the volumes the containers it created mounted)
+// that are still there: Cleanup lists volumes by label, so an anonymous
+// one whose container went earlier without -v stays. Each is inspected by
+// name just before its removal, and removed only if Docker made its name
+// up (AnonymousVolume) and it carries no LabelTask: a named volume is the
+// user's or another task's, whoever mounted it, one with another
+// sandbox's label is that sandbox's, and the task's own went with Cleanup.
+// The removal is a plain docker volume rm, never -f: a volume a container
+// uses is kept and returned in inUse. One that is gone is skipped. It
+// keeps going past a failure; the failures are joined in err, one per
+// volume. It stops when ctx ends.
+func RemoveVolumes(ctx context.Context, run Runner, names []string) (inUse []string, err error) {
+	var errs []error
+	for _, name := range names {
+		if err := ctx.Err(); err != nil {
+			return inUse, errors.Join(append(errs, err)...)
+		}
+		out, err := run(ctx, "volume", "inspect", "--format", "{{json .Labels}}", name)
+		if noSuch(err) {
+			continue
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("volume %s: %w", name, err))
+			continue
+		}
+		var labels map[string]string
+		if err := json.Unmarshal([]byte(out), &labels); err != nil {
+			errs = append(errs, fmt.Errorf("volume %s: docker volume inspect: unexpected answer %q", name, out))
+			continue
+		}
+		if _, tagged := labels[LabelTask]; tagged || !AnonymousVolume(name, labels) {
+			continue
+		}
+		_, err = run(ctx, "volume", "rm", name)
+		switch {
+		case noSuch(err):
+		case IsInUse(err):
+			inUse = append(inUse, name)
+		case err != nil:
+			errs = append(errs, fmt.Errorf("volume %s: %w", name, err))
+		}
+	}
+	return inUse, errors.Join(errs...)
+}
+
 // Running returns the names of the running containers of sandbox id: its
 // task container (by LabelAgent) and those it created through its gate
 // (LabelTask).

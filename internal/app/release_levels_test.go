@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -28,7 +29,8 @@ type fakeCreated struct {
 
 // taskDocker answers, over fakeDocker (next), for what a task created
 // through its gate: its containers (ps, stop, rm, inspect --size) and
-// volumes (ls, inspect, rm), for the sandbox ID id. It tells docker stop
+// volumes (ls, inspect, rm), for the sandbox ID id, also as sandbox.Cleanup
+// asks (ps -aq, rm -f -v and volume rm -f of several). It tells docker stop
 // of fakeDocker's task container: inspect then says it is not running.
 type taskDocker struct {
 	mu         sync.Mutex
@@ -68,8 +70,13 @@ func (f *taskDocker) answer(args []string) (string, error, bool) {
 	switch {
 	case args[0] == "ps" && slices.Contains(args, own):
 		var lines []string
+		ids := slices.Contains(args, "-aq") // sandbox.Cleanup
 		for _, c := range f.created {
-			if !c.running && !slices.Contains(args, "-a") {
+			if !c.running && !slices.Contains(args, "-a") && !ids {
+				continue
+			}
+			if ids {
+				lines = append(lines, c.id)
 				continue
 			}
 			if args[len(args)-1] == "{{.Names}}" { // sandbox.Running
@@ -109,13 +116,17 @@ func (f *taskDocker) answer(args []string) (string, error, bool) {
 			f.agentDown = false
 			return "", nil, false
 		}
-		for i, c := range f.created {
-			if c.id == id {
-				f.created = slices.Delete(f.created, i, i+1)
-				return "", nil, true
+		for _, id := range args[1:] {
+			if strings.HasPrefix(id, "-") {
+				continue
 			}
+			i := slices.IndexFunc(f.created, func(c fakeCreated) bool { return c.id == id })
+			if i < 0 {
+				return "", errors.New("docker rm: Error response from daemon: No such container: " + id), true
+			}
+			f.created = slices.Delete(f.created, i, i+1)
 		}
-		return "", errors.New("docker rm: Error response from daemon: No such container: " + id), true
+		return "", nil, true
 	case args[0] == "container" && args[1] == "inspect":
 		var lines []string
 		for _, id := range args[5:] {
@@ -147,12 +158,17 @@ func (f *taskDocker) answer(args []string) (string, error, bool) {
 		b, _ := json.Marshal(labels)
 		return string(b), nil, true
 	case args[0] == "volume" && args[1] == "rm":
-		name := args[len(args)-1]
-		if f.inUse[name] {
-			return "", errors.New("docker volume: Error response from daemon: remove " + name + ": volume is in use - [" + fakeContainerID + "]"), true
+		force := slices.Contains(args, "-f")
+		for _, name := range args[2:] {
+			if name == "-f" {
+				continue
+			}
+			if f.inUse[name] && !force {
+				return "", errors.New("docker volume: Error response from daemon: remove " + name + ": volume is in use - [" + fakeContainerID + "]"), true
+			}
+			delete(f.volumes, name)
+			f.removedVol = append(f.removedVol, name)
 		}
-		delete(f.volumes, name)
-		f.removedVol = append(f.removedVol, name)
 		return "", nil, true
 	}
 	return "", nil, false
@@ -676,5 +692,132 @@ func TestReleaseSandboxOff(t *testing.T) {
 	}
 	if got := e.session(t, s.ID); got.State != model.StateStopped || !exists(e.app.Paths.RunDir(task.Slug)) {
 		t.Errorf("session %s; run dir kept %v", got.State, exists(e.app.Paths.RunDir(task.Slug)))
+	}
+}
+
+// TestReleaseDockerLedgerVolumes: a move to backlog and a close (level 3)
+// end with one more step, after sandbox.Cleanup: the anonymous volumes the
+// task's volume ledger names that are still there go, each inspected just
+// before, with a plain docker volume rm. Never a named volume without the
+// task's tag (cache), nor a volume with another task's tag, named
+// (theirs) or anonymous; one gone is skipped. One in use is kept with a
+// warning, and Docker failing at this step is warnings only: the status
+// changes all the same.
+func TestReleaseDockerLedgerVolumes(t *testing.T) {
+	e := newTaskEnv(t)
+	ctx := context.Background()
+	e.addRepo(t, "api", "main")
+	fd := sandboxTaskEnv(t, e)
+	f := &taskDocker{next: fd.run}
+	var down atomic.Bool // docker volume inspect cannot reach the daemon
+	e.app.Docker = func(ctx context.Context, args ...string) (string, error) {
+		if down.Load() && args[0] == "volume" && args[1] == "inspect" {
+			return "", errors.New("docker volume: Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?")
+		}
+		return f.run(ctx, args...)
+	}
+	l := recordCalls(t, e.app)
+	theirsAnon := hex64("c") // anonymous, with another task's tag
+	fixture := func(title string) *model.Task {
+		t.Helper()
+		task, _ := releaseFixture(t, e, f, fd, title)
+		f.mu.Lock()
+		f.volumes[theirsAnon] = map[string]string{"com.docker.volume.anonymous": "", sandbox.LabelTask: "other-123456"}
+		f.mu.Unlock()
+		if err := e.app.Store.RecordVolume(ctx, store.VolumeUse{TaskID: task.ID, Name: theirsAnon, At: time.Unix(2000, 0)}); err != nil {
+			t.Fatal(err)
+		}
+		l.lines(t)
+		return task
+	}
+	// step is the ledger step of the calls and lines since the last: from
+	// its line on, its docker volume calls and its warnings. It comes
+	// right after Cleanup's last call.
+	step := func(task *model.Task) []string {
+		t.Helper()
+		id := e.app.sandboxID(task)
+		got := l.lines(t, sandbox.ContainerName(id), "CONTAINER", id, "ID", task.Slug+":", "TASK:", tmux.SessionName(task.Slug), "SESSION")
+		i := slices.Index(got, "out TASK: remove its anonymous volumes")
+		if i < 1 || got[i-1] != "docker volume rm -f pgdata" {
+			t.Fatalf("%s: no ledger step after Cleanup:\n%s", task.Slug, strings.Join(got, "\n"))
+		}
+		j := i + 1
+		for j < len(got) && (strings.HasPrefix(got[j], "docker volume ") || strings.HasPrefix(got[j], "out warning: ")) {
+			j++
+		}
+		for _, c := range got[i:j] {
+			if strings.Contains(c, " -f") {
+				t.Errorf("%s: forced: %q", task.Slug, c)
+			}
+		}
+		return got[i:j]
+	}
+	inspect := func(name string) string { return "docker volume inspect --format {{json .Labels}} " + name }
+	want := []string{
+		"out TASK: remove its anonymous volumes",
+		inspect(hex64("a")), "docker volume rm " + hex64("a"),
+		inspect(hex64("b")), "docker volume rm " + hex64("b"),
+		inspect("cache"), inspect("theirs"), inspect("gone"), inspect(theirsAnon),
+		"out warning: task TASK: volume " + hex64("b") + ": in use, kept",
+	}
+	kept := func(task *model.Task, status model.Status, removed ...string) {
+		t.Helper()
+		if got, _ := e.app.Store.GetTask(ctx, task.ID); got.Status != status {
+			t.Errorf("%s: status %s", task.Slug, got.Status)
+		}
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if !slices.Equal(f.removedVol, removed) {
+			t.Errorf("%s: volumes removed %q; want %q", task.Slug, f.removedVol, removed)
+		}
+		for _, name := range []string{hex64("b"), "cache", "theirs", "elsewhere", theirsAnon} {
+			if _, ok := f.volumes[name]; !ok {
+				t.Errorf("%s: volume %s removed", task.Slug, name)
+			}
+		}
+	}
+
+	parked := fixture("parked")
+	if err := e.app.setStatus(ctx, parked.Slug, model.StatusBacklog, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := step(parked); !slices.Equal(got, want) {
+		t.Errorf("backlog:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	kept(parked, model.StatusBacklog, "pgdata", hex64("a"))
+
+	closed := fixture("closed")
+	if err := e.app.setStatus(ctx, closed.Slug, model.StatusDone, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := step(closed); !slices.Equal(got, want) {
+		t.Errorf("close:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	kept(closed, model.StatusDone, "pgdata", hex64("a"))
+
+	// Docker down at this step: a warning per volume, nothing removed,
+	// and the move to backlog done.
+	downed := fixture("downed")
+	down.Store(true)
+	if err := e.app.setStatus(ctx, downed.Slug, model.StatusBacklog, false); err != nil {
+		t.Fatalf("a move to backlog with Docker down at the ledger step: %v", err)
+	}
+	down.Store(false)
+	got := step(downed)
+	warnings := 0
+	for _, c := range got {
+		if strings.HasPrefix(c, "out warning: task TASK: remove its anonymous volumes: volume ") && strings.HasSuffix(c, "Is the docker daemon running?") {
+			warnings++
+		}
+		if strings.HasPrefix(c, "docker volume rm") {
+			t.Errorf("Docker down: %q", c)
+		}
+	}
+	if warnings != 6 {
+		t.Errorf("Docker down: %d warnings:\n%s", warnings, strings.Join(got, "\n"))
+	}
+	kept(downed, model.StatusBacklog, "pgdata")
+	if _, ok := f.volumes[hex64("a")]; !ok {
+		t.Error("Docker down: volume a removed")
 	}
 }

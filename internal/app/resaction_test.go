@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/andreujuanc/atelier/internal/model"
 	"github.com/andreujuanc/atelier/internal/resource"
@@ -1092,6 +1093,99 @@ func TestPruneRunning(t *testing.T) {
 			}
 		}
 	}
+}
+
+// TestPruneLedgerVolumes: a finished task's release in a prune ends, as a
+// status change's does, with the anonymous volumes its volume ledger
+// knows: the plan lists those (delta's), and the prune removes them with a
+// plain docker volume rm. Never a named volume without the task's tag
+// (mydata) nor another's tagged one (otherdata), though the ledger names
+// them; one another task's container uses is refused by Docker and kept,
+// a warning, and the prune goes on. A ledgered anonymous volume alone does
+// not make a finished task one to prune (eta).
+func TestPruneLedgerVolumes(t *testing.T) {
+	ctx := context.Background()
+	f, d, tasks := newPruneFixture(t)
+	var out strings.Builder
+	f.app.Out = &out
+	deltaAnon, etaAnon := resID("d1"), resID("e1")
+	anon := map[string]string{"com.docker.volume.anonymous": ""}
+	d.set(func(d *resDocker) {
+		d.volumes = append(d.volumes, resVolume(deltaAnon, anon), resVolume(etaAnon, anon))
+	})
+	at := time.Unix(1000, 0)
+	for i, u := range []store.VolumeUse{
+		{TaskID: tasks["delta"].ID, Name: deltaAnon},
+		{TaskID: tasks["delta"].ID, Name: "mydata"},
+		{TaskID: tasks["delta"].ID, Name: "otherdata"},
+		{TaskID: tasks["delta"].ID, Name: resVAnon}, // alpha's db container mounts it
+		{TaskID: tasks["eta"].ID, Name: etaAnon},
+	} {
+		u.At = at.Add(time.Duration(i) * time.Second)
+		if err := f.app.Store.RecordVolume(ctx, u); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p, err := f.app.PlanPrune(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var planned []string
+	for _, pt := range p.Tasks {
+		planned = append(planned, pt.Task.Slug)
+		if pt.Task.Slug == "delta" {
+			if got := resIDs(pt.Objects, resource.KindVolume); !slices.Equal(got, sorted([]string{"atl_delta_data", deltaAnon})) {
+				t.Errorf("delta's planned volumes %q", got)
+			}
+		}
+	}
+	if !slices.Equal(sorted(planned), []string{"beta", "delta"}) {
+		t.Errorf("planned tasks %q", planned)
+	}
+	if lines := strings.Join(p.Lines(), "\n"); !strings.Contains(lines, "  remove volumes: atl_delta_data, "+deltaAnon[:12]+"\n") &&
+		!strings.Contains(lines, "  remove volumes: "+deltaAnon[:12]+", atl_delta_data\n") {
+		t.Errorf("delta's volumes not in the plan:\n%s", lines)
+	}
+
+	mark := d.ncalls()
+	res, err := f.app.Prune(ctx, p)
+	if err != nil {
+		t.Fatalf("prune: %v", err)
+	}
+	if len(res.Failed) != 0 || !slices.ContainsFunc(res.Tasks, func(pt PrunedTask) bool { return pt.Task.ID == tasks["delta"].ID }) ||
+		!slices.ContainsFunc(res.Removed, func(o resource.Object) bool { return o.ID == deltaAnon }) {
+		t.Errorf("tasks %+v, removed %+v, failed %+v", res.Tasks, res.Removed, res.Failed)
+	}
+	var volRm [][]string
+	for _, c := range changingSince(d, mark) {
+		if resCmd(c) == "volume rm" && !slices.Contains(c, "-f") {
+			volRm = append(volRm, c)
+		}
+		for _, name := range []string{"mydata", "otherdata", etaAnon} {
+			if slices.Contains(c, name) {
+				t.Errorf("%s touched: %q", name, c)
+			}
+		}
+		if slices.Contains(c, deltaAnon) && slices.Contains(c, "-f") {
+			t.Errorf("forced: %q", c)
+		}
+	}
+	if want := [][]string{argv("volume", "rm", deltaAnon), argv("volume", "rm", resVAnon)}; !slices.EqualFunc(volRm, want, slices.Equal) {
+		t.Errorf("plain volume rm %q; want %q", volRm, want)
+	}
+	if want := "warning: task delta: volume " + resVAnon + ": in use, kept\n"; !strings.Contains(out.String(), want) {
+		t.Errorf("no %q in:\n%s", want, out.String())
+	}
+	d.set(func(d *resDocker) {
+		for _, name := range []string{"mydata", "otherdata", resVAnon, etaAnon} {
+			if !slices.ContainsFunc(d.volumes, func(v resObj) bool { return v.id == name }) {
+				t.Errorf("volume %s removed", name)
+			}
+		}
+		if slices.ContainsFunc(d.volumes, func(v resObj) bool { return v.id == deltaAnon }) {
+			t.Errorf("delta's anonymous volume left")
+		}
+	})
 }
 
 // TestPruneStaleImage: a prune whose plan has an image that is no longer

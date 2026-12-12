@@ -1190,6 +1190,79 @@ func TestCleanup(t *testing.T) {
 	}
 }
 
+// TestRemoveVolumes: of a task's ledger names, RemoveVolumes removes,
+// each inspected just before, only the volumes still there that Docker
+// named (its anonymous label, or a full ID for a name) and that carry no
+// task's label: never a named volume without the label (a container that
+// mounts the user's own volume put it in the ledger), never one with
+// another task's label, and the task's own labelled ones are Cleanup's.
+// A plain volume rm, never -f: one in use is kept and returned, one gone
+// is skipped, and a failure does not stop the others.
+func TestRemoveVolumes(t *testing.T) {
+	anon, old, inUse, raced := strings.Repeat("a", 64), strings.Repeat("b", 64), strings.Repeat("c", 64), strings.Repeat("d", 64)
+	theirs, own := strings.Repeat("e", 64), strings.Repeat("f", 64)
+	inspect := "volume inspect --format {{json .Labels}} "
+	s := &script{}
+	s.answer(inspect+anon, `{"com.docker.volume.anonymous":""}`, nil)
+	s.answer(inspect+old, "null", nil) // docker before 23: no label, a full ID
+	s.answer(inspect+"pgdata", `{"com.docker.compose.volume":"pgdata"}`, nil)
+	s.answer(inspect+"cache", "null", nil)
+	s.answer(inspect+theirs, `{"com.docker.volume.anonymous":"","atelier.task":"other-123456"}`, nil)
+	s.answer(inspect+own, `{"com.docker.volume.anonymous":"","atelier.task":"t-abc123"}`, nil)
+	s.answer(inspect+"gone", "", errors.New("docker volume: Error response from daemon: get gone: no such volume"))
+	s.answer(inspect+inUse, `{"com.docker.volume.anonymous":""}`, nil)
+	s.answer(inspect+raced, `{"com.docker.volume.anonymous":""}`, nil)
+	s.answer("volume rm "+inUse, "", errors.New("docker volume: Error response from daemon: remove "+inUse+": volume is in use - [0123456789ab]"))
+	s.answer("volume rm "+raced, "", errors.New("docker volume: Error response from daemon: get "+raced+": no such volume"))
+	kept, err := RemoveVolumes(context.Background(), s.run, []string{anon, old, "pgdata", "cache", theirs, own, "gone", inUse, raced})
+	if err != nil {
+		t.Fatalf("RemoveVolumes: %v", err)
+	}
+	if !slices.Equal(kept, []string{inUse}) {
+		t.Errorf("in use %q", kept)
+	}
+	want := []string{
+		inspect + anon, "volume rm " + anon,
+		inspect + old, "volume rm " + old,
+		inspect + "pgdata", inspect + "cache", inspect + theirs, inspect + own, inspect + "gone",
+		inspect + inUse, "volume rm " + inUse,
+		inspect + raced, "volume rm " + raced,
+	}
+	if !slices.Equal(s.calls, want) {
+		t.Errorf("calls:\n got %q\nwant %q", s.calls, want)
+	}
+
+	// Docker down: every inspect fails; nothing is removed, each failure
+	// is in the error, and the others are still tried.
+	down := errors.New("docker volume: Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?")
+	s = &script{}
+	s.answer("volume", "", down)
+	kept, err = RemoveVolumes(context.Background(), s.run, []string{anon, old})
+	if err == nil || !strings.Contains(err.Error(), "volume "+anon+": ") || !strings.Contains(err.Error(), "volume "+old+": ") || kept != nil {
+		t.Errorf("Docker down: kept %q, err %v", kept, err)
+	}
+	if want := []string{inspect + anon, inspect + old}; !slices.Equal(s.calls, want) {
+		t.Errorf("Docker down: calls %q", s.calls)
+	}
+
+	// A removal that fails otherwise is an error; the next is tried.
+	s = &script{}
+	s.answer(inspect, `{"com.docker.volume.anonymous":""}`, nil)
+	s.answer("volume rm "+anon, "", errors.New("docker volume: Error response from daemon: permission denied"))
+	if _, err := RemoveVolumes(context.Background(), s.run, []string{anon, old}); err == nil || !strings.Contains(err.Error(), "permission denied") ||
+		!slices.Contains(s.calls, "volume rm "+old) {
+		t.Errorf("a failed removal: err %v, calls %q", err, s.calls)
+	}
+
+	// Cancelled: nothing more is tried.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	s = &script{}
+	if _, err := RemoveVolumes(ctx, s.run, []string{anon}); !errors.Is(err, context.Canceled) || len(s.calls) != 0 {
+		t.Errorf("cancelled: err %v, calls %q", err, s.calls)
+	}
+}
+
 // TestCleanupImageInUse: an image of the task that a container outside it
 // still uses stays, with an error that names those containers and the
 // task of each that has a task's label; docker's own error when docker
