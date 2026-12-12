@@ -165,8 +165,9 @@ behaviour.
 
 **Level 1, runtime:**
 
-1. Sessions: `stopSessions` (internal/app/restart.go:541) gets how it closes the task container
-   as a parameter. Today it always runs `docker rm -f`. Level 1 passes `docker stop <full ID>`.
+1. Sessions: `closeSessions` (internal/app/restart.go; `stopSessions` is its `rm -f` form)
+   takes how it closes the task container as a parameter. Today it always runs `docker rm -f`.
+   Level 1 passes `docker stop <full ID>`.
    The container runs `--init … sleep infinity` (`Spec.runArgs`, sandbox.go:210), so stopping
    it ends every process in it, each `docker exec`'d agent included. No agent reports its end,
    so its session becomes `stopped`, as with `rm -f`; the container and what is installed in
@@ -177,10 +178,11 @@ behaviour.
    it alone.
 3. Gate: `sandbox.StopAndWait(runDir, 15s)` (internal/sandbox/serve.go:345). It goes before
    the task-created containers, so none of them can create another through it meanwhile.
-4. Task-created containers: `docker stop <ids>` of the running ones, by full ID.
+4. Task-created containers: `docker stop <id>` of each running one, by full ID; one already
+   gone (a `--rm` container that ended) is told as such and the others go on.
 
-**Level 2, containers:** level 1, then `docker rm -v <ids>` of the task container (atl's own,
-`sandbox.Agent`) and every task-created container. They are stopped, so no `-f` is needed, and
+**Level 2, containers:** level 1, then `docker rm -v <id>`, one per container, of the task
+container (atl's own, `sandbox.Agent`) and every task-created container. They are stopped, so no `-f` is needed, and
 `-v` takes their anonymous volumes with them. With `Volumes`, also `docker volume rm` (no `-f`)
 of the task's labelled and ledger-known anonymous volumes.
 
@@ -778,11 +780,20 @@ are removed. The result says `pruned 2 tasks (3.4G), removed 5 images, 3 in use 
 ## Safety rules
 
 1. **Only objects of the inventory**, and only labelled containers are ever listed. Shared
-   images refuse every action.
+   images refuse every action. Levels 1 and 2 are stricter: they act only on what live
+   listings by the task's own label find at action time (`ps --no-trunc --filter
+   label=atelier.task=<id>`, `volume ls --filter label=atelier.task=<id>`), the task
+   container as `sandbox.Agent` checks it, and the volumes its volume ledger names.
 2. **Checked again by full ID right before acting.** `docker inspect` of the full ID (not the
    name, which the daemon resolves and which can change, as `Gate.owner`, gate.go:533,
    explains) must still map to a task of the workspace in the same role. Otherwise the action
-   is refused.
+   is refused. At levels 1 and 2 a container is stopped or removed by the full ID that
+   `ps --no-trunc` (or `sandbox.Agent`'s inspect) gives at action time, and every volume, the
+   labelled ones too, is inspected by name just before its removal: only one still with the
+   task's label, or unlabelled with a name Docker made up, goes. `Release` also plans again
+   under the locks and refuses, with nothing done, a task that now has a session, busy line,
+   running container, container or volume the confirmed plan did not; it then acts only on
+   the plan's objects, and what the plan had that is gone since is skipped.
 3. **No `-f`**, except where level 3 removes containers as it does today (`stopSessions` and
    `sandbox.Cleanup`). `rmi` and `volume rm` never get `-f`, so Docker keeps whatever is in use
    ("in use, kept").
@@ -917,8 +928,8 @@ so nothing new is ledgered.
    list moved from the CLI.
 6. **CLI, read only**: `atl res [ls] [task] [--disk] [--json]` with the TOTAL line and `total`,
    `logs`, `shell`.
-7. **Levels 1 and 2**: `stopSessions` takes how to close the container; level 3 unchanged. Levels
-   1 and 2 refuse closed tasks (`lockOpenTask`, `checkOpen`, repos.go:99); a plan with `EndTmux`
+7. **Levels 1 and 2**: `closeSessions` takes how to close the container (`stopSessions` keeps
+   `rm -f`); level 3 unchanged. Levels 1 and 2 refuse closed tasks (`lockOpenTask`, `checkOpen`, repos.go:99); a plan with `EndTmux`
    says that it kills the task's tmux session.
 8. **Per-object actions and prune**: `stop`, `start`, `rm`, `prune` (level 3 for finished tasks,
    then images), with the plan pattern. Image removal keeps `builtImages`' rule (only tags in

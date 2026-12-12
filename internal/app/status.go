@@ -521,12 +521,12 @@ func (a *App) deleteWorktree(ctx context.Context, t *model.Task, name string) er
 	return nil
 }
 
-// endSessions ends the sessions of t for a release at ReleaseDocker
-// (stopSessions: its container goes first, then their windows; each is
+// endSessions ends the sessions of t for a release (closeSessions: its
+// container is closed first, as how says, then their windows; each is
 // stopped, so it can be resumed), and then, if endTmux, the task's tmux
 // session with whatever else runs in it.
-func (a *App) endSessions(ctx context.Context, t *model.Task, endTmux bool) error {
-	if _, err := a.stopSessions(ctx, t); err != nil {
+func (a *App) endSessions(ctx context.Context, t *model.Task, how containerClose, endTmux bool) error {
+	if _, err := a.closeSessions(ctx, t, how); err != nil {
 		return err
 	}
 	if !endTmux {

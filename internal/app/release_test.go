@@ -20,8 +20,8 @@ import (
 
 // TestPlanRelease: at ReleaseDocker the plan has the task's live sessions
 // and its Docker tag, asks first when something runs and says what ends
-// and goes. Planning changes nothing. Levels 1 and 2 are refused, by
-// PlanRelease and by Release, as is a level that is none.
+// and goes. Planning changes nothing. A level that is none is refused, by
+// PlanRelease and by Release.
 func TestPlanRelease(t *testing.T) {
 	e, fd := sandboxEnv(t)
 	ctx := context.Background()
@@ -52,11 +52,8 @@ func TestPlanRelease(t *testing.T) {
 		t.Errorf("the plan ended session %d: %s", s.ID, got.State)
 	}
 
-	for _, l := range []ReleaseLevel{0, ReleaseRuntime, ReleaseContainers, ReleaseDocker + 1} {
-		want := "not implemented yet"
-		if l == 0 || l > ReleaseDocker {
-			want = "invalid release level"
-		}
+	for _, l := range []ReleaseLevel{0, ReleaseDocker + 1} {
+		want := "invalid release level"
 		if _, err := e.app.PlanRelease(ctx, task, l, ReleaseOpts{}); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("PlanRelease at %d: %v", l, err)
 		}
