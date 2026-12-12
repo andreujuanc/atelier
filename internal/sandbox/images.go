@@ -229,6 +229,12 @@ func buildRepo(ns, repo string) bool {
 	return InNamespace(ns, repo) || strings.HasPrefix(repo, ns+"/")
 }
 
+// BuildRepo reports whether repo, an image repository with no tag or
+// digest, is in namespace ns as a build of that task may tag it
+// (buildRepo): the tags of a task's image that atl may remove, as
+// Cleanup does (builtImages).
+func BuildRepo(ns, repo string) bool { return buildRepo(ns, repo) }
+
 // gateImagePull allows a pull from a registry tasks may pull from
 // (checkRegistry; never an import, fromSrc) whose tag is not reserved
 // (checkTag); a pull by digest moves no tag. A pull of every tag of a

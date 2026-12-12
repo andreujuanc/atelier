@@ -491,3 +491,7 @@ func total(inv Inventory, raw Raw) Total {
 	}
 	return t
 }
+
+// Open reports whether t's resources are an open task's (GroupTask), not a
+// finished one's: active, in review, or in the backlog with a live session.
+func (t Task) Open() bool { return open(t) }

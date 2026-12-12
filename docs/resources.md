@@ -733,8 +733,11 @@ run. A use names its task by `task` (slug) and `task_id`, any task of the worksp
 ```
 
 `prune --json` / `free --json`: `{"dry_run": bool, "removed": [object], "kept": [{"object":
-object, "reason": "in use"}], "skipped": [{"task": "…", "reason": "…"}], "failed": [{"object":
-object, "error": "…"}], "freed_bytes": n}`.
+object, "reason": "in use"}], "skipped": [{"task": "…", "reason": "…"}], "failed": [{"task": "…",
+"object": object, "error": "…"}], "freed_bytes": n}`. A kept image's reason is `in use`,
+`other tags` (it lost the workspace's tags and keeps others), `tagged since` (untagged at the plan,
+tagged now) or `tag gone` (the workspace's tags were no longer on it); a failed task has `object` null,
+a failed object `task` "".
 
 ## app layer
 
@@ -762,20 +765,39 @@ internal/cli/commands.go into the app (`app.ReservedImages`, internal/app/resour
 
 One action with no options except `--dry-run`. In order:
 
-1. **Finished tasks.** For each closed task, and each backlog task with no live session, that
-   still has Docker objects: `release` at level 3 with `EndTmux`, under `lockTask` and
-   `lockLaunches`, with no status change. That removes its containers at once, then networks,
-   volumes, built images, its run dir and its gate log, exactly what its status change would
-   have done. Active and review tasks are never touched.
+1. **Finished tasks.** For each closed task, and each backlog task with no live session, whose
+   level 3 would remove something (the rules of `sandbox.Cleanup`: a container, a network, a
+   labelled volume, or a built image with a tag in its namespace or no tag at all; an image
+   built on the host on a task's one, with other tags only, does not count): `release` at
+   level 3 with `EndTmux`, under `lockTask` and `lockLaunches`, with no status change. That
+   removes its containers at once, then networks, volumes, built images, its run dir and its
+   gate log, exactly what its status change would have done, and kills its tmux session.
+   Level 3 runs `sandbox.Cleanup` unchanged, as a move to backlog and a close do: its
+   containers go with `rm -f -v` (the task container's with `rm -f`, which keeps its anonymous
+   volumes) and its labelled volumes with `volume rm -f`. These are the only forced removals of
+   this feature. So a finished task with any running container is skipped, with `running
+   container <name> carries its Docker tag; stop or remove it first`: a container the user ran
+   on the host from an image built on a task's one carries the task's label too. Active and
+   review tasks are never touched. A finished task with a live session or a running gate is
+   skipped, with its reason, and so is one that, with `ATL_SANDBOX=off`, has no run dir
+   (`onDocker`: level 3 would not touch Docker). The running containers are checked again under
+   the locks.
 2. **Images.** Then each image of the workspace: every ref in the image ledger, and every built
    image with one of its tasks' Docker tags (per `builtImages`), Shared excluded. atl tries a
    plain `docker rmi` on each. A pulled image loses only the refs the ledger recorded, and the
-   image goes when its last tag goes. Docker refuses an image a container uses; that refusal is
+   image goes when its last tag goes; an image with no tag at all goes by its ID, as `builtImages`
+   does. Docker refuses an image a container uses; that refusal is
    counted as kept, not reported as an error. An image pulled by an active task that no container uses
    right now is removed, and pulled again when needed.
 
-The plan lists the finished tasks and what each has, and says that images no container uses
-are removed. The result says `pruned 2 tasks (3.4G), removed 5 images, 3 in use kept`.
+The plan names, per finished task, each container (with its state), network, volume and built
+image its level 3 removes, its run dir and gate log, and that its tmux session is killed; then
+the tasks skipped and why, and the images tried. Prune acts only on what the confirmed plan
+listed: it plans again first, and refuses, with nothing done, a task or object the plan did not
+have, or an image of the plan the workspace no longer ties its refs to (gone from the
+inventory but still on the daemon, Shared or reserved now, another's label, its ledger refs no
+longer on it). The result says `pruned 2 tasks (3.4G), removed 5 images, 3 in use kept`, and
+the images kept for another reason (`tagged since`, a tag gone).
 
 ## Safety rules
 
@@ -794,9 +816,12 @@ are removed. The result says `pruned 2 tasks (3.4G), removed 5 images, 3 in use 
    under the locks and refuses, with nothing done, a task that now has a session, busy line,
    running container, container or volume the confirmed plan did not; it then acts only on
    the plan's objects, and what the plan had that is gone since is skipped.
-3. **No `-f`**, except where level 3 removes containers as it does today (`stopSessions` and
-   `sandbox.Cleanup`). `rmi` and `volume rm` never get `-f`, so Docker keeps whatever is in use
-   ("in use, kept").
+3. **No `-f`**, with one exception: level 3 (a move to backlog, a close, and prune's finished
+   tasks) runs `stopSessions` and `sandbox.Cleanup` unchanged, which remove containers with
+   `rm -f` / `rm -f -v` and the task's labelled volumes with `volume rm -f`. Prune therefore
+   skips a finished task with any running container. Everything else (levels 1 and 2, stop,
+   start, rm, prune's image step) never uses `-f`: `rm -v`, `volume rm`, `network rm` and
+   `docker image rm` are plain, so Docker keeps whatever is in use ("in use, kept").
 4. **Files**: only level 3 touches any (run dir, gate log), and the next launch makes both
    again.
 5. **Plan, show, ask** before anything destructive.
@@ -805,9 +830,9 @@ are removed. The result says `pruned 2 tasks (3.4G), removed 5 images, 3 in use 
 |---|---|
 | suspend | open tasks (`lockOpenTask`, repos.go:99), the locks above. Asks when something runs; the plan lists `busyLines` (a session mid-turn or waiting for a permission answer, background work, one with no conversation id, processes or `docker exec` shells), as a move to backlog does |
 | free disk | open tasks, same locks. Level 1 first if anything runs, one question. Volumes only with the box ticked or `--volumes` |
-| stop, start | task-created containers only |
-| rm | asks. Network: the task container is disconnected first (as `gateNetworkDelete`, gate.go:1045). Image: our refs only (as prune). Worktrees: refused, use `atl status` or `atl repo rm` |
-| prune | finished tasks only for containers, volumes and files; images only by plain `rmi` |
+| stop, start | task-created containers only; start not a finished task's (closed, or backlog with no live session), its gate started first when the sandbox is on and its run dir is there |
+| prune | finished tasks only for containers, volumes and files, and none with a running container (level 3 forces); images only by plain `rmi` |
+| prune | finished tasks only for containers, volumes and files, and none with a running container (its level 3 forces); images only by plain `rmi` |
 | logs, shell | no question |
 
 ## Suspend and free disk: coming back

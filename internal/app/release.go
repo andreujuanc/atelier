@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -546,9 +545,6 @@ func (a *App) stopSandbox(ctx context.Context, t *model.Task, scope *releaseScop
 	return errors.Join(errs...)
 }
 
-// volumeInUse is Docker's refusal to remove a volume a container uses.
-var volumeInUse = regexp.MustCompile(`(?i)\bvolume is in use\b`)
-
 // removeContainers removes, once stopSandbox has stopped them, the task
 // container and the containers task t created (docker rm -v, never -f:
 // their anonymous volumes go with them) and, if volumes, the task's
@@ -606,7 +602,7 @@ func (a *App) removeContainers(ctx context.Context, t *model.Task, volumes bool,
 		switch {
 		case sandbox.IsNoSuch(err):
 			a.progress(ctx, t, "volume "+v.Name+": already gone")
-		case err != nil && volumeInUse.MatchString(err.Error()):
+		case sandbox.IsInUse(err):
 			a.progress(ctx, t, "volume "+v.Name+": in use, kept")
 		case err != nil:
 			errs = append(errs, fmt.Errorf("remove volume %s: %w", v.Name, err))

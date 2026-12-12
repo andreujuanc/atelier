@@ -617,6 +617,20 @@ func fullID(s string) bool {
 // such host".
 func IsNoSuch(err error) bool { return noSuch(err) }
 
+// inUseObject is docker's refusal, without -f, to remove an object
+// something uses: a volume a container mounts ("volume is in use"), an
+// image or a tag of it a container runs, or an image others are built on
+// ("conflict: unable to remove repository reference", "conflict: unable
+// to delete"), a network a container is connected to ("has active
+// endpoints"). The docker CLI tells it by no exit status of its own (1,
+// as any failure) nor any other structured way: only its message does,
+// as for IsNoSuch.
+var inUseObject = regexp.MustCompile(`(?i)\bvolume is in use\b|\bconflict: unable to (remove|delete)\b|\bhas active endpoints\b`)
+
+// IsInUse reports whether err is docker's refusal to remove an object
+// that is in use (see inUseObject): what a removal never forced keeps.
+func IsInUse(err error) bool { return err != nil && inUseObject.MatchString(err.Error()) }
+
 // Ensure makes the task container exist and run, and returns its full ID.
 // A container made from another spec (the task's repos or the atl paths
 // changed since), or from an older image of the spec's image name (it was
