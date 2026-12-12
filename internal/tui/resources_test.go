@@ -299,7 +299,7 @@ func TestResourcesPanel(t *testing.T) {
 		{"alpha", []string{rule(200), " suspended · 1.8G freeable · containers 2 · volumes 2 (850M) · images 1 · disk 2.3G · sizes 12m ago"}},
 		{"gamma", []string{rule(200), " containers 2 (2 running) · cpu 12% · mem 1.4G · networks 1 · volumes 1"}},
 		{"delta", []string{rule(200), " freed · disk ≥700M · sizes 12m ago"}},
-		{"omega", []string{rule(200), " containers 1 · networks 1 · prune: atl res prune"}},
+		{"omega", []string{rule(200), " containers 1 · networks 1 · prune: M"}},
 		{"beta", nil},
 	} {
 		if got := panelText(t, m, tc.slug, 200); !slices.Equal(got, tc.want) {
@@ -339,7 +339,7 @@ func TestResourcesPanel(t *testing.T) {
 				t.Errorf("alpha's marker not dimmed: %q", lines[1])
 			}
 		case "omega":
-			if !strings.HasPrefix(lines[1], " "+warnStyle.Render("containers ")) || !strings.HasSuffix(lines[1], warnStyle.Render("prune: atl res prune")) {
+			if !strings.HasPrefix(lines[1], " "+warnStyle.Render("containers ")) || !strings.HasSuffix(lines[1], warnStyle.Render("prune: M")) {
 				t.Errorf("omega's line not a warning: %q", lines[1])
 			}
 		}

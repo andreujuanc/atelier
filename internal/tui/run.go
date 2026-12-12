@@ -402,6 +402,32 @@ func (b *trackedBackend) Release(ctx context.Context, p *app.ReleasePlan, out io
 	return b.call(func() error { return b.Backend.Release(ctx, p, out) })
 }
 
+func (b *trackedBackend) PlanResource(ctx context.Context, op app.ResourceOp, objs []resource.Object) (*app.ResourcePlan, error) {
+	return tracked(b, func() (*app.ResourcePlan, error) { return b.Backend.PlanResource(ctx, op, objs) })
+}
+
+func (b *trackedBackend) ResourceAction(ctx context.Context, p *app.ResourcePlan) (string, error) {
+	return tracked(b, func() (string, error) { return b.Backend.ResourceAction(ctx, p) })
+}
+
+func (b *trackedBackend) PlanPrune(ctx context.Context) (*app.PrunePlan, error) {
+	return tracked(b, func() (*app.PrunePlan, error) { return b.Backend.PlanPrune(ctx) })
+}
+
+// Prune releases finished tasks as their status change would (and may
+// tell its steps on App.Out): it is tracked as a status change is.
+func (b *trackedBackend) Prune(ctx context.Context, p *app.PrunePlan) (*app.PruneResult, error) {
+	return tracked(b, func() (*app.PruneResult, error) { return b.Backend.Prune(ctx, p) })
+}
+
+func (b *trackedBackend) ResourceLogs(ctx context.Context, ref string, follow bool, tail int) ([]string, error) {
+	return tracked(b, func() ([]string, error) { return b.Backend.ResourceLogs(ctx, ref, follow, tail) })
+}
+
+func (b *trackedBackend) ResourceShell(ctx context.Context, ref string, root bool) ([]string, error) {
+	return tracked(b, func() ([]string, error) { return b.Backend.ResourceShell(ctx, ref, root) })
+}
+
 func (b *trackedBackend) PR(ctx context.Context, ref string) ([]app.PRResult, error) {
 	return tracked(b, func() ([]app.PRResult, error) { return b.Backend.PR(ctx, ref) })
 }

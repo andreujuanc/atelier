@@ -233,9 +233,12 @@ func (m *Model) render() string {
 	if l.header {
 		lines = append(lines, m.headerLine(w))
 	}
-	if m.learn != nil {
+	switch {
+	case m.learn != nil:
 		lines = append(lines, m.learnBody(l, w)...)
-	} else {
+	case m.res != nil:
+		lines = append(lines, m.resBody(l, w)...)
+	default:
 		lines = append(lines, m.bodyLines(l, w)...)
 	}
 	if over := m.overlay(w, len(lines)); over != nil {
@@ -355,6 +358,25 @@ func (m *Model) headerLine(w int) string {
 	if hint := m.setupHint(w >= minSplitWidth); hint != "" {
 		left += "  " + hint
 	}
+	parts := m.sessionCounts()
+	if m.res != nil {
+		// The monitor view's: whether docker answers, how old the sizes are.
+		parts = m.resHeader()
+	}
+	// Drop items from the left of the right side until it fits.
+	for len(parts) > 0 {
+		right := strings.Join(parts, dimStyle.Render("  "))
+		if pad := w - ansi.StringWidth(left) - ansi.StringWidth(right) - 1; pad >= 2 {
+			return left + strings.Repeat(" ", pad) + right + " "
+		}
+		parts = parts[1:]
+	}
+	return trunc(left, w)
+}
+
+// sessionCounts are the top bar's right: how many sessions of the open
+// tasks are in each state, and how many open tasks there are.
+func (m *Model) sessionCounts() []string {
 	counts := map[model.SessionState]int{}
 	open := 0
 	for _, t := range m.tasks {
@@ -381,15 +403,7 @@ func (m *Model) headerLine(w int) string {
 		}
 		parts = append(parts, dimStyle.Render(strconv.Itoa(open)+" "+noun))
 	}
-	// Drop items from the left of the right side until it fits.
-	for len(parts) > 0 {
-		right := strings.Join(parts, dimStyle.Render("  "))
-		if pad := w - ansi.StringWidth(left) - ansi.StringWidth(right) - 1; pad >= 2 {
-			return left + strings.Repeat(" ", pad) + right + " "
-		}
-		parts = parts[1:]
-	}
-	return trunc(left, w)
+	return parts
 }
 
 func (m *Model) listLines(w, h int) []string {
@@ -818,7 +832,7 @@ func (m *Model) statusLine(w int) string {
 	if m.filter != "" {
 		tags = append(tags, dimStyle.Render("filter /"+clean(m.filter))+descStyle.Render(" (esc clears)"))
 	}
-	if m.mode == modeNormal {
+	if m.mode == modeNormal || m.mode == modeResources {
 		tags = append(tags, keyStyle.Render("?")+descStyle.Render(" all keys"))
 	}
 	for len(tags) > 0 {
@@ -1040,6 +1054,9 @@ func (m *Model) helpLines(w int) []string {
 		}
 		return helpRows(harnessKeys(r), w, 2)
 	}
+	if m.mode == modeResources && m.height >= 8 {
+		return helpRows(m.resHelp(), w, 2)
+	}
 	if m.mode != modeNormal || m.height < 8 || ansi.StringWidth(listKeys) <= w {
 		return []string{m.helpLine(w)}
 	}
@@ -1124,6 +1141,8 @@ func (m *Model) helpLine(w int) string {
 		items = []helpItem{{"space", "tick/untick"}, {"enter", "force restart (box ticked)"}, {"esc/n", "cancel"}}
 	case modeLearnings:
 		items = m.learnHelp()
+	case modeResources:
+		items = m.resHelp()
 	case modeLearnEdit:
 		if m.learnAsking() {
 			items = []helpItem{{"y", "quit atl (the edit is lost)"}, {"", "any other key: back to editing"}}
@@ -1184,6 +1203,9 @@ func (m *Model) overlay(w, h int) *dialog {
 	case m.mode == modeHelp:
 		if m.learn != nil {
 			return helpDialog(learnHelpSections, false, w, h)
+		}
+		if m.res != nil {
+			return helpDialog(resHelpSections, false, w, h)
 		}
 		return helpDialog(m.listHelpSections(), true, w, h)
 	case m.mode == modeAsk && m.ask != nil:
@@ -1270,11 +1292,14 @@ func dialogWidth(want, w int) int {
 func (c *confirmState) dialog(w, h int) *dialog {
 	iw := dialogWidth(confirmWrap, w)
 	title := "Status"
-	if c.rm != nil {
+	switch {
+	case c.rm != nil:
 		title = "Remove repo"
 		if len(c.rm.repos) > 1 {
 			title = "Remove repos"
 		}
+	case c.res != nil:
+		title = c.res.title
 	}
 	return box(title, c.lines(iw, max(h-2, 1)), iw, errColor)
 }
@@ -1288,7 +1313,8 @@ type helpSection struct {
 var helpSections = []helpSection{
 	{"Tasks", []helpItem{{"n", "new task"}, {"t", "rename (the title)"}, {"1-5", "status: backlog … cancelled"},
 		{"d", "done (closes, asks first)"}, {"c", "cancel (closes, asks first)"}, {"a", "add or remove repos (or ro → rw)"},
-		{"m", "edit the notes"}, {"p", "open pull requests"}, {"D", "diff in a pager"}}},
+		{"m", "edit the notes"}, {"p", "open pull requests"}, {"D", "diff in a pager"},
+		{"M", "monitor: resources; remove, prune"}}},
 	{"Learning", []helpItem{{"L", "review learnings"}, {"l", "run atl learn (asks first)"}}},
 	{"Sessions", []helpItem{{"enter", "open (attach or pick)"}, {"s", "new session"}, {"r", "resume stopped sessions"},
 		{"S", "restart onto a new container (the image as it is now)"}, {"A", "the atelier assistant"}}},

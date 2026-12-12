@@ -21,13 +21,14 @@ import (
 // chain of object scans (the objects, and the CPU and memory of the
 // running containers) while the TUI runs, and the Resources block of the
 // task panel, which shows the last inventory. The panel never starts a
-// scan, and nothing here ever measures the disk (resource.PartDisk): that
-// runs on demand only.
+// scan, and nothing here ever measures the disk (resource.PartDisk): only
+// the monitor view does, on demand (monitor.go).
 
 const (
-	// scanEvery is how long after a scan ended the next one starts. The
-	// monitor view, open, will scan every 4s.
-	scanEvery = 8 * time.Second
+	// scanEvery is how long after a scan ended the next one starts;
+	// scanEveryOpen while the monitor view is open.
+	scanEvery     = 8 * time.Second
+	scanEveryOpen = 4 * time.Second
 	// scanStale is how old the objects shown may be before the panel says
 	// how old they are (stale): a scan failed to read them, or runs slow.
 	scanStale = 3 * scanEvery
@@ -89,7 +90,7 @@ func (m *Model) scanNow() tea.Cmd {
 // not be reached (the panel says so) or another scan ran
 // (resource.ErrBusy).
 func (m *Model) scanned(msg scanMsg) tea.Cmd {
-	m.scanning, m.lastStart = false, m.scanStart
+	m.scanning, m.lastStart, m.scanEnd = false, m.scanStart, m.now()
 	if errors.Is(msg.err, errStopped) || m.ctx.Err() != nil {
 		return nil // the TUI stops
 	}
@@ -111,7 +112,11 @@ func (m *Model) scanned(msg scanMsg) tea.Cmd {
 		m.rescan = false
 		return m.startScan()
 	}
-	return m.after(scanEvery, scanTickMsg{seq: m.scanSeq})
+	every := scanEvery
+	if m.res != nil {
+		every = scanEveryOpen
+	}
+	return m.after(every, scanTickMsg{seq: m.scanSeq})
 }
 
 // objectsStale reports whether the objects inv shows are older than
@@ -169,8 +174,8 @@ func releaseTexts(l app.ReleaseLevel) (heading, running, done string) {
 }
 
 // pruneHint is what a finished task's Resources line ends with: how to
-// clean up what it left. The monitor view will make it its key (M).
-const pruneHint = "atl res prune"
+// clean up what it left, the key of the monitor view (where P prunes).
+const pruneHint = "M"
 
 // resPart is a part of a task's Resources line: its text in full and in a
 // compact form, and when it goes once the line runs out of room.
@@ -312,7 +317,8 @@ func (m *Model) resourceParts(task model.Task) (parts []resPart, warnLine bool) 
 	}
 	if tr != nil && tr.Group == resource.GroupFinished {
 		warnLine = true
-		parts = append(parts, resPart{long: one("prune: "+pruneHint, warnStyle), short: one(pruneHint, warnStyle), drop: dropPrune})
+		hint := one("prune: "+pruneHint, warnStyle)
+		parts = append(parts, resPart{long: hint, short: hint, drop: dropPrune})
 	}
 	return parts, warnLine
 }

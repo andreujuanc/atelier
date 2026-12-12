@@ -631,8 +631,8 @@ With one task expanded (`enter`), and before any disk pass:
 | `o` | start a stopped task-created container, or stop a running one | container |
 | `x` | remove (dialog) | container, network, volume, image |
 | `P` | prune (dialog listing what goes) | anywhere |
-| `l` | logs: `atl res logs -f <id>` on the terminal, as `D` runs `atl diff` (model.go:476) | container, task ctr |
-| `!` | shell: `atl res shell <id>` on the terminal | container, task ctr |
+| `l` | logs: `atl res logs -f <id>`'s docker command (`App.ResourceLogs`) on the terminal, as `D` runs `atl diff` (model.go:476) | container, task ctr |
+| `!` | shell: `atl res shell <id>`'s docker command (`App.ResourceShell`) on the terminal; only docker exec's own statuses (125-127), or a refusal, are a failure | container, task ctr |
 | `tab` | tree ↔ flat images list (REF, SIZE, TASKS) | |
 | `d` | measure sizes now | |
 | `esc`, `q`, `M` | close | |
@@ -640,7 +640,7 @@ With one task expanded (`enter`), and before any disk pass:
 
 Each key is bound once in the view. `s` and `f` act on the task, so starting and stopping a
 single container moves to `o`. On the task container, `o` and `x` point to `s`/`f` (and to `S`
-in the task list for a restart).
+in the task list for a restart; to `S` only until `s` and `f` exist, milestones 11 and 12).
 
 The dialogs are the confirm dialog (`confirmState`, internal/tui/model.go:76), whose
 `confirmPlan` interface `ReleasePlan` and the other plans implement. Its box today appears only
@@ -649,10 +649,11 @@ optional: ticking it re-plans with `Volumes` and its lines say which volumes and
 hold; `enter` goes on either way. This is the only change to the dialog: a plan may name an
 optional box.
 
-Help (`helpSections`, view.go:1249): `{"M", "monitor: resources; suspend, free disk, prune"}`.
+Help (`helpSections`, view.go:1249): `{"M", "monitor: resources; suspend, free disk, prune"}`
+(`remove, prune` in place of `suspend, free disk` until milestones 11 and 12).
 
 Backend (internal/tui/backend.go:19) grows `Resources`, `PlanRelease`/`Release`,
-`PlanResource`/`ResourceAction` and `PlanPrune`/`Prune`.
+`PlanResource`/`ResourceAction`, `PlanPrune`/`Prune` and `ResourceLogs`/`ResourceShell`.
 
 ## CLI
 
@@ -961,10 +962,11 @@ so nothing new is ledgered.
    then images), with the plan pattern. Image removal keeps `builtImages`' rule (only tags in
    the task's namespace): a host image built `FROM` a task's image inherits `atelier.task`.
 9. **TUI panel**: the chain, the Resources block, markers, release steps.
-10. **TUI view**: `M`, the TOTAL row, the collapsed tree, the images list, on-demand disk, `o`, `x`, `P`, `l`, `!`, the
-    optional dialog box, help.
+10. **TUI view**: `M`, the TOTAL row, the collapsed tree, the images list, on-demand disk, `o`, `x`, `P`, `l`, `!`,
+    help.
 11. **Suspend**: `atl suspend <task> [--yes]` and `s` in the view.
-12. **Free disk**: `atl res free <task> [--volumes] [--yes] [--json]` and `f` in the view.
+12. **Free disk**: `atl res free <task> [--volumes] [--yes] [--json]` and `f` in the view, with the
+    optional dialog box (its only user).
 13. **Level 3 removes ledger-known anonymous volumes**: `sandbox.RemoveVolumes`, warnings only.
 14. **Docs and e2e**: README, [tasks.md](tasks.md), [sandbox.md](sandbox.md) (Lifecycle,
     "Backlog and close"), the docker stub, the e2e steps.

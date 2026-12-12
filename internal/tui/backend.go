@@ -129,9 +129,27 @@ type Backend interface {
 
 	// Resources refreshes part of the workspace's resource inventory, which
 	// the App keeps between calls, and returns it with what could not be
-	// read (app.Resources). It only reads. The task panel's chain asks for
-	// resource.PartObjects only: the disk is measured on demand.
+	// read (app.Resources). It only reads. The scan chain asks for
+	// resource.PartObjects only: the disk is measured on demand, by the
+	// monitor view.
 	Resources(ctx context.Context, part resource.Part) (resource.Inventory, error)
+	// PlanResource finds what op does to objects of the inventory
+	// (app.PlanResource), from a scan made now; it changes nothing.
+	// ResourceAction carries the plan out (app.ResourceAction): a line
+	// per object, and the errors of those that failed.
+	PlanResource(ctx context.Context, op app.ResourceOp, objs []resource.Object) (*app.ResourcePlan, error)
+	ResourceAction(ctx context.Context, p *app.ResourcePlan) (string, error)
+	// PlanPrune finds what a prune does now (app.PlanPrune); it changes
+	// nothing. Prune carries the plan out (app.Prune): what it did, with
+	// its failures joined in the error.
+	PlanPrune(ctx context.Context) (*app.PrunePlan, error)
+	Prune(ctx context.Context, p *app.PrunePlan) (*app.PruneResult, error)
+	// ResourceLogs and ResourceShell are the docker commands atl res logs
+	// and atl res shell run for a container of the inventory
+	// (app.ResourceLogs, app.ResourceShell), which the monitor view runs
+	// on the terminal; they change nothing.
+	ResourceLogs(ctx context.Context, ref string, follow bool, tail int) ([]string, error)
+	ResourceShell(ctx context.Context, ref string, root bool) ([]string, error)
 	// Release carries out a confirmed release plan (app.Release), telling
 	// its steps and warnings to out (app.WithOut), shown in the task's
 	// panel as a status change's are.

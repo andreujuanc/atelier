@@ -67,18 +67,23 @@ const (
 	// modeHarnessConfig: the Harnesses screen's settings form (c) is open
 	// (Model.harnConfig).
 	modeHarnessConfig
+	// modeResources: the monitor view (M) has the keyboard (Model.res).
+	modeResources
 )
 
 // confirmState is the dialog that asks before something is stopped or
 // deleted: a status change that asks first (plan), or, with rm set, a
 // removal of repos the `a` picker marked that deletes a worktree
-// (rmrepo.go). enter confirms, once its box (tick) is ticked when it has
-// one, with force exactly when the dialog says what work it deletes.
+// (rmrepo.go), or, with res set, an action of the monitor view (an
+// object's removal, a prune: monitor.go). enter confirms, once its box
+// (tick) is ticked when it has one, with force exactly when the dialog
+// says what work it deletes.
 type confirmState struct {
 	id     int64
 	slug   string
 	plan   *app.StatusPlan
 	rm     *rmReq
+	res    *resAsk
 	ticked bool // its box (tick)
 	// unticked: enter was pressed with the box unticked (shows a hint).
 	unticked bool
@@ -88,7 +93,7 @@ type confirmState struct {
 }
 
 // confirmPlan is what the confirm dialog shows and asks to confirm:
-// app.StatusPlan, app.RemovePlan.
+// app.StatusPlan, app.RemovePlan, app.ResourcePlan, app.PrunePlan.
 type confirmPlan interface {
 	Question() string
 	Lines() []string
@@ -98,8 +103,11 @@ type confirmPlan interface {
 
 // asked is the plan c asks to confirm.
 func (c *confirmState) asked() confirmPlan {
-	if c.rm != nil {
+	switch {
+	case c.rm != nil:
 		return c.rm.plan
+	case c.res != nil:
+		return c.res.plan
 	}
 	return c.plan
 }
@@ -392,6 +400,19 @@ type Model struct {
 	scanning, rescan     bool
 	scanStart, lastStart time.Time
 	scanSeq              int
+	// scanEnd is when the last scan ended (the monitor view, opening,
+	// brings the next one within scanEveryOpen of it).
+	scanEnd time.Time
+	// measuring: a disk pass (resource.PartDisk) is in flight, started at
+	// measureAt (the last one's start once it ended).
+	measuring bool
+	measureAt time.Time
+
+	// res is the monitor view (M), nil while closed; resBusy: an action
+	// on the resources in flight, or its plan ("remove volume x",
+	// "prune"), one at a time.
+	res     *resView
+	resBusy string
 
 	busy     map[int64]string // task id → op in progress
 	creating bool
@@ -868,7 +889,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if m.forceQuit {
 		return m, tea.Quit
 	}
-	if m.mode == modeNormal && len(m.pending) > 0 && !m.quitRequested {
+	if (m.mode == modeNormal || m.mode == modeResources) && len(m.pending) > 0 && !m.quitRequested {
 		m.confirm, m.pending = m.pending[0], m.pending[1:]
 		m.mode = modeConfirm
 	}
@@ -983,6 +1004,14 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 		return m.scanTicked(msg)
 	case scanMsg:
 		return m.scanned(msg)
+	case diskMsg:
+		return m.measured(msg)
+	case resPlanMsg:
+		return m.resPlanned(msg)
+	case resDoneMsg:
+		return m.resDone(msg)
+	case resCommandMsg:
+		return m.resCommanded(msg)
 	case selTickMsg:
 		if msg.seq != m.selSeq {
 			return nil
@@ -1418,6 +1447,9 @@ func (m *Model) execDone(msg execDoneMsg) tea.Cmd {
 	if msg.op == "harness" {
 		return m.harnessExecDone(msg)
 	}
+	if strings.HasPrefix(msg.op, "res ") {
+		return m.resExecDone(msg)
+	}
 	if msg.err != nil {
 		prefix := strings.TrimSpace(msg.op + " " + msg.slug)
 		text := prefix + ": " + msg.err.Error()
@@ -1433,10 +1465,11 @@ func (m *Model) execDone(msg execDoneMsg) tea.Cmd {
 	return m.reload()
 }
 
-// showConfirm opens the confirm dialog c, or queues it while another
-// mode has the keyboard (Update shows it once back in normal mode).
+// showConfirm opens the confirm dialog c, over the task list or the
+// monitor view, or queues it while another mode has the keyboard (Update
+// shows it once back in one of those).
 func (m *Model) showConfirm(c *confirmState) {
-	if !m.canTakeOver() {
+	if m.quitRequested || m.mode != modeNormal && m.mode != modeResources {
 		// Don't yank the user out of the form/filter/another prompt.
 		if m.form != nil {
 			m.lastForm = m.form
@@ -1482,7 +1515,7 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 	// replay them one key at a time (the mode may change on the way, e.g.
 	// "/abc"). Pastes arrive as tea.PasteMsg and are ignored there.
 	replay := m.mode == modeNormal || m.mode == modeSessions || m.mode == modeLearnings || m.mode == modeHarness ||
-		m.mode == modeSetup || m.mode == modeHarnesses
+		m.mode == modeSetup || m.mode == modeHarnesses || m.mode == modeResources
 	if replay {
 		if cmd, ok := replayRunes(msg, m.handleKey); ok {
 			return cmd
@@ -1523,10 +1556,13 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 		return m.harnessesKey(key)
 	case modeHarnessConfig:
 		return m.harnessConfigKey(msg)
+	case modeResources:
+		return m.resourcesKey(key)
 	case modeHelp:
 		// Any key closes the key reference; it never acts on a task.
-		// Back where it was opened (the task list or the learnings view).
-		m.mode = modeNormal
+		// Back where it was opened (the task list, the learnings view or
+		// the monitor view).
+		m.mode = m.baseMode()
 		if m.learn != nil {
 			m.mode = modeLearnings
 		}
@@ -1721,15 +1757,18 @@ func (m *Model) formKey(msg tea.KeyPressMsg) tea.Cmd {
 func (m *Model) confirmKey(key string) tea.Cmd {
 	c := m.confirm
 	if c == nil {
-		m.mode = modeNormal
+		m.mode = m.baseMode()
 		return nil
 	}
 	switch key {
 	case "esc", "n", "N":
-		m.confirm, m.mode = nil, modeNormal
-		if c.rm != nil {
+		m.confirm, m.mode = nil, m.baseMode()
+		switch {
+		case c.rm != nil:
 			m.setStatus(c.rm.aborted())
-		} else {
+		case c.res != nil:
+			m.setStatus(c.res.cancel)
+		default:
 			m.setStatus(fmt.Sprintf("%s stays %s", c.slug, c.plan.Task.Status))
 		}
 		return nil
@@ -1752,7 +1791,13 @@ func (m *Model) confirmKey(key string) tea.Cmd {
 	default:
 		return nil
 	}
-	m.confirm, m.mode = nil, modeNormal
+	m.confirm, m.mode = nil, m.baseMode()
+	if c.res != nil {
+		if m.refuseRes() {
+			return nil
+		}
+		return c.res.run()
+	}
 	if m.refuseBusy(c.id) {
 		return nil
 	}
@@ -1809,6 +1854,8 @@ func (m *Model) normalKey(key string) tea.Cmd {
 		return m.assistant()
 	case "L":
 		return m.openLearnings()
+	case "M":
+		return m.openResources()
 	case "l":
 		return m.askLearn(modeNormal)
 	case "H", "R", "g":
@@ -1995,6 +2042,9 @@ func (m *Model) busyOps() []string {
 	if m.learnBusy != "" {
 		ops = append(ops, m.learnBusy)
 	}
+	if m.resBusy != "" {
+		ops = append(ops, m.resBusy)
+	}
 	sort.Strings(ops)
 	return ops
 }
@@ -2012,6 +2062,9 @@ func (m *Model) opsRunning() int {
 		n++
 	}
 	if m.learnBusy != "" {
+		n++
+	}
+	if m.resBusy != "" {
 		n++
 	}
 	return n
