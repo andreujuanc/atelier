@@ -504,7 +504,7 @@ What `Objects` runs:
 scan found Docker unreachable; `DiskAt` moves only when `df` was read. Image sizes come from `image inspect` and include
 shared layers, so a total over several images is shown with `≈`.
 
-`Host` runs `docker info` once: in the TUI at the App's first object scan (`Resources` runs it until it has read it once; after a failure with Docker reachable, not again for a minute), and once per `Collect`. The host's CPUs
+`Host` runs `docker info` once: in the TUI after the App's first object scan that reaches Docker (`Resources` runs it, after the object scan, until it has read it once; never while that scan found Docker unreachable, and after a failure with Docker reachable, not again for a minute), and once per `Collect`. The host's CPUs
 and memory do not change while atl runs, so the result is kept for later scans.
 
 `Total` adds up the workspace. Containers and running containers are counted across every
@@ -519,8 +519,8 @@ Any size not measured yet makes the total partial: its Disk is then a lower boun
 - **CLI**: `Collect` once per command, with one stats sample. Disk only with `--disk`.
 - **TUI**: one Scanner owned by the `App`. Object scan and stats run as a chain while the TUI
   runs: every 4s with the view open, 8s otherwise, each tick armed by the previous result (the
-  dirty check's pattern, internal/tui/model.go:958). `docker info` runs once (see `Host`). The chain is not armed while another
-  program runs. The disk pass runs when the view opens (not again within 30s), on `d`, and
+  dirty check's pattern, internal/tui/model.go:958). `docker info` runs once (see `Host`). While another program runs on the terminal the TUI handles no message, so no scan starts:
+  a scan in flight runs to its end, and a tick that came due fires once the TUI is back. The disk pass runs when the view opens (not again within 30s), on `d`, and
   on `f` (if none in the last 60s). Timeouts: 10s per object or stats call, 90s for df, 5 min
   for du.
 
@@ -561,7 +561,8 @@ when narrow, built from the last inventory only:
   left out if none ran. A partial `du` is shown as `≥`.
 - Markers come first, dimmed: `suspended` (with `freeable` from the last measure, if any) or
   `freed`.
-- A finished task with leftovers: the line is in the warning colour and ends with `· prune: M`.
+- A finished task with leftovers: the line is in the warning colour and ends with `· prune: M`
+  (`· prune: atl res prune` until the view exists, milestone 10).
 - Docker unreachable with the sandbox on: `docker not reachable`.
 - A release in progress shows its steps as a status change does (`changeLines`,
   view.go:590, through `app.WithOut`, internal/app/app.go:162).

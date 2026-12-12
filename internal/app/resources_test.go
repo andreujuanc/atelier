@@ -1041,10 +1041,11 @@ func TestResourceLog(t *testing.T) {
 	}
 }
 
-// TestResourcesHost: the host is read at the first object scan. A docker
-// info that fails, docker answering, is not tried again at every scan,
-// and does not keep the seeding from running; with docker down it is
-// tried again at the next scan.
+// TestResourcesHost: the host is read after the first object scan that
+// reaches docker. A docker info that fails, docker answering, is not
+// tried again at every scan, and does not keep the seeding from running;
+// with docker down (or hung) it is not tried at all: the next scan that
+// reaches docker reads it.
 func TestResourcesHost(t *testing.T) {
 	f := newResFixture(t)
 	ctx := context.Background()
@@ -1059,13 +1060,16 @@ func TestResourcesHost(t *testing.T) {
 	}
 	f.d.setDown(true)
 	_, _ = f.app.Resources(ctx, resource.PartObjects)
+	if infos() != 0 {
+		t.Errorf("docker info ran %d times with docker down, want 0", infos())
+	}
 	f.d.setDown(false)
 	f.d.set(func(d *resDocker) { d.fail = map[string]error{"info": errors.New("docker info: permission denied")} })
 	if _, err := f.app.Resources(ctx, resource.PartObjects); err == nil || !strings.Contains(err.Error(), "permission denied") {
 		t.Errorf("info failing: %v", err)
 	}
-	if infos() != 2 {
-		t.Errorf("docker info ran %d times, want 2: docker down does not hold it back", infos())
+	if infos() != 1 {
+		t.Errorf("docker info ran %d times, want 1: docker down does not hold it back", infos())
 	}
 	f.app.res.seedWG.Wait()
 	if !f.seeded(t) {
@@ -1076,15 +1080,15 @@ func TestResourcesHost(t *testing.T) {
 			t.Errorf("info not tried: %v", err)
 		}
 	}
-	if infos() != 2 {
-		t.Errorf("docker info ran %d times after it failed, want 2", infos())
+	if infos() != 1 {
+		t.Errorf("docker info ran %d times after it failed, want 1", infos())
 	}
 	// A while after: tried again.
 	later := time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC).Add(hostRetry + time.Second)
 	f.app.Now = func() time.Time { return later }
 	f.d.set(func(d *resDocker) { d.fail = nil })
 	inv, err := f.app.Resources(ctx, resource.PartObjects)
-	if err != nil || infos() != 3 || inv.Total.NCPU != 8 {
+	if err != nil || infos() != 2 || inv.Total.NCPU != 8 {
 		t.Errorf("a while after: %v, %d infos, %d CPUs", err, infos(), inv.Total.NCPU)
 	}
 }

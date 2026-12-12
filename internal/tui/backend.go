@@ -12,6 +12,7 @@ import (
 	"github.com/andreujuanc/atelier/internal/learn"
 	"github.com/andreujuanc/atelier/internal/model"
 	"github.com/andreujuanc/atelier/internal/project"
+	"github.com/andreujuanc/atelier/internal/resource"
 	"github.com/andreujuanc/atelier/internal/store"
 )
 
@@ -125,6 +126,16 @@ type Backend interface {
 	// SetHarnessSettings replaces them (app.SetHarnessSettings, as atl
 	// harness config): refused when atl would not apply them.
 	SetHarnessSettings(ctx context.Context, n harness.Name, s harness.Settings) error
+
+	// Resources refreshes part of the workspace's resource inventory, which
+	// the App keeps between calls, and returns it with what could not be
+	// read (app.Resources). It only reads. The task panel's chain asks for
+	// resource.PartObjects only: the disk is measured on demand.
+	Resources(ctx context.Context, part resource.Part) (resource.Inventory, error)
+	// Release carries out a confirmed release plan (app.Release), telling
+	// its steps and warnings to out (app.WithOut), shown in the task's
+	// panel as a status change's are.
+	Release(ctx context.Context, p *app.ReleasePlan, out io.Writer) error
 }
 
 // appBackend adapts *app.App to Backend.
@@ -143,6 +154,10 @@ func (b appBackend) TaskDir(slug string) string { return b.Paths.TaskDir(slug) }
 
 func (b appBackend) ChangeStatus(ctx context.Context, p *app.StatusPlan, force bool, out io.Writer) error {
 	return b.App.ChangeStatus(app.WithOut(ctx, out), p, force)
+}
+
+func (b appBackend) Release(ctx context.Context, p *app.ReleasePlan, out io.Writer) error {
+	return b.App.Release(app.WithOut(ctx, out), p)
 }
 
 func (b appBackend) SetupStatus(ctx context.Context) (app.SetupStatus, error) {

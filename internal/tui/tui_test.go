@@ -22,6 +22,7 @@ import (
 	"github.com/andreujuanc/atelier/internal/harness"
 	"github.com/andreujuanc/atelier/internal/learn"
 	"github.com/andreujuanc/atelier/internal/model"
+	"github.com/andreujuanc/atelier/internal/resource"
 	"github.com/andreujuanc/atelier/internal/store"
 )
 
@@ -97,6 +98,15 @@ type fakeBackend struct {
 	// saved; settingsErr its refusal.
 	settings    map[harness.Name]harness.Settings
 	settingsErr error
+	// inv and invErr are what Resources returns; parts the parts it was
+	// asked for, in order (not recorded as calls: the chain asks).
+	inv    resource.Inventory
+	invErr error
+	parts  []resource.Part
+	// releaseOut, if set, is called by Release with p and its out (to
+	// tell steps and warnings); releaseErr is its error.
+	releaseOut func(p *app.ReleasePlan, out io.Writer)
+	releaseErr error
 }
 
 func (f *fakeBackend) rec(name string, args ...any) { f.calls = append(f.calls, call{name, args}) }
@@ -289,6 +299,19 @@ func (f *fakeBackend) ChangeStatus(ctx context.Context, p *app.StatusPlan, force
 		f.changeOut(p, out)
 	}
 	return f.changeErr
+}
+
+func (f *fakeBackend) Resources(ctx context.Context, part resource.Part) (resource.Inventory, error) {
+	f.parts = append(f.parts, part)
+	return f.inv, f.invErr
+}
+
+func (f *fakeBackend) Release(ctx context.Context, p *app.ReleasePlan, out io.Writer) error {
+	f.rec("Release", p.Task.Slug, p.Level)
+	if f.releaseOut != nil {
+		f.releaseOut(p, out)
+	}
+	return f.releaseErr
 }
 
 func (f *fakeBackend) PR(ctx context.Context, ref string) ([]app.PRResult, error) {

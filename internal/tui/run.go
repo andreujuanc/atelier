@@ -19,6 +19,7 @@ import (
 	"github.com/andreujuanc/atelier/internal/app"
 	"github.com/andreujuanc/atelier/internal/harness"
 	"github.com/andreujuanc/atelier/internal/model"
+	"github.com/andreujuanc/atelier/internal/resource"
 	"github.com/andreujuanc/atelier/internal/store"
 	"github.com/andreujuanc/atelier/internal/workspace"
 )
@@ -395,6 +396,12 @@ func (b *trackedBackend) ChangeStatus(ctx context.Context, p *app.StatusPlan, fo
 	return b.call(func() error { return b.Backend.ChangeStatus(ctx, p, force, out) })
 }
 
+// Release writes its steps and changes the task's containers: it is
+// tracked as a status change is.
+func (b *trackedBackend) Release(ctx context.Context, p *app.ReleasePlan, out io.Writer) error {
+	return b.call(func() error { return b.Backend.Release(ctx, p, out) })
+}
+
 func (b *trackedBackend) PR(ctx context.Context, ref string) ([]app.PRResult, error) {
 	return tracked(b, func() ([]app.PRResult, error) { return b.Backend.PR(ctx, ref) })
 }
@@ -527,6 +534,19 @@ func (b *trackedBackend) HarnessReport(ctx context.Context, versions bool) (app.
 		return app.HarnessReport{}, errStopped
 	}
 	return b.Backend.HarnessReport(ctx, versions)
+}
+
+// Resources reads docker and the store with its own timeouts, and writes
+// only the resource log and, through the ledger seeding it may start in
+// the background (App.SeedLedger), the store's ledgers; never App.Out.
+// Like DirtyTasks it is refused once the TUI stopped but not waited for:
+// shutdown cancels its context, and App.Close cancels a seeding it
+// started and waits for it.
+func (b *trackedBackend) Resources(ctx context.Context, part resource.Part) (resource.Inventory, error) {
+	if b.tr.stopped() {
+		return resource.Inventory{}, errStopped
+	}
+	return b.Backend.Resources(ctx, part)
 }
 
 // execQuiet is how long after a child on the terminal ends a SIGINT (or

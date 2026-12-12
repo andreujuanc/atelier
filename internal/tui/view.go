@@ -540,7 +540,8 @@ func (m *Model) detailLines(w, h int) []string {
 	return out
 }
 
-// infoLines renders task t's details (title … sessions) at width w.
+// infoLines renders task t's details (title … sessions, resources) at
+// width w.
 func (m *Model) infoLines(t *app.TaskView, w int) []string {
 	if t == nil {
 		return nil
@@ -581,14 +582,18 @@ func (m *Model) infoLines(t *app.TaskView, w int) []string {
 	out = append(out, m.repoLines(task, w)...)
 	add(rule("Sessions", w))
 	out = append(out, m.sessionLines(t.Sessions, w)...)
-	return out
+	return append(out, m.resourceLines(task, w)...)
 }
 
-// changeLines renders c, a task's last status change, at width w for the
-// details pane: the steps and warnings it told, then a spinner while it
-// runs, else how it ended (its error whole).
+// changeLines renders c, a task's last status change or release, at width
+// w for the details pane: the steps and warnings it told, then a spinner
+// while it runs, else how it ended (its error whole).
 func (m *Model) changeLines(c *statusChange, w int) []string {
-	out := []string{rule("Status → "+string(c.to), w)}
+	heading, running, done := "Status → "+string(c.to), "changing…", "✓ changed"
+	if c.level != 0 {
+		heading, running, done = releaseTexts(c.level)
+	}
+	out := []string{rule(heading, w)}
 	add := func(s string, st lipgloss.Style) {
 		for _, l := range wrapText(clean(s), max(w-1, 1), max(w-1, 1), st) {
 			out = append(out, " "+l)
@@ -603,11 +608,11 @@ func (m *Model) changeLines(c *statusChange, w int) []string {
 	}
 	switch {
 	case !c.done:
-		add(m.spinner()+" changing…", keyStyle)
+		add(m.spinner()+" "+running, keyStyle)
 	case c.err != nil:
 		add("✗ "+c.err.Error(), errStyle)
 	default:
-		add("✓ changed", okStyle)
+		add(done, okStyle)
 	}
 	return out
 }

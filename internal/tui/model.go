@@ -15,6 +15,7 @@ import (
 
 	"github.com/andreujuanc/atelier/internal/app"
 	"github.com/andreujuanc/atelier/internal/model"
+	"github.com/andreujuanc/atelier/internal/resource"
 	"github.com/andreujuanc/atelier/internal/textutil"
 )
 
@@ -112,11 +113,13 @@ func (c *confirmState) tick() string {
 	return ""
 }
 
-// statusChange is a task's last status change, to status to, as its panel
+// statusChange is a task's last status change, to status to, or, with
+// level set, its last release (app.Release) at that level, as its panel
 // shows it (changeLines): the steps and warnings it told (app.WithOut)
 // while it ran, then how it ended. A plan that failed ended at once.
 type statusChange struct {
 	to    model.Status
+	level app.ReleaseLevel
 	lines []string
 	done  bool
 	err   error
@@ -373,8 +376,22 @@ type Model struct {
 	// uncommitted changes) that arrived outside normal mode; they are shown
 	// once back in normal mode.
 	pending []*confirmState
-	// changes holds each task's last status change (statusChange), by id.
+	// changes holds each task's last status change or release
+	// (statusChange), by id.
 	changes map[int64]*statusChange
+
+	// inv is the last inventory of the workspace's resources the scan
+	// chain read (resources.go), nil until the first scan ends; invErr is
+	// the last error a scan reported on the status line, until one has
+	// none. scanning: a scan is in flight, started at scanStart; lastStart:
+	// when the last scan that ended started; rescan: scan again as soon as
+	// it ends; scanSeq numbers the chain's links (a tick armed by an older
+	// one is dropped).
+	inv                  *resource.Inventory
+	invErr               string
+	scanning, rescan     bool
+	scanStart, lastStart time.Time
+	scanSeq              int
 
 	busy     map[int64]string // task id → op in progress
 	creating bool
@@ -487,11 +504,11 @@ func New(ctx context.Context, be Backend) *Model {
 }
 
 // Init loads tasks, projects and runs Recover and the worktree lock pass,
-// and starts the tickers. The dirty check is a single chain: each result
-// arms the next tick.
+// and starts the tickers. The dirty check and the resource scan are
+// single chains: each result arms the next tick.
 func (m *Model) Init() tea.Cmd {
 	m.listing, m.recovering, m.dirtying = true, true, true
-	return tea.Batch(m.listCmd(), m.recoverCmd(), m.lockCmd(), m.projectsCmd(), m.dirtyCmd(),
+	return tea.Batch(m.listCmd(), m.recoverCmd(), m.lockCmd(), m.projectsCmd(), m.dirtyCmd(), m.startScan(),
 		m.after(listEvery, listTickMsg{}), m.after(recoverEvery, recoverTickMsg{}),
 		m.updateCheckCmd(), m.countCmd(), m.setupCmd(), m.after(setupEvery, setupTickMsg{}),
 		tea.RequestBackgroundColor)
@@ -962,6 +979,10 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 		}
 		m.dirtying = true
 		return m.dirtyCmd()
+	case scanTickMsg:
+		return m.scanTicked(msg)
+	case scanMsg:
+		return m.scanned(msg)
 	case selTickMsg:
 		if msg.seq != m.selSeq {
 			return nil
@@ -1250,12 +1271,15 @@ func (m *Model) projectReposLoaded(msg projectReposMsg) tea.Cmd {
 }
 
 // opDone reports a finished task operation (startOp, rename, a status
-// change).
+// change, a release). A status change or a release changed what the task
+// holds on Docker: the resources are scanned again at once.
 func (m *Model) opDone(msg opMsg) tea.Cmd {
 	delete(m.busy, msg.id)
-	if msg.op == "status" {
+	var scan tea.Cmd
+	if msg.op == "status" || msg.op == "release" {
 		c := m.changes[msg.id]
 		c.done, c.err = true, msg.err
+		scan = m.scanNow()
 	}
 	if msg.op == "session" && m.askHarness(msg.id, msg.slug, harnessSession, msg.err) {
 		return nil
@@ -1269,7 +1293,7 @@ func (m *Model) opDone(msg opMsg) tea.Cmd {
 	} else {
 		m.setOK(msg.text)
 	}
-	return m.reload()
+	return tea.Batch(m.reload(), scan)
 }
 
 // planStatus plans moving task id (slug) to status to, in the background

@@ -262,34 +262,36 @@ func (a *App) scanner() *resource.Scanner {
 // Resources refreshes part of the App's own inventory (the TUI's, kept
 // between calls: docs/resources.md, "Refresh and caching") and returns it
 // with what the refresh could not read. resource.PartObjects lists the
-// objects and samples the running containers, first reading the host's
-// CPUs and memory until that has been read once (readHost); once the
-// object scan has read everything, and the ledgers are not seeded yet, it
-// starts their seeding in the background (SeedLedger), whatever became of
-// the host's. resource.PartDisk measures the sizes. A part already
-// running is resource.ErrBusy, with the inventory as it is.
+// objects and samples the running containers; once that scan has read
+// everything, and the ledgers are not seeded yet, it starts their seeding
+// in the background (SeedLedger). Then, when the scan reached docker, it
+// reads the host's CPUs and memory until that has been read once
+// (readHost), whatever became of the seeding: never while docker cannot be
+// reached (or hangs), so a scan then waits for one docker call only.
+// resource.PartDisk measures the sizes. A part already running is
+// resource.ErrBusy, with the inventory as it is.
 func (a *App) Resources(ctx context.Context, part resource.Part) (resource.Inventory, error) {
 	s := a.scanner()
 	switch part {
 	case resource.PartObjects:
-		hostErr := a.readHost(ctx, s)
 		err := s.Objects(ctx)
 		inv := s.Snapshot()
 		if err == nil {
 			a.cleanScan()
 			a.seedInBackground(inv)
 		}
-		if hostErr != nil {
+		if inv.Docker != nil {
+			return inv, err
+		}
+		read, hostErr := a.readHost(ctx, s)
+		switch {
+		case hostErr != nil:
 			a.res.hostMu.Lock()
-			if inv.Docker == nil {
-				a.res.hostNext = a.now().Add(hostRetry) // docker answers, but not that
-			} else {
-				a.res.hostNext = time.Time{} // docker is down: with it back
-			}
+			a.res.hostNext = a.now().Add(hostRetry) // docker answers, but not that
 			a.res.hostMu.Unlock()
-			if inv.Docker == nil {
-				err = errors.Join(hostErr, err)
-			}
+			err = errors.Join(hostErr, err)
+		case read:
+			inv = s.Snapshot()
 		}
 		return inv, err
 	case resource.PartDisk:
@@ -300,25 +302,26 @@ func (a *App) Resources(ctx context.Context, part resource.Part) (resource.Inven
 }
 
 // readHost reads the host's CPUs and memory into s (Scanner.Host) unless
-// that has been read, or failed less than hostRetry ago with docker
-// reachable (see Resources). A host read running is no error.
-func (a *App) readHost(ctx context.Context, s *resource.Scanner) error {
+// that has been read, or failed less than hostRetry ago (see Resources);
+// read: it was read now. A host read running is no error.
+func (a *App) readHost(ctx context.Context, s *resource.Scanner) (read bool, err error) {
 	a.res.hostMu.Lock()
 	skip := a.res.hostRead || a.now().Before(a.res.hostNext)
 	a.res.hostMu.Unlock()
 	if skip {
-		return nil
+		return false, nil
 	}
-	err := s.Host(ctx)
+	err = s.Host(ctx)
 	if errors.Is(err, resource.ErrBusy) {
-		return nil
+		return false, nil
 	}
-	if err == nil {
-		a.res.hostMu.Lock()
-		a.res.hostRead = true
-		a.res.hostMu.Unlock()
+	if err != nil {
+		return false, err
 	}
-	return err
+	a.res.hostMu.Lock()
+	a.res.hostRead = true
+	a.res.hostMu.Unlock()
+	return true, nil
 }
 
 // CollectResources reads the inventory once, for a command: the host, the
