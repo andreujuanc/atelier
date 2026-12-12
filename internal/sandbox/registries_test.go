@@ -98,6 +98,9 @@ func gatePullRegistries(t *testing.T, ledger func(*Gate)) {
 // "GET /images/<ref>/json".
 func lookupOf(r string, refs []string) bool {
 	mid, ok := strings.CutPrefix(r, "GET /images/")
+	if !ok {
+		return false
+	}
 	if mid, ok = strings.CutSuffix(mid, "/json"); !ok {
 		return false
 	}

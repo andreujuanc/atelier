@@ -45,7 +45,7 @@ jobs:
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
       # Every shell script of the repo (test/build_test.go: TestCIChecks).
       - name: shellcheck
-        run: shellcheck build-images site/install.sh test/e2e.sh test/stubs/claude test/stubs/gh test/stubs/antigravity/agy .github/*.sh
+        run: shellcheck build-images site/install.sh test/e2e.sh test/stubs/claude test/stubs/gh test/stubs/antigravity/agy test/stubs/docker/docker .github/*.sh
       # With the race detector, which needs cgo (the runner's gcc); the
       # static build below turns cgo off itself.
       - run: go test -race ./...

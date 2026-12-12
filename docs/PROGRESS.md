@@ -176,3 +176,21 @@ Decisions:
 
 - `atl status` is the only status command (`atl done`/`atl cancel` are gone): plan (`App.PlanStatus`: sessions, containers, per rw repo counts of uncommitted files and unpushed commits) → confirm (`--yes` off a terminal) → `App.ChangeStatus`. A close deletes worktrees, branch, task dir and Docker objects (work that would be lost only with `--force`); backlog ends sessions and removes Docker objects; a reopen starts anew from the base at a free port offset. The assistant changes no status.
 - Project `setup`/`teardown` scripts are gone (the keys still parse, ignored). `atl doctor` lists Docker leftovers of backlog and closed tasks.
+
+## Resource management (`docs/resources.md`)
+
+| Piece | State |
+|---|---|
+| Release levels (`internal/app/release.go`): 1 runtime (`docker stop`, sessions resumable), 2 containers (`rm -v`, volumes on request), 3 a move to backlog's; `park`, `closeTask` and prune on level 3, `PlanStatus` through `PlanRelease` | done |
+| Ledger: migration v18 (`image_ledger`, `volume_ledger`, `ledger_seed`), the gate records pulls and container creates (`Gate.Ledger`, best effort, 64-job queue), seeding from existing containers | done |
+| `internal/resource`: attribution by label, ledger and mounts (Task, Finished, Shared groups; `suspended`/`freed` markers), scanner (objects + stats, disk on demand, host), `Total` | done |
+| CLI: `atl res [ls]` (table with a TOTAL line, `--json`, `--disk`), `stop`, `start`, `rm`, `prune`, `free`, `logs`, `shell`; `atl suspend` | done |
+| TUI: the task panel's Resources line (scan chain, 8s; 4s with the view open), the `M` monitor view (`s`, `f` with an optional volumes box, `o`, `x`, `P`, `l`, `!`, `tab`, `d`) | done |
+| Level 3 removes the anonymous volumes the task's volume ledger knows (`sandbox.RemoveVolumes`, warnings only) | done |
+| e2e: `atl res` (table, `--json`), a refusal, `prune --dry-run`, `suspend`/`resume`, `free`, `rm` of an image, against a stub `docker` (`test/stubs/docker`) | done |
+
+Decisions:
+- (user) Only the workspace's refs of an image are untagged; no "in use" pre-check (Docker's refusal is "in use, kept"); one prune, no `--images`; one stats sample per `atl res`; `s`/`f` in the view; level 3 keeps `rm -f`; prune removes the run dir and gate log; `atl doctor` unchanged; volumes and busy work are asked about, never forced.
+- Suspend and free keep the status; `suspended` and `freed` are derived at every scan, never stored.
+- Below level 3 a release plans again under the locks and acts only on what the confirmed plan had; anything new refuses it with nothing done.
+- Known limits (docs/resources.md): a host container or image built `FROM` a task's image inherits `atelier.task`, and a backlog/close (`sandbox.Cleanup`) removes such containers by label; pulled images no container uses and anonymous volumes whose container was gone before the upgrade cannot be seeded; `docker image rm <tag>` can untag another image if the tag moves between the inspect and the call.

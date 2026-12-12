@@ -253,6 +253,7 @@ each change made there. `atl workspace new` prints the same steps as commands
 | `A` | the atelier assistant, about the selected task |
 | `L` | the learnings: review what `atl learn` proposes (the top bar says `2 learnings to review (L)` when some wait) |
 | `l` | run `atl learn` (asks first: it calls a model) on the terminal; `enter` at its end comes back |
+| `M` | the monitor: what each task holds on Docker and on disk, and what it costs; suspend, free disk, prune ([Resources](#resources)) |
 | `1`-`5` | set status: backlog, active, review, done, cancelled (asks first when it stops or deletes anything: [status](docs/tasks.md#status)) |
 | `/` | filter by slug or title |
 | `w` | switch workspace |
@@ -297,6 +298,14 @@ atl resume <task>                    # relaunch stopped sessions (after a crash/
 atl repair <task>                    # register worktrees again whose git registration was lost
 atl restart <task>... | --stale [--force-restart]   # onto a new container (rebuilt image); resumes live sessions
 atl status <task> <backlog|active|review|done|cancelled> [--yes] [--force]   # done/cancelled delete the task's worktrees, branch, dir and Docker objects; --force: also uncommitted/unpushed work
+atl suspend <task> [--yes]           # end its sessions (resumable), stop its containers (kept); status unchanged
+atl res [ls] [<task>] [--disk] [--json]   # what each task holds on Docker and on disk: containers, CPU, memory, sizes
+atl res free <task> [--volumes] [--yes] [--json]   # suspend it, then remove its containers (--volumes: its volumes too)
+atl res stop|start <ref> [--kind K]  # a container a task created
+atl res rm <ref>... [--kind K] [--yes]   # remove containers, networks, volumes or images of the tasks (never forced)
+atl res prune [--dry-run] [--yes] [--json]   # what finished tasks left on Docker, then the images no container uses
+atl res logs <ref> [-f] [--tail N]   # docker logs of a task's container
+atl res shell <ref> [--root]         # a shell in a task's running container
 atl rename <task> <new title...>
 atl diff <task>                      # each rw repo vs the commit it branched from
 atl push [task] [--repo R] [--force] # push atl/<slug> to origin (--force: with lease)
@@ -334,6 +343,33 @@ atl workspace open [<name>]          # TUI in that workspace, or the selector
 `push`/`fetch` default to `$ATL_TASK`, so a session can run them with no argument. Inside a
 task container only `note`, `notes`, `push`, `fetch` (and the hooks and status line) work; the
 assistant's container forwards an allowlist ([docs/assistant.md](docs/assistant.md)).
+
+## Resources
+
+`atl res` and the TUI's monitor (`M`) show, per task of the workspace, its containers (state,
+CPU, memory), networks, volumes, the images it pulled, built or ran, and the disk of its rw
+worktrees; then the shared images atl runs its own containers from. A TOTAL line sums up the
+workspace. Sizes are measured on demand only (`--disk`, `d` in the monitor); until then they
+show as `?`. Only what atl made for the workspace's tasks is shown or touched.
+
+To give resources back without changing a task's status:
+
+- **Suspend** (`atl suspend`, `s`): its sessions end (resumable) and its containers stop
+  (kept). CPU and memory come back; nothing is lost but work in flight, which it asks about.
+- **Free disk** (`atl res free`, `f`): suspend, then remove its containers (what was installed
+  in them goes; worktrees, conversations, volumes and images stay; `--volumes`, or the dialog's
+  box, removes the volumes and their data too).
+
+`atl resume` (`r`) brings either back: the same container after a suspend, a new one from the
+image after a free. **Prune** (`atl res prune`, `P`) removes what finished tasks (closed, or in
+the backlog with no live session) still have on Docker, as their status change would have,
+then the workspace's images no container uses. Nothing is forced but what a status change
+forces; each asks first. The panel of a task shows a Resources line from the last scan.
+
+Monitor (`M`): every task collapsed to its totals, `enter` expands one; `s` suspend, `f` free
+disk, `o` start/stop a container a task created, `x` remove (asks), `P` prune (asks), `l` logs,
+`!` shell, `tab` the images list, `d` measure sizes now, `?` keys, `esc`/`q`/`M` back. Details:
+[docs/resources.md](docs/resources.md).
 
 ## Harnesses
 
@@ -554,6 +590,7 @@ project's ([docs/sandbox.md](docs/sandbox.md#the-docker-gate)).
 | [docs/workspaces.md](docs/workspaces.md) | workspace selection, settings, tmux, port offsets, moving from a devcontainer box |
 | [docs/hooks.md](docs/hooks.md) | hooks, session state, start context, status line |
 | [docs/assistant.md](docs/assistant.md) | the atelier assistant |
+| [docs/resources.md](docs/resources.md) | `atl res`, suspend, free disk, prune, the monitor view: what each task holds and costs |
 
 Design notes: [docs/WORKSPACES.md](docs/WORKSPACES.md), [docs/PLAN.md](docs/PLAN.md),
 [docs/PROGRESS.md](docs/PROGRESS.md).

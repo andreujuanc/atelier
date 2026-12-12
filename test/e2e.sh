@@ -3,9 +3,10 @@
 # a temp dir, and exercises doctor → new → session → hooks → ro guard → status
 # line → copy relay → crash recovery → resume → open --session → diff → pr →
 # close (done) → notes → close (cancelled) → reopen → close from the task's own session →
-# antigravity against an isolated tmux server (the copy relay is the real
-# `atl gate`, with a second tmux server as the terminal). `claude`, `gh` and
-# `agy` are stub scripts (test/stubs, test/stubs/antigravity). Requires bash,
+# resources (atl res, suspend, free, prune --dry-run, rm) → antigravity against
+# an isolated tmux server (the copy relay is the real `atl gate`, with a second
+# tmux server as the terminal). `claude`, `gh`, `agy` and `docker` are stub
+# scripts (test/stubs, test/stubs/antigravity, test/stubs/docker). Requires bash,
 # go, git, tmux and jq or python3. Run from anywhere: test/e2e.sh. Prints
 # "E2E OK" on success.
 
@@ -630,6 +631,136 @@ self_closed() { [[ "$(task_field self-close status)" == done ]]; }
 wait_for "a close run from the task's own tmux session" self_closed
 [[ ! -e "$ATL_TASKS/self-close" ]] || fail "self-close dir still exists: $(cat "$E2E_OUT/self-close.log")"
 expect_eq "worktrees of api after a close from inside" "$(git -C "$ATL_REPOS/api" worktree list --porcelain | grep -c '^worktree ')" "1"
+
+# ---- resources -------------------------------------------------------------
+
+# atl res, atl suspend and atl res free against the stub docker
+# (test/stubs/docker), whose daemon is a directory of objects the test makes:
+# res-task's container and one it created from an image it built, and a
+# container old-task, now in the backlog, left. With the sandbox off a task
+# may have something on Docker only if it has a run dir (it ran while the
+# sandbox was on), so the test makes theirs.
+step "resources"
+export E2E_DOCKER="$W/docker"
+mkdir -p "$E2E_DOCKER/containers" "$E2E_DOCKER/images"
+res_atl() { PATH="$STUBS/docker:$PATH" atl "$@"; }
+sha() { # string → its sha256, in hex
+	if command -v sha256sum >/dev/null; then
+		printf '%s' "$1" | sha256sum | cut -d' ' -f1
+	else
+		printf '%s' "$1" | shasum -a 256 | cut -d' ' -f1
+	fi
+}
+hex64() { printf '%064d' 0 | tr 0 "$1"; } # digit → a full ID of it
+docker_obj() {                             # containers|images ID ASSIGNMENT... → an object of the stub's daemon
+	local f="$E2E_DOCKER/$1/$2"
+	shift 2
+	printf '%s\n' "$@" >"$f"
+}
+docker_calls() { cat "$E2E_DOCKER/calls" 2>/dev/null || true; }
+# res_task SLUG → the task's group and rest marker in atl res --json, then
+# its objects, "kind name state" each.
+res_task() {
+	if [[ $JSON == jq ]]; then
+		res_atl res --json | jq -r --arg s "$1" '.tasks[] | select(.slug == $s) |
+			"group=\(.group) rest=\(.rest)", (.objects[] | "\(.kind) \(.name) \(.state // "")")'
+	else
+		res_atl res --json | python3 -c 'import json,sys
+for t in json.load(sys.stdin)["tasks"]:
+    if t["slug"] == sys.argv[1]:
+        print("group=%s rest=%s" % (t["group"], t["rest"]))
+        for o in t["objects"]: print("%s %s %s" % (o["kind"], o["name"], o.get("state") or ""))' "$1"
+	fi
+}
+
+out="$(atl new "Res task" --repo api --no-fetch)" || fail "atl new (res-task) failed: $out"
+out="$(atl new "Old task" --repo api --no-fetch)" || fail "atl new (old-task) failed: $out"
+out="$(atl status old-task backlog --yes 2>&1)" || fail "atl status old-task backlog failed: $out"
+out="$(atl session res-task)" || fail "atl session res-task failed: $out"
+has_rcid() { [[ -n "$(sess_field res-task claude_session_id)" ]]; }
+wait_for "SessionStart hook in res-task" has_rcid
+RCID="$(sess_field res-task claude_session_id)"
+RH="$(sha "$ATL_TASKS/res-task")" OH="$(sha "$ATL_TASKS/old-task")"
+RID="res-task-${RH:0:6}" OID="old-task-${OH:0:6}" NS="atl_${RH:0:6}"
+mkdir -p "$WS/run/${RH:0:12}" "$WS/run/${OH:0:12}"
+AGENT="$(hex64 a)" DB="$(hex64 b)" CACHE="$(hex64 c)"
+docker_obj images "$(hex64 1)" "tags=atelier-task:latest" "size=1500000000"
+docker_obj images "$(hex64 2)" "tags=$NS-web:latest" "label=atelier.task" "sandbox=$RID" "size=200000000"
+docker_obj images "$(hex64 3)" "tags=redis:7" "size=40000000"
+docker_obj containers "$AGENT" "name=atl-$RID" "state=running" "label=atelier.agent" "sandbox=$RID" \
+	"image=sha256:$(hex64 1)" "ref=atelier-task" "size=50000000"
+docker_obj containers "$DB" "name=$NS-db-1" "state=running" "label=atelier.task" "sandbox=$RID" \
+	"image=sha256:$(hex64 2)" "ref=$NS-web" "size=1000000"
+docker_obj containers "$CACHE" "name=atl_${OH:0:6}-cache-1" "state=exited" "label=atelier.task" "sandbox=$OID" \
+	"image=sha256:$(hex64 3)" "ref=redis:7" "size=2000000"
+
+step "atl res"
+out="$(res_atl res 2>&1)" || fail "atl res failed: $out"
+[[ $out == "TOTAL  2 tasks · 3 containers (2 running) · CPU "* ]] || fail "atl res lacks the TOTAL line: $out"
+for name in res-task "atl-$RID" "$NS-db-1" old-task; do
+	grep -qF -- "$name" <<<"$out" || fail "atl res lacks $name: $out"
+done
+out="$(res_task res-task)" || fail "atl res --json failed"
+for want in "group=task rest=" "container atl-$RID running" "container $NS-db-1 running" "image $NS-web:latest "; do
+	grep -qF -- "$want" <<<"$out" || fail "atl res --json lacks '$want' for res-task: $out"
+done
+out="$(res_task old-task)" || fail "atl res --json failed"
+for want in "group=finished rest=" "container atl_${OH:0:6}-cache-1 exited"; do
+	grep -qF -- "$want" <<<"$out" || fail "atl res --json lacks '$want' for old-task: $out"
+done
+
+step "atl res: refusals and prune --dry-run"
+if out="$(res_atl res rm "atl-$RID" --yes 2>&1)"; then fail "atl res rm removed a task's own container: $out"; fi
+[[ $out == *"container atl-$RID is task res-task's own container: use atl "*"suspend res-task"* ]] ||
+	fail "atl res rm of the task container: $out"
+out="$(res_atl res prune --dry-run 2>&1)" || fail "atl res prune --dry-run failed: $out"
+for want in "task old-task (backlog), what it has on Docker removed as its status change would" \
+	"  remove containers: atl_${OH:0:6}-cache-1 (exited)" "  remove its run dir and gate log" "$NS-web:latest"; do
+	grep -qF -- "$want" <<<"$out" || fail "atl res prune --dry-run lacks '$want': $out"
+done
+if grep -E '^\[(stop|rm|start)\]|^\[image\]\[rm\]' <<<"$(docker_calls)"; then fail "a refusal or a dry run changed Docker"; fi
+[[ -d "$WS/run/${OH:0:12}" ]] || fail "prune --dry-run removed old-task's run dir"
+
+step "atl suspend"
+# A window of the user's in the task's tmux session: suspend leaves it (a
+# move to backlog would kill the session).
+tm new-window -d -t "=atl-res-task:" -n mine "sleep 86400" || fail "open a window in atl-res-task"
+out="$(res_atl suspend res-task --yes 2>&1)" || fail "atl suspend failed: $out"
+[[ $out == *"suspended res-task: 1 session ended (resumable), 2 containers stopped (kept)"* ]] || fail "atl suspend: $out"
+for id in "$AGENT" "$DB"; do
+	grep -qxF "[stop][$id]" <<<"$(docker_calls)" || fail "atl suspend did not stop $id: $(docker_calls)"
+	grep -qx "state=exited" "$E2E_DOCKER/containers/$id" || fail "container $id still runs"
+done
+expect_state res-task stopped "after atl suspend"
+grep -qx mine <<<"$(tm list-windows -t "=atl-res-task" -F "#{window_name}")" || fail "atl suspend closed the user's window in the task's tmux session"
+grep -qxF "group=task rest=suspended" <<<"$(res_task res-task)" || fail "res-task is not marked suspended: $(res_task res-task)"
+out="$(res_atl resume res-task)" || fail "atl resume after atl suspend failed: $out"
+expect_eq "atl resume count after atl suspend" "$out" "1"
+res_resumed() { grep -qF "sid=$RCID argv=[--resume=$RCID]" "$E2E_LOG"; }
+wait_for "stub claude relaunched in res-task with --resume $RCID" res_resumed
+
+step "atl res free"
+out="$(res_atl res free res-task --yes 2>&1)" || fail "atl res free failed: $out"
+[[ $out == *"from res-task: 2 containers removed; volumes, worktrees, conversations and images kept"* ]] || fail "atl res free: $out"
+for id in "$AGENT" "$DB"; do
+	grep -qxF "[rm][-v][$id]" <<<"$(docker_calls)" || fail "atl res free did not remove $id: $(docker_calls)"
+	[[ ! -e "$E2E_DOCKER/containers/$id" ]] || fail "container $id is still there"
+done
+if grep -qF '[-f]' <<<"$(docker_calls)"; then fail "something was forced: $(docker_calls)"; fi
+expect_state res-task stopped "after atl res free"
+grep -qxF "group=task rest=freed" <<<"$(res_task res-task)" || fail "res-task is not marked freed: $(res_task res-task)"
+
+step "atl res rm (image)"
+out="$(res_atl res rm "$NS-web" --yes 2>&1)" || fail "atl res rm of an image failed: $out"
+[[ $out == *"removed image $NS-web"* ]] || fail "atl res rm of an image: $out"
+grep -qxF "[image][rm][$NS-web:latest]" <<<"$(docker_calls)" || fail "atl res rm did not untag the image: $(docker_calls)"
+[[ ! -e "$E2E_DOCKER/images/$(hex64 2)" ]] || fail "the image is still there"
+
+# A close removes what is left, as ever.
+out="$(res_atl status old-task cancelled --yes 2>&1)" || fail "atl status old-task cancelled failed: $out"
+out="$(res_atl status res-task cancelled --yes 2>&1)" || fail "atl status res-task cancelled failed: $out"
+[[ -z "$(ls -A "$E2E_DOCKER/containers")" ]] || fail "containers left after the closes: $(ls "$E2E_DOCKER/containers")"
+[[ ! -e "$WS/run/${RH:0:12}" && ! -e "$WS/run/${OH:0:12}" ]] || fail "a run dir is left after the closes"
 
 # ---- Antigravity -----------------------------------------------------------
 

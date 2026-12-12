@@ -54,7 +54,7 @@ Every hook runs `atl hook <event>`, which reads the hook JSON from stdin (sessio
 - Resume: window runs `claude --resume <claude_session_id>` with the same flags.
 - Attach: if inside tmux → switch-client, else → attach.
 
-## Projects / scripts / ports
+## Projects / ports
 - Project toml: repos list (default modes), env, image.
 - Each task gets a unique port offset (0, 100, 200...). Exported to sessions and written into CLAUDE.md as ATL_PORT_OFFSET so docker compose files can use ${ATL_PORT_OFFSET}.
 
@@ -71,6 +71,8 @@ atl session <task>         # new Claude session in task
 atl resume <task>
 atl repair <task>          # register worktrees again whose git registration was lost
 atl status <task> <status> [--yes] [--force]   # backlog: end sessions, remove Docker objects; done/cancelled (close): delete worktrees, branch, task dir, Docker objects (uncommitted or unpushed work only with --force); out of done/cancelled: anew from the base
+atl suspend <task> [--yes]     # end sessions (resumable), stop containers (kept); status unchanged
+atl res [ls|free|stop|start|rm|prune|logs|shell] ...   # what each task holds on Docker and on disk; free a task's disk, prune what finished tasks left (docs/resources.md)
 atl diff <task>            # git diff per rw repo, paged
 atl pr <task>              # gh pr create per rw repo that has commits; status → review
 atl hook <event>           # internal
@@ -79,7 +81,7 @@ atl doctor                 # check git, tmux, claude, gh, dirs, DB
 ## TUI (`atl` with no args)
 - Left: tasks grouped by status. Right: selected task's repos (rw/ro, dirty?) and sessions with state + age.
 - Highlight sessions in `waiting` state.
-- Keys: n new, enter open, s new session, r resume, a add or remove repos (picker: space cycles), d close as done, c close as cancelled, p pr, D diff, 1-5 set status, / filter, q quit.
+- Keys: n new, enter open, s new session, r resume, a add or remove repos (picker: space cycles), d close as done, c close as cancelled, p pr, D diff, M monitor (resources: suspend, free disk, prune), 1-5 set status, / filter, q quit.
 - Refresh from DB every 1s (hooks write there).
 
 ## Milestones
