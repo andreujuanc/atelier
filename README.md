@@ -14,9 +14,10 @@ atl runs on a Linux host. Requirements, on `PATH`:
 - `gh` (logged in), for `atl pr`, which runs on the host
 - Docker CLI with access to the system daemon (your user in the `docker` group). Rootless
   Docker and Podman are not supported: a rootless daemon maps your UID to another one, so
-  tasks could not write their worktrees. Tasks reach the daemon at `DOCKER_HOST`'s unix socket,
-  else `/var/run/docker.sock`, never through a docker context: `atl doctor` warns when the
-  Docker CLI's current context names another daemon.
+  tasks could not write their worktrees. Tasks reach the daemon at the unix socket that
+  `DOCKER_HOST`, else the Docker CLI's current context, names, else `/var/run/docker.sock`:
+  `atl doctor` warns when the Docker CLI talks to another daemon (an `ssh://` or `tcp://`
+  endpoint).
 
 Not needed: Go (atl builds in Docker), and Claude Code: task sessions, the assistant and
 `atl harness login` run `claude` (Antigravity sessions `agy`) from the task image. Only

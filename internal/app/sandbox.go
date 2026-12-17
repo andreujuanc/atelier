@@ -328,10 +328,9 @@ func (a *App) checkDocker(ctx context.Context) (version string, err error) {
 // dockerEndpoint returns the docker CLI's endpoint (its current context's,
 // or $DOCKER_HOST) when it is not the gate's upstream socket
 // (sandbox.UpstreamSocket), else "". atl's docker calls go to the endpoint,
-// tasks' Docker API through the gate to the socket: with a context that
-// names another daemon (contexts are not supported) task containers run on
-// one daemon and what they create on the other. "" too when docker cannot
-// tell.
+// tasks' Docker API through the gate to the socket: with an endpoint that
+// is not that socket (ssh://, tcp://) task containers run on one daemon and
+// what they create on the other. "" too when docker cannot tell.
 func (a *App) dockerEndpoint(ctx context.Context) string {
 	host, err := a.docker()(ctx, "context", "inspect", "--format", "{{.Endpoints.docker.Host}}")
 	if err != nil || host == "" {

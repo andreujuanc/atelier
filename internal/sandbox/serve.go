@@ -44,15 +44,6 @@ func Ident(taskID int64, bin string, roMounts []string) string {
 // SocketPath is the gate's socket in runDir.
 func SocketPath(runDir string) string { return socketPath(runDir) }
 
-// UpstreamSocket is the host daemon's socket: $DOCKER_HOST if it names a
-// unix socket, else /var/run/docker.sock.
-func UpstreamSocket() string {
-	if h := os.Getenv("DOCKER_HOST"); strings.HasPrefix(h, "unix://") {
-		return strings.TrimPrefix(h, "unix://")
-	}
-	return "/var/run/docker.sock"
-}
-
 // lockProbeWait is how long a starting gate tries for the run dir's lock
 // before it takes it for another gate's; shutdownWait how long a stopped
 // gate lets the requests under way finish.

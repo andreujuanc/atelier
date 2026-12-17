@@ -1180,6 +1180,7 @@ func TestDoctorSandboxMode(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("DOCKER_HOST", "")
+	t.Setenv("DOCKER_CONFIG", t.TempDir()) // no context of this machine's
 	for endpoint, split := range map[string]bool{
 		"":                                  false,
 		"unix:///var/run/docker.sock":       false,
@@ -1190,7 +1191,7 @@ func TestDoctorSandboxMode(t *testing.T) {
 		c := checks()["docker"]
 		switch {
 		case split && (c.Level() != "warn" || !strings.Contains(c.Detail, "via "+endpoint) || !strings.Contains(c.Detail, "goes to /var/run/docker.sock") ||
-			!strings.Contains(c.Detail, "docker contexts are not supported")):
+			!strings.Contains(c.Detail, "at a local daemon's unix socket")):
 			t.Errorf("endpoint %q: %s %q; want a warning", endpoint, c.Level(), c.Detail)
 		case !split && (c.Level() != "ok" || !strings.Contains(c.Detail, "via /var/run/docker.sock")):
 			t.Errorf("endpoint %q: %s %q", endpoint, c.Level(), c.Detail)
