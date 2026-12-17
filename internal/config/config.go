@@ -135,8 +135,9 @@ func (p Paths) WorktreePath(slug, repo string) string { return filepath.Join(p.T
 // gate's socket, the atl binary for the task container): a directory named
 // by a short hash of the task dir under $ATL_WORKSPACE/run, else under
 // <StateDir>-run. The name is short and fixed-length because the socket path
-// must fit in 107 bytes. It is outside StateDir and the data dir, which a
-// task container gets to see, so one task never sees another's socket.
+// must fit in 107 bytes (103 on macOS). It is outside StateDir and the data
+// dir, which a task container gets to see, so one task never sees
+// another's socket.
 func (p Paths) RunDir(slug string) string {
 	return filepath.Join(p.runRoot(), p.taskHash(slug))
 }

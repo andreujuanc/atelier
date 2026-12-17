@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -71,10 +72,6 @@ var (
 	gateHeaderTimeout = 10 * time.Second
 	gateIdleTimeout   = 2 * time.Minute
 )
-
-// MaxSocketPath is the longest unix socket path Linux accepts (sun_path
-// holds 108 bytes including the final NUL).
-const MaxSocketPath = 107
 
 // MakeRunDir creates runDir, or makes an existing one (an older atl made
 // them 0755), the owner's only: the gate's sockets in it answer whoever
@@ -330,8 +327,7 @@ func awaitUnlocked(runDir string, wait time.Duration) error {
 func Stop(runDir string) {
 	if data, err := os.ReadFile(pidPath(runDir)); err == nil && locked(runDir) {
 		if pid, err := strconv.Atoi(strings.TrimSpace(string(data))); err == nil && pid > 1 {
-			if cmdline, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid)); err == nil &&
-				strings.Contains(string(cmdline), "\x00gate\x00") {
+			if args, err := procArgs(pid); err == nil && len(args) > 1 && slices.Contains(args[1:], "gate") {
 				_ = syscall.Kill(pid, syscall.SIGTERM)
 			}
 		}

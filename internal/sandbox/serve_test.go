@@ -150,8 +150,12 @@ func TestStartReplacesStaleGate(t *testing.T) {
 		if ident != Ident(2, bin, step.mounts) || (now != pid) != step.replace || !Alive(runDir) {
 			t.Errorf("step %d, mounts %q: ident %q pid %s (was %s), want replaced %v", i, step.mounts, ident, now, pid, step.replace)
 		}
-		cmdline, _ := os.ReadFile("/proc/" + now + "/cmdline")
-		args := strings.Join(strings.Split(strings.TrimRight(string(cmdline), "\x00"), "\x00")[1:], " ")
+		pidNow, _ := strconv.Atoi(now)
+		argv, err := procArgs(pidNow)
+		if err != nil || len(argv) == 0 {
+			t.Fatalf("step %d: arguments of gate %s: %q, %v", i, now, argv, err)
+		}
+		args := strings.Join(argv[1:], " ")
 		want := "gate t1 --task-id 2"
 		if len(step.mounts) > 0 {
 			want = "gate t1 --ro-mount " + strings.Join(step.mounts, " --ro-mount ") + " --task-id 2"
@@ -323,12 +327,17 @@ func TestStopStalePidFile(t *testing.T) {
 	}
 }
 
-// openFDs counts this process's open file descriptors.
+// openFDs counts this process's open file descriptors (macOS lists them in
+// /dev/fd).
 func openFDs(t *testing.T) int {
 	t.Helper()
-	ents, err := os.ReadDir("/proc/self/fd")
+	dir := "/proc/self/fd"
+	if runtime.GOOS == "darwin" {
+		dir = "/dev/fd"
+	}
+	ents, err := os.ReadDir(dir)
 	if err != nil {
-		t.Skip("no /proc/self/fd")
+		t.Skipf("no %s", dir)
 	}
 	return len(ents)
 }

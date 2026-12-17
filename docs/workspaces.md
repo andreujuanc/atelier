@@ -123,7 +123,7 @@ creates `<name>/` with `atelier.toml` and the subdirectories. On an existing dir
 `atelier.toml` it adopts it, keeping its contents. It refuses when:
 
 - `atelier.toml` already exists;
-- the gate socket path would exceed 107 bytes;
+- the gate socket path would exceed 107 bytes (103 on macOS);
 - no repos dir is given (`--repos`, `$ATL_REPOS` or, adopting, the box's
   `devcontainer.json`): there is no default. On a terminal it asks for it first ("Where are your
   git repos?", asking again after an empty or refused answer; ctrl-c or the end of input

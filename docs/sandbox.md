@@ -461,8 +461,8 @@ complete list of atl commands the session may run (`atl note`, `atl notes`, `atl
 - A static Linux `atl`, a token, Claude Code in the task image, and Docker reachable.
   `atl doctor` checks each and says what to do.
 - The workspace, repos and mount paths must exist at the same paths for atl and the daemon.
-- The gate socket `<workspace>/run/<12 chars>/docker.sock` must fit in 107 bytes:
-  keep workspace paths short.
+- The gate socket `<workspace>/run/<12 chars>/docker.sock` must fit in a unix socket path
+  (107 bytes on Linux, 103 on macOS): keep workspace paths short.
 - Docker unreachable: start it, fix your access, or set `ATL_SANDBOX=off` temporarily.
 - A file `atl` reads or writes that the task can also write (`CLAUDE.md`, `.claude/`,
   transcripts) is opened without following symlinks; a `.claude` symlink makes the launch
