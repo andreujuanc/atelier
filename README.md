@@ -8,9 +8,10 @@ Session state is tracked in SQLite through the agent's hooks.
 
 ## Install on the host
 
-atl runs on a Linux host, or on a Mac with Apple Silicon (with Docker Desktop; there task
-containers cannot reach their gate yet, which is being worked on:
-[docs/sandbox.md](docs/sandbox.md#requirements-and-troubleshooting)). Requirements, on `PATH`:
+atl runs on a Linux host, or on a Mac with Apple Silicon (with Docker Desktop, or another
+Docker that runs Linux in a VM, such as OrbStack or Colima; there task containers reach their
+gate over TCP, and containers a task starts that mount the Docker socket need Docker Engine
+26 or later: [docs/sandbox.md](docs/sandbox.md#the-gates-transport)). Requirements, on `PATH`:
 
 - tmux ≥ 3.2, git
 - `gh` (logged in), for `atl pr`, which runs on the host
@@ -603,6 +604,9 @@ A variable set in the environment wins over `atelier.toml`.
 | `ATL_SANDBOX_CONTEXT` | `[sandbox] context` | see `[sandbox] context` |
 | `ATL_SANDBOX_REGISTRIES` | `[sandbox] registries` | separated by commas or blanks |
 | `ATL_CONTAINER_BIN` | `lib/atl/atl-linux-<arch>` beside atl's dir | on a Mac, atl's companion: the static Linux build of the same atl that task containers run |
+| `ATL_GATE_TRANSPORT` | `tcp` on a Mac, `unix` on Linux | how task containers reach their gate: its unix sockets, bind-mounted, or TCP through a relay in the container ([docs/sandbox.md](docs/sandbox.md#the-gates-transport)). Anything else is an error |
+| `ATL_GATE_LISTEN` | `127.0.0.1:0` | with `tcp`: the IP address and port gates listen on (port 0: any free one each) |
+| `ATL_GATE_HOST` | `host.docker.internal` | with `tcp`: the host name or address task containers dial for their gate (Colima: `host.lima.internal`) |
 | `ATL_UPDATE_CHECK` | on | `off`: the TUI does not check for newer releases (`atl update` still works) |
 | `CLAUDE_CODE_OAUTH_TOKEN` | the token from `atl harness login claude` | token for sandboxed sessions and the assistant; wins over the stored one |
 | `ANTHROPIC_API_KEY` | none | API key instead of a token (also wins) |

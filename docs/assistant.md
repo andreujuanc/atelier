@@ -29,7 +29,7 @@ the same token as task sessions ([sandbox.md](sandbox.md#claude-code-login-the-t
 |---|---|
 | `<workspace>/data/assistant/`, read-write | task dirs, worktrees, repos |
 | its Claude config dir, seeded from yours like a task's | the rest of the workspace |
-| its run dir (atl binary, gate sockets) at `/run/atl`, read-only | `[sandbox] mounts` |
+| its run dir (atl binary, gate sockets) at `/run/atl`, read-only (with the tcp transport, its relay's control socket in `/run/atl-relay`: [sandbox.md](sandbox.md#the-gates-transport)) | `[sandbox] mounts` |
 | | Docker (its gate refuses every Docker request) |
 
 It gets `context` / `ATL_CONTEXT` (not `[sandbox] context`) and the copy relay.

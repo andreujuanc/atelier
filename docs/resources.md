@@ -106,7 +106,8 @@ after it is kept (`not in the plan`). Cancelling stops a release at the step it 
 running it again goes on; a close's `checkLosses` runs once the sessions are closed, and once
 it has passed the rest runs to its end.
 
-**Level 1.** The task container runs `--init … sleep infinity`, so `docker stop <full ID>` ends
+**Level 1.** The task container runs `--init … sleep infinity` (or `… atl relay`, see
+[sandbox.md](sandbox.md#the-gates-transport)), so `docker stop <full ID>` ends
 every process in it, each `docker exec`'d agent included. No agent reports its end, so its
 session becomes `stopped`, as with `rm -f`; the container and what is installed in it stay.
 The windows are then killed and the sessions marked stopped; on a failure what was closed is

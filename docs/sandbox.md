@@ -17,6 +17,10 @@ atl (host) ── docker exec ──▶ task container: claude, your tools, the 
      Docker daemon
 ```
 
+On a Mac the container reaches the two sockets through a relay of its own, in
+`/run/atl-relay`, which carries each connection to the gate over TCP
+([The gate's transport](#the-gates-transport)).
+
 ## Switching it off (`ATL_SANDBOX=off`)
 
 With `ATL_SANDBOX=off`, Claude on the host reads what containers could write:
@@ -49,7 +53,10 @@ At the same paths as on the host:
   read-only, the token file of the Antigravity login `atl harness login antigravity` stored
   (`<workspace>/run/agy/auth/antigravity-oauth-token` at
   `~/.gemini/antigravity-cli/antigravity-oauth-token`), only while there is one;
-- the paths in `[sandbox] mounts`, read-only.
+- the paths in `[sandbox] mounts`, read-only;
+- the run dir at `/run/atl`, read-only (atl, the gate's sockets) and, with the tcp
+  transport, its relay's sockets in `/run/atl-relay` ([The gate's
+  transport](#the-gates-transport)).
 
 It does not see: the Docker socket, your SSH agent, other repos, other tasks' files, your Claude
 or Antigravity config dir, atelier's database, state dir (logs) or config dir (projects).
@@ -240,7 +247,7 @@ The session's start context tells Claude all of this.
 |---|---|
 | everything the task creates gets the task's Docker tag `atelier.task=<id>` (by which atl finds and removes it); it sees, stops and removes only its own containers, networks, volumes | isolation between tasks |
 | bind mounts only from the task dir, or read-only from `[sandbox] mounts` | no host access |
-| a mount of `/var/run/docker.sock` or `/run/atl/docker.sock` (the task's `$DOCKER_HOST`) becomes the gate's socket | testcontainers/localstack stay under the same rules |
+| a mount of `/var/run/docker.sock`, `/run/docker.sock` or the task's `$DOCKER_HOST` (`/run/atl/docker.sock`, `/run/atl-relay/docker.sock`) becomes the gate's socket (with the tcp transport, the relay's: [The gate's transport](#the-gates-transport)) | testcontainers/localstack stay under the same rules |
 | refused: privileged, host network/PID/IPC, added capabilities, devices, security options (also a build's), other runtimes, volume driver options, log drivers other than `json-file`/`local`/`none`, unknown container settings | each is a way out of the container |
 | images: pull and build allowed, remove refused; build from a remote URL refused; a pull (also `/distribution`) only from an [allowed registry](#registries-tasks-may-pull-from) | images are shared; the daemon fetches from the host's network, with host credentials |
 | a pull or build may not name a tag atl's own containers run from (`atelier-task`, every `atelier-task-<workspace>`, `atelier`, `atelier-base`, the workspace's and every project's image, in any spelling); a build may only tag in the task's namespace (`atl_4a2f21`, `atl_4a2f21-api`, `atl_4a2f21_x`, `atl_4a2f21/x`, with any `:tag`; no registry, no digest: compose's `<project>-<service>` names are in it), nor pull (`--pull`, `--platform`: pull the base image first); builds get the task's label, on every image they commit (each step of each stage: the gate adds it after each `FROM` and at the end of each stage), and the builder's containers are removed even when a build fails; pulling all tags, tag, import, load, commit refused | a task could swap what later tasks, the assistant and `atl harness login` run, or what a host-side `docker run` or compose project runs (`shop-api`, an unpulled `postgres:16`), or another task's images |
@@ -316,6 +323,51 @@ assistant's guard fails closed.
 
 A gate started by an older `atl`, with other mounts, or for a deleted task is replaced at the
 next session start.
+
+## The gate's transport
+
+How task containers (and the assistant's) reach their gate, `ATL_GATE_TRANSPORT`:
+
+- `unix`, the default on Linux: the gate's unix sockets in the run dir, which the container has
+  at `/run/atl`.
+- `tcp`, the default on a Mac. Docker Desktop, OrbStack and Colima run containers in a Linux
+  VM, where a unix socket of the Mac, bind-mounted, is a file nothing can connect to. The
+  gate keeps its unix sockets (atl on the host finds and stops it by them) and also listens
+  on a TCP port of `ATL_GATE_LISTEN` (an IP address and port, default `127.0.0.1:0`: the
+  Mac's loopback, any free port). Each gate makes a key of its own (32 random bytes) when it
+  starts and writes port and key to `gate.tcp` in its run dir (mode 0600; only the task's own
+  container mounts that dir). The container's main command is `atl relay` (instead of
+  `sleep infinity`): it serves the gate's two sockets in `/run/atl-relay`, where
+  `$DOCKER_HOST` and `$ATL_CONTROL_SOCK` point, and carries each connection to the gate's
+  port at `ATL_GATE_HOST` (default `host.docker.internal`, which Docker Desktop and OrbStack
+  route to the Mac's loopback), opened with the key. The gate drops a connection that does
+  not open so within 5 seconds, unanswered, with a line in its log (at most one a minute).
+  The relay reads `gate.tcp` for each connection: a replaced gate (atl upgraded) is reached
+  at its new port, and a connection made while it restarts waits for it, up to 10 seconds.
+  An input a client has finished sending, and a client hanging up, reach the gate as they
+  would on its socket (`docker run` without `-i` still gets the output; a `docker attach`
+  that is killed ends its stream).
+  - The task container's `/run/atl-relay` is a tmpfs volume of its user, `atl-<slug>-<hash>-relay`,
+    which atl makes before the container, with the task's Docker tag: it goes with the task's
+    other volumes (backlog, close, `atl res free --volumes`), and is made again for the next
+    container. A container the task starts that mounts the Docker socket gets the relay's
+    socket, mounted from that volume as a subpath (Docker Engine 26, API 1.45, or later): the
+    gate asks the daemon for API 1.45 when the client asked for an older one, and refuses the
+    container on an older daemon, saying so.
+  - The assistant's container has a tmpfs of its own there, with the control socket only.
+  - Colima: `ATL_GATE_HOST=host.lima.internal`. Linux (not the default there): containers do
+    not reach the host's loopback, so set `ATL_GATE_LISTEN` to the address of the Docker
+    bridge's gateway (`172.17.0.1:0`, say, as `docker network inspect bridge` shows it); atl
+    maps `host.docker.internal` to the host (`--add-host host.docker.internal:host-gateway`).
+    A firewall must let containers reach the port.
+  - Whatever can reach the port (on loopback, every process of the Mac and the Docker VM; on
+    a bridge address, every container on that bridge) can connect; without the gate's key it
+    gets nothing.
+- Another transport or `ATL_GATE_LISTEN` replaces each gate at its task's next session start;
+  another transport or `ATL_GATE_HOST` makes task containers stale, as any change to their
+  environment does ([Lifecycle](#lifecycle)).
+- `atl doctor` shows the tcp transport (nothing for unix on Linux; unix on a Mac fails), and
+  warns of a gate on the loopback on Linux and of a daemon older than Docker Engine 26.
 
 ## Claude Code login: the token
 
@@ -429,7 +481,8 @@ complete list of atl commands the session may run (`atl note`, `atl notes`, `atl
   start from origin's branches as atl's fetch from the pinned origin sets them.
 - A task can swap a checked mount path for a symlink before the daemon mounts it.
 - After a gate restart (atl upgraded), services that mounted the Docker socket must be
-  recreated.
+  recreated. With the tcp transport they hold the relay's socket, which outlives a gate
+  restart; after a restart or replacement of the task container they must be recreated too.
 - Notes and transcripts a task writes reach the assistant as prompt input. Claude Code's
   permission prompt runs in the assistant's container, so a hostile one skips it: the gate's
   allowlist is the only real limit ([assistant.md](assistant.md#permissions)).
@@ -462,8 +515,10 @@ complete list of atl commands the session may run (`atl note`, `atl notes`, `atl
   checkout, `~/.local/lib/atl/atl-linux-arm64` beside `~/.local/bin/atl`, or
   `$ATL_CONTAINER_BIN`), a token, Claude Code in the task image, and Docker reachable.
   `atl doctor` checks each and says what to do.
-- On a Mac, task containers cannot reach their gate yet: its unix sockets do not cross Docker
-  Desktop's VM. A transport that does is being worked on.
+- On a Mac, the tcp transport ([The gate's transport](#the-gates-transport)): a Docker whose
+  containers reach the Mac's loopback at `host.docker.internal` (Docker Desktop, OrbStack;
+  Colima with `ATL_GATE_HOST=host.lima.internal`), and Docker Engine 26 or later for
+  containers a task starts that mount the Docker socket.
 - The workspace, repos and mount paths must exist at the same paths for atl and the daemon.
 - The gate socket `<workspace>/run/<12 chars>/docker.sock` must fit in a unix socket path
   (107 bytes on Linux, 103 on macOS): keep workspace paths short.
