@@ -8,7 +8,9 @@ Session state is tracked in SQLite through the agent's hooks.
 
 ## Install on the host
 
-atl runs on a Linux host. Requirements, on `PATH`:
+atl runs on a Linux host, or on a Mac with Apple Silicon (with Docker Desktop; there task
+containers cannot reach their gate yet, which is being worked on:
+[docs/sandbox.md](docs/sandbox.md#requirements-and-troubleshooting)). Requirements, on `PATH`:
 
 - tmux ≥ 3.2, git
 - `gh` (logged in), for `atl pr`, which runs on the host
@@ -37,13 +39,16 @@ git clone https://github.com/andreujuanc/atelier ~/src/atelier-build && cd ~/src
 Later, `atl update` keeps atl current ([Updating](#updating)), and `atl image build` the task
 image: no clone needed for either.
 
-**1. Get `atl`** (a static Linux binary; it also runs inside containers).
+**1. Get `atl`** (on Linux a static binary, which also runs inside containers; on a Mac a
+macOS binary plus its companion, the static Linux build of the same atl that task containers
+run, in `lib/atl` beside atl's directory: `~/.local/lib/atl/atl-linux-arm64`).
 
 The quick way, the installer ([`site/install.sh`](site/install.sh), served by the project's
 site). It runs the same checks as the manual steps below, but against the release key
 it fetches from GitHub at that release's tag instead of the one in your clone. It installs
-into `~/.local/bin` (`ATL_INSTALL_DIR` overrides; `ATL_VERSION` picks a release) and stops
-at the first failed check. Needs curl and openssl ≥ 3:
+into `~/.local/bin` (`ATL_INSTALL_DIR` overrides; `ATL_VERSION` picks a release), on a Mac the
+companion too, and stops at the first failed check. Needs curl and openssl ≥ 3 (on a Mac,
+whose `openssl` is LibreSSL: `brew install openssl@3`):
 
 ```bash
 curl -fsSL https://andreujuanc.github.io/atelier/install.sh | sh
@@ -66,10 +71,25 @@ sha256sum --check --ignore-missing SHA256SUMS
 mkdir -p ~/.local/bin && install -m 0755 "atl-linux-$arch" ~/.local/bin/atl && atl version
 ```
 
-Run it line by line: stop if `openssl` does not say `Signature Verified Successfully` or
-`sha256sum` does not say `OK`.
+On a Mac, the same with both binaries, Homebrew's OpenSSL 3 and `shasum`:
 
-Or build it without Go (the Dockerfile's `build` stage writes `/out/atl`):
+```bash
+src=~/src/atelier-build
+gh=https://github.com/andreujuanc/atelier/releases
+tag=$(curl -fsS -o /dev/null -w '%{redirect_url}' "$gh/latest" | sed 's|.*/tag/||'); echo "$tag"
+cd "$(mktemp -d)"
+for f in atl-darwin-arm64 atl-linux-arm64 SHA256SUMS SHA256SUMS.sig; do curl -fsSLO "$gh/download/$tag/$f"; done
+{ printf 'atelier release %s\n' "$tag"; cat SHA256SUMS; } > signed
+"$(brew --prefix openssl@3)/bin/openssl" pkeyutl -verify -pubin -inkey "$src/internal/update/release-key.pub" -rawin -in signed -sigfile SHA256SUMS.sig
+grep -E ' [ *]?atl-(darwin|linux)-arm64$' SHA256SUMS | shasum -a 256 --check
+mkdir -p ~/.local/bin ~/.local/lib/atl && install -m 0755 atl-linux-arm64 ~/.local/lib/atl/atl-linux-arm64
+install -m 0755 atl-darwin-arm64 ~/.local/bin/atl && atl version
+```
+
+Run it line by line: stop if `openssl` does not say `Signature Verified Successfully` or
+`sha256sum` (`shasum`) does not say `OK` for each binary.
+
+Or, on Linux, build it without Go (the Dockerfile's `build` stage writes `/out/atl`):
 
 ```bash
 mkdir -p ~/.local/bin \
@@ -87,6 +107,15 @@ CGO_ENABLED=0 go build -buildmode=exe -o ~/.local/bin/atl ./cmd/atl
 
 `CGO_ENABLED=0` and `-buildmode=exe` are required: a dynamically linked or PIE binary
 fails in containers; `atl doctor` and session starts reject it.
+
+On a Mac, build atl and its companion from the same checkout, with the same Go (atl refuses
+a companion that is not the same build: Go, modules, commit):
+
+```bash
+CGO_ENABLED=0 go build -o ~/.local/bin/atl ./cmd/atl
+mkdir -p ~/.local/lib/atl \
+  && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -buildmode=exe -o ~/.local/lib/atl/atl-linux-arm64 ./cmd/atl
+```
 
 **2. Create a workspace.**
 
@@ -176,7 +205,9 @@ atl update           # install it
 
 An update is installed only when the release's `SHA256SUMS.sig` is a valid signature of its
 `SHA256SUMS` and tag, made with the release key (atl has its public half built in), and the
-binary's SHA-256 is the one listed. Nothing else is needed on the host: no `gh`, no login.
+binaries' SHA-256 are the ones listed. On a Mac it replaces the companion too, first, once
+both are checked (the companion as the same build as the new atl, which cannot run it). Nothing
+else is needed on the host: no `gh`, no login.
 Only the release workflow on `main` can sign (see [Releases](#releases)). A task can push
 branches, and a workflow on such a branch could publish a release, but it could not sign it,
 so atl refuses it. Without the sandbox, hooks and the status line run the new binary at
@@ -571,6 +602,7 @@ A variable set in the environment wins over `atelier.toml`.
 | `ATL_SANDBOX_MOUNTS` | `[sandbox] mounts` | `:`-separated absolute paths |
 | `ATL_SANDBOX_CONTEXT` | `[sandbox] context` | see `[sandbox] context` |
 | `ATL_SANDBOX_REGISTRIES` | `[sandbox] registries` | separated by commas or blanks |
+| `ATL_CONTAINER_BIN` | `lib/atl/atl-linux-<arch>` beside atl's dir | on a Mac, atl's companion: the static Linux build of the same atl that task containers run |
 | `ATL_UPDATE_CHECK` | on | `off`: the TUI does not check for newer releases (`atl update` still works) |
 | `CLAUDE_CODE_OAUTH_TOKEN` | the token from `atl harness login claude` | token for sandboxed sessions and the assistant; wins over the stored one |
 | `ANTHROPIC_API_KEY` | none | API key instead of a token (also wins) |
@@ -611,7 +643,8 @@ pages and image workflows) is released automatically by
    task image. What the stage downloads (Debian packages, Node.js) is refreshed only by a
    change to the stage. The job fails unless the image can be pulled without credentials.
 3. `release` (the only job with the signing key; it runs no third-party action): builds static
-   `atl-linux-amd64` and `atl-linux-arm64` with the version and that image's digest built in
+   `atl-linux-amd64` and `atl-linux-arm64`, and `atl-darwin-arm64` for Macs (whose task
+   containers run `atl-linux-arm64`), with the version and that image's digest built in
    (`atl image build` builds on exactly that image, and the signed `SHA256SUMS` covers the
    choice), writes `SHA256SUMS`, signs it (`SHA256SUMS.sig`, `.github/sign-release.sh`),
    attests the build's provenance and publishes GitHub release `v<VERSION>.<n>`. Its notes
@@ -655,7 +688,7 @@ the install).
 
 Pull requests run `ci.yml` (gofmt, `go mod tidy -diff` and `go mod verify`, vet, staticcheck,
 govulncheck, shellcheck on every shell script, `go test -race ./...` including e2e, the static
-build; `TestCIChecks` in `test/build_test.go` keeps them there) and,
+build, vet and build for macOS; `TestCIChecks` in `test/build_test.go` keeps them there) and,
 when they change the images or the atl code that builds or runs them (`Dockerfile`,
 `build-images`, `internal/image`, `internal/sandbox`, `internal/harness`, …), `image.yml`
 (builds the base with `build-images`, then the task image on it with

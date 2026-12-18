@@ -454,7 +454,11 @@ All workspaces share one Docker daemon, the host's ports and possibly canonical 
   `ensureSandbox` checks right after `checkDocker` (so "cannot reach Docker" stays the first
   thing a session says without a daemon) and before anything is written or started.
   Doctor's `atl binary` check runs only with the sandbox on, on `AtlBin`, else `$ATL_BIN`,
-  else the running binary.
+  else the running binary. Later, macOS: there containers get `App.ContainerBin`, atl's
+  companion (`sandbox.ContainerBin`: `$ATL_CONTAINER_BIN`, else `lib/atl/atl-linux-<arch>`
+  beside atl's dir), checked by `sandbox.CheckCompanion` (static, the daemon's
+  architecture, `sandbox.SameBuild` as `AtlBin` by their Go build info); gates keep
+  running `AtlBin`, so `sandbox.Ident` still names it.
 - No new doctor check for host basics: the tool checks (git, tmux ≥ 3.2, claude, gh) and
   the `docker` check (daemon reachable) already cover them.
 - Fix round, README migration: the main path is host-side (in the box finish or close what

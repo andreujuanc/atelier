@@ -458,8 +458,12 @@ complete list of atl commands the session may run (`atl note`, `atl notes`, `atl
 
 ## Requirements and troubleshooting
 
-- A static Linux `atl`, a token, Claude Code in the task image, and Docker reachable.
+- A static Linux `atl` (on a Mac, its companion: the Linux build of the same release or
+  checkout, `~/.local/lib/atl/atl-linux-arm64` beside `~/.local/bin/atl`, or
+  `$ATL_CONTAINER_BIN`), a token, Claude Code in the task image, and Docker reachable.
   `atl doctor` checks each and says what to do.
+- On a Mac, task containers cannot reach their gate yet: its unix sockets do not cross Docker
+  Desktop's VM. A transport that does is being worked on.
 - The workspace, repos and mount paths must exist at the same paths for atl and the daemon.
 - The gate socket `<workspace>/run/<12 chars>/docker.sock` must fit in a unix socket path
   (107 bytes on Linux, 103 on macOS): keep workspace paths short.
