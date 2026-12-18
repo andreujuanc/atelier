@@ -106,7 +106,7 @@ func TestSameBuild(t *testing.T) {
 		{"modified", base + strings.Replace(vcs, "modified=false", "modified=true", 1), "(modified tree true, not false)"},
 		{"other Go", strings.Replace(base, "go1.25.5", "go1.26.0", 1) + vcs, "(Go go1.26.0, not go1.25.5)"},
 		{"other module", strings.Replace(base, "v1.10.2", "v1.10.3", 1) + vcs, "(module github.com/spf13/cobra v1.10.3, not v1.10.2)"},
-		{"one more module", base + "dep\tgolang.org/x/sys\tv0.47.0\th1:y=\n" + vcs, "(module golang.org/x/sys v0.47.0, not none)"},
+		{"a module of its platform's only", base + "dep\tgithub.com/mattn/go-isatty\tv0.0.20\th1:y=\n" + vcs, ""},
 		{"a version", base + "build\t-ldflags=\"-X " + versionVar + "=v0.2.0\"\n" + vcs, "(version v0.2.0, not none)"},
 	} {
 		err := sameBuild("host", "bin", darwin, parse(c.info))

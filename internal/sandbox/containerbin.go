@@ -109,10 +109,12 @@ const versionVar = "github.com/andreujuanc/atelier/internal/version.Version"
 
 // SameBuild returns nil if the binaries a and b, which may be built for
 // different platforms, are the same build of atl, as their build info
-// (debug/buildinfo) records it: Go's version, the modules', the VCS
-// revision and whether the tree had changes (both when Go stamps them,
-// as in a git checkout, a release's included), and the version -ldflags
-// set (recorded only without -trimpath, which releases build with). Two
+// (debug/buildinfo) records it: Go's version, the main module's (Go
+// derives it from the VCS), the VCS revision and whether the tree had
+// changes (both when Go stamps them: in a git checkout, not a worktree,
+// as releases are built), the version -ldflags set (recorded only without
+// -trimpath, which releases build with), and the version of each module
+// both link (one platform may need a module the other does not). Two
 // builds of one revision with changes in the tree are not told apart.
 func SameBuild(a, b string) error {
 	ai, err := buildinfo.ReadFile(a)
@@ -137,7 +139,8 @@ func sameBuild(a, b string, ai, bi *debug.BuildInfo) error {
 }
 
 // buildFields is what tells builds of atl apart in bi, by name: those of
-// the main module first (in buildKeys' order), then "module <path>".
+// the main module (in buildKeys' order), and "module <path>" of each
+// other module.
 func buildFields(bi *debug.BuildInfo) map[string]string {
 	f := map[string]string{
 		"Go":            bi.GoVersion,
@@ -157,15 +160,13 @@ func buildFields(bi *debug.BuildInfo) map[string]string {
 }
 
 // buildKeys is the names of a and b in the order they are compared: the
-// main module's, then the other modules' sorted.
+// main module's, then, sorted, the other modules both have.
 func buildKeys(a, b map[string]string) []string {
 	keys := []string{"Go", "atl module", "version", "revision", "modified tree"}
 	var mods []string
-	for _, m := range []map[string]string{a, b} {
-		for k := range m {
-			if strings.HasPrefix(k, "module ") && !slices.Contains(mods, k) {
-				mods = append(mods, k)
-			}
+	for k := range a {
+		if _, ok := b[k]; ok && strings.HasPrefix(k, "module ") {
+			mods = append(mods, k)
 		}
 	}
 	slices.Sort(mods)
