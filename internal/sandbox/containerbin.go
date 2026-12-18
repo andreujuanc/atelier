@@ -26,16 +26,23 @@ var Companion = runtime.GOOS != "linux"
 func CompanionName(arch string) string { return "atl-linux-" + arch }
 
 // CompanionPath is where the companion of the host atl hostBin is:
-// $ATL_CONTAINER_BIN, else lib/atl/<CompanionName> beside the directory of
-// hostBin with its symlinks resolved (~/.local/bin/atl:
-// ~/.local/lib/atl/atl-linux-arm64): the FHS's place for a program's own
-// executables, which keeps a binary the Mac cannot run off PATH. A hostBin
-// whose symlinks cannot be resolved is taken as it is: the check of the
-// companion then says what is missing.
+// $ATL_CONTAINER_BIN, else InstalledCompanionPath.
 func CompanionPath(hostBin, arch string) string {
 	if p := os.Getenv(ContainerBinVar); p != "" {
 		return p
 	}
+	return InstalledCompanionPath(hostBin, arch)
+}
+
+// InstalledCompanionPath is where the installer and atl update put the
+// companion of the host atl hostBin, whatever $ATL_CONTAINER_BIN says:
+// lib/atl/<CompanionName> beside the directory of hostBin with its
+// symlinks resolved (~/.local/bin/atl: ~/.local/lib/atl/atl-linux-arm64):
+// the FHS's place for a program's own executables, which keeps a binary
+// the Mac cannot run off PATH. A hostBin whose symlinks cannot be
+// resolved is taken as it is: the check of the companion then says what
+// is missing.
+func InstalledCompanionPath(hostBin, arch string) string {
 	if real, err := filepath.EvalSymlinks(hostBin); err == nil {
 		hostBin = real
 	}

@@ -177,9 +177,14 @@ func TestCompanionPath(t *testing.T) {
 	if got := CompanionPath("/nowhere/bin/atl", "amd64"); got != "/nowhere/lib/atl/atl-linux-amd64" {
 		t.Errorf("unresolvable: %s", got)
 	}
+	// The variable names another for atl to run; the installed one stays
+	// where it is.
 	t.Setenv(ContainerBinVar, "/opt/atl-linux")
 	if got := CompanionPath(bin, "arm64"); got != "/opt/atl-linux" {
 		t.Errorf("$%s: %s", ContainerBinVar, got)
+	}
+	if got := InstalledCompanionPath(link, "arm64"); got != want {
+		t.Errorf("$%s: installed at %s, want %s", ContainerBinVar, got, want)
 	}
 }
 

@@ -218,7 +218,7 @@ func (u *Updater) saveCache(latest string) {
 // Target is the binary atl update replaces, symlinks resolved: the host's
 // atl, which runs hooks and gates, re-executes and, on Linux, task
 // containers get ($ATL_BIN, else the running one). On another host its
-// Linux companion is replaced too (sandbox.CompanionPath).
+// Linux companion is replaced too (CompanionTarget).
 func Target() (string, error) {
 	bin := os.Getenv("ATL_BIN")
 	if bin == "" {
@@ -234,30 +234,60 @@ func Target() (string, error) {
 	return bin, nil
 }
 
-// KeptCompanion is the companion Install leaves alone, on a host that is
-// not Linux: the one $ATL_CONTAINER_BIN names, the user's own (a build of
-// their checkout, say), which no release is to replace; "" if there is
-// none. The check of the companion says when it no longer matches atl.
-func (u *Updater) KeptCompanion() string {
+// CompanionTarget is the Linux companion Install replaces along with
+// target, on a host that is not Linux: the one installed beside it
+// (sandbox.InstalledCompanionPath; a link is followed, as Target follows
+// atl's), also when $ATL_CONTAINER_BIN names another for atl to run
+// (ContainerBinNote), so that it is current should the variable go. ""
+// on Linux.
+func (u *Updater) CompanionTarget(target string) string {
 	if u.OS == "linux" {
 		return ""
 	}
-	return os.Getenv(sandbox.ContainerBinVar)
+	dst := sandbox.InstalledCompanionPath(target, u.Arch)
+	if real, err := filepath.EvalSymlinks(dst); err == nil {
+		dst = real
+	}
+	return dst
+}
+
+// ContainerBinNote is, once Install has replaced target, what to tell the
+// user when task containers run another companion than the one it
+// installed: the one $ATL_CONTAINER_BIN names, the user's own (a build of
+// their checkout, say), which no release replaces; "" when they run that
+// one.
+func (u *Updater) ContainerBinNote(target string) string {
+	own, installed := os.Getenv(sandbox.ContainerBinVar), u.CompanionTarget(target)
+	if own == "" || installed == "" || sameFile(own, installed) {
+		return ""
+	}
+	return fmt.Sprintf("note: $%s is set: task containers run %s, not %s; unset it to run the companion updated here (sessions refuse %s while it is not the same build as atl)",
+		sandbox.ContainerBinVar, own, installed, own)
+}
+
+// sameFile reports whether paths a and b name the same existing file.
+func sameFile(a, b string) bool {
+	fa, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	fb, err := os.Stat(b)
+	return err == nil && os.SameFile(fa, fb)
 }
 
 // Install replaces target, the host's atl, with rel's build for
 // u.OS/u.Arch and, on a host that is not Linux, its Linux companion
-// (sandbox.CompanionPath of target, unless KeptCompanion) with rel's for
-// u.Arch, once SHA256SUMS carries a valid signature for rel.Tag
-// (VerifySums) and each binary's checksum is the one it lists. On Linux
-// atl must be a static Linux binary (CheckBin); elsewhere a binary for the
-// host (CheckHost), and the companion a static Linux binary of the same
-// build (CheckCompanion), read as it cannot run there. Then atl must say
-// it is rel.Tag. Each new file, synced to disk and given the permissions
-// of the one it replaces, replaces it in one rename, once both are
-// checked: running atl processes go on with the old ones. atl goes first:
-// should the companion's rename fail, the new atl is there to install
-// both again (the error says so).
+// (CompanionTarget) with rel's for u.Arch, once SHA256SUMS carries a
+// valid signature for rel.Tag (VerifySums) and each binary's checksum is
+// the one it lists. On Linux atl must be a static Linux binary
+// (CheckBin); elsewhere a binary for the host (CheckHost), and the
+// companion a static Linux binary of the same build (CheckCompanion),
+// read as it cannot run there. Then atl must say it is rel.Tag. Each new
+// file, synced to disk and given the permissions of the one it replaces,
+// replaces it in one rename, once both are checked: running atl
+// processes go on with the old ones. atl goes first: should the
+// companion's rename fail, the new atl is there to install both again
+// (the error says so).
 func (u *Updater) Install(ctx context.Context, rel *Release, target string) error {
 	sums, err := u.get(ctx, rel.URL(SumsAsset), maxSmall)
 	if errors.Is(err, errNotFound) {
@@ -277,15 +307,9 @@ func (u *Updater) Install(ctx context.Context, rel *Release, target string) erro
 		return fmt.Errorf("release %s: %w", rel.Tag, err)
 	}
 	linux := u.OS == "linux"
-	companion := !linux && u.KeptCompanion() == ""
 	assets := []asset{{name: AssetName(u.OS, u.Arch), platform: u.OS + "/" + u.Arch, dst: target}}
-	if companion {
-		dst := sandbox.CompanionPath(target, u.Arch)
-		// A link is followed, as Target follows atl's.
-		if real, err := filepath.EvalSymlinks(dst); err == nil {
-			dst = real
-		}
-		assets = append(assets, asset{name: sandbox.CompanionName(u.Arch), platform: "linux/" + u.Arch, dst: dst})
+	if !linux {
+		assets = append(assets, asset{name: sandbox.CompanionName(u.Arch), platform: "linux/" + u.Arch, dst: u.CompanionTarget(target)})
 	}
 	for i := range assets {
 		if assets[i].sum, err = sumFor(sums, assets[i].name); err != nil {
@@ -314,7 +338,7 @@ func (u *Updater) Install(ctx context.Context, rel *Release, target string) erro
 	if got := strings.TrimSpace(out); got != rel.Tag {
 		return fmt.Errorf("release %s: its atl says it is %q", rel.Tag, got)
 	}
-	if companion {
+	if !linux {
 		c := &assets[1]
 		if err := os.MkdirAll(filepath.Dir(c.dst), 0o755); err != nil {
 			return fmt.Errorf("cannot write %s: %w", c.dst, err)
@@ -331,7 +355,7 @@ func (u *Updater) Install(ctx context.Context, rel *Release, target string) erro
 	if err := host.commit(); err != nil {
 		return err
 	}
-	if companion {
+	if !linux {
 		c := &assets[1]
 		if err := c.commit(); err != nil {
 			return fmt.Errorf("atl %s is installed at %s, but its Linux companion is not: %w; %s is still the old one, which sessions refuse with the new atl: run `atl update --force` to install both again",

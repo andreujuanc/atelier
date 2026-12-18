@@ -459,20 +459,22 @@ func TestInstallMac(t *testing.T) {
 }
 
 // TestInstallMacContainerBin: the companion $ATL_CONTAINER_BIN names is
-// the user's (KeptCompanion): Install replaces atl and leaves it alone,
-// and installs none at the default path either. On Linux, which has no
-// companion, the variable names none.
+// the user's: Install replaces atl and the companion installed beside it,
+// which atl runs once the variable goes, and leaves the user's alone;
+// ContainerBinNote says which of the two task containers run. A variable
+// that names the installed one itself makes no note. On Linux, which has
+// no companion, the variable names none.
 func TestInstallMacContainerBin(t *testing.T) {
 	key := newKey(t)
 	gh := &fakeGitHub{tag: "v0.1.5", bin: []byte("linux v0.1.5\n"), mac: []byte("v0.1.5\nmac"), key: key}
-	u, host, comp, checked := macEnv(t, gh, key, false)
+	u, host, comp, checked := macEnv(t, gh, key, true)
 	own := filepath.Join(t.TempDir(), "atl-linux")
 	if err := os.WriteFile(own, []byte("dev\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv(sandbox.ContainerBinVar, own)
-	if got := u.KeptCompanion(); got != own {
-		t.Errorf("KeptCompanion = %q, want %q", got, own)
+	if got := u.CompanionTarget(host); got != comp {
+		t.Errorf("CompanionTarget = %q, want the installed %q", got, comp)
 	}
 	rel, err := u.Latest(context.Background())
 	if err != nil {
@@ -484,20 +486,38 @@ func TestInstallMacContainerBin(t *testing.T) {
 	if got := readTest(t, host); got != "v0.1.5|mac" {
 		t.Errorf("atl = %q", got)
 	}
+	if got := readTest(t, comp); got != "linux v0.1.5|" {
+		t.Errorf("the installed companion = %q, want the release's", got)
+	}
 	if got := readTest(t, own); got != "dev|" {
 		t.Errorf("$%s's companion = %q, want it left alone", sandbox.ContainerBinVar, got)
 	}
-	if _, err := os.Stat(comp); !os.IsNotExist(err) {
-		t.Errorf("installed at the default path (%v)", err)
-	}
-	if want := "host v0.1.5|mac arm64"; strings.Join(*checked, "; ") != want {
+	want := []string{"host v0.1.5|mac arm64", "companion linux v0.1.5| of v0.1.5|mac arm64"}
+	if strings.Join(*checked, "; ") != strings.Join(want, "; ") {
 		t.Errorf("checked %q, want %q", *checked, want)
 	}
 	assertNoTemp(t, host)
+	assertNoTemp(t, comp)
+	note := u.ContainerBinNote(host)
+	for _, want := range []string{"$" + sandbox.ContainerBinVar + " is set", "task containers run " + own + ", not " + comp, "unset it"} {
+		if !strings.Contains(note, want) {
+			t.Errorf("note %q lacks %q", note, want)
+		}
+	}
+
+	t.Setenv(sandbox.ContainerBinVar, comp)
+	if note := u.ContainerBinNote(host); note != "" {
+		t.Errorf("$%s naming the installed companion: note %q", sandbox.ContainerBinVar, note)
+	}
+	t.Setenv(sandbox.ContainerBinVar, "")
+	if note := u.ContainerBinNote(host); note != "" {
+		t.Errorf("$%s unset: note %q", sandbox.ContainerBinVar, note)
+	}
 
 	u.OS = "linux"
-	if got := u.KeptCompanion(); got != "" {
-		t.Errorf("on Linux, KeptCompanion = %q", got)
+	t.Setenv(sandbox.ContainerBinVar, own)
+	if got, note := u.CompanionTarget(host), u.ContainerBinNote(host); got != "" || note != "" {
+		t.Errorf("on Linux, CompanionTarget = %q, note %q", got, note)
 	}
 }
 
