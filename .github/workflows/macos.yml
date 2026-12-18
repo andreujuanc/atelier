@@ -2,7 +2,8 @@
 # (release.yml's atl-darwin-arm64). Not part of ci.yml, which release.yml
 # runs before each release: a failure here does not hold a release up.
 # The tests are those of the packages with code or file-system behaviour
-# of their own on macOS; none needs Docker or tmux (the runner has neither).
+# of their own on macOS, and install.sh's CryptoKit signature check; none
+# needs Docker or tmux (the runner has neither).
 name: macos
 
 on:
@@ -38,3 +39,7 @@ jobs:
       # install.sh runs on macOS's /bin/sh too (ci.yml shellchecks it).
       - name: install.sh
         run: sh -n site/install.sh
+      # install.sh's CryptoKit check of the release signature, its way on a
+      # Mac without OpenSSL 3, with the runner's Command Line Tools.
+      - name: install.sh swift verifier
+        run: go test -run '^TestInstallSwiftVerifier$' -v ./test

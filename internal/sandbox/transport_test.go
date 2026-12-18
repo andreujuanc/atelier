@@ -848,7 +848,9 @@ func TestTCPHandshakeFlood(t *testing.T) {
 // preamble, with the connection's ID; one closed before, answered with
 // anything else (a gate of another atl) or without a whole ID, is an
 // error that says so. A hang-up message sends the ID after the preamble,
-// and the ack alone answers it.
+// and the ack alone answers it. A gate that acks keeps the connection
+// until the relay closes it, as a real one does: net.Pipe's SetDeadline,
+// which ends the handshake, fails once the other end is closed.
 func TestRelayHandshake(t *testing.T) {
 	key := bytes.Repeat([]byte{7}, keySize)
 	id := connID{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
@@ -856,23 +858,30 @@ func TestRelayHandshake(t *testing.T) {
 		"+" + string(id[:]): "", "": "did not take the connection", "x": "another atl", "+" + string(id[:3]): "the gate's ack",
 	} {
 		relay, gate := net.Pipe()
+		done := make(chan struct{})
 		go func() {
+			defer close(done)
 			defer gate.Close()
 			if ch, err := readPreamble(gate, key); ch != chanControl || err != nil {
 				t.Errorf("the gate read %c, %v", ch, err)
 			}
 			io.WriteString(gate, answer)
+			if want == "" {
+				io.Copy(io.Discard, gate)
+			}
 		}()
 		got, err := handshakeGate(relay, key, chanControl, connID{})
 		if want == "" && (err != nil || got != id) || want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
 			t.Errorf("answer %q: %x, %v; want %q", answer, got, err, want)
 		}
 		relay.Close()
+		<-done
 	}
 
 	relay, gate := net.Pipe()
-	defer relay.Close()
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		defer gate.Close()
 		var got connID
 		if ch, err := readPreamble(gate, key); ch != chanHangup || err != nil {
@@ -881,10 +890,13 @@ func TestRelayHandshake(t *testing.T) {
 			t.Errorf("the gate read the ID %x, %v; want %x", got, err, id)
 		}
 		io.WriteString(gate, "+")
+		io.Copy(io.Discard, gate)
 	}()
 	if _, err := handshakeGate(relay, key, chanHangup, id); err != nil {
 		t.Errorf("a hang-up message: %v", err)
 	}
+	relay.Close()
+	<-done
 }
 
 // TestRelayRefusesASecond: a relay does not take the sockets of one that
