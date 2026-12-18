@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -388,6 +389,96 @@ func TestRelayRefusesASecond(t *testing.T) {
 	}
 	if code, _, err := Ask(filepath.Join(l.relay, "atl.sock"), ControlRequest{Op: OpNote}, nil, io.Discard, io.Discard, 5*time.Second); code != 5 || err != nil {
 		t.Errorf("the first relay after a second tried: %d %v", code, err)
+	}
+}
+
+// TestGateRelaysDockerSocketMounts: with a relay volume (tcp transport),
+// a mount of the Docker socket (its usual paths, InSocket, RelaySocket),
+// bind or Binds entry, becomes a mount of the relay's socket in that
+// volume, read-only as asked; other mounts stay. The request goes at API
+// 1.45 at least, which subpaths need; a daemon older than that refuses
+// it, before anything reaches it.
+func TestGateRelaysDockerSocketMounts(t *testing.T) {
+	vol := RelayVolume(testID)
+	c := newGateWith(t, func(g *Gate) { g.RelayVolume = vol })
+	work := filepath.Join(c.root, "repo")
+	if err := os.Mkdir(work, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	body := `{"Image":"testcontainers/ryuk","HostConfig":{
+		"Binds":["` + work + `:/app","/var/run/docker.sock:/var/run/docker.sock:ro,z","` + RelaySocket + `:/r.sock"],
+		"Mounts":[{"Type":"bind","Source":"` + InSocket + `","Target":"/m.sock","BindOptions":{"Propagation":"rprivate"}},{"Type":"tmpfs","Target":"/t"}]}}`
+	type mount struct {
+		Type, Source, Target string
+		ReadOnly             bool
+		VolumeOptions        *struct {
+			Subpath string
+			NoCopy  bool
+		}
+		BindOptions any
+	}
+	created := func(path string) (binds []string, mounts []mount) {
+		t.Helper()
+		var got struct {
+			HostConfig struct {
+				Binds  []string
+				Mounts []mount
+			}
+		}
+		if err := json.Unmarshal([]byte(c.d.body("POST "+path)), &got); err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+		return got.HostConfig.Binds, got.HostConfig.Mounts
+	}
+	relayed := func(target string, ro bool) mount {
+		return mount{Type: "volume", Source: vol, Target: target, ReadOnly: ro, VolumeOptions: &struct {
+			Subpath string
+			NoCopy  bool
+		}{"docker.sock", true}}
+	}
+	same := func(a, b mount) bool {
+		return a.Type == b.Type && a.Source == b.Source && a.Target == b.Target && a.ReadOnly == b.ReadOnly && a.BindOptions == nil &&
+			(a.VolumeOptions == nil) == (b.VolumeOptions == nil) && (a.VolumeOptions == nil || *a.VolumeOptions == *b.VolumeOptions)
+	}
+
+	if status, out := c.do("POST", "/v1.41/containers/create", body); status != http.StatusCreated {
+		t.Fatalf("create: %d %s", status, out)
+	}
+	if c.d.saw("POST /v1.41/containers/create") != "" || c.d.saw("POST /v1.45/containers/create") == "" {
+		t.Errorf("the daemon saw %q; want the create at API 1.45", c.d.requests)
+	}
+	binds, mounts := created("/v1.45/containers/create")
+	want := []mount{relayed("/m.sock", false), {Type: "tmpfs", Target: "/t"}, relayed("/var/run/docker.sock", true), relayed("/r.sock", false)}
+	if !slices.Equal(binds, []string{work + ":/app"}) || len(mounts) != len(want) {
+		t.Fatalf("binds %q, mounts %+v; want the socket's moved to mounts", binds, mounts)
+	}
+	for i := range want {
+		if !same(mounts[i], want[i]) {
+			t.Errorf("mount %d: %+v; want %+v", i, mounts[i], want[i])
+		}
+	}
+
+	// A later version, or none, is left as it is.
+	for _, path := range []string{"/v1.47/containers/create", "/containers/create"} {
+		if status, out := c.do("POST", path, body); status != http.StatusCreated || c.d.saw("POST "+path) == "" {
+			t.Errorf("%s: %d %s, the daemon saw %q", path, status, out, c.d.requests)
+		}
+	}
+	// Nothing to relay: the version is the client's.
+	if status, out := c.do("POST", "/v1.41/containers/create", `{"Image":"x"}`); status != http.StatusCreated || c.d.saw("POST /v1.41/containers/create") == "" {
+		t.Errorf("a create without the socket: %d %s", status, out)
+	}
+
+	// A daemon before Docker 26 cannot mount a subpath: refused, once it
+	// says so (the gate asks again after an error, not after an answer).
+	c = newGateWith(t, func(g *Gate) { g.RelayVolume = vol })
+	c.d.api = "1.44"
+	status, out := c.do("POST", "/containers/create", `{"Image":"x","HostConfig":{"Binds":["/var/run/docker.sock:/s"]}}`)
+	if status != http.StatusForbidden || !strings.Contains(out, "Docker Engine 26") || !strings.Contains(out, "1.44") {
+		t.Errorf("an old daemon: %d %s", status, out)
+	}
+	if c.d.saw("POST /containers/create") != "" {
+		t.Error("the refused create reached the daemon")
 	}
 }
 

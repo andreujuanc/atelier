@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -54,6 +55,8 @@ type daemon struct {
 	// pullHold, if set, holds a pull after its first progress line until
 	// it is closed; imageHold an image inspect.
 	pullHold, imageHold chan struct{}
+	// api is the API version /version tells ("" → 1.51, Docker 28's).
+	api string
 }
 
 type object struct {
@@ -227,7 +230,10 @@ func (d *daemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(conn, "HTTP/1.1 101 UPGRADED\r\nContent-Type: application/vnd.docker.raw-stream\r\n"+
 			"Connection: Upgrade\r\nUpgrade: tcp\r\n\r\n")
 	case r.Method == "GET" && len(parts) == 1 && parts[0] == "version":
-		io.WriteString(w, `{"Os":"linux","Arch":"amd64"}`)
+		d.mu.Lock()
+		api := cmp.Or(d.api, "1.51")
+		d.mu.Unlock()
+		fmt.Fprintf(w, `{"Os":"linux","Arch":"amd64","ApiVersion":%q}`, api)
 	case r.Method == "POST" && len(parts) == 2 && parts[0] == "images" && parts[1] == "create":
 		d.pull(w, r)
 	case r.Method == "POST" && len(parts) == 2 && parts[0] == "containers" && parts[1] == "create":
