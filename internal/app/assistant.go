@@ -242,7 +242,7 @@ func (a *App) ensureAssistantSandbox(ctx context.Context, busy bool) (string, er
 	if err := sandbox.MakeRunDir(runDir); err != nil {
 		return "", err
 	}
-	if err := sandbox.InstallBin(a.AtlBin, runDir); err != nil {
+	if err := sandbox.InstallBin(a.containerBin(), runDir); err != nil {
 		return "", fmt.Errorf("install atl for the assistant's container: %w", err)
 	}
 	if err := os.MkdirAll(a.Paths.AssistantClaudeDir(), 0o700); err != nil {

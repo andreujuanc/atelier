@@ -140,9 +140,9 @@ func (a *App) checkSandbox(ctx context.Context) []Check {
 	if strings.TrimSpace(os.Getenv("ATL_SANDBOX")) == "" {
 		mode += " (the default)"
 	}
-	checks := []Check{pass(name, mode+": each task's sessions run in the task's own container"), a.checkAtlBinary(), a.checkSandboxMounts()}
 	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
 	defer cancel()
+	checks := []Check{pass(name, mode+": each task's sessions run in the task's own container"), a.checkAtlBinary(ctx), a.checkSandboxMounts()}
 	if ver, err := a.checkDocker(ctx); err != nil {
 		checks = append(checks, fail("docker", err.Error()))
 	} else {
@@ -654,18 +654,23 @@ func (a *App) checkTmuxServer(ctx context.Context) []Check {
 }
 
 // checkAtlBinary checks that the atl binary task containers get is a
-// static Linux one (see checkAtlBin).
-func (a *App) checkAtlBinary() Check {
+// static Linux one, on a host other than Linux the same build as atl (see
+// checkContainerBin).
+func (a *App) checkAtlBinary(ctx context.Context) Check {
 	const name = "atl binary"
-	bin := a.AtlBin
-	if bin == "" {
+	host, bin := a.AtlBin, a.containerBin()
+	if host == "" {
 		var err error
-		if bin, err = atlBinary(); err != nil {
+		if host, err = atlBinary(); err != nil {
 			return fail(name, err.Error())
 		}
+		bin = sandbox.ContainerBin(host)
 	}
-	if err := a.checkAtlBin(bin); err != nil {
+	if err := a.checkContainerBin(bin, host, a.daemonArch(ctx)); err != nil {
 		return fail(name, err.Error())
+	}
+	if sandbox.Companion {
+		return pass(name, bin+": a static Linux build of "+host+" (copied into each task's container)")
 	}
 	return pass(name, bin+": a static Linux binary (copied into each task's container)")
 }

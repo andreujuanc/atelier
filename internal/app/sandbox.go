@@ -360,23 +360,50 @@ func dockerUnreachable(err error) error {
 		strings.Join(strings.Fields(err.Error()), " "))
 }
 
-// checkAtlBin refuses an atl binary that cannot run in a task container
-// (it is copied there, see sandbox.InstallBin): one line that says how to
-// build one that can.
-func (a *App) checkAtlBin(path string) error {
+// containerBin is the atl binary task containers get (App.ContainerBin).
+func (a *App) containerBin() string {
+	if a.ContainerBin != "" {
+		return a.ContainerBin
+	}
+	return a.AtlBin
+}
+
+// checkContainerBin refuses bin, the atl binary task containers get (it is
+// copied there, see sandbox.InstallBin), when they cannot run it, or when
+// it is a companion that is not the same build as the host's atl hostBin
+// for the Docker daemon's architecture arch ("" unknown): one line that
+// says how to get one that can.
+func (a *App) checkContainerBin(bin, hostBin, arch string) error {
 	check := a.CheckBin
 	if check == nil {
 		check = sandbox.CheckStaticBin
+		if sandbox.Companion {
+			check = func(p string) error { return sandbox.CheckCompanion(p, hostBin, arch) }
+		}
 	}
-	if err := check(path); err != nil {
-		return sandbox.StaticBinError(err)
+	if err := check(bin); err != nil {
+		return sandbox.ContainerBinError(err, bin)
 	}
 	return nil
 }
 
+// daemonArch is the Docker daemon's architecture (GOARCH's names), ""
+// when it does not say. Asked only where task containers get a companion
+// (sandbox.Companion), which must match it.
+func (a *App) daemonArch(ctx context.Context) string {
+	if !sandbox.Companion {
+		return ""
+	}
+	arch, err := a.docker()(ctx, "version", "--format", "{{.Server.Arch}}")
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(arch)
+}
+
 // checkSandboxNeeds refuses, one line each and in this order, to start a
 // container for Claude Code without a Docker daemon (without one, `atl
-// token` would not help), an atl binary that runs in it (checkAtlBin) or a
+// token` would not help), an atl binary that runs in it (checkContainerBin) or a
 // Claude Code token (claudeAuth).
 func (a *App) checkSandboxNeeds(ctx context.Context) error {
 	if err := a.checkContainerNeeds(ctx); err != nil {
@@ -392,7 +419,7 @@ func (a *App) checkContainerNeeds(ctx context.Context) error {
 	if _, err := a.checkDocker(ctx); err != nil {
 		return err
 	}
-	return a.checkAtlBin(a.AtlBin)
+	return a.checkContainerBin(a.containerBin(), a.AtlBin, a.daemonArch(ctx))
 }
 
 func fileExists(path string) bool {
@@ -420,7 +447,7 @@ func (a *App) ensureContainer(ctx context.Context, t *model.Task, img *launchIma
 	if err := os.WriteFile(filepath.Join(runDir, "task"), []byte(t.Slug+"\n"), 0o644); err != nil {
 		return "", err
 	}
-	if err := sandbox.InstallBin(a.AtlBin, runDir); err != nil {
+	if err := sandbox.InstallBin(a.containerBin(), runDir); err != nil {
 		return "", fmt.Errorf("install atl for the task container: %w", err)
 	}
 	// Before the container can reach the repos' config (see pinOrigin).

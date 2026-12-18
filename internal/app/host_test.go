@@ -53,6 +53,50 @@ func TestSandboxRefusesDynamicAtl(t *testing.T) {
 	}
 }
 
+// TestSandboxCompanion: where task containers get a companion (a host
+// that is not Linux), it is what is checked, against the host's atl and
+// the Docker daemon's architecture, and what the run dir gets; a refusal
+// says how to get one.
+func TestSandboxCompanion(t *testing.T) {
+	defer func(c bool) { sandbox.Companion = c }(sandbox.Companion)
+	sandbox.Companion = true
+	e, fd := sandboxEnv(t)
+	ctx := context.Background()
+	task := e.task(t, "boxed", model.StatusActive, true)
+	companion := filepath.Join(t.TempDir(), "atl-linux-arm64")
+	if err := os.WriteFile(companion, []byte("companion\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	e.app.ContainerBin = companion
+	var checked []string
+	e.app.CheckBin = func(path string) error { checked = append(checked, path); return nil }
+	if _, err := e.app.ensureSandbox(ctx, task); err != nil {
+		t.Fatal(err)
+	}
+	if len(checked) != 1 || checked[0] != companion {
+		t.Errorf("checked %q, want the companion", checked)
+	}
+	if got := readFile(t, filepath.Join(e.app.Paths.RunDir("boxed"), "bin", "atl")); got != "companion\n" {
+		t.Errorf("run dir's atl %q, want the companion", got)
+	}
+	asked := false
+	for _, c := range fd.calls {
+		asked = asked || strings.Join(c, " ") == "version --format {{.Server.Arch}}"
+	}
+	if !asked {
+		t.Errorf("the daemon's architecture was not asked (calls %q)", fd.calls)
+	}
+
+	// The real check: the host's atl is a script, the companion missing.
+	e.app.CheckBin = nil
+	e.app.ContainerBin = filepath.Join(t.TempDir(), "atl-linux-arm64")
+	_, err := e.app.ensureSandbox(ctx, task)
+	if err == nil || !strings.Contains(err.Error(), "companion "+e.app.ContainerBin) || !strings.Contains(err.Error(), "does not exist") ||
+		!strings.Contains(err.Error(), "atl update --force") || strings.Contains(err.Error(), "\n") {
+		t.Errorf("missing companion: %v", err)
+	}
+}
+
 func TestDoctorAtlBinary(t *testing.T) {
 	e := newEnv(t)
 	check := func() Check {
