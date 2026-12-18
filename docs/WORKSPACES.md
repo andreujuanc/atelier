@@ -111,7 +111,7 @@ A selected directory without `atelier.toml` is an error that says how to adopt i
 Commands that do not need a workspace: `atl workspace …`, help/completion, and everything
 that runs inside a task container (`sandbox.Inside()`: those talk to the task's gate and
 never resolve a workspace). `atl doctor` without a workspace reports that and still checks
-the tools.
+the tools and, with the sandbox on, its host side (Docker, the atl binary, the mounts).
 
 There is no XDG mode from the CLI any more: the CLI always applies a workspace before
 opening the App. (`config.Resolve` keeps its XDG branch for now; removing it is a later
@@ -254,9 +254,11 @@ All workspaces share one Docker daemon, the host's ports and possibly canonical 
   `hook.StatusLineMain` on both paths, and sets `$ATL_WORKSPACE` for the run. A `-w`
   without its value is logged and exits 0, as a bad `--harness` does (agy's PreToolUse
   still prints its allow).
-- Doctor without a workspace: the four tool checks and a failing `workspace` check, nothing
-  that needs paths. With one: a `workspace` line (name, dir, how selected) and one line
-  per setting (`$VAR = value (source)`, contexts by size, unset ones as unset).
+- Doctor without a workspace: the tool checks, a failing `workspace` check and, with the
+  sandbox on, its host side (`sandbox`, `atl binary`, `sandbox mounts`, `docker daemon`,
+  `gate transport`); nothing that needs the workspace's paths (database, tasks, task image,
+  logins). With one: a `workspace` line (name, dir, how selected) and one line per setting
+  (`$VAR = value (source)`, contexts by size, unset ones as unset).
 - Applying is undone at the end of each CLI run (only matters to tests, which run atl many
   times in one process). The original-environment snapshot is taken at the first Apply.
 - `sandbox.maxSocketPath` became the exported `sandbox.MaxSocketPath` for the budget check.
@@ -459,8 +461,9 @@ All workspaces share one Docker daemon, the host's ports and possibly canonical 
   beside atl's dir), checked by `sandbox.CheckCompanion` (static, the daemon's
   architecture, `sandbox.SameBuild` as `AtlBin` by their Go build info); gates keep
   running `AtlBin`, so `sandbox.Ident` still names it.
-- No new doctor check for host basics: the tool checks (git, tmux ≥ 3.2, claude, gh) and
-  the `docker` check (daemon reachable) already cover them.
+- No new doctor check for host basics: the tool checks (git, tmux ≥ 3.2, gh; docker with the
+  sandbox on, claude and agy with it off) and the `docker daemon` check (daemon reachable)
+  already cover them.
 - Fix round, README migration: the main path is host-side (in the box finish or close what
   runs and stop it; on the host `atl workspace new <name>`, which since the change request
   after review reads the box's devcontainer.json, flags overriding; `atl -w <name>` or the
@@ -552,6 +555,8 @@ All workspaces share one Docker daemon, the host's ports and possibly canonical 
 - W5, doctor: with `sandbox.FromEnv()` on, the `claude` tool check is replaced by a pass
   "not needed on the host: sessions and the assistant run Claude in containers", with
   "(found: <version>)" when it is installed; off (or an invalid `ATL_SANDBOX`), required.
+  Superseded: with the sandbox on (or an invalid `ATL_SANDBOX`) doctor has no `claude` or `agy`
+  row and does not run them; `docker --version` is a tool row, the daemon's is `docker daemon`.
 - W5, build: the Dockerfile's `build` stage now passes `-buildmode=exe` explicitly (it was
   the default there); README's main way is `docker build --target build` + `docker cp
   /out/atl`, and `sandbox.StaticBinError` points at it.

@@ -1185,7 +1185,7 @@ func TestDoctorSandboxMode(t *testing.T) {
 		if c := m["sandbox"]; c.Level() != "ok" || !strings.HasPrefix(c.Detail, want) {
 			t.Errorf("ATL_SANDBOX=%q: sandbox %s %q", v, c.Level(), c.Detail)
 		}
-		if c := m["docker"]; c.Level() != "ok" || !strings.Contains(c.Detail, "daemon 29.0.0") {
+		if c := m[dockerCheck]; c.Level() != "ok" || !strings.Contains(c.Detail, "29.0.0 via ") {
 			t.Errorf("ATL_SANDBOX=%q: docker %s %q", v, c.Level(), c.Detail)
 		}
 		if c := m["task image"]; c.Level() != "ok" || c.Detail != sandbox.DefaultImage {
@@ -1201,7 +1201,7 @@ func TestDoctorSandboxMode(t *testing.T) {
 	}
 
 	fd.down = true
-	if c := checks()["docker"]; c.Level() != "FAIL" || strings.Contains(c.Detail, "\n") ||
+	if c := checks()[dockerCheck]; c.Level() != "FAIL" || strings.Contains(c.Detail, "\n") ||
 		!strings.Contains(c.Detail, "cannot reach Docker") || !strings.Contains(c.Detail, "Is the docker daemon running?") ||
 		!strings.Contains(c.Detail, "set ATL_SANDBOX=off") {
 		t.Errorf("Docker down: %s %q", c.Level(), c.Detail)
@@ -1251,7 +1251,7 @@ func TestDoctorSandboxMode(t *testing.T) {
 			desktop:                             !follows,
 		} {
 			fd.endpoint = endpoint
-			c := checks()["docker"]
+			c := checks()[dockerCheck]
 			switch {
 			case split && (c.Level() != "warn" || !strings.Contains(c.Detail, "via "+endpoint) || !strings.Contains(c.Detail, "goes to "+upstream+" ") ||
 				!strings.Contains(c.Detail, hint)):
@@ -1264,7 +1264,7 @@ func TestDoctorSandboxMode(t *testing.T) {
 	sandbox.FollowsContext = followsContext
 	t.Setenv("DOCKER_HOST", "unix://"+sock)
 	fd.endpoint = "unix://" + link // the same socket
-	if c := checks()["docker"]; c.Level() != "ok" || !strings.Contains(c.Detail, "via "+sock) {
+	if c := checks()[dockerCheck]; c.Level() != "ok" || !strings.Contains(c.Detail, "via "+sock) {
 		t.Errorf("same socket: %s %q", c.Level(), c.Detail)
 	}
 	fd.endpoint = ""

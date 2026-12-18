@@ -43,9 +43,10 @@ func CheckSettings(h Harness, s Settings) error // refuses settings atl would no
 
 Callers that treat every harness alike iterate `All()`: the task image's build arguments
 (`image.BuildArgs`), the CLI's agent menus (`image.AgentChoices`: each harness, then both),
-doctor's version rows, and the variables passed into containers (`AuthEnv`, `ContainerEnv`).
-The TUI's picker and Harnesses screen list `All()` too. What differs per harness beyond
-that (generated files, config dirs and their mounts, logins, hook input) lives in
+doctor's version rows (with the sandbox off), and the variables passed into containers
+(`AuthEnv`, `ContainerEnv`). The TUI's picker and Harnesses screen list `All()` too. What
+differs per harness beyond that (generated files, config dirs and their mounts, logins, hook
+input) lives in
 `internal/gen`, `internal/app` and `internal/hook`, switched on the name: it needs atl's paths
 and state, which `internal/harness` does not import.
 

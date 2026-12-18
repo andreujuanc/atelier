@@ -883,7 +883,7 @@ func (c *cli) prCmd() *cobra.Command {
 func (c *cli) doctorCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "doctor",
-		Short: "Check git, tmux, claude, gh, directories, the database and the sandbox",
+		Short: "Check git, tmux, gh, Docker or (sandbox off) claude and agy, directories, the database and the sandbox",
 		Args:  args(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ap, err := c.doctorApp()

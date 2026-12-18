@@ -186,6 +186,21 @@ func TestROMountsGuardsResolved(t *testing.T) {
 	}
 }
 
+// TestROMountsNoPaths: without paths (doctor without a workspace) the
+// working dir is not taken for atelier's data or run dir.
+func TestROMountsNoPaths(t *testing.T) {
+	_, home := mountsEnv(t, false)
+	dir := filepath.Join(home, "certs", "sub")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+	t.Setenv(MountsVar, filepath.Dir(dir)+":"+dir)
+	if paths, errs := CheckROMounts(config.Paths{}); len(errs) > 0 || len(paths) != 2 {
+		t.Errorf("CheckROMounts: %q %v", paths, errs)
+	}
+}
+
 // TestROMountsGitConfig: no git config (it may hold credentials) goes to
 // every task: not $GIT_CONFIG_GLOBAL (a workspace's git_config), nor
 // ~/.gitconfig or ~/.config/git, nor what contains them.

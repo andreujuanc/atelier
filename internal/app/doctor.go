@@ -44,8 +44,17 @@ func fail(name, detail string) Check { return Check{Name: name, Detail: detail} 
 
 // Doctor checks the external tools, directories and database atelier needs.
 // It does not use a.Store (it opens the database itself), so it works on an
-// App whose store failed to open.
+// App whose store failed to open. Without a workspace (a.WorkspaceErr) it
+// checks what does not need one: the tools, $ATL_CONTEXT and the sandbox's
+// host side (checkSandbox).
 func (a *App) Doctor(ctx context.Context) []Check {
+	// With the sandbox on, the agent harnesses run in containers only
+	// (task sessions, the assistant, atl harness login): no rows for them
+	// where atl runs; which are in the task image is checked when a
+	// session starts. A $ATL_SANDBOX atl refuses counts as on (any value
+	// but off means on): the sandbox row fails, saying why.
+	sb, sbErr := sandbox.FromEnv()
+	boxed := sb != nil || sbErr != nil
 	type tool struct {
 		name string
 		args []string
@@ -55,12 +64,19 @@ func (a *App) Doctor(ctx context.Context) []Check {
 		{"git", []string{"--version"}, nil},
 		{"tmux", []string{"-V"}, checkTmuxVersion},
 	}
-	// A row per harness, named by its binary: its version probe
-	// (VersionArgv, after the binary).
+	if boxed {
+		// With the sandbox off atl calls docker only to clear what a task
+		// left there while it was on, and does without when it fails.
+		tools = append(tools, tool{"docker", []string{"--version"}, nil})
+	}
+	// With the sandbox off, a row per harness, named by its binary: its
+	// version probe (VersionArgv, after the binary).
 	row := map[harness.Name]int{}
-	for _, h := range harness.All() {
-		row[h.Name()] = len(tools)
-		tools = append(tools, tool{h.Binary(), h.VersionArgv()[1:], nil})
+	if !boxed {
+		for _, h := range harness.All() {
+			row[h.Name()] = len(tools)
+			tools = append(tools, tool{h.Binary(), h.VersionArgv()[1:], nil})
+		}
 	}
 	tools = append(tools, tool{"gh", []string{"--version"}, nil})
 	checks := make([]Check, len(tools))
@@ -73,41 +89,40 @@ func (a *App) Doctor(ctx context.Context) []Check {
 		}()
 	}
 	wg.Wait()
-	claude, agy := row[harness.Claude], row[harness.Antigravity]
 	// Antigravity rows only for those who may use it (agyRelevant): a
 	// Claude-only setup hears nothing of it.
-	showAgy := a.agyRelevant(checks[agy].OK && !checks[agy].Warn)
-	// With the sandbox on, the agent harnesses run in containers only
-	// (task sessions, the assistant, atl harness login): not needed where
-	// atl runs; which are in the task image is checked when a session
-	// starts.
-	if sb, err := sandbox.FromEnv(); err == nil && sb != nil {
-		checks[claude] = claudeNotNeeded(checks[claude])
-		checks[agy] = agyNotNeeded(checks[agy])
+	var showAgy bool
+	if boxed {
+		_, err := exec.LookPath(harness.MustGet(harness.Antigravity).Binary())
+		showAgy = a.agyRelevant(err == nil)
 	} else {
+		claude, agy := row[harness.Claude], row[harness.Antigravity]
+		showAgy = a.agyRelevant(checks[agy].OK && !checks[agy].Warn)
 		checks[claude], checks[agy] = hostHarnessChecks(checks[claude], checks[agy])
-	}
-	if !showAgy {
-		checks = slices.Delete(checks, agy, agy+1)
+		if !showAgy {
+			checks = slices.Delete(checks, agy, agy+1)
+		}
 	}
 	if a.WorkspaceErr != nil {
-		return append(checks, fail("workspace", a.WorkspaceErr.Error()))
+		// No workspace, no paths: none of its checks below.
+		checks = append(checks, fail("workspace", a.WorkspaceErr.Error()))
+	} else {
+		if a.Workspace != nil {
+			checks = append(checks, workspaceChecks(a.Workspace)...)
+		} else if a.Paths.Workspace != "" {
+			checks = append(checks, pass("workspace", a.Paths.Workspace))
+		}
+		checks = append(checks,
+			a.checkTasksDir(),
+			a.checkReposDir(),
+			a.checkDB(ctx),
+			a.checkPortOffsets(ctx),
+			a.checkWorktrees(ctx),
+			a.checkStateDir(),
+		)
+		checks = append(checks, a.checkTmuxServer(ctx)...)
+		checks = append(checks, a.checkRepoConfigs(ctx)...)
 	}
-	if a.Workspace != nil {
-		checks = append(checks, workspaceChecks(a.Workspace)...)
-	} else if a.Paths.Workspace != "" {
-		checks = append(checks, pass("workspace", a.Paths.Workspace))
-	}
-	checks = append(checks,
-		a.checkTasksDir(),
-		a.checkReposDir(),
-		a.checkDB(ctx),
-		a.checkPortOffsets(ctx),
-		a.checkWorktrees(ctx),
-		a.checkStateDir(),
-	)
-	checks = append(checks, a.checkTmuxServer(ctx)...)
-	checks = append(checks, a.checkRepoConfigs(ctx)...)
 	if os.Getenv("ATL_CONTEXT") != "" || os.Getenv(hook.SandboxContextVar) != "" {
 		checks = append(checks, checkEnvContext())
 	}
@@ -121,7 +136,10 @@ func (a *App) Doctor(ctx context.Context) []Check {
 // checkSandbox reports the sandbox mode (on unless $ATL_SANDBOX=off) and,
 // when it is on, whether the Docker daemon and the default task image are
 // usable, Claude Code has a token for task sessions and how Antigravity
-// sessions authenticate (checkAgyAuth).
+// sessions authenticate (checkAgyAuth). Without a workspace
+// (a.WorkspaceErr) only the host's side: the atl binary, the mounts, Docker
+// and the gate transport; the rest is the workspace's (its tasks, image,
+// logins and Claude dirs, in its run dir).
 func (a *App) checkSandbox(ctx context.Context) []Check {
 	const name = "sandbox"
 	if sandbox.Inside() {
@@ -145,8 +163,9 @@ func (a *App) checkSandbox(ctx context.Context) []Check {
 	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
 	defer cancel()
 	checks := []Check{pass(name, mode+": each task's sessions run in the task's own container"), a.checkAtlBinary(ctx), a.checkSandboxMounts()}
+	ws := a.WorkspaceErr == nil
 	if ver, err := a.checkDocker(ctx); err != nil {
-		checks = append(checks, fail("docker", err.Error()))
+		checks = append(checks, fail(dockerCheck, err.Error()))
 	} else {
 		if host := a.dockerEndpoint(ctx); host != "" {
 			upstream := "(the unix socket $DOCKER_HOST or else the current docker context names, else /var/run/docker.sock): " +
@@ -155,31 +174,18 @@ func (a *App) checkSandbox(ctx context.Context) []Check {
 				upstream = "($DOCKER_HOST's unix socket, else /var/run/docker.sock; docker contexts are not supported): " +
 					"set DOCKER_HOST=unix://<the daemon's socket>, or run `docker context use default`"
 			}
-			checks = append(checks, warn("docker", "daemon "+ver+" via "+host+" (docker's current context or $DOCKER_HOST), "+
+			checks = append(checks, warn(dockerCheck, ver+" via "+host+" (docker's current context or $DOCKER_HOST), "+
 				"but tasks' Docker API goes to "+sandbox.UpstreamSocket()+" "+upstream))
 		} else {
-			checks = append(checks, pass("docker", "daemon "+ver+" via "+sandbox.UpstreamSocket()))
+			checks = append(checks, pass(dockerCheck, ver+" via "+sandbox.UpstreamSocket()))
 		}
 		checks = append(checks, a.checkGateTransport(ctx, sb.Transport)...)
-		checks = append(checks, a.checkDockerLeftovers(ctx))
-		// When WorkspaceImage cannot tell, its error is docker's on an image
-		// inspect that ImageMissing would only repeat.
-		if tag, legacy, err := a.WorkspaceImage(ctx); err != nil {
-			checks = append(checks, warn("task image", err.Error()))
-		} else {
-			switch missing, err := sandbox.ImageMissing(ctx, a.docker(), tag); {
-			case err != nil:
-				checks = append(checks, warn("task image", err.Error()))
-			case missing && sandbox.AtlImage(tag):
-				checks = append(checks, fail("task image", missingImageDetail(tag, "default")))
-			case missing:
-				checks = append(checks, warn("task image", tag+" (from $ATL_SANDBOX_IMAGE) is not on the Docker daemon (docker will try to pull it); build it with "+sandbox.BuildImage+", or pull it"))
-			case legacy:
-				checks = append(checks, warn("task image", tag+": the shared legacy image; this workspace has no own image yet: rebuild to move to "+a.OwnImage()+" with `"+a.AtlCommand()+" image build`"))
-			default:
-				checks = append(checks, pass("task image", tag))
-			}
+		if ws {
+			checks = append(checks, a.checkDockerLeftovers(ctx), a.checkTaskImage(ctx))
 		}
+	}
+	if !ws {
+		return checks
 	}
 	tok := a.checkClaudeToken()
 	if !tok.OK && agyPreferred() {
@@ -195,6 +201,33 @@ func (a *App) checkSandbox(ctx context.Context) []Check {
 	}
 	checks = append(checks, pass("claude config", detail))
 	return checks
+}
+
+// dockerCheck is the name of checkSandbox's check of the Docker daemon;
+// "docker" is the CLI's row among the tools.
+const dockerCheck = "docker daemon"
+
+// checkTaskImage says whether the workspace's task image (WorkspaceImage)
+// is on the Docker daemon.
+func (a *App) checkTaskImage(ctx context.Context) Check {
+	const name = "task image"
+	// When WorkspaceImage cannot tell, its error is docker's on an image
+	// inspect that ImageMissing would only repeat.
+	tag, legacy, err := a.WorkspaceImage(ctx)
+	if err != nil {
+		return warn(name, err.Error())
+	}
+	switch missing, err := sandbox.ImageMissing(ctx, a.docker(), tag); {
+	case err != nil:
+		return warn(name, err.Error())
+	case missing && sandbox.AtlImage(tag):
+		return fail(name, missingImageDetail(tag, "default"))
+	case missing:
+		return warn(name, tag+" (from $ATL_SANDBOX_IMAGE) is not on the Docker daemon (docker will try to pull it); build it with "+sandbox.BuildImage+", or pull it")
+	case legacy:
+		return warn(name, tag+": the shared legacy image; this workspace has no own image yet: rebuild to move to "+a.OwnImage()+" with `"+a.AtlCommand()+" image build`")
+	}
+	return pass(name, tag)
 }
 
 // checkGateTransport reports how task containers reach their gates (see
@@ -495,29 +528,6 @@ func checkTool(ctx context.Context, name string, args []string, ver func(string)
 		return c
 	}
 	return pass(name, first)
-}
-
-// claudeNoteOnHost is what doctor's claude check says with the sandbox on.
-const claudeNoteOnHost = "not needed on the host: sessions and the assistant run Claude in containers"
-
-// claudeNotNeeded is the claude tool check c with the sandbox on: a pass
-// whether or not claude is installed where atl runs, with what was found.
-func claudeNotNeeded(c Check) Check {
-	if c.OK && !c.Warn && c.Detail != "" {
-		return pass(c.Name, claudeNoteOnHost+" (found: "+c.Detail+")")
-	}
-	return pass(c.Name, claudeNoteOnHost)
-}
-
-// agyNoteOnHost is what doctor's agy check says with the sandbox on.
-const agyNoteOnHost = "not needed on the host: Antigravity sessions run agy in task containers (looked for in the task's container when a session starts)"
-
-// agyNotNeeded is claudeNotNeeded for the agy check c.
-func agyNotNeeded(c Check) Check {
-	if c.OK && !c.Warn && c.Detail != "" {
-		return pass(c.Name, agyNoteOnHost+" (found: "+c.Detail+")")
-	}
-	return pass(c.Name, agyNoteOnHost)
 }
 
 // hostHarnessChecks are the claude and agy tool checks with the sandbox

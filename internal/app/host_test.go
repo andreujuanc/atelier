@@ -7,12 +7,14 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
 
 	"github.com/andreujuanc/atelier/internal/config"
 	"github.com/andreujuanc/atelier/internal/gitx"
+	"github.com/andreujuanc/atelier/internal/harness"
 	"github.com/andreujuanc/atelier/internal/model"
 	"github.com/andreujuanc/atelier/internal/sandbox"
 	"github.com/andreujuanc/atelier/internal/tmux"
@@ -203,42 +205,115 @@ func pathsUnder(root string) config.Paths {
 	return config.Paths{StateDir: filepath.Join(root, "state")}
 }
 
-// TestDoctorClaudeOnHost: with the sandbox on, Claude Code is not needed
-// where atl runs (sessions, the assistant and atl token run it in
-// containers): the claude check passes, saying so, whether or not it is
-// installed. With the sandbox off it stays required.
-func TestDoctorClaudeOnHost(t *testing.T) {
+// TestDoctorHostTools: with the sandbox on (or a $ATL_SANDBOX atl refuses),
+// the harnesses run in containers only: doctor has no claude or agy row
+// and does not run them, and the docker CLI is a tool. With the sandbox off
+// claude is required and docker is not.
+func TestDoctorHostTools(t *testing.T) {
 	bin := t.TempDir()
-	t.Setenv("PATH", bin) // no claude (nor anything else)
+	t.Setenv("PATH", bin)
 	t.Setenv(sandbox.InEnv, "")
-	a := &App{WorkspaceErr: errors.New("no workspace")} // doctor checks only the tools
-	claude := func() Check {
-		t.Helper()
-		for _, c := range a.Doctor(context.Background()) {
-			if c.Name == "claude" {
-				return c
-			}
+	t.Setenv(harness.EnvVar, "agy") // agy rows wherever there are any
+	ran := filepath.Join(t.TempDir(), "ran")
+	for name, out := range map[string]string{"claude": "9.9.9 (Claude Code)", "agy": "1.5.21", "docker": "Docker version 29.0.0, build x"} {
+		script := "#!/bin/sh\necho " + name + " >> " + ran + "\necho '" + out + "'\n"
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(script), 0o755); err != nil {
+			t.Fatal(err)
 		}
-		t.Fatal("no claude check")
-		return Check{}
+	}
+	a := &App{WorkspaceErr: errors.New("no workspace"), CheckBin: anyBin,
+		Docker: func(context.Context, ...string) (string, error) { return "", errors.New("down") }}
+	rows := func() map[string]Check {
+		t.Helper()
+		os.Remove(ran)
+		m := map[string]Check{}
+		for _, c := range a.Doctor(context.Background()) {
+			m[c.Name] = c
+		}
+		return m
+	}
+	for _, v := range []string{"", "docker", "dokcer"} {
+		t.Setenv("ATL_SANDBOX", v)
+		m := rows()
+		if _, ok := m["claude"]; ok {
+			t.Errorf("ATL_SANDBOX=%q: a claude row", v)
+		}
+		if _, ok := m["agy"]; ok {
+			t.Errorf("ATL_SANDBOX=%q: an agy row", v)
+		}
+		if c := m["docker"]; c.Level() != "ok" || c.Detail != "Docker version 29.0.0, build x" {
+			t.Errorf("ATL_SANDBOX=%q: docker %s %q", v, c.Level(), c.Detail)
+		}
+		if b, _ := os.ReadFile(ran); string(b) != "docker\n" {
+			t.Errorf("ATL_SANDBOX=%q: ran %q, want docker only", v, b)
+		}
 	}
 	t.Setenv("ATL_SANDBOX", "off")
-	if c := claude(); c.OK || !strings.Contains(c.Detail, "not found") {
+	m := rows()
+	if c := m["claude"]; c.Level() != "ok" || c.Detail != "9.9.9 (Claude Code)" {
+		t.Errorf("sandbox off: claude %s %q", c.Level(), c.Detail)
+	}
+	if c := m["agy"]; c.Level() != "ok" || c.Detail != "1.5.21" {
+		t.Errorf("sandbox off: agy %s %q", c.Level(), c.Detail)
+	}
+	if _, ok := m["docker"]; ok {
+		t.Error("sandbox off: a docker row")
+	}
+	os.Remove(filepath.Join(bin, "claude"))
+	os.Remove(filepath.Join(bin, "agy"))
+	if c := rows()["claude"]; c.OK || !strings.Contains(c.Detail, "not found") {
 		t.Errorf("sandbox off, no claude: %s %q", c.Level(), c.Detail)
 	}
+}
+
+// TestDoctorNoWorkspace: without a workspace doctor says why, and still
+// checks the host's side of the sandbox (the atl binary, the mounts,
+// Docker); nothing of a workspace's (its database, tasks, image, logins).
+func TestDoctorNoWorkspace(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv(sandbox.InEnv, "")
 	t.Setenv("ATL_SANDBOX", "")
-	if c := claude(); c.Level() != "ok" || c.Detail != claudeNoteOnHost {
-		t.Errorf("sandbox on, no claude: %s %q", c.Level(), c.Detail)
+	t.Setenv(sandbox.MountsVar, "")
+	t.Setenv(sandbox.TransportVar, "")
+	t.Setenv("DOCKER_HOST", "")
+	var calls [][]string
+	docker := func(_ context.Context, args ...string) (string, error) {
+		calls = append(calls, args)
+		if args[0] == "version" {
+			return "29.0.0", nil
+		}
+		return "", nil
 	}
-	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\necho '9.9.9 (Claude Code)'\n"), 0o755); err != nil {
-		t.Fatal(err)
+	a := &App{WorkspaceErr: errors.New("no workspace selected"), CheckBin: anyBin, Docker: docker}
+	var names []string
+	m := map[string]Check{}
+	for _, c := range a.Doctor(context.Background()) {
+		names = append(names, c.Name)
+		m[c.Name] = c
 	}
-	if c := claude(); c.Level() != "ok" || c.Detail != claudeNoteOnHost+" (found: 9.9.9 (Claude Code))" {
-		t.Errorf("sandbox on, claude installed: %s %q", c.Level(), c.Detail)
+	if c := m["workspace"]; c.Level() != "FAIL" || c.Detail != "no workspace selected" {
+		t.Errorf("workspace: %s %q", c.Level(), c.Detail)
 	}
-	t.Setenv("ATL_SANDBOX", "off")
-	if c := claude(); c.Level() != "ok" || c.Detail != "9.9.9 (Claude Code)" {
-		t.Errorf("sandbox off, claude installed: %s %q", c.Level(), c.Detail)
+	for _, name := range []string{"sandbox", "atl binary", mountsCheck, dockerCheck} {
+		if c, ok := m[name]; !ok || c.Level() != "ok" {
+			t.Errorf("%s: %s %q (rows %q)", name, c.Level(), c.Detail, names)
+		}
+	}
+	if c := m[dockerCheck]; !strings.HasPrefix(c.Detail, "29.0.0 via ") {
+		t.Errorf("docker daemon: %q", c.Detail)
+	}
+	for _, name := range []string{"database", "tasks dir", "hook log", "docker leftovers", "task image", "claude token", agyAuthCheck, "claude config"} {
+		if _, ok := m[name]; ok {
+			t.Errorf("a %s row without a workspace: %q", name, names)
+		}
+	}
+	if i, j := slices.Index(names, "workspace"), slices.Index(names, "sandbox"); i < 0 || j < i {
+		t.Errorf("rows %q: want the workspace's before the sandbox's", names)
+	}
+	for _, call := range calls {
+		if call[0] != "version" && call[0] != "context" {
+			t.Errorf("docker %q without a workspace", call)
+		}
 	}
 }
 
