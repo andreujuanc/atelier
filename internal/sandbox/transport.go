@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"container/list"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/hex"
@@ -284,13 +285,50 @@ func readGateTCP(path string) (int, []byte, error) {
 // handshakeTimeout bounds reading a connection's preamble and writing the
 // ack: a relay sends the preamble at once, in the connection's first
 // segment. maxHandshakes bounds the connections whose preamble is awaited
-// at once (one more is closed at once): what anyone who can reach the port
-// can make the gate hold. A relay retries a connection closed so
-// (relayServer.dial), so that one who holds them all must keep doing so.
+// at once: what anyone who can reach the port can make the gate hold. One
+// more closes the oldest of them (handshakes.add), not itself: refusing
+// the newest let one who connects again as fast as the gate drops them
+// keep every relay out, whereas a relay's preamble, at once after its
+// connect, is read before that many newer connections push it out. A
+// relay retries a connection closed so (relayServer.dial).
 const (
 	handshakeTimeout = time.Second
 	maxHandshakes    = 256
 )
+
+// handshakes are the connections whose preamble a gate awaits, oldest
+// first, at most maxHandshakes.
+type handshakes struct {
+	mu    sync.Mutex
+	conns list.List // of net.Conn; an element's Value is nil once removed
+}
+
+// add takes c in and returns its element, for done. With maxHandshakes
+// in already, it removes the oldest and returns its connection too, for
+// the caller to close.
+func (h *handshakes) add(c net.Conn) (e *list.Element, evicted net.Conn) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.conns.Len() >= maxHandshakes {
+		old := h.conns.Front()
+		evicted = h.conns.Remove(old).(net.Conn)
+		old.Value = nil
+	}
+	return h.conns.PushBack(c), evicted
+}
+
+// done removes e; false if add removed it first (its connection is
+// closed, or about to be).
+func (h *handshakes) done(e *list.Element) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if e.Value == nil {
+		return false
+	}
+	h.conns.Remove(e)
+	e.Value = nil
+	return true
+}
 
 // tcpGate is a gate's TCP port: it hands each connection that opens with
 // the gate's preamble, without it, to the listener of its channel, which
@@ -300,6 +338,7 @@ type tcpGate struct {
 	key     []byte
 	docker  *chanListener
 	control *chanListener
+	pending handshakes
 	refused rateLog
 }
 
@@ -325,7 +364,6 @@ func listenTCP(addr, runDir string, logf func(string, ...any)) (*tcpGate, error)
 
 // serve accepts connections until the port is closed.
 func (t *tcpGate) serve() {
-	pending := make(chan struct{}, maxHandshakes)
 	var delay time.Duration
 	for {
 		conn, err := t.l.Accept()
@@ -340,27 +378,36 @@ func (t *tcpGate) serve() {
 			continue
 		}
 		delay = 0
-		select {
-		case pending <- struct{}{}:
-			go func() {
-				l, ok := t.handshake(conn)
-				<-pending
-				if !ok || !l.deliver(conn) {
-					conn.Close()
-				}
-			}()
-		default:
-			conn.Close()
-			t.refused.printf("deny  connection to the gate's TCP port from %s: %d handshakes under way already", conn.RemoteAddr(), maxHandshakes)
+		e, old := t.pending.add(conn)
+		if old != nil {
+			old.Close()
+			t.refused.printf("drop  connection to the gate's TCP port from %s: the oldest of %d handshakes under way, for a new one", old.RemoteAddr(), maxHandshakes)
+			// Under a flood, before the next accept drops another: the
+			// handshakes under way run and read what has come (a relay's
+			// preamble), rather than wait while this loop, never blocked
+			// with a backlog, drops them one by one.
+			runtime.Gosched()
 		}
+		go func() {
+			l, ok := t.handshake(conn, e)
+			if !ok || !l.deliver(conn) {
+				conn.Close()
+			}
+		}()
 	}
 }
 
 // handshake reads conn's preamble, acks it and returns the listener of its
-// channel; false if it did not carry the key in time.
-func (t *tcpGate) handshake(conn net.Conn) (*chanListener, bool) {
+// channel; false if it did not carry the key in time, or was dropped for
+// a newer connection meanwhile. e is conn's in t.pending.
+func (t *tcpGate) handshake(conn net.Conn, e *list.Element) (*chanListener, bool) {
 	conn.SetDeadline(time.Now().Add(handshakeTimeout))
 	ch, err := readPreamble(conn, t.key)
+	// Out of pending before the ack: the relay hands a connection it has
+	// the ack of to its client, so serve must not close it after.
+	if !t.pending.done(e) {
+		return nil, false
+	}
 	if err != nil {
 		t.refused.printf("deny  connection to the gate's TCP port from %s: no valid preamble (%v)", conn.RemoteAddr(), err)
 		return nil, false

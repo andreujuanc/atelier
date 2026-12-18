@@ -343,12 +343,13 @@ How task containers (and the assistant's) reach their gate, `ATL_GATE_TRANSPORT`
   port at `ATL_GATE_HOST` (default `host.docker.internal`, which Docker Desktop and OrbStack
   route to the Mac's loopback), opened with the key. The gate answers a connection that
   does with one byte, and drops one that does not within a second, unanswered, with a line in
-  its log (at most one a minute); it awaits at most 256 such openings at once and drops one
-  more at once. The relay carries a connection only once the gate has answered, and reads
-  `gate.tcp` for each: a replaced gate (atl upgraded) is reached at its new port, and a
-  connection the gate does not take (it restarts, or something holds all 256 openings) is
-  tried again, up to 10 seconds. A relay of an atl whose handshake differs from its gate's is
-  refused, and the gate's log says so: restart the task (`atl restart`).
+  its log (at most one a minute); it awaits at most 256 such openings at once, and one more
+  drops the oldest: whoever floods the port with connections that send nothing pushes out
+  mostly its own, as a relay sends the key at once. The relay carries a connection only once
+  the gate has answered, and reads `gate.tcp` for each: a replaced gate (atl upgraded) is
+  reached at its new port, and a connection the gate does not take (it restarts, or a flood
+  pushed it out) is tried again, up to 10 seconds. A relay of an atl whose handshake differs
+  from its gate's is refused, and the gate's log says so: restart the task (`atl restart`).
   An input a client has finished sending, and a client hanging up, reach the gate as they
   would on its socket (`docker run` without `-i` still gets the output; a `docker attach`
   that is killed ends its stream).

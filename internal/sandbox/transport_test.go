@@ -3,9 +3,11 @@ package sandbox
 import (
 	"bufio"
 	"bytes"
+	"container/list"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -15,6 +17,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -374,9 +378,9 @@ func TestRelayAttachEndsWithTheClient(t *testing.T) {
 }
 
 // TestTCPHandshakeCap: past maxHandshakes connections that send no
-// preamble, one more is closed at once; a relay's connection meanwhile is
-// tried again until the gate takes it, not handed to its client closed.
-// An idle connection is closed after handshakeTimeout.
+// preamble, one more closes the oldest at once, not itself; a relay's
+// connection meanwhile gets through at once, pushing another out. An idle
+// connection is closed after handshakeTimeout.
 func TestTCPHandshakeCap(t *testing.T) {
 	l := newTCPLab(t)
 	port, _, err := readGateTCP(tcpPath(l.runDir))
@@ -399,32 +403,141 @@ func TestTCPHandshakeCap(t *testing.T) {
 		idle = append(idle, c)
 	}
 	time.Sleep(100 * time.Millisecond) // all accepted
+	closed := func(c net.Conn, within time.Duration) error {
+		c.SetReadDeadline(time.Now().Add(within))
+		_, err := c.Read(make([]byte, 1))
+		if err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+			return fmt.Errorf("open after %s (%v)", within, err)
+		}
+		return nil
+	}
 	c, err := net.Dial("tcp", addr)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer c.Close()
-	c.SetReadDeadline(time.Now().Add(2 * time.Second))
-	if _, err := c.Read(make([]byte, 1)); err != io.EOF {
-		t.Errorf("one more connection: %v; want it closed at once", err)
+	if err := closed(idle[0], 500*time.Millisecond); err != nil {
+		t.Errorf("the oldest once one more came: %v; want it closed at once", err)
+	}
+	if err := closed(c, 100*time.Millisecond); err == nil {
+		t.Error("one more connection was closed; want it taken in")
 	}
 	if time.Since(start) >= handshakeTimeout {
 		t.Skip("slow machine: the idle connections may have timed out already")
 	}
 
-	// A note through the relay while all are held: it gets through
-	// once they time out.
+	// A note through the relay while all are held: it gets through at
+	// once, its connection pushing the next oldest out.
 	code, _, err := Ask(filepath.Join(l.relay, "atl.sock"), ControlRequest{Op: OpNote}, nil, io.Discard, io.Discard, 10*time.Second)
 	if code != 5 || err != nil {
 		t.Errorf("a note while the handshakes are all held: %d %v", code, err)
 	}
-	idle[0].SetReadDeadline(time.Now().Add(5 * time.Second))
-	if _, err := idle[0].Read(make([]byte, 1)); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+	if time.Since(start) < handshakeTimeout {
+		if err := closed(idle[1], 100*time.Millisecond); err != nil {
+			t.Errorf("the next oldest once the relay connected: %v; want it closed", err)
+		}
+	}
+	if err := closed(c, 5*time.Second); err != nil {
 		t.Errorf("an idle connection: %v; want it closed after %s", err, handshakeTimeout)
 	}
 }
 
-// TestRelayHandshake: the relay takes a connection once the gate acks its
+// TestHandshakes: past maxHandshakes, add hands back the oldest
+// connection, whose done then says it was dropped; the others' done takes
+// them out, once, making room without dropping any.
+func TestHandshakes(t *testing.T) {
+	var h handshakes
+	conns := make([]net.Conn, maxHandshakes+2)
+	es := make([]*list.Element, len(conns))
+	for i := range conns {
+		conns[i], _ = net.Pipe()
+	}
+	for i := range maxHandshakes {
+		var old net.Conn
+		if es[i], old = h.add(conns[i]); old != nil {
+			t.Fatalf("add %d dropped %v", i, old)
+		}
+	}
+	if _, old := h.add(conns[maxHandshakes]); old != conns[0] {
+		t.Errorf("one more dropped %v, want the oldest", old)
+	}
+	if h.done(es[0]) {
+		t.Error("done of the dropped one: true")
+	}
+	if !h.done(es[1]) || h.done(es[1]) {
+		t.Error("done of one under way: want true once")
+	}
+	if _, old := h.add(conns[maxHandshakes+1]); old != nil {
+		t.Errorf("an add after a done dropped %v", old)
+	}
+}
+
+// TestTCPHandshakeFlood: more clients than maxHandshakes that each hold a
+// connection that sends nothing, and make another as soon as the gate
+// drops it, do not keep a relay out: its requests get through, each well
+// within the relay's wait.
+func TestTCPHandshakeFlood(t *testing.T) {
+	l := newTCPLab(t)
+	port, _, err := readGateTCP(tcpPath(l.runDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	var dropped atomic.Int64
+	flood := func() {
+		defer wg.Done()
+		stopped := func() bool {
+			select {
+			case <-stop:
+				return true
+			default:
+				return false
+			}
+		}
+		buf := make([]byte, 1)
+		for !stopped() {
+			c, err := net.DialTimeout("tcp", addr, time.Second)
+			if err != nil {
+				time.Sleep(10 * time.Millisecond)
+				continue
+			}
+			// Held, sending nothing, until the gate drops it.
+			for !stopped() {
+				c.SetReadDeadline(time.Now().Add(50 * time.Millisecond))
+				if _, err := c.Read(buf); !errors.Is(err, os.ErrDeadlineExceeded) {
+					dropped.Add(1)
+					break
+				}
+			}
+			c.Close()
+		}
+	}
+	for range 2*maxHandshakes + 88 {
+		wg.Add(1)
+		go flood()
+	}
+	defer func() { close(stop); wg.Wait() }()
+	until(func() bool { return dropped.Load() >= maxHandshakes }) // the gate is full, and dropping
+	if dropped.Load() < maxHandshakes {
+		t.Fatalf("the gate dropped %d connections; want it held full", dropped.Load())
+	}
+
+	before := dropped.Load()
+	for i := range 3 {
+		start := time.Now()
+		code, _, err := Ask(filepath.Join(l.relay, "atl.sock"), ControlRequest{Op: OpNote}, nil, io.Discard, io.Discard, relayDialWait+5*time.Second)
+		took := time.Since(start)
+		t.Logf("note %d: %s", i, took)
+		if code != 5 || err != nil || took >= relayDialWait {
+			t.Errorf("note %d during the flood: exit %d, %v after %s; want it through within %s", i, code, err, took, relayDialWait)
+		}
+	}
+	t.Logf("the gate dropped %d connections during the notes", dropped.Load()-before)
+}
+
+// TestRelayHandshake:the relay takes a connection once the gate acks its
 // preamble; one closed before, or answered with anything else (a gate of
 // another atl), is an error that says so.
 func TestRelayHandshake(t *testing.T) {

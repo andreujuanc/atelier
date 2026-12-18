@@ -134,8 +134,8 @@ func (r *relayServer) carry(client *net.UnixConn, ch byte) {
 // dial connects to the gate for channel ch, sending the preamble; it tries
 // again, for up to r.wait, while the gate is not there (gate.tcp missing,
 // the port closed: it may be restarting, on another port) or does not take
-// the connection (no ack: the key of a gate since replaced, or more
-// handshakes under way than it takes).
+// the connection (no ack: the key of a gate since replaced, or a flood of
+// connections pushed it out before its preamble was read).
 func (r *relayServer) dial(ch byte) (*net.TCPConn, error) {
 	give := time.Now().Add(r.wait)
 	delay := 50 * time.Millisecond
