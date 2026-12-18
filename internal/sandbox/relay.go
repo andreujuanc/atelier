@@ -171,8 +171,9 @@ func (r *relayServer) dialOnce(ch byte) (*net.TCPConn, error) {
 
 // handshakeGate sends c the preamble for channel ch and reads the gate's
 // ack. A connection is not the gate's to carry before it: a port that
-// accepts it (or a forwarder in front of it, as Docker Desktop's) and then
-// closes it would hand the client an empty answer.
+// accepts it and then closes it (the gate, or a forwarder in front of it,
+// as Docker Desktop's may be when nothing listens behind it) would hand
+// the client an empty answer.
 func handshakeGate(c net.Conn, key []byte, ch byte) error {
 	c.SetDeadline(time.Now().Add(relayAckWait))
 	if _, err := c.Write(preamble(key, ch)); err != nil {

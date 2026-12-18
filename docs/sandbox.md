@@ -368,6 +368,13 @@ How task containers (and the assistant's) reach their gate, `ATL_GATE_TRANSPORT`
   - Whatever can reach the port (on loopback, every process of the Mac and the Docker VM; on
     a bridge address, every container on that bridge) can connect; without the gate's key it
     gets nothing.
+  - Not verified on a Mac yet (the tests run on Linux, with the tcp transport): that the port
+    forwarders of Docker Desktop, OrbStack and Colima pass the relay's reset on as a reset.
+    The gate tells a client that hung up (reset) from one that only stopped sending (end of
+    input) by it; a forwarder that turns the reset into an end of input keeps the stream of a
+    killed `docker attach` to a quiet container open until the container writes. Nor how a
+    forwarder answers a connection to a gate port nothing listens on (the relay tries again
+    either way).
 - Another transport or `ATL_GATE_LISTEN` replaces each gate at its task's next session start;
   another transport or `ATL_GATE_HOST` makes task containers stale, as any change to their
   environment does ([Lifecycle](#lifecycle)).
