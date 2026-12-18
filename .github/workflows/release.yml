@@ -191,8 +191,9 @@ jobs:
             CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build "${mode[@]}" -trimpath -ldflags="$ldflags" \
               -o "dist/atl-$os-$arch" ./cmd/atl
             grep -q "$base" "dist/atl-$os-$arch"
-            # One commit, no changes: what tells a Mac's atl that its Linux
-            # companion is the same build (sandbox.SameBuild).
+            # One commit, no changes (dist/ is in .gitignore, so the
+            # binaries before do not count as one): what tells a Mac's atl
+            # that its Linux companion is the same build (sandbox.SameBuild).
             info=$(go version -m "dist/atl-$os-$arch")
             grep -q "vcs.revision=$GITHUB_SHA" <<< "$info"
             grep -q "vcs.modified=false" <<< "$info"

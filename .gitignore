@@ -1,2 +1,3 @@
 /atl
 *.db
+/dist/
