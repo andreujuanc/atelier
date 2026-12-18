@@ -1600,6 +1600,12 @@ func (g *Gate) readOnlyMount(src string, m map[string]any) {
 // with its symlinks resolved. A path that resolves to one of ROMounts, or
 // into one, is allowed too, if it exists (the daemon would create a missing
 // bind source there), with ro true: it must be mounted read-only.
+//
+// The daemon gets the path resolved, without a symlink (when checked), so
+// that it cannot read one otherwise: a daemon in a VM (the tcp transport)
+// resolves an absolute target in the VM's file system. So a symlink to
+// nothing here (dangling) is refused: the VM's /proc/1/root, its Docker
+// socket or its mount of the host's files may be there.
 func (g *Gate) source(src string) (path string, ro bool, err error) {
 	if !strings.HasPrefix(src, "/") {
 		// By name, as the daemon looks it up: exactly, no prefix.
@@ -1622,9 +1628,12 @@ func (g *Gate) source(src string) (path string, ro bool, err error) {
 	if dockerSocket(src) {
 		return g.SocketHost, false, nil
 	}
-	real, err := resolveExisting(src)
+	real, dangling, err := resolveExisting(src)
 	if err != nil {
 		return "", false, err
+	}
+	if dangling != "" {
+		return "", false, fmt.Errorf("mount source %s: %s is a symlink to nothing, which the Docker daemon could resolve to anything", src, dangling)
 	}
 	if real == g.Root || strings.HasPrefix(real, g.Root+"/") {
 		return real, false, nil
@@ -1644,17 +1653,25 @@ func (g *Gate) source(src string) (path string, ro bool, err error) {
 	return "", false, fmt.Errorf("mount source %s is outside the task directory", src)
 }
 
-// resolveExisting follows the symlinks of the part of path that exists.
-func resolveExisting(path string) (string, error) {
+// resolveExisting follows the symlinks of the part of path that exists and
+// keeps the rest as it is. dangling is the first component of the rest if
+// it is there all the same: a symlink to nothing (or to one), which real
+// keeps unresolved; "" if there is none.
+func resolveExisting(path string) (real, dangling string, err error) {
 	path = filepath.Clean(path)
 	rest := ""
 	for {
-		real, err := filepath.EvalSymlinks(path)
+		r, err := filepath.EvalSymlinks(path)
 		if err == nil {
-			return filepath.Join(real, rest), nil
+			return filepath.Join(r, rest), dangling, nil
 		}
 		if !os.IsNotExist(err) || path == "/" {
-			return "", fmt.Errorf("cannot resolve mount source: %v", err)
+			return "", "", fmt.Errorf("cannot resolve mount source: %v", err)
+		}
+		// Lstat finds it only if its parent resolves: then it is the
+		// symlink that does not.
+		if _, err := os.Lstat(path); err == nil {
+			dangling = path
 		}
 		rest = filepath.Join(filepath.Base(path), rest)
 		path = filepath.Dir(path)

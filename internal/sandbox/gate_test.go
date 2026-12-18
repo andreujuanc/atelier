@@ -611,6 +611,66 @@ func gateRefusesHostReachingContainers(t *testing.T, ledger func(*Gate)) {
 	}
 }
 
+// TestGateMountSourceSymlinks: the daemon gets a mount source of the task
+// dir with its symlinks resolved, also through a chain of them, and only
+// its missing part as it is; a source with a symlink to nothing in it,
+// which a daemon in a VM would resolve there (to the VM's root, its Docker
+// socket), is refused, as a bind and as a mount.
+func TestGateMountSourceSymlinks(t *testing.T) {
+	c := newGate(t)
+	sub := filepath.Join(c.root, "sub")
+	if err := os.Mkdir(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, target := range map[string]string{
+		"abs":      sub,
+		"rel":      "sub",
+		"chain":    "rel",
+		"toroot":   "/nonexistent-atl-test/root", // as /proc/1/root on a Mac
+		"tosock":   "/nonexistent-atl-test/docker.sock",
+		"tomissin": "sub/missing",
+		"tolink":   "toroot",
+		"sub/back": "../tosock",
+	} {
+		if err := os.Symlink(target, filepath.Join(c.root, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	create := func(binds, mounts string) (int, string, string) {
+		t.Helper()
+		c.d.mu.Lock()
+		delete(c.d.bodies, "POST /v1.45/containers/create")
+		c.d.mu.Unlock()
+		status, out := c.do("POST", "/v1.45/containers/create", `{"HostConfig":{"Binds":[`+binds+`],"Mounts":[`+mounts+`]}}`)
+		return status, out, c.d.body("POST /v1.45/containers/create")
+	}
+	for src, want := range map[string]string{
+		c.root + "/sub":               sub,
+		c.root + "/abs":               sub,
+		c.root + "/rel":               sub,
+		c.root + "/chain":             sub,
+		c.root + "/chain/new/dir":     sub + "/new/dir",
+		c.root + "/missing/dir":       c.root + "/missing/dir",
+		c.root + "/sub/../abs/x/../y": sub + "/y",
+	} {
+		status, out, sent := create(`"`+src+`:/x"`, `{"Type":"bind","Source":"`+src+`","Target":"/y"}`)
+		if status != http.StatusCreated || !strings.Contains(sent, `"`+want+`:/x"`) || !strings.Contains(sent, `"Source":"`+want+`"`) {
+			t.Errorf("%s: status %d %s, daemon got %s; want %s", src, status, out, sent, want)
+		}
+	}
+	for _, src := range []string{
+		c.root + "/toroot", c.root + "/toroot/etc", c.root + "/tosock", c.root + "/tomissin",
+		c.root + "/tolink", c.root + "/chain/back", c.root + "/abs/back/x",
+	} {
+		for _, req := range [][2]string{{`"` + src + `:/x"`, ``}, {``, `{"Type":"bind","Source":"` + src + `","Target":"/x"}`}} {
+			status, out, sent := create(req[0], req[1])
+			if status != http.StatusForbidden || !strings.Contains(out, "is a symlink to nothing") || sent != "" {
+				t.Errorf("%s %s: status %d %s, daemon got %s; want a refusal", req[0], req[1], status, out, sent)
+			}
+		}
+	}
+}
+
 func TestGateForwardsTaskContainers(t *testing.T) { eachLedger(t, gateForwardsTaskContainers) }
 
 func gateForwardsTaskContainers(t *testing.T, ledger func(*Gate)) {
@@ -1625,8 +1685,9 @@ func (l *lockedLog) String() string {
 // only: a read-write request is made read-only in what reaches the daemon,
 // and the gate log says so; a task-dir symlink to a listed path is mounted
 // as that path, read-only. Unlisted outside paths, a task-dir symlink to
-// one, a listed directory's parent and a missing path inside a listed
-// directory (the daemon would create it) are still refused.
+// one, a listed directory's parent, a missing path inside a listed
+// directory (the daemon would create it) and a symlink to nothing in one
+// (a daemon in a VM would resolve it there) are still refused.
 func TestGateReadOnlyMounts(t *testing.T) {
 	host, err := filepath.EvalSymlinks(t.TempDir()) // stands for the host's home, say
 	if err != nil {
@@ -1641,6 +1702,9 @@ func TestGateReadOnlyMounts(t *testing.T) {
 		if err := os.WriteFile(f, []byte("x\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if err := os.Symlink("/nonexistent-atl-test/root", filepath.Join(certs, "gone")); err != nil {
+		t.Fatal(err)
 	}
 	logs := &lockedLog{}
 	c := newGateWith(t, func(g *Gate) {
@@ -1724,6 +1788,8 @@ func TestGateReadOnlyMounts(t *testing.T) {
 		"symlink to unlisted":       `{"HostConfig":{"Binds":["` + c.root + `/tosecret:/x:ro"]}}`,
 		"symlink, listed's parent":  `{"HostConfig":{"Binds":["` + c.root + `/tohost/npmrc/..:/x:ro"]}}`,
 		"missing in a listed dir":   `{"HostConfig":{"Binds":["` + certs + `/new:/x:ro"]}}`,
+		"symlink to nothing":        `{"HostConfig":{"Binds":["` + certs + `/gone:/x:ro"]}}`,
+		"mount, symlink to nothing": `{"HostConfig":{"Mounts":[{"Type":"bind","Source":"` + certs + `/gone/x","Target":"/x","ReadOnly":true}]}}`,
 		"listed via dotdot outside": `{"HostConfig":{"Binds":["` + certs + `/../secret:/x:ro"]}}`,
 		"mount unlisted":            `{"HostConfig":{"Mounts":[{"Type":"bind","Source":"` + host + `/secret","Target":"/x","ReadOnly":true}]}}`,
 		"mount symlink unlisted":    `{"HostConfig":{"Mounts":[{"Type":"bind","Source":"` + c.root + `/tosecret","Target":"/x","ReadOnly":true}]}}`,

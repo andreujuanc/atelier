@@ -246,7 +246,7 @@ The session's start context tells Claude all of this.
 | rule | why |
 |---|---|
 | everything the task creates gets the task's Docker tag `atelier.task=<id>` (by which atl finds and removes it); it sees, stops and removes only its own containers, networks, volumes | isolation between tasks |
-| bind mounts only from the task dir, or read-only from `[sandbox] mounts` | no host access |
+| bind mounts only from the task dir, or read-only from `[sandbox] mounts`; the daemon gets the path with its symlinks resolved, and a path with a symlink to nothing in it is refused | no host access: a daemon in a VM (the tcp transport) would resolve a symlink in the VM, where an absolute target can name its root, its Docker socket or its mount of the host |
 | a mount of `/var/run/docker.sock`, `/run/docker.sock` or the task's `$DOCKER_HOST` (`/run/atl/docker.sock`, `/run/atl-relay/docker.sock`) becomes the gate's socket (with the tcp transport, the relay's: [The gate's transport](#the-gates-transport)) | testcontainers/localstack stay under the same rules |
 | refused: privileged, host network/PID/IPC, added capabilities, devices, security options (also a build's), other runtimes, volume driver options, log drivers other than `json-file`/`local`/`none`, unknown container settings | each is a way out of the container |
 | images: pull and build allowed, remove refused; build from a remote URL refused; a pull (also `/distribution`) only from an [allowed registry](#registries-tasks-may-pull-from) | images are shared; the daemon fetches from the host's network, with host credentials |
@@ -479,7 +479,11 @@ complete list of atl commands the session may run (`atl note`, `atl notes`, `atl
   A repo with no origin is the sharper case: new tasks branch from its local branches and
   `HEAD` ([git.md](git.md#repos-with-no-origin)), which such a task can move, where other repos
   start from origin's branches as atl's fetch from the pinned origin sets them.
-- A task can swap a checked mount path for a symlink before the daemon mounts it.
+- A task can swap a checked mount path, or a missing part of it the daemon would create, for
+  a symlink between the gate's check and the daemon's mount (the gate passes the path it
+  resolved). The daemon, as root, then mounts what the symlink names: on Linux any host path;
+  with a daemon in a VM (the tcp transport) a path of the VM: its root, its Docker socket, or
+  its mount of the files the Mac shares with it (Docker Desktop: all of `/Users`).
 - After a gate restart (atl upgraded), services that mounted the Docker socket must be
   recreated. With the tcp transport they hold the relay's socket, which outlives a gate
   restart; after a restart or replacement of the task container they must be recreated too.

@@ -121,7 +121,7 @@ func checkMount(path string, gs []guard) (string, error) {
 	}
 	for _, g := range gs {
 		forms := []string{filepath.Clean(g.path)}
-		if r, err := resolveExisting(g.path); err == nil && r != forms[0] {
+		if r, _, err := resolveExisting(g.path); err == nil && r != forms[0] {
 			forms = append(forms, r)
 		}
 		for _, gp := range forms {
