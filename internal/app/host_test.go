@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -276,5 +277,44 @@ func TestOriginPinPrivate(t *testing.T) {
 		if fi, err := os.Stat(dir); err != nil || fi.Mode().Perm() != 0o700 {
 			t.Errorf("%s: %v %v, want 0700", dir, fi.Mode(), err)
 		}
+	}
+}
+
+// TestDoctorGateTransport: doctor says nothing of the unix transport on
+// Linux (it fails it elsewhere); tcp says where gates listen and what
+// containers dial, warns of a loopback address on Linux, and of a daemon
+// before Docker Engine 26, whose containers cannot mount the Docker socket
+// through the relay.
+func TestDoctorGateTransport(t *testing.T) {
+	api, apiErr := "1.51", error(nil)
+	a := &App{Docker: func(_ context.Context, args ...string) (string, error) {
+		if strings.Join(args, " ") != "version --format {{.Server.APIVersion}}" {
+			t.Errorf("docker %q", args)
+		}
+		return api, apiErr
+	}}
+	ctx := context.Background()
+	unix := a.checkGateTransport(ctx, sandbox.Transport{})
+	if runtime.GOOS == "linux" && len(unix) != 0 || runtime.GOOS != "linux" && (len(unix) != 1 || unix[0].OK) {
+		t.Errorf("unix: %+v", unix)
+	}
+	tcp := func(listen string) sandbox.Transport {
+		return sandbox.Transport{TCP: true, Listen: listen, Host: sandbox.DefaultGateHost}
+	}
+	c := a.checkGateTransport(ctx, tcp("172.17.0.1:0"))
+	if len(c) != 1 || c[0].Level() != "ok" || !strings.Contains(c[0].Detail, "172.17.0.1:0") || !strings.Contains(c[0].Detail, "host.docker.internal") {
+		t.Errorf("tcp: %+v", c)
+	}
+	c = a.checkGateTransport(ctx, tcp(sandbox.DefaultListen))
+	if want := map[bool]string{true: "warn", false: "ok"}[runtime.GOOS == "linux"]; len(c) != 1 || c[0].Level() != want {
+		t.Errorf("tcp on loopback: %+v; want %s", c, want)
+	}
+	api = "1.44"
+	if c := a.checkGateTransport(ctx, tcp("172.17.0.1:0")); len(c) != 1 || c[0].Level() != "warn" || !strings.Contains(c[0].Detail, "Docker Engine 26") {
+		t.Errorf("an old daemon: %+v", c)
+	}
+	apiErr = errors.New("docker version: down")
+	if c := a.checkGateTransport(ctx, tcp("172.17.0.1:0")); len(c) != 1 || c[0].Level() != "warn" || !strings.Contains(c[0].Detail, "down") {
+		t.Errorf("docker down: %+v", c)
 	}
 }

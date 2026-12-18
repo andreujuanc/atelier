@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -153,6 +155,7 @@ func (a *App) checkSandbox(ctx context.Context) []Check {
 		} else {
 			checks = append(checks, pass("docker", "daemon "+ver+" via "+sandbox.UpstreamSocket()))
 		}
+		checks = append(checks, a.checkGateTransport(ctx, sb.Transport)...)
 		checks = append(checks, a.checkDockerLeftovers(ctx))
 		// When WorkspaceImage cannot tell, its error is docker's on an image
 		// inspect that ImageMissing would only repeat.
@@ -187,6 +190,38 @@ func (a *App) checkSandbox(ctx context.Context) []Check {
 	}
 	checks = append(checks, pass("claude config", detail))
 	return checks
+}
+
+// checkGateTransport reports how task containers reach their gates (see
+// sandbox.Transport), when that is not the unix transport on Linux, which
+// needs nothing: tcp, with what it needs of the host (Linux: a gate on an
+// address containers reach) and of Docker (Engine 26 for nested containers
+// that mount the Docker socket); unix where Docker runs in a VM, which
+// cannot work. Docker answers when it is called.
+func (a *App) checkGateTransport(ctx context.Context, t sandbox.Transport) []Check {
+	const name = "gate transport"
+	if !t.TCP {
+		if runtime.GOOS == "linux" {
+			return nil
+		}
+		return []Check{fail(name, "unix ($"+sandbox.TransportVar+"): task containers cannot reach their gate's unix sockets where Docker runs them in a VM; "+
+			"unset $"+sandbox.TransportVar+" (tcp is the default here)")}
+	}
+	detail := "tcp: each gate also listens on " + t.Listen + " ($" + sandbox.ListenVar + "), with a key of its own, and task containers dial " +
+		t.Host + " ($" + sandbox.GateHostVar + ") through `atl relay`, their main command"
+	if addr, err := netip.ParseAddrPort(t.Listen); err == nil && addr.Addr().IsLoopback() && runtime.GOOS == "linux" {
+		return []Check{warn(name, detail+"; on Linux containers do not reach the host's loopback: set $"+sandbox.ListenVar+
+			" to the Docker bridge's gateway address, as `docker network inspect bridge` shows it (172.17.0.1:0, say)")}
+	}
+	api, err := a.docker()(ctx, "version", "--format", "{{.Server.APIVersion}}")
+	switch {
+	case err != nil:
+		return []Check{warn(name, detail+"; cannot tell the Docker daemon's API version: "+err.Error())}
+	case sandbox.APIBefore(strings.TrimSpace(api), sandbox.SubpathAPI):
+		return []Check{warn(name, detail+"; containers a task starts cannot mount the Docker socket: that needs Docker Engine 26 or later "+
+			"(API "+sandbox.SubpathAPI+"), this daemon's API is "+strings.TrimSpace(api))}
+	}
+	return []Check{pass(name, detail)}
 }
 
 const mountsCheck = "sandbox mounts"
