@@ -1818,7 +1818,7 @@ func TestServeOneGatePerRunDir(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- Serve(ctx, g, &Control{Slug: "t1", TaskID: 1, Atl: "/bin/false"}, runDir) }()
+	go func() { done <- Serve(ctx, g, &Control{Slug: "t1", TaskID: 1, Atl: falseAtl}, runDir) }()
 	deadline := time.Now().Add(5 * time.Second)
 	for !Alive(runDir) {
 		if time.Now().After(deadline) {
@@ -1834,7 +1834,7 @@ func TestServeOneGatePerRunDir(t *testing.T) {
 		t.Fatal("the second gate took the first one's socket down")
 	}
 	if code, _, err := Ask(ControlSocketPath(runDir), ControlRequest{Op: OpFetch}, nil, io.Discard, io.Discard, 0); err != nil || code != 1 {
-		t.Errorf("control socket of the first gate: exit %d, %v; want /bin/false's 1", code, err)
+		t.Errorf("control socket of the first gate: exit %d, %v; want false's 1", code, err)
 	}
 	cancel()
 	select {

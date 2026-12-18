@@ -100,7 +100,7 @@ func newCopyGate(t *testing.T, serveCopy bool) *copyGate {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { l.Close() })
-	ctl := &Control{Slug: "t1", TaskID: 7, Atl: "/bin/false", Log: log.New(&g.log, "", 0)}
+	ctl := &Control{Slug: "t1", TaskID: 7, Atl: falseAtl, Log: log.New(&g.log, "", 0)}
 	if serveCopy {
 		ctl.Copy = func(ctx context.Context, text []byte) error {
 			g.mu.Lock()

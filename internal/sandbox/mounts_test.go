@@ -129,10 +129,14 @@ func TestROMountsRules(t *testing.T) {
 			filepath.Join(home, "tasks-link"): "(" + p.Tasks + ") is the tasks dir",
 			filepath.Join(root, "docker"):     "contains the Docker socket",
 			filepath.Join(root, "agent"):      "contains the SSH agent's socket ($SSH_AUTH_SOCK)",
-			"/proc/self":                      "lies inside a kernel file system",
 			"/dev":                            "is a kernel file system",
 			filepath.Join(sockDir, "s.sock"):  "is neither a file nor a directory",
 			comma:                             "has a comma",
+		}
+		// Where there is a /proc (Linux; macOS has /dev only): checked
+		// only for a path that exists.
+		if _, err := os.Stat("/proc/self"); err == nil {
+			cases["/proc/self"] = "lies inside a kernel file system"
 		}
 		if workspace {
 			cases[p.Workspace] = "is the workspace dir ($ATL_WORKSPACE)"

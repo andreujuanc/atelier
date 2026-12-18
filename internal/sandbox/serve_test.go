@@ -32,10 +32,16 @@ func TestMain(m *testing.M) {
 				roMounts = append(roMounts, os.Args[i+1])
 			}
 		}
+		// The transport Start read, from the same environment, as `atl
+		// gate` reads it.
+		tr, err := TransportFromEnv()
+		if err != nil {
+			os.Exit(1)
+		}
 		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM)
 		defer stop()
-		g := &Gate{ID: testID, Root: os.Getenv("GATE_ROOT"), Upstream: "/nonexistent", Ident: Ident(id, os.Args[0], roMounts, Transport{}), ROMounts: roMounts}
-		if err := Serve(ctx, g, &Control{Slug: "t1", TaskID: id, Atl: "/bin/false"}, os.Getenv("GATE_RUN_DIR")); err != nil {
+		g := &Gate{ID: testID, Root: os.Getenv("GATE_ROOT"), Upstream: "/nonexistent", Ident: Ident(id, os.Args[0], roMounts, tr), ROMounts: roMounts}
+		if err := Serve(ctx, g, &Control{Slug: "t1", TaskID: id, Atl: falseAtl}, os.Getenv("GATE_RUN_DIR")); err != nil {
 			os.Exit(1)
 		}
 		os.Exit(0)
@@ -75,6 +81,9 @@ func TestStartReplacesStaleGate(t *testing.T) {
 	t.Setenv("ATL_SANDBOX_TEST_GATE", "1")
 	t.Setenv("GATE_ROOT", t.TempDir())
 	t.Setenv("GATE_RUN_DIR", runDir)
+	// The unix transport on any host (tcp is macOS's default), which Start
+	// and the gates it starts read: the Idents below are unix's.
+	t.Setenv(TransportVar, "unix")
 	// The "atl binary": a copy of the test binary, so it can change.
 	self, err := os.Executable()
 	if err != nil {
@@ -204,7 +213,7 @@ func TestServeRunDirIsPrivate(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		done <- Serve(ctx, &Gate{ID: testID, Root: t.TempDir(), Upstream: upstream}, &Control{Slug: "t1", TaskID: 1, Atl: "/bin/false"}, runDir)
+		done <- Serve(ctx, &Gate{ID: testID, Root: t.TempDir(), Upstream: upstream}, &Control{Slug: "t1", TaskID: 1, Atl: falseAtl}, runDir)
 	}()
 	deadline := time.Now().Add(5 * time.Second)
 	for !Alive(runDir) {
@@ -387,7 +396,7 @@ func TestGateLeaksNothing(t *testing.T) {
 	baseG, baseFD := runtime.NumGoroutine(), openFDs(t)
 	done := make(chan error, 1)
 	go func() {
-		done <- Serve(ctx, g, &Control{Slug: "t1", TaskID: 1, Atl: "/bin/false"}, runDir)
+		done <- Serve(ctx, g, &Control{Slug: "t1", TaskID: 1, Atl: falseAtl}, runDir)
 	}()
 	for deadline := time.Now().Add(5 * time.Second); !Alive(runDir); time.Sleep(10 * time.Millisecond) {
 		if time.Now().After(deadline) {
