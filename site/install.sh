@@ -5,18 +5,24 @@
 #
 # What it does
 #   1. Resolves the release tag: $ATL_VERSION if set, else the latest release.
-#   2. Downloads atl-linux-<arch>, SHA256SUMS and SHA256SUMS.sig from that
-#      GitHub release, and the release public key from the repo at that tag.
-#   3. Verifies the signature of SHA256SUMS with openssl, then the binary's
-#      checksum with sha256sum, exactly as the README's "Install on the host"
-#      step 1 does. Any failure aborts; nothing is installed unverified.
-#   4. Installs the binary with mode 0755 as $ATL_INSTALL_DIR/atl.
+#   2. Downloads atl-<os>-<arch> (on macOS also atl-linux-arm64, the companion
+#      task containers run), SHA256SUMS and SHA256SUMS.sig from that GitHub
+#      release, and the release public key from the repo at that tag.
+#   3. Verifies the signature of SHA256SUMS with openssl, then each binary's
+#      checksum, exactly as the README's "Install on the host" step 1 does.
+#      Any failure aborts; nothing is installed unverified.
+#   4. Installs the binary with mode 0755 as $ATL_INSTALL_DIR/atl; on macOS
+#      the companion first, as lib/atl/atl-linux-arm64 beside that directory
+#      (~/.local/bin/atl: ~/.local/lib/atl/atl-linux-arm64), where atl
+#      looks for it.
 #
 # Environment
 #   ATL_VERSION      release tag to install (e.g. v0.1.7); default: latest
 #   ATL_INSTALL_DIR  install directory; default: $HOME/.local/bin
 #
-# Requirements: Linux (amd64 or arm64), curl, sha256sum, openssl >= 3.
+# Requirements: Linux (amd64 or arm64) or macOS on Apple Silicon, curl,
+# sha256sum or shasum, openssl >= 3 (macOS's own openssl is LibreSSL:
+# Homebrew's openssl@3 is found where brew installs it).
 #
 # Trust note
 #   The release key is fetched from the same GitHub repository as the release,
@@ -47,24 +53,79 @@ need() {
 	command -v "$1" >/dev/null 2>&1 || err "$1 is required but was not found on PATH (verification cannot be skipped)"
 }
 
+openssl3() { # openssl binary: is it OpenSSL >= 3?
+	case "$("$1" version 2>/dev/null || true)" in
+		"OpenSSL "[3-9].* | "OpenSSL "[1-9][0-9].*) return 0 ;;
+	esac
+	return 1
+}
+
+sha256() { # file: its SHA-256, with whichever tool there is ($hasher)
+	if [ "$hasher" = shasum ]; then
+		shasum -a 256 "$1"
+	else
+		sha256sum "$1"
+	fi
+}
+
+check_sum() { # binary: its checksum must be its SHA256SUMS line's, in text
+	# ("<hash>  name") or binary ("<hash> *name") form; one line only
+	want=$(sed -n "s/^\([0-9a-f]\{64\}\) [ *]$1\$/\1/p" SHA256SUMS)
+	[ -n "$want" ] || err "$1 is not listed in SHA256SUMS; nothing installed"
+	got=$(sha256 "$1") || err "cannot compute the checksum of $1; nothing installed"
+	got=${got%% *}
+	if [ "$got" != "$want" ]; then
+		printf '%s: %s, SHA256SUMS: %s\n' "$1" "$got" "$want" >&2
+		err "checksum verification FAILED for $1; nothing installed"
+	fi
+	say "  checksum:  $1: OK"
+}
+
 main() {
-	[ "$(uname -s)" = Linux ] || err "atl runs on Linux only (this is $(uname -s))"
+	case "$(uname -s)" in
+		Linux) os=linux ;;
+		Darwin) os=darwin ;;
+		*) err "atl runs on Linux and macOS only (this is $(uname -s))" ;;
+	esac
 	case "$(uname -m)" in
 		x86_64 | amd64) arch=amd64 ;;
 		aarch64 | arm64) arch=arm64 ;;
-		*) err "unsupported architecture: $(uname -m) (atl ships linux amd64 and arm64)" ;;
+		*) err "unsupported architecture: $(uname -m) (atl ships linux amd64 and arm64, darwin arm64)" ;;
 	esac
+	if [ "$os" = darwin ] && [ "$arch" != arm64 ]; then
+		# A shell under Rosetta says x86_64 on an Apple Silicon Mac.
+		[ "$(sysctl -n sysctl.proc_translated 2>/dev/null || true)" = 1 ] ||
+			err "atl runs on macOS on Apple Silicon only (this Mac is $(uname -m))"
+		arch=arm64
+	fi
 
 	need curl
-	need sha256sum
-	need openssl
 	need install
 	need mktemp
-	ossl=$(openssl version 2>/dev/null || true)
-	case "$ossl" in
-		"OpenSSL "[3-9].* | "OpenSSL "[1-9][0-9].*) ;;
-		*) err "openssl >= 3 is required to verify the release signature (found: ${ossl:-unknown})" ;;
-	esac
+	if command -v sha256sum >/dev/null 2>&1; then
+		hasher=sha256sum
+	elif command -v shasum >/dev/null 2>&1; then
+		hasher=shasum
+	else
+		err "sha256sum or shasum is required but neither was found on PATH (verification cannot be skipped)"
+	fi
+	openssl=
+	if [ "$os" = darwin ]; then
+		for o in openssl /opt/homebrew/opt/openssl@3/bin/openssl /usr/local/opt/openssl@3/bin/openssl; do
+			if command -v "$o" >/dev/null 2>&1 && openssl3 "$o"; then
+				openssl=$o
+				break
+			fi
+		done
+		ossl=$(openssl version 2>/dev/null || true)
+		[ -n "$openssl" ] ||
+			err "openssl >= 3 is required to verify the release signature (found: ${ossl:-none}; macOS's own is LibreSSL): brew install openssl@3"
+	else
+		need openssl
+		ossl=$(openssl version 2>/dev/null || true)
+		openssl3 openssl || err "openssl >= 3 is required to verify the release signature (found: ${ossl:-unknown})"
+		openssl=openssl
+	fi
 
 	if [ -n "${ATL_VERSION:-}" ]; then
 		tag=$ATL_VERSION
@@ -84,7 +145,16 @@ main() {
 		/*) ;;
 		*) dir=$PWD/$dir ;; # the work below runs in a temp dir
 	esac
-	bin=atl-linux-$arch
+	bin=atl-$os-$arch
+	# The binaries to install, as the positional parameters: atl and, on
+	# macOS, the companion, atl's static Linux build task containers run
+	# (Docker Desktop's VM is the Mac's architecture).
+	set -- "$bin"
+	companion=
+	if [ "$os" = darwin ]; then
+		companion=atl-linux-$arch
+		set -- "$@" "$companion"
+	fi
 
 	tmp=$(mktemp -d)
 	trap 'rm -rf "$tmp"' EXIT
@@ -92,15 +162,15 @@ main() {
 	trap 'exit 143' TERM
 	cd "$tmp"
 
-	say "atl install: release $tag, linux/$arch"
-	for f in "$bin" SHA256SUMS SHA256SUMS.sig; do
+	say "atl install: release $tag, $os/$arch"
+	for f in "$@" SHA256SUMS SHA256SUMS.sig; do
 		fetch "$GH/releases/download/$tag/$f" "$f"
 	done
 	fetch "$RAW/$tag/internal/update/release-key.pub" release-key.pub
 
 	# 1. signature over "atelier release <tag>\n" + SHA256SUMS (as in the README)
 	{ printf 'atelier release %s\n' "$tag"; cat SHA256SUMS; } >signed
-	if ! out=$(openssl pkeyutl -verify -pubin -inkey release-key.pub -rawin -in signed -sigfile SHA256SUMS.sig 2>&1); then
+	if ! out=$("$openssl" pkeyutl -verify -pubin -inkey release-key.pub -rawin -in signed -sigfile SHA256SUMS.sig 2>&1); then
 		printf '%s\n' "$out" >&2
 		err "signature verification FAILED for SHA256SUMS of $tag; nothing installed"
 	fi
@@ -109,17 +179,20 @@ main() {
 		*) printf '%s\n' "$out" >&2; err "unexpected openssl output; nothing installed" ;;
 	esac
 
-	# 2. checksum; --ignore-missing would pass on an empty match, so require our
-	# line, in text ("<hash>  name") or binary ("<hash> *name") form
-	grep -Eq "^[0-9a-f]{64} [ *]$bin\$" SHA256SUMS || err "$bin is not listed in SHA256SUMS; nothing installed"
-	if ! sums=$(sha256sum --check --ignore-missing SHA256SUMS 2>&1); then
-		printf '%s\n' "$sums" >&2
-		err "checksum verification FAILED for $bin; nothing installed"
-	fi
-	printf '%s\n' "$sums" | grep -qx "$bin: OK" || { printf '%s\n' "$sums" >&2; err "checksum of $bin not confirmed; nothing installed"; }
-	say "  checksum:  $bin: OK"
+	# 2. checksums
+	for f in "$@"; do
+		check_sum "$f"
+	done
 
 	mkdir -p "$dir"
+	if [ -n "$companion" ]; then
+		# Beside the install dir as atl finds it: links resolved.
+		phys=$(cd "$dir" && pwd -P)
+		lib=${phys%/*}/lib/atl
+		mkdir -p "$lib"
+		install -m 0755 "$companion" "$lib/$companion"
+		say "atl install: installed $lib/$companion (task containers run it)"
+	fi
 	install -m 0755 "$bin" "$dir/atl"
 	say "atl install: installed $dir/atl"
 	say "  $("$dir/atl" version 2>&1 || echo 'atl version failed')"
