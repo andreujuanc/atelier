@@ -210,6 +210,7 @@ main() {
 
 	say "" "Next steps:" \
 		"  atl workspace new work --repos ~/src/work   # where your git clones live" \
+		"  cd ~/atelier/workspaces/work                 # select it (or: atl -w work ...)" \
 		"  atl image build                              # task image: Claude Code, Antigravity, or both" \
 		"  atl harness login claude                     # log the agent in (or: antigravity), once per workspace" \
 		"  atl doctor                                   # checks everything, says what to fix" \

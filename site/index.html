@@ -735,8 +735,8 @@ svg.dw{overflow:visible;font-family:var(--mono)}
       <article class="xn" data-l="0">
         <div class="lab"><i>L0</i>Host &amp; workspace</div>
         <h3>One Go binary on the host</h3>
-        <p><code>atl</code> is a single static Go binary — a Bubble Tea TUI, SQLite via modernc, no cgo. A <b>workspace</b> is one directory (<code>~/atelier/workspaces/&lt;name&gt;</code>) holding its tasks, database, projects and settings, with <b>its own tmux server</b>.</p>
-        <dl class="kv"><div><dt>Requires</dt><dd>Linux, or macOS on Apple Silicon; tmux ≥ 3.2, git, Docker (rootful; your user in the docker group; on a Mac Docker Desktop, OrbStack or Colima), <code>gh</code> for PRs</dd></div><div><dt>Not required</dt><dd>Go (builds in Docker) · a host <code>claude</code> (agents run from the task image)</dd></div><div><dt>Projects</dt><dd>Named sets of repos + env, image — <code>config/projects/&lt;name&gt;.toml</code></dd></div></dl>
+        <p><code>atl</code> is a single Go binary — a Bubble Tea TUI, SQLite via modernc, no cgo; on a Mac with its Linux build beside it, which task containers run. A <b>workspace</b> is one directory (<code>~/atelier/workspaces/&lt;name&gt;</code>) holding its tasks, database, projects and settings, with <b>its own tmux server</b>.</p>
+        <dl class="kv"><div><dt>Requires</dt><dd>Linux, or macOS on Apple Silicon; tmux ≥ 3.2, git, Docker (rootful, not Podman; on Linux your user in the docker group; on a Mac Docker Desktop, OrbStack or Colima), <code>gh</code> for PRs</dd></div><div><dt>Not required</dt><dd>Go (the installer fetches a signed release) · a host <code>claude</code> (agents run from the task image)</dd></div><div><dt>Projects</dt><dd>Named sets of repos + env, image — <code>config/projects/&lt;name&gt;.toml</code></dd></div></dl>
       </article>
       <article class="xn" data-l="1">
         <div class="lab"><i>L1</i>The gate</div>
@@ -800,11 +800,11 @@ svg.dw{overflow:visible;font-family:var(--mono)}
       <tr><td>05</td><td class="c">Safe cleanup</td><td>Closing deletes worktrees, the branch and Docker objects. It counts uncommitted and unpushed work first, and deletes it only when you say so.</td><td class="r"><kbd>d</kbd><code>atl status &lt;task&gt; done</code></td></tr>
       <tr><td>06</td><td class="c">Crash recovery</td><td>Relaunches stopped sessions after a crash or reboot.</td><td class="r"><kbd>r</kbd><code>atl resume</code></td></tr>
       <tr><td>07</td><td class="c">The assistant</td><td>An atelier-aware Claude in its own container per workspace.</td><td class="r"><kbd>A</kbd><code>atl assistant</code></td></tr>
-      <tr><td>08</td><td class="c">Learnings</td><td>Reads what you told your agents across tasks, groups it into proposed learnings and scores them. You accept or reject; accepted ones are injected into future tasks' context.</td><td class="r"><kbd>L</kbd><code>atl learn</code></td></tr>
+      <tr><td>08</td><td class="c">Learnings</td><td>Reads what you told your agents across tasks, groups it into proposed learnings and scores them. You accept or reject; accepted ones are injected into future tasks' context.</td><td class="r"><kbd>L</kbd><code>atl learnings</code></td></tr>
       <tr><td>09</td><td class="c">Signed releases</td><td>Every merge to <code>main</code> that changes atl is a release (<code>v0.1.&lt;n&gt;</code>). Installed only if <code>SHA256SUMS.sig</code> verifies against the release key and the checksum matches.</td><td class="r"><kbd>U</kbd><code>atl update</code></td></tr>
       <tr><td>10</td><td class="c">Scriptable</td><td>Every TUI action also exists as a CLI command.</td><td class="r"><code>atl ls --status active,review</code></td></tr>
       <tr><td>11</td><td class="c">Docker in a task</td><td>Through the gate: bind mounts only from the task dir, names prefixed per task, no privileged mode.</td><td class="r"><code>${ATL_PORT_OFFSET}</code></td></tr>
-      <tr><td>12</td><td class="c">Build</td><td>Single static Go binary, no cgo. No Go needed to build it (builds in Docker).</td><td class="r"><code>docker build --target build</code></td></tr>
+      <tr><td>12</td><td class="c">Build</td><td>Single Go binary, no cgo (on a Mac plus its Linux build for task containers). On Linux it builds without Go, in Docker.</td><td class="r"><code>docker build --target build</code></td></tr>
     </tbody>
   </table>
   </div>
@@ -899,30 +899,29 @@ svg.dw{overflow:visible;font-family:var(--mono)}
         <li><i>P1</i>Linux host, or a Mac with Apple Silicon<em>req.</em></li>
         <li><i>P2</i>tmux ≥ 3.2<em>req.</em></li>
         <li><i>P3</i>git<em>req.</em></li>
-        <li><i>P4</i>Docker, rootful · user in docker group; on a Mac Docker Desktop, OrbStack or Colima<em>req.</em></li>
+        <li><i>P4</i>Docker, rootful, not Podman · Linux: user in docker group; Mac: Docker Desktop, OrbStack or Colima<em>req.</em></li>
         <li><i>P5</i>gh, logged in<em>for PRs</em></li>
         <li><i>P6</i>curl, openssl ≥ 3 · on a Mac <code>brew install openssl@3</code><em>installer</em></li>
       </ul>
-      <div class="nn"><b>NOT REQUIRED</b>Go — atl builds in Docker.<br>Host <code>claude</code> — agents run from the task image.</div>
+      <div class="nn"><b>NOT REQUIRED</b>Go — the installer fetches a signed release (on Linux you can also build in Docker).<br>Host <code>claude</code> — agents run from the task image.</div>
     </aside>
     <ol class="steps">
       <li class="step rv"><div class="sn">1<small>GET</small></div><div>
         <h3>Get atl</h3>
         <p>The installer downloads the latest signed release, verifies the signature of <code>SHA256SUMS</code> and the binaries' checksums, and installs <code>atl</code> to <code>~/.local/bin</code> (on a Mac also its Linux build, which task containers run, to <code>~/.local/lib/atl</code>) (<a href="https://andreujuanc.github.io/atelier/install.sh">read the script</a>). On a Mac, <code>brew install openssl@3</code> first: macOS ships LibreSSL, which cannot verify the signature.</p>
         <div class="cmd"><code>curl -fsSL https://andreujuanc.github.io/atelier/install.sh | sh</code><button class="cp" type="button" aria-label="Copy install command">COPY</button></div>
-        <p class="alt" style="margin-bottom:12px">To check the release against the key in your own clone, follow the README's <a href="https://github.com/andreujuanc/atelier#install-on-the-host">Install on the host</a>, line by line. Or, on Linux, build from source without Go:</p>
-        <div class="cmd"><code>docker build --target build -t atl-build . &amp;&amp; id=$(docker create atl-build) \
-  &amp;&amp; docker cp "$id:/out/atl" ~/.local/bin/atl &amp;&amp; docker rm "$id"</code><button class="cp" type="button" aria-label="Copy build command">COPY</button></div>
+        <p class="alt">To check the release against the key in your own clone, or to build from source, see the README's <a href="https://github.com/andreujuanc/atelier#install-on-the-host">Install on the host</a>.</p>
         <p class="alt">Releases: <a href="https://github.com/andreujuanc/atelier/releases">github.com/andreujuanc/atelier/releases</a></p>
       </div></li>
       <li class="step rv"><div class="sn">2<small>WS</small></div><div>
         <h3>Create a workspace</h3>
-        <p>Point it at the directory where your git clones live.</p>
-        <div class="cmd"><code>atl workspace new work --repos ~/src/work</code><button class="cp" type="button" aria-label="Copy command">COPY</button></div>
+        <p>Point it at the directory where your git clones live, then work from the workspace's directory (or pass <code>-w work</code> to every command).</p>
+        <div class="cmd"><code>atl workspace new work --repos ~/src/work
+cd ~/atelier/workspaces/work</code><button class="cp" type="button" aria-label="Copy command">COPY</button></div>
       </div></li>
       <li class="step rv"><div class="sn">3<small>IMG</small></div><div>
         <h3>Build the task image</h3>
-        <p>With Claude Code, Antigravity, or both.</p>
+        <p>With the agents the workspace enables: <code>atl workspace new</code> asks which (Claude Code, Antigravity, or both); <code>atl harness add antigravity</code> adds one later.</p>
         <div class="cmd"><code>atl image build</code><button class="cp" type="button" aria-label="Copy command">COPY</button></div>
       </div></li>
       <li class="step rv"><div class="sn">4<small>AUTH</small></div><div>
@@ -1041,7 +1040,7 @@ const LNAME=['Host','Gate','Container','Worktrees','tmux','Agent'];
 const colX=i=>i*(CW+GAP);
 
 const SPEC={
-  host:()=>['01','Host · Linux','One static Go binary (Bubble Tea TUI, SQLite via modernc, no cgo). A workspace is one directory with its own tmux server.'],
+  host:()=>['01','Host · Linux or macOS','One Go binary, no cgo (Bubble Tea TUI, SQLite via modernc; on a Mac with its Linux build beside it, which task containers run). A workspace is one directory with its own tmux server.'],
   atl:()=>['01a','atl','The binary and its TUI. Every TUI action also exists as a CLI command.'],
   db:()=>['01b','SQLite','atl\'s database. Session state arrives through the agents\' hooks; a container reaches it only through its gate.'],
   tmuxsrv:()=>['01c','tmux server','tmux ≥ 3.2 — one server per workspace, one session per task (atl-<slug>).'],
@@ -1398,7 +1397,7 @@ document.querySelectorAll('[data-cloud]').forEach(p=>{
     {g:'backlog',slug:'dark-mode',title:'Dark mode',proj:'shop',repos:[['web','rw','atl/dark-mode','','']],sess:[],note:'later'},
     {g:'backlog',slug:'docs-pass',title:'Docs pass',proj:'',repos:[['docs','rw','atl/docs-pass','','']],sess:[],note:''}
   ];
-  const KEYS={n:['new task','atl new'],Enter:['open — attach to the task\'s tmux session','atl open'],s:['new session','atl session'],r:['resume stopped sessions','atl resume'],a:['add or remove repos','atl repo add / atl repo rm'],m:['notes','atl notes'],t:['rename','atl rename'],d:['close as done — worktrees, branch, Docker objects','atl status',4],c:['close as cancelled','atl status',5],p:['open PRs','atl pr'],D:['diff','atl diff'],A:['the assistant','atl assistant'],L:['review learnings','atl learnings'],M:['monitor — resources; suspend, free disk, prune','atl res'],l:['run atl learn','atl learn'],'/':['filter',''],w:['switch workspace',''],U:['update — verified signed release','atl update'],g:['get started',''],I:['build image','atl image build'],T:['token','atl harness login claude'],'?':['help',''],q:['quit','']};
+  const KEYS={n:['new task','atl new'],Enter:['open — attach to the task\'s tmux session','atl open'],s:['new session','atl session'],r:['resume stopped sessions','atl resume'],a:['add or remove repos','atl repo add / atl repo rm'],m:['notes','atl notes'],t:['rename','atl rename'],d:['close as done — worktrees, branch, Docker objects','atl status',4],c:['close as cancelled','atl status',5],p:['open PRs','atl pr'],D:['diff','atl diff'],A:['the assistant','atl assistant'],L:['review learnings','atl learnings'],M:['monitor — resources; suspend, free disk, prune','atl res'],l:['run atl learn','atl learn'],'/':['filter',''],w:['switch workspace',''],U:['update — verified signed release','atl update'],g:['get started',''],H:['harnesses — add, log in, build the image','atl harness ls'],R:['repos dir — where your git repos are',''],S:['restart onto a new container (the image as it is now)','atl restart'],'?':['help',''],q:['quit','']};
   for(let k=1;k<=5;k++)KEYS[String(k)]=['set status','atl status'];
   const HINT=[['n','new'],['enter','open'],['s','session'],['r','resume'],['D','diff'],['p','PRs'],['d','done'],['A','assistant'],['L','learnings'],['/','filter'],['?','help'],['q','quit']];
   const list=document.getElementById('tlist'),det=document.getElementById('tdet'),msg=document.getElementById('tmsg'),kb=document.getElementById('tkb'),term=document.getElementById('term');
@@ -1438,7 +1437,7 @@ document.querySelectorAll('[data-cloud]').forEach(p=>{
     const m=KEYS[k];if(!m)return;
     e.preventDefault();
     const slug=DATA[sel].slug;
-    const cli=m[1]?(m[1]+(['atl new','atl learn','atl learnings','atl update','atl image build','atl harness login claude'].includes(m[1])?'':' '+slug)+(m[1]==='atl status'?' '+['backlog','active','review','done','cancelled'][(m[2]||+k)-1]:'')):'';
+    const cli=m[1]?(m[1]+(['atl new','atl learn','atl learnings','atl update','atl harness ls'].includes(m[1])?'':' '+slug)+(m[1]==='atl status'?' '+['backlog','active','review','done','cancelled'][(m[2]||+k)-1]:'')):'';
     msg.innerHTML=`› <b style="color:var(--wh)">${k==='Enter'?'enter':k}</b>  ${m[0]}${cli?`   <em>≡</em> <span style="color:var(--wh)">${cli}</span>`:''}`;
     kb.querySelectorAll('span').forEach(s=>s.classList.toggle('fl',s.dataset.k===(k==='Enter'?'enter':k)));
     clearTimeout(ft);ft=setTimeout(()=>kb.querySelectorAll('.fl').forEach(s=>s.classList.remove('fl')),900);
