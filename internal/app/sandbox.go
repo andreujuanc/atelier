@@ -60,7 +60,10 @@ func outsideSandbox(what string) error {
 // antigravity` stored (Paths.AgyAuthToken), if any, read-only on top; and
 // the host paths of
 // $ATL_SANDBOX_MOUNTS (sandbox.ROMounts), read-only. The run dir, with the
-// gate's sockets and the atl binary, is at sandbox.RunMount. It does not see the
+// gate's sockets and the atl binary, is at sandbox.RunMount; with the tcp
+// transport the container reaches the gate through its relay instead
+// (sandbox.Transport.Configure), which reads the gate's port and key
+// there. It does not see the
 // host's Docker socket, the SSH agent, other repos, other tasks' dirs, the user's
 // Claude config dir (login, other sessions' transcripts), nor atelier's
 // database, state or config dirs: atl in there (hooks, status line, notes,
@@ -87,7 +90,6 @@ func (a *App) sandboxSpecFor(ctx context.Context, t *model.Task, img *launchImag
 		PriorImages: a.priorImages(image),
 		Env: map[string]string{
 			"HOME":            home,
-			"DOCKER_HOST":     "unix://" + sandbox.InSocket,
 			"DOCKER_BUILDKIT": "0", // the gate does not carry BuildKit sessions
 			sandbox.InEnv:     id,
 			"ATL_CONTAINER":   sandbox.ContainerName(id),
@@ -96,6 +98,8 @@ func (a *App) sandboxSpecFor(ctx context.Context, t *model.Task, img *launchImag
 			composeVar: sandbox.ComposeProject(id),
 		},
 	}
+	// $DOCKER_HOST and, with the tcp transport, the relay.
+	a.Sandbox.Transport.Configure(&spec, true)
 	for _, k := range []string{"LANG", "LC_ALL", "TZ"} {
 		if v := os.Getenv(k); v != "" {
 			spec.Env[k] = v

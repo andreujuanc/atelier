@@ -171,9 +171,11 @@ func (a *App) assistantGateLog() string {
 // project's). It sees, at the same paths as here, the
 // assistant dir and its own Claude config dir (Paths.AssistantClaudeDir,
 // as $CLAUDE_CONFIG_DIR), and its run dir (the atl binary, its gate's
-// sockets) at sandbox.RunMount, read-only; nothing else: no tasks, no repos,
-// no other part of the workspace, no $ATL_SANDBOX_MOUNTS, and no Docker
-// (no $DOCKER_HOST; its gate refuses every Docker request). atl in it sends
+// sockets) at sandbox.RunMount, read-only (with the tcp transport, a relay
+// for its gate's control socket: sandbox.Transport.Configure); nothing
+// else: no tasks, no repos, no other part of the workspace, no
+// $ATL_SANDBOX_MOUNTS, and no Docker (no $DOCKER_HOST; its gate refuses
+// every Docker request). atl in it sends
 // its commands to that gate (sandbox.AssistantEnv), which runs the ones
 // the assistant may use where atl runs. $ATL_CONTEXT, which describes the
 // place atl runs in, is passed as it is: the assistant manages it. Its
@@ -214,6 +216,10 @@ func (a *App) assistantSpec(ctx context.Context) (sandbox.Spec, error) {
 		if v := os.Getenv(k); v != "" {
 			spec.Env[k] = v
 		}
+	}
+	// With the tcp transport, the relay, for its control socket only.
+	if a.Sandbox != nil {
+		a.Sandbox.Transport.Configure(&spec, false)
 	}
 	return spec, nil
 }

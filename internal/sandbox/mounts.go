@@ -76,6 +76,7 @@ func guards(p config.Paths) []guard {
 		add(filepath.Join(x, "git"), "your git config dir ($XDG_CONFIG_HOME/git)")
 	}
 	add(RunMount, "where a task container has its run dir")
+	add(RelayDir, "where a task container has its relay's sockets (tcp transport)")
 	for _, k := range []string{"/proc", "/sys", "/dev"} {
 		add(k, "a kernel file system")
 	}

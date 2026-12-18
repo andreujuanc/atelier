@@ -89,14 +89,6 @@ func TestKillSessionArgs(t *testing.T) {
 	}
 }
 
-// until waits, up to 10 seconds, for cond: what other processes do (start
-// children, die of a signal) takes its own time on a loaded machine.
-func until(cond func() bool) {
-	for deadline := time.Now().Add(10 * time.Second); !cond() && time.Now().Before(deadline); {
-		time.Sleep(20 * time.Millisecond)
-	}
-}
-
 // aliveProc reports whether process pid runs (is not gone or a zombie).
 func aliveProc(pid int) bool {
 	st, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat"))

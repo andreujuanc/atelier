@@ -372,6 +372,14 @@ func TestWindowScriptResendsSize(t *testing.T) {
 }
 
 // script is a Runner answering from a list of (prefix → output, error).
+// until waits, up to 10 seconds, for cond: what other processes do (start
+// children, die of a signal) takes its own time on a loaded machine.
+func until(cond func() bool) {
+	for deadline := time.Now().Add(10 * time.Second); !cond() && time.Now().Before(deadline); {
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 type script struct {
 	calls   []string
 	answers map[string]struct {

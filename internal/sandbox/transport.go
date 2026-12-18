@@ -1,0 +1,429 @@
+package sandbox
+
+import (
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/andreujuanc/atelier/internal/atomicfile"
+)
+
+// A task container reaches its gate in one of two ways (its transport):
+//
+//   - unix: through the gate's unix sockets in the run dir, which the
+//     container has at RunMount. Where Docker runs containers on the host's
+//     own kernel (Linux).
+//   - tcp: where Docker runs them in a Linux VM (Docker Desktop, OrbStack,
+//     Colima on macOS), a unix socket of the host, bind-mounted into a
+//     container, is a file there that nothing can connect to. The gate then
+//     also listens on a TCP port of the host, takes only connections that
+//     open with its secret (a preamble, see readPreamble), and writes port
+//     and secret to <runDir>/gate.tcp, which the container reads at
+//     RunMount. In the container, `atl relay` (RelayMain, its main
+//     command) serves unix sockets of its own in RelayDir and carries each
+//     connection to the gate over TCP. The host's unix sockets stay: atl
+//     on the host tells and stops a gate by them (Alive, Stop).
+//
+// $ATL_GATE_TRANSPORT picks one: tcp on macOS, unix elsewhere by default.
+
+// Variables of the gate's transport.
+const (
+	TransportVar = "ATL_GATE_TRANSPORT" // unix or tcp
+	ListenVar    = "ATL_GATE_LISTEN"    // tcp: the address the gate listens on
+	GateHostVar  = "ATL_GATE_HOST"      // tcp: the host name or address containers dial
+)
+
+// Defaults of the tcp transport: the gate on the host's loopback, which
+// Docker Desktop and OrbStack forward host.docker.internal to.
+const (
+	DefaultListen   = "127.0.0.1:0"
+	DefaultGateHost = "host.docker.internal"
+)
+
+// Where a container of the tcp transport has its relay's sockets: its own
+// directory, not the run dir, which is the host's and read-only.
+const (
+	RelayDir           = "/run/atl-relay"
+	RelaySocket        = RelayDir + "/docker.sock"
+	RelayControlSocket = RelayDir + "/atl.sock"
+	// inGateTCP is the gate's gate.tcp as a container sees it.
+	inGateTCP = RunMount + "/gate.tcp"
+)
+
+// Transport is how the containers of a workspace reach their gates. The
+// zero value is the unix transport.
+type Transport struct {
+	TCP    bool
+	Listen string // tcp: the gate's address on the host (IP and port, 0 any)
+	Host   string // tcp: what containers dial for it (name or IP)
+}
+
+// TransportFromEnv reads $ATL_GATE_TRANSPORT, and for tcp $ATL_GATE_LISTEN
+// and $ATL_GATE_HOST. Unset or empty picks the default: tcp on a host that
+// is not Linux, where Docker runs containers in a VM (as Companion), unix
+// on Linux. Any other value is an error, as is a listen address that is not
+// an IP address and port or a host that is not a host name or IP address.
+func TransportFromEnv() (Transport, error) {
+	tcp := runtime.GOOS != "linux"
+	switch v := strings.ToLower(strings.TrimSpace(os.Getenv(TransportVar))); v {
+	case "":
+	case "unix":
+		tcp = false
+	case "tcp":
+		tcp = true
+	default:
+		return Transport{}, fmt.Errorf("$%s=%q: want unix or tcp", TransportVar, v)
+	}
+	if !tcp {
+		return Transport{}, nil
+	}
+	t := Transport{TCP: true, Listen: strings.TrimSpace(os.Getenv(ListenVar)), Host: strings.TrimSpace(os.Getenv(GateHostVar))}
+	if t.Listen == "" {
+		t.Listen = DefaultListen
+	}
+	if t.Host == "" {
+		t.Host = DefaultGateHost
+	}
+	if _, err := netip.ParseAddrPort(t.Listen); err != nil {
+		return Transport{}, fmt.Errorf("$%s=%q: want an IP address and port, such as %s (port 0: any free one)", ListenVar, t.Listen, DefaultListen)
+	}
+	if !validGateHost(t.Host) {
+		return Transport{}, fmt.Errorf("$%s=%q: want a host name or IP address, such as %s", GateHostVar, t.Host, DefaultGateHost)
+	}
+	return t, nil
+}
+
+// validGateHost reports whether h is an IP address or a DNS name.
+func validGateHost(h string) bool {
+	if _, err := netip.ParseAddr(h); err == nil {
+		return true
+	}
+	if len(h) > 253 || strings.HasPrefix(h, "-") || strings.HasPrefix(h, ".") || strings.Contains(h, "..") {
+		return false
+	}
+	for _, r := range h {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '.' || r == '_') {
+			return false
+		}
+	}
+	return h != ""
+}
+
+// String names t for the user: "unix" or "tcp (gate on <listen>,
+// containers dial <host>)".
+func (t Transport) String() string {
+	if !t.TCP {
+		return "unix"
+	}
+	return "tcp (gate on " + t.Listen + ", containers dial " + t.Host + ")"
+}
+
+// ident is what t adds to a gate's Ident: nothing for unix (an upgrade
+// replaces no gate), the listen address for tcp, so that a gate is
+// replaced when either changes.
+func (t Transport) ident() string {
+	if !t.TCP {
+		return ""
+	}
+	return ", tcp on " + t.Listen
+}
+
+// RelayVolume is the named volume a task container of the tcp transport
+// has at RelayDir (sandbox id): a tmpfs (see ensureRelayVolume), which
+// nested containers mount the relay's Docker socket from
+// (Gate.RelayVolume). Its name is in the pattern of ContainerName, never
+// in a task's namespace, so no task can create it. Its labels make it the
+// task's as well: it holds nothing but the relay's sockets, which are the
+// task's to use (and, in its container, to replace) anyway.
+func RelayVolume(id string) string { return ContainerName(id) + "-relay" }
+
+// Configure sets spec up for t: the container's environment points atl
+// (and Docker clients, if docker) at the gate's sockets, and with tcp the
+// container gets the relay (Spec.Relay): a volume at RelayDir (RelayVolume)
+// when docker, so that nested containers can mount its Docker socket,
+// else a tmpfs of its own. Unix leaves the spec as it always was:
+// $DOCKER_HOST, if docker, at InSocket; atl finds the control socket at
+// InControlSocket by itself.
+func (t Transport) Configure(spec *Spec, docker bool) {
+	if spec.Env == nil {
+		spec.Env = map[string]string{}
+	}
+	if !t.TCP {
+		if docker {
+			spec.Env["DOCKER_HOST"] = "unix://" + InSocket
+		}
+		return
+	}
+	r := &Relay{
+		// On Linux the name is not there by itself (Docker Desktop and
+		// OrbStack have it): the host as the container's default
+		// gateway, where a gate on that bridge's address answers.
+		HostGateway: runtime.GOOS == "linux" && t.Host == DefaultGateHost,
+	}
+	if docker {
+		r.Volume = RelayVolume(spec.ID)
+		spec.Env["DOCKER_HOST"] = "unix://" + RelaySocket
+	}
+	spec.Relay = r
+	spec.Env["ATL_CONTROL_SOCK"] = RelayControlSocket
+	spec.Env[GateHostVar] = t.Host
+}
+
+// The preamble a connection to a gate's TCP port opens with: the magic, the
+// gate's key in hex, the channel, a newline. Fixed length, so the gate
+// reads exactly it and nothing of what follows.
+const (
+	preambleMagic = "ATLGATE1 "
+	keySize       = 32
+	preambleSize  = len(preambleMagic) + 2*keySize + 3
+)
+
+// The channels of a gate's TCP port: its Docker API and its control
+// socket, each what its unix socket serves.
+const (
+	chanDocker  = 'd'
+	chanControl = 'c'
+)
+
+// preamble is what a connection for channel ch to the gate with key opens with.
+func preamble(key []byte, ch byte) []byte {
+	b := make([]byte, 0, preambleSize)
+	b = append(b, preambleMagic...)
+	b = hex.AppendEncode(b, key)
+	return append(b, ' ', ch, '\n')
+}
+
+// errPreamble is a connection that did not open with the gate's preamble.
+var errPreamble = errors.New("bad preamble")
+
+// readPreamble reads the preamble from r, and returns its channel if it
+// carries key; the key is compared in constant time.
+func readPreamble(r io.Reader, key []byte) (byte, error) {
+	var b [preambleSize]byte
+	if _, err := io.ReadFull(r, b[:]); err != nil {
+		return 0, err
+	}
+	want := preamble(key, 0)
+	n := len(want) - 3
+	ch := b[n+1]
+	if subtle.ConstantTimeCompare(b[:n], want[:n]) != 1 || b[n] != ' ' || b[n+2] != '\n' || ch != chanDocker && ch != chanControl {
+		return 0, errPreamble
+	}
+	return ch, nil
+}
+
+// gateTCP is <runDir>/gate.tcp: where and with which key the gate's TCP
+// port answers. Rewritten by each gate that starts.
+type gateTCP struct {
+	V    int    `json:"v"`
+	Port int    `json:"port"`
+	Key  string `json:"key"`
+}
+
+func tcpPath(runDir string) string { return filepath.Join(runDir, "gate.tcp") }
+
+// writeGateTCP writes gate.tcp to runDir: the owner's only (the key opens
+// the gate), whole or not at all, as a relay may read it at any moment.
+func writeGateTCP(runDir string, port int, key []byte) error {
+	b, err := json.Marshal(gateTCP{V: 1, Port: port, Key: hex.EncodeToString(key)})
+	if err != nil {
+		return err
+	}
+	return atomicfile.Write(tcpPath(runDir), append(b, '\n'), 0o600)
+}
+
+// readGateTCP reads a gate.tcp file: the port and key.
+func readGateTCP(path string) (int, []byte, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return 0, nil, err
+	}
+	var f gateTCP
+	if err := json.Unmarshal(b, &f); err != nil || f.V != 1 {
+		return 0, nil, fmt.Errorf("%s: unreadable", path)
+	}
+	key, err := hex.DecodeString(f.Key)
+	if err != nil || len(key) != keySize || f.Port <= 0 || f.Port > 65535 {
+		return 0, nil, fmt.Errorf("%s: unreadable", path)
+	}
+	return f.Port, key, nil
+}
+
+// handshakeTimeout bounds reading a connection's preamble;
+// maxHandshakes bounds the connections whose preamble is awaited at once
+// (one more is closed at once): what anyone who can reach the port can
+// make the gate hold.
+const (
+	handshakeTimeout = 5 * time.Second
+	maxHandshakes    = 32
+)
+
+// tcpGate is a gate's TCP port: it hands each connection that opens with
+// the gate's preamble, without it, to the listener of its channel, which
+// the gate serves as it serves its unix socket.
+type tcpGate struct {
+	l       net.Listener
+	key     []byte
+	docker  *chanListener
+	control *chanListener
+	refused rateLog
+}
+
+// listenTCP listens on addr (Transport.Listen) with a new key and writes
+// gate.tcp to runDir.
+func listenTCP(addr, runDir string, logf func(string, ...any)) (*tcpGate, error) {
+	key := make([]byte, keySize)
+	if _, err := rand.Read(key); err != nil {
+		return nil, err
+	}
+	l, err := net.Listen("tcp", addr)
+	if err != nil {
+		return nil, fmt.Errorf("gate TCP port on %s ($%s): %w", addr, ListenVar, err)
+	}
+	t := &tcpGate{l: l, key: key, docker: newChanListener(l.Addr()), control: newChanListener(l.Addr()),
+		refused: rateLog{logf: logf, every: time.Minute}}
+	if err := writeGateTCP(runDir, l.Addr().(*net.TCPAddr).Port, key); err != nil {
+		l.Close()
+		return nil, err
+	}
+	return t, nil
+}
+
+// serve accepts connections until the port is closed.
+func (t *tcpGate) serve() {
+	pending := make(chan struct{}, maxHandshakes)
+	var delay time.Duration
+	for {
+		conn, err := t.l.Accept()
+		if err != nil {
+			if errors.Is(err, net.ErrClosed) {
+				return
+			}
+			// Out of file descriptors, say: waited out, as net/http does.
+			delay = min(max(2*delay, 5*time.Millisecond), time.Second)
+			t.refused.printf("fail  accept on the gate's TCP port (retrying in %s): %v", delay, err)
+			time.Sleep(delay)
+			continue
+		}
+		delay = 0
+		select {
+		case pending <- struct{}{}:
+			go func() {
+				l, ok := t.handshake(conn)
+				<-pending
+				if !ok || !l.deliver(conn) {
+					conn.Close()
+				}
+			}()
+		default:
+			conn.Close()
+			t.refused.printf("deny  connection to the gate's TCP port from %s: %d handshakes under way already", conn.RemoteAddr(), maxHandshakes)
+		}
+	}
+}
+
+// handshake reads conn's preamble and returns the listener of its channel;
+// false if it did not carry the key in time.
+func (t *tcpGate) handshake(conn net.Conn) (*chanListener, bool) {
+	conn.SetReadDeadline(time.Now().Add(handshakeTimeout))
+	ch, err := readPreamble(conn, t.key)
+	if err != nil {
+		t.refused.printf("deny  connection to the gate's TCP port from %s: no valid preamble (%v)", conn.RemoteAddr(), err)
+		return nil, false
+	}
+	conn.SetReadDeadline(time.Time{})
+	if ch == chanControl {
+		return t.control, true
+	}
+	return t.docker, true
+}
+
+// close stops the port: no new connection, and none handed on any more.
+func (t *tcpGate) close() {
+	t.l.Close()
+	t.docker.Close()
+	t.control.Close()
+}
+
+// chanListener is a net.Listener of the connections handed to it.
+type chanListener struct {
+	addr  net.Addr
+	conns chan net.Conn
+	done  chan struct{}
+	once  sync.Once
+}
+
+func newChanListener(addr net.Addr) *chanListener {
+	return &chanListener{addr: addr, conns: make(chan net.Conn), done: make(chan struct{})}
+}
+
+func (l *chanListener) Accept() (net.Conn, error) {
+	select {
+	case c := <-l.conns:
+		return c, nil
+	case <-l.done:
+		return nil, net.ErrClosed
+	}
+}
+
+func (l *chanListener) Close() error {
+	l.once.Do(func() { close(l.done) })
+	return nil
+}
+
+func (l *chanListener) Addr() net.Addr { return l.addr }
+
+// deliver hands c to whoever accepts next; false once l is closed.
+func (l *chanListener) deliver(c net.Conn) bool {
+	select {
+	case l.conns <- c:
+		return true
+	case <-l.done:
+		return false
+	}
+}
+
+// rateLog writes at most one line per every; the lines held back are
+// counted in the next one written. Anyone who can reach a TCP port can
+// make lines.
+type rateLog struct {
+	logf  func(string, ...any)
+	every time.Duration
+
+	mu   sync.Mutex
+	last time.Time
+	held int
+}
+
+func (r *rateLog) printf(format string, args ...any) {
+	if r.logf == nil {
+		return
+	}
+	r.mu.Lock()
+	now := time.Now()
+	if !r.last.IsZero() && now.Sub(r.last) < r.every {
+		r.held++
+		r.mu.Unlock()
+		return
+	}
+	held := r.held
+	r.last, r.held = now, 0
+	r.mu.Unlock()
+	if held > 0 {
+		format += " (and " + strconv.Itoa(held) + " more since the last line)"
+	}
+	r.logf(format, args...)
+}

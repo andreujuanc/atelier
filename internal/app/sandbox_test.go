@@ -887,6 +887,45 @@ func TestSandboxSpecHidesAtelierDirs(t *testing.T) {
 	}
 }
 
+// TestSandboxSpecTransport: with the unix transport a task container gets
+// the gate's socket as $DOCKER_HOST and sleeps, as it always did; with tcp
+// it runs the relay, with its volume, its sockets as $DOCKER_HOST and
+// $ATL_CONTROL_SOCK and the gate's host, and the run dir all the same
+// (gate.tcp, atl). The assistant's container gets the relay without Docker.
+func TestSandboxSpecTransport(t *testing.T) {
+	e, _ := sandboxEnv(t)
+	ctx := context.Background()
+	task := e.task(t, "boxed", model.StatusActive, true)
+	unix, err := taskSpec(ctx, e.app, task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if unix.Relay != nil || unix.Env["DOCKER_HOST"] != "unix://"+sandbox.InSocket || unix.Env["ATL_CONTROL_SOCK"] != "" ||
+		!slices.Equal(unix.RunArgs()[len(unix.RunArgs())-2:], []string{"sleep", "infinity"}) {
+		t.Errorf("unix: relay %+v, env %v", unix.Relay, unix.Env)
+	}
+	e.app.Sandbox.Transport = sandbox.Transport{TCP: true, Listen: sandbox.DefaultListen, Host: sandbox.DefaultGateHost}
+	tcp, err := taskSpec(ctx, e.app, task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := e.app.sandboxID(task)
+	if tcp.Relay == nil || tcp.Relay.Volume != sandbox.RelayVolume(id) || tcp.Env["DOCKER_HOST"] != "unix://"+sandbox.RelaySocket ||
+		tcp.Env["ATL_CONTROL_SOCK"] != sandbox.RelayControlSocket || tcp.Env[sandbox.GateHostVar] != sandbox.DefaultGateHost {
+		t.Errorf("tcp: relay %+v, env %v", tcp.Relay, tcp.Env)
+	}
+	if !slices.ContainsFunc(tcp.Mounts, func(m sandbox.Mount) bool { return m.Dst == sandbox.RunMount && m.RO }) {
+		t.Errorf("tcp: mounts %+v; want the run dir, read-only", tcp.Mounts)
+	}
+	as, err := e.app.assistantSpec(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if as.Relay == nil || as.Relay.Volume != "" || as.Env["DOCKER_HOST"] != "" || as.Env["ATL_CONTROL_SOCK"] != sandbox.RelayControlSocket {
+		t.Errorf("assistant, tcp: relay %+v, env %v", as.Relay, as.Env)
+	}
+}
+
 // TestSandboxClaudeToken: without a token nothing starts for Claude Code
 // (the only harness the task image can have: it has no agy) and the error
 // says how to get one; an API key alone does; either goes by name only, and

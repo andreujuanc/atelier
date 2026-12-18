@@ -81,13 +81,17 @@ type Config struct {
 	// Mounts are the host paths every task gets read-only, symlinks
 	// resolved ($ATL_SANDBOX_MOUNTS, see ROMounts; FromEnv leaves it empty).
 	Mounts []string
+	// Transport is how containers reach their gates ($ATL_GATE_TRANSPORT,
+	// see TransportFromEnv).
+	Transport Transport
 }
 
-// FromEnv reads $ATL_SANDBOX and $ATL_SANDBOX_IMAGE. The sandbox is on
-// unless $ATL_SANDBOX is "off" (a way out while the sandbox is new; it is
-// going away): unset, empty and "docker" all mean on, and any other value is
-// an error (a typo must not pick a mode). It returns nil when the sandbox is
-// off, and also inside a task container, where there is nothing to launch.
+// FromEnv reads $ATL_SANDBOX, $ATL_SANDBOX_IMAGE and the gate's transport
+// (TransportFromEnv). The sandbox is on unless $ATL_SANDBOX is "off" (a way
+// out while the sandbox is new; it is going away): unset, empty and
+// "docker" all mean on, and any other value is an error (a typo must not
+// pick a mode). It returns nil when the sandbox is off, and also inside a
+// task container, where there is nothing to launch.
 func FromEnv() (*Config, error) {
 	switch v := strings.ToLower(strings.TrimSpace(os.Getenv("ATL_SANDBOX"))); v {
 	case "off":
@@ -103,7 +107,11 @@ func FromEnv() (*Config, error) {
 	if image == "" {
 		image = DefaultImage
 	}
-	return &Config{Image: image}, nil
+	t, err := TransportFromEnv()
+	if err != nil {
+		return nil, err
+	}
+	return &Config{Image: image, Transport: t}, nil
 }
 
 // Inside reports whether this process runs in a task container.
@@ -197,6 +205,23 @@ type Spec struct {
 	// already: Ensure then does not ask docker for it again. Not part of
 	// the hash.
 	ImageID string
+	// Relay, set by Transport.Configure for the tcp transport, has the
+	// container run `atl relay` (RelayMain) as its main command, with
+	// RelayDir for its sockets; nil (unix): it only sleeps, and uses the
+	// gate's sockets at RunMount.
+	Relay *Relay
+}
+
+// Relay is the relay of a container of the tcp transport.
+type Relay struct {
+	// Volume is the named volume at RelayDir (RelayVolume), which Ensure
+	// creates as a tmpfs of the container's user: nested containers mount
+	// the relay's Docker socket from it. "": a tmpfs of the container's
+	// own (the assistant's, which has no Docker).
+	Volume string
+	// HostGateway maps DefaultGateHost to the host (Docker's host-gateway):
+	// on Linux, where Docker does not have that name by itself.
+	HostGateway bool
 }
 
 // Hash identifies the spec; it is stored on the container (label
@@ -204,7 +229,8 @@ type Spec struct {
 func (s Spec) Hash() string { return shortHash(strings.Join(s.runArgs(""), "\x00"), 16) }
 
 // RunArgs is the docker command line that creates the container. It only
-// sleeps: sessions are started in it with docker exec.
+// sleeps, or with Relay runs the relay: sessions are started in it with
+// docker exec.
 func (s Spec) RunArgs() []string { return s.runArgs(s.Hash()) }
 
 func (s Spec) runArgs(hash string) []string {
@@ -240,7 +266,28 @@ func (s Spec) runArgs(hash string) []string {
 	for _, k := range keys {
 		args = append(args, "--env", k+"="+s.Env[k])
 	}
-	return append(args, s.Image, "sleep", "infinity")
+	if s.Relay == nil {
+		return append(args, s.Image, "sleep", "infinity")
+	}
+	if s.Relay.HostGateway {
+		args = append(args, "--add-host", DefaultGateHost+":host-gateway")
+	}
+	if s.Relay.Volume != "" {
+		args = append(args, "--mount", "type=volume,src="+s.Relay.Volume+",dst="+RelayDir)
+	} else {
+		args = append(args, "--tmpfs", RelayDir+":"+s.relayTmpfsOptions())
+	}
+	return append(args, s.Image, InBin, "relay")
+}
+
+// relayTmpfsOptions are the options of the tmpfs at RelayDir (its own, or
+// the relay volume's): the container's user's alone, as the run dir is.
+func (s Spec) relayTmpfsOptions() string {
+	o := "mode=0700"
+	if uid, gid, ok := strings.Cut(s.User, ":"); ok {
+		o += ",uid=" + uid + ",gid=" + gid
+	}
+	return o
 }
 
 // ExecArgv is the command for a tmux window that runs argv in the task
@@ -661,6 +708,9 @@ func Ensure(ctx context.Context, run Runner, spec Spec, busy func(imageOnly bool
 				return "", err
 			}
 		}
+		if err := spec.ensureRelayVolume(ctx, run); err != nil {
+			return "", err
+		}
 		out, err := run(ctx, spec.RunArgs()...)
 		if err != nil {
 			if !strings.Contains(err.Error(), "already in use") {
@@ -743,6 +793,56 @@ func Ensure(ctx context.Context, run Runner, spec Spec, busy func(imageOnly bool
 		return "", false, err
 	}
 	return c.ID, false, nil
+}
+
+// ensureRelayVolume makes the spec's relay volume (Relay.Volume), if it has
+// one, ready for a new container: a tmpfs of the local driver with the
+// spec's relayTmpfsOptions. docker run would otherwise create a plain one,
+// root's, in which the relay, as the user, cannot make its sockets. It is
+// labelled atelier.agent=<ID>, as atl's (no task can name a volume so, see
+// RelayVolume), and atelier.task=<ID>, as the task's: what removes the
+// task's volumes (Cleanup, atl res) removes it too, and the task's gate
+// lets the task mount it, as it may its own volumes. One that is there is
+// kept if it has both labels and these options; one with others (the
+// user's UID changed) is replaced, unless a container still uses it. One
+// without the labels is an error wrapping ErrNotAgent, and left alone.
+func (s Spec) ensureRelayVolume(ctx context.Context, run Runner) error {
+	if s.Relay == nil || s.Relay.Volume == "" {
+		return nil
+	}
+	name := s.Relay.Volume
+	opts := map[string]string{"type": "tmpfs", "device": "tmpfs", "o": s.relayTmpfsOptions()}
+	out, err := run(ctx, "volume", "inspect", "--format", "{{json .Labels}} {{json .Options}}", name)
+	switch {
+	case noSuch(err):
+	case err != nil:
+		return err
+	default:
+		var labels, have map[string]string
+		l, o, _ := strings.Cut(out, " ")
+		if json.Unmarshal([]byte(l), &labels) != nil || json.Unmarshal([]byte(o), &have) != nil {
+			return fmt.Errorf("docker volume inspect %s: unexpected answer", name)
+		}
+		if labels[LabelAgent] != s.ID || labels[LabelTask] != s.ID {
+			return fmt.Errorf("volume %s is %w: it lacks the label %s=%s or %s=%s; "+
+				"atl neither uses nor removes it: remove or rename it yourself", name, ErrNotAgent, LabelAgent, s.ID, LabelTask, s.ID)
+		}
+		if maps.Equal(have, opts) {
+			return nil
+		}
+		if _, err := run(ctx, "volume", "rm", name); err != nil && !noSuch(err) {
+			if IsInUse(err) {
+				return fmt.Errorf("volume %s, the relay's of the task container, is for another user and still in use (by a container the task started that mounts the Docker socket): remove that container: %w", name, err)
+			}
+			return err
+		}
+	}
+	args := []string{"volume", "create", "--driver", "local", "--label", LabelAgent + "=" + s.ID, "--label", LabelTask + "=" + s.ID}
+	for _, k := range slices.Sorted(maps.Keys(opts)) {
+		args = append(args, "--opt", k+"="+opts[k])
+	}
+	_, err = run(ctx, append(args, name)...)
+	return err
 }
 
 // homeScript makes $HOME a directory of the user $1 ("uid:gid"), and hands
@@ -828,9 +928,10 @@ func (s Spec) makeHomeOnce(ctx context.Context, run Runner, id string) error {
 // Agent: one that merely has its name is left alone, and reported) and
 // everything the task created through its gate (taskObjects): containers
 // (with their anonymous volumes), the images it built, networks and
-// volumes. An image is never forced: one that a container still uses
-// stays, with an error that names the containers. It keeps going on errors
-// and returns them joined.
+// volumes (the task container's relay volume among them, see RelayVolume).
+// An image is never forced: one that a container still uses stays, with an
+// error that names the containers. It keeps going on errors and returns
+// them joined.
 func Cleanup(ctx context.Context, run Runner, id string) error {
 	var errs []error
 	if c, err := Agent(ctx, run, id); err == nil {

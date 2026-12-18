@@ -22,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -53,6 +54,14 @@ type Gate struct {
 	Log        *log.Logger // refusals (and every call if Verbose); nil: discarded
 	Verbose    bool
 	Ident      string // which task and atl binary this gate serves (see Ident); Serve writes it to the run dir
+	// TCPListen, for the tcp transport (Transport.Listen), is the address
+	// Serve also listens on, for both of the gate's channels.
+	TCPListen string
+	// RelayVolume, for the tcp transport, is the task container's relay
+	// volume (see RelayVolume): a mount of the Docker socket becomes a
+	// mount of the relay's socket in it, which the daemon finds in its own
+	// VM, where SocketHost, a path of the host, is nothing.
+	RelayVolume string
 	// ROMounts are host paths (symlinks resolved, see ROMounts) a mount may
 	// also come from, or from inside, read-only only: a read-write request
 	// is made read-only.
@@ -88,6 +97,10 @@ type Gate struct {
 	execs   map[string]bool // exec IDs created through this gate (see addExec)
 	execsAt int             // size of execs at which addExec prunes it next
 	pruning bool            // a pruneExecs runs
+
+	// The daemon's API version, once asked (daemonAPI).
+	apiMu sync.Mutex
+	api   string
 
 	// volumes orders the task's requests that name volumes. A volume is
 	// the one object the gate forwards by name (its name is its ID), and
@@ -462,15 +475,18 @@ const hangupCheck = 500 * time.Millisecond
 
 // awaitHangup waits until conn, a client that has stopped sending, hangs
 // up altogether, and reports whether it did; false once done is closed. A
-// unix socket tells that apart from a client that only shut its sending
-// side and still reads (docker run without -i): POLLHUP. Other conns are
-// not watched.
+// socket tells that apart from a client that only shut its sending side
+// and still reads (docker run without -i): POLLHUP. On a unix socket the
+// client's close is one; on TCP (the tcp transport) the relay resets the
+// connection when its client hangs up (see relayPipe), while it passes a
+// shut sending side on as a FIN. Conns without a file descriptor are not
+// watched.
 func awaitHangup(conn net.Conn, done <-chan struct{}) bool {
-	uc, ok := conn.(*net.UnixConn)
+	sc, ok := conn.(syscall.Conn)
 	if !ok {
 		return false
 	}
-	rc, err := uc.SyscallConn()
+	rc, err := sc.SyscallConn()
 	if err != nil {
 		return false
 	}
@@ -479,7 +495,12 @@ func awaitHangup(conn net.Conn, done <-chan struct{}) bool {
 	for {
 		hup := false
 		err := rc.Control(func(fd uintptr) {
-			fds := []unix.PollFd{{Fd: int32(fd)}}
+			// POLLOUT: macOS polls for nothing at all without an event,
+			// and reports a shut receiving side (a FIN) as POLLHUP on
+			// the read event; on the write event, only a connection that
+			// is gone. Linux reports POLLHUP and POLLERR whatever is
+			// asked.
+			fds := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLOUT}}
 			if n, _ := unix.Poll(fds, 0); n > 0 {
 				hup = fds[0].Revents&(unix.POLLHUP|unix.POLLERR) != 0
 			}

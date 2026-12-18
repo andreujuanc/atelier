@@ -1,0 +1,491 @@
+package sandbox
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+// TestTransportFromEnv: tcp by default where Docker runs in a VM (not
+// Linux), unix on Linux; either asked for by name; anything else, a listen
+// address that is not an IP and port, or a host that is no host name, is
+// an error.
+func TestTransportFromEnv(t *testing.T) {
+	defaultTransport := Transport{}
+	if runtime.GOOS != "linux" {
+		defaultTransport = Transport{TCP: true, Listen: DefaultListen, Host: DefaultGateHost}
+	}
+	for _, tc := range []struct {
+		transport, listen, host string
+		want                    Transport
+		err                     string
+	}{
+		{"", "", "", defaultTransport, ""},
+		{"unix", "", "", Transport{}, ""},
+		{" UNIX ", "10.0.0.1:1", "x", Transport{}, ""}, // the tcp settings are not read
+		{"tcp", "", "", Transport{TCP: true, Listen: DefaultListen, Host: DefaultGateHost}, ""},
+		{"tcp", "172.17.0.1:0", "host.lima.internal", Transport{TCP: true, Listen: "172.17.0.1:0", Host: "host.lima.internal"}, ""},
+		{"tcp", "[::1]:7000", "192.168.5.2", Transport{TCP: true, Listen: "[::1]:7000", Host: "192.168.5.2"}, ""},
+		{"vsock", "", "", Transport{}, "ATL_GATE_TRANSPORT"},
+		{"tcp", "localhost:0", "", Transport{}, "ATL_GATE_LISTEN"},
+		{"tcp", "127.0.0.1", "", Transport{}, "ATL_GATE_LISTEN"},
+		{"tcp", "", "host docker", Transport{}, "ATL_GATE_HOST"},
+		{"tcp", "", "-x", Transport{}, "ATL_GATE_HOST"},
+	} {
+		t.Setenv(TransportVar, tc.transport)
+		t.Setenv(ListenVar, tc.listen)
+		t.Setenv(GateHostVar, tc.host)
+		got, err := TransportFromEnv()
+		if tc.err != "" {
+			if err == nil || !strings.Contains(err.Error(), tc.err) {
+				t.Errorf("%q %q %q: %v, %v; want an error about $%s", tc.transport, tc.listen, tc.host, got, err, tc.err)
+			}
+			continue
+		}
+		if err != nil || got != tc.want {
+			t.Errorf("%q %q %q: %+v, %v; want %+v", tc.transport, tc.listen, tc.host, got, err, tc.want)
+		}
+	}
+}
+
+// TestPreamble: the gate takes the preamble of its own key for either
+// channel, and nothing else: another key, another channel, a short one.
+func TestPreamble(t *testing.T) {
+	key, other := bytes.Repeat([]byte{7}, keySize), bytes.Repeat([]byte{8}, keySize)
+	for _, ch := range []byte{chanDocker, chanControl} {
+		p := preamble(key, ch)
+		if len(p) != preambleSize {
+			t.Fatalf("preamble is %d bytes, want %d", len(p), preambleSize)
+		}
+		r := bytes.NewReader(append(p, "GET / HTTP/1.1\r\n"...))
+		if got, err := readPreamble(r, key); got != ch || err != nil {
+			t.Errorf("channel %c: %c, %v", ch, got, err)
+		}
+		if r.Len() != len("GET / HTTP/1.1\r\n") {
+			t.Errorf("channel %c: read %d bytes past the preamble", ch, len("GET / HTTP/1.1\r\n")-r.Len())
+		}
+	}
+	bad := map[string][]byte{
+		"other key":     preamble(other, chanDocker),
+		"other channel": preamble(key, 'x'),
+		"short":         preamble(key, chanDocker)[:preambleSize-1],
+		"no newline":    append(preamble(key, chanDocker)[:preambleSize-1], ' '),
+	}
+	for name, p := range bad {
+		if ch, err := readPreamble(bytes.NewReader(p), key); err == nil {
+			t.Errorf("%s: taken, channel %c", name, ch)
+		}
+	}
+}
+
+// TestGateTCPFile: gate.tcp is the owner's only, and reads back; a file
+// that is not one is an error.
+func TestGateTCPFile(t *testing.T) {
+	dir := t.TempDir()
+	key := bytes.Repeat([]byte{1}, keySize)
+	if err := writeGateTCP(dir, 4242, key); err != nil {
+		t.Fatal(err)
+	}
+	if fi, err := os.Stat(tcpPath(dir)); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Errorf("gate.tcp: %v %v; want 0600", fi.Mode(), err)
+	}
+	if port, k, err := readGateTCP(tcpPath(dir)); port != 4242 || !bytes.Equal(k, key) || err != nil {
+		t.Errorf("read back: %d %x %v", port, k, err)
+	}
+	for _, s := range []string{`{}`, `{"v":2,"port":1,"key":"` + strings.Repeat("01", keySize) + `"}`,
+		`{"v":1,"port":0,"key":"` + strings.Repeat("01", keySize) + `"}`, `{"v":1,"port":1,"key":"0101"}`, `nope`} {
+		os.WriteFile(tcpPath(dir), []byte(s), 0o600)
+		if _, _, err := readGateTCP(tcpPath(dir)); err == nil {
+			t.Errorf("%s: read", s)
+		}
+	}
+}
+
+// tcpLab is a gate served on the tcp transport, in front of a fake daemon
+// and a fakeTask, with a relay in front of it as a container has one.
+type tcpLab struct {
+	d       *daemon
+	task    *fakeTask
+	runDir  string
+	relay   string // the relay's dir
+	stopped chan error
+	stop    func()
+}
+
+// newTCPLab starts the gate and the relay.
+func newTCPLab(t *testing.T) *tcpLab {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "tcp") // short: socket paths
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	l := &tcpLab{runDir: filepath.Join(dir, "run"), relay: filepath.Join(dir, "relay"), task: &fakeTask{}}
+	if err := os.Mkdir(l.relay, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var upstream string
+	l.d, upstream = newDaemon(t)
+	l.startGate(t, upstream)
+	r := &relayServer{gateFile: tcpPath(l.runDir), host: "127.0.0.1", dir: l.relay, docker: true, wait: 3 * time.Second}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if err := r.run(ctx); err != nil {
+			t.Errorf("relay: %v", err)
+		}
+	}()
+	t.Cleanup(func() { cancel(); <-done })
+	until(func() bool {
+		return fileExists(filepath.Join(l.relay, "docker.sock")) && fileExists(filepath.Join(l.relay, "atl.sock"))
+	})
+	return l
+}
+
+// startGate serves the lab's gate (anew) on its run dir.
+func (l *tcpLab) startGate(t *testing.T, upstream string) {
+	t.Helper()
+	g := &Gate{ID: testID, Root: t.TempDir(), Upstream: upstream, TCPListen: "127.0.0.1:0", RelayVolume: RelayVolume(testID)}
+	ctx, cancel := context.WithCancel(context.Background())
+	l.stopped = make(chan error, 1)
+	stopped := l.stopped
+	go func() { stopped <- Serve(ctx, g, &Control{Slug: "t1", TaskID: 1, Task: l.task}, l.runDir) }()
+	l.stop = func() {
+		cancel()
+		if err := <-stopped; err != nil {
+			t.Errorf("Serve: %v", err)
+		}
+	}
+	t.Cleanup(func() {
+		select {
+		case <-ctx.Done():
+		default:
+			l.stop()
+		}
+	})
+	until(func() bool { return Alive(l.runDir) })
+	if !Alive(l.runDir) {
+		t.Fatal("the gate did not come up")
+	}
+}
+
+// docker is an HTTP client of the relay's Docker socket.
+func (l *tcpLab) docker() *http.Client {
+	sock := filepath.Join(l.relay, "docker.sock")
+	return &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "unix", sock)
+	}}}
+}
+
+// TestServeTCP: a gate on the tcp transport writes gate.tcp (the owner's
+// only) and answers both channels through a relay, as on its sockets:
+// Docker requests reach the daemon, control requests its Task. A
+// connection without its key gets nothing and is closed. Stopped, it
+// removes gate.tcp.
+func TestServeTCP(t *testing.T) {
+	l := newTCPLab(t)
+	if fi, err := os.Stat(tcpPath(l.runDir)); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("gate.tcp: %v %v", fi, err)
+	}
+
+	resp, err := l.docker().Get("http://docker/v1.45/containers/json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || l.d.saw("GET /v1.45/containers/json") == "" {
+		t.Errorf("docker ps through the relay: %d; the daemon saw %q", resp.StatusCode, l.d.requests)
+	}
+
+	var stdout, stderr bytes.Buffer
+	code, ran, err := Ask(filepath.Join(l.relay, "atl.sock"), ControlRequest{Op: OpNote}, []byte("a note"), &stdout, &stderr, 5*time.Second)
+	if code != 5 || !ran || err != nil || stdout.String() != "out note 6\n" || len(l.task.reqs) != 1 || string(l.task.body[0]) != "a note" {
+		t.Errorf("note through the relay: %d %v %v %q %q; task got %+v", code, ran, err, stdout.String(), stderr.String(), l.task.reqs)
+	}
+
+	// Without the key: closed, unanswered; the gate goes on.
+	port, key, err := readGateTCP(tcpPath(l.runDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	key[0] ^= 1
+	conn, err := net.Dial("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.Write(append(preamble(key, chanDocker), "GET /_ping HTTP/1.1\r\nHost: d\r\n\r\n"...))
+	conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	// Closed with the request unread: a reset, or the end.
+	if b, err := io.ReadAll(conn); len(b) != 0 || errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Errorf("a connection with another key got %q, %v; want it closed", b, err)
+	}
+	conn.Close()
+	if code, _, err := Ask(filepath.Join(l.relay, "atl.sock"), ControlRequest{Op: OpNote}, nil, io.Discard, io.Discard, 5*time.Second); code != 5 || err != nil {
+		t.Errorf("after a refused connection: %d %v", code, err)
+	}
+
+	l.stop()
+	if fileExists(tcpPath(l.runDir)) {
+		t.Error("a stopped gate left gate.tcp")
+	}
+}
+
+// TestRelayFollowsTheGate: a gate replaced (another port, another key) is
+// reached by the next connection; a connection made while no gate runs
+// waits for one, up to the relay's wait.
+func TestRelayFollowsTheGate(t *testing.T) {
+	l := newTCPLab(t)
+	note := func() error {
+		code, _, err := Ask(filepath.Join(l.relay, "atl.sock"), ControlRequest{Op: OpNote}, nil, io.Discard, io.Discard, 10*time.Second)
+		if err == nil && code != 5 {
+			err = errors.New("exit " + strconv.Itoa(code))
+		}
+		return err
+	}
+	if err := note(); err != nil {
+		t.Fatal(err)
+	}
+	port1, _, _ := readGateTCP(tcpPath(l.runDir))
+	_, upstream := newDaemon(t)
+	l.stop()
+	asked := make(chan error, 1)
+	go func() { asked <- note() }()
+	time.Sleep(300 * time.Millisecond) // the relay is trying meanwhile
+	l.startGate(t, upstream)
+	if err := <-asked; err != nil {
+		t.Errorf("a note while the gate restarts: %v", err)
+	}
+	if port2, _, _ := readGateTCP(tcpPath(l.runDir)); port2 == port1 {
+		t.Logf("the new gate has the old port %d (free again): fine, but the key differs", port1)
+	}
+	if err := note(); err != nil {
+		t.Errorf("a note to the new gate: %v", err)
+	}
+
+	// No gate at all: the client's connection is closed after the wait.
+	l.stop()
+	start := time.Now()
+	if err := note(); err == nil || time.Since(start) < 2*time.Second {
+		t.Errorf("no gate: %v after %s; want an error after the relay's wait", err, time.Since(start))
+	}
+}
+
+// TestRelayAttachEndsWithTheClient is TestGateAttachEndsWithTheClient
+// through the relay and the gate's TCP port: a client that only stops
+// sending (docker run without -i) still gets what the container prints;
+// one that hangs up ends the stream of a quiet container.
+func TestRelayAttachEndsWithTheClient(t *testing.T) {
+	l := newTCPLab(t)
+	attach := func() (client *net.UnixConn, in *bufio.Reader, container net.Conn) {
+		t.Helper()
+		l.d.mu.Lock()
+		n := len(l.d.attached)
+		l.d.mu.Unlock()
+		conn, err := net.Dial("unix", filepath.Join(l.relay, "docker.sock"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { conn.Close() })
+		io.WriteString(conn, "POST /v1.45/containers/mine/attach?stream=1&stdout=1 HTTP/1.1\r\nHost: d\r\n"+
+			"Connection: Upgrade\r\nUpgrade: tcp\r\n\r\n")
+		in = bufio.NewReader(conn)
+		resp, err := http.ReadResponse(in, nil)
+		if err != nil || resp.StatusCode != http.StatusSwitchingProtocols {
+			t.Fatalf("attach: %v %v", resp, err)
+		}
+		until(func() bool { l.d.mu.Lock(); defer l.d.mu.Unlock(); return len(l.d.attached) > n })
+		l.d.mu.Lock()
+		defer l.d.mu.Unlock()
+		return conn.(*net.UnixConn), in, l.d.attached[len(l.d.attached)-1]
+	}
+	// ended reports whether the gate let go of the daemon's side within 5
+	// seconds; nothing is written there, which would end it all the same.
+	ended := func(container net.Conn) bool {
+		done := make(chan struct{})
+		defer time.AfterFunc(5*time.Second, func() { close(done) }).Stop()
+		return awaitHangup(container, done)
+	}
+
+	client, in, container := attach()
+	client.CloseWrite()
+	time.Sleep(3 * hangupCheck)
+	io.WriteString(container, "late\n")
+	client.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if line, err := in.ReadString('\n'); line != "late\n" {
+		t.Errorf("after the client stopped sending, it got %q, %v; want the container's output", line, err)
+	}
+	// The daemon saw the end of the client's input.
+	container.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if b, err := io.ReadAll(container); len(b) != 0 || err != nil {
+		t.Errorf("the daemon's side read %q, %v; want the end of input", b, err)
+	}
+	container.Close()
+	if b, err := io.ReadAll(in); len(b) != 0 || err != nil {
+		t.Errorf("after the container: %q, %v; want the end of the stream", b, err)
+	}
+
+	client, _, container = attach()
+	client.Close()
+	if !ended(container) {
+		t.Error("the stream of a quiet container outlived its client")
+	}
+}
+
+// TestTCPHandshakeCap: past maxHandshakes connections that send no
+// preamble, one more is closed at once.
+func TestTCPHandshakeCap(t *testing.T) {
+	l := newTCPLab(t)
+	port, _, err := readGateTCP(tcpPath(l.runDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+	var idle []net.Conn
+	t.Cleanup(func() {
+		for _, c := range idle {
+			c.Close()
+		}
+	})
+	for range maxHandshakes {
+		c, err := net.Dial("tcp", addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		idle = append(idle, c)
+	}
+	time.Sleep(200 * time.Millisecond) // all accepted
+	c, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, err := c.Read(make([]byte, 1)); err != io.EOF {
+		t.Errorf("one more connection: %v; want it closed at once", err)
+	}
+}
+
+// TestRelayRefusesASecond: a relay does not take the sockets of one that
+// serves them.
+func TestRelayRefusesASecond(t *testing.T) {
+	l := newTCPLab(t)
+	r := &relayServer{gateFile: tcpPath(l.runDir), host: "127.0.0.1", dir: l.relay, docker: true, wait: time.Second}
+	if err := r.run(context.Background()); err == nil || !strings.Contains(err.Error(), "another relay") {
+		t.Errorf("a second relay: %v", err)
+	}
+	if code, _, err := Ask(filepath.Join(l.relay, "atl.sock"), ControlRequest{Op: OpNote}, nil, io.Discard, io.Discard, 5*time.Second); code != 5 || err != nil {
+		t.Errorf("the first relay after a second tried: %d %v", code, err)
+	}
+}
+
+// TestRelaySpec: the tcp transport gives a task container the relay as its
+// main command, its volume at RelayDir and the relay's sockets in its
+// environment (on Linux, the gate host's name too); the assistant's a
+// tmpfs and no Docker. Unix leaves the command line as it always was.
+func TestRelaySpec(t *testing.T) {
+	base := func() Spec {
+		return Spec{ID: "t-abc123", Image: "img", User: "1000:1001", Env: map[string]string{"HOME": "/home/u"}}
+	}
+	unix := base()
+	Transport{}.Configure(&unix, true)
+	legacy := base()
+	legacy.Env["DOCKER_HOST"] = "unix://" + InSocket
+	if !slices.Equal(unix.RunArgs(), legacy.RunArgs()) || unix.Relay != nil {
+		t.Errorf("unix: %q", unix.RunArgs())
+	}
+
+	tcp := Transport{TCP: true, Listen: DefaultListen, Host: DefaultGateHost}
+	task := base()
+	tcp.Configure(&task, true)
+	args := strings.Join(task.RunArgs(), " ")
+	for _, want := range []string{
+		"--env ATL_CONTROL_SOCK=" + RelayControlSocket, "--env DOCKER_HOST=unix://" + RelaySocket, "--env ATL_GATE_HOST=host.docker.internal",
+		"--mount type=volume,src=atl-t-abc123-relay,dst=" + RelayDir, " img " + InBin + " relay",
+	} {
+		if !strings.Contains(args, want) {
+			t.Errorf("task: %s; want %q", args, want)
+		}
+	}
+	if strings.Contains(args, "sleep") || strings.Contains(args, "--add-host host.docker.internal:host-gateway") != (runtime.GOOS == "linux") {
+		t.Errorf("task: %s", args)
+	}
+	if task.Hash() == unix.Hash() {
+		t.Error("the transport does not change the spec's hash")
+	}
+
+	assistant := base()
+	tcp.Configure(&assistant, false)
+	args = strings.Join(assistant.RunArgs(), " ")
+	if !strings.Contains(args, "--tmpfs "+RelayDir+":mode=0700,uid=1000,gid=1001") || strings.Contains(args, "DOCKER_HOST") ||
+		!strings.Contains(args, "--env ATL_CONTROL_SOCK="+RelayControlSocket) {
+		t.Errorf("assistant: %s", args)
+	}
+
+	// Another gate host: no host-gateway mapping.
+	other := base()
+	Transport{TCP: true, Listen: "172.17.0.1:0", Host: "172.17.0.1"}.Configure(&other, true)
+	if args := strings.Join(other.RunArgs(), " "); strings.Contains(args, "--add-host") || !strings.Contains(args, "ATL_GATE_HOST=172.17.0.1") {
+		t.Errorf("gate host by address: %s", args)
+	}
+}
+
+// TestEnsureRelayVolume: a new container of the tcp transport gets its
+// relay volume first, a tmpfs of the user's labelled as atl's and the
+// task's; one there is kept with the same options, replaced with others,
+// and one that is not atl's is an error and left alone.
+func TestEnsureRelayVolume(t *testing.T) {
+	spec := Spec{ID: "t-abc123", Image: "img", User: "1000:1001"}
+	Transport{TCP: true, Listen: DefaultListen, Host: DefaultGateHost}.Configure(&spec, true)
+	inspect := "volume inspect --format {{json .Labels}} {{json .Options}} atl-t-abc123-relay"
+	create := "volume create --driver local --label atelier.agent=t-abc123 --label atelier.task=t-abc123 " +
+		"--opt device=tmpfs --opt o=mode=0700,uid=1000,gid=1001 --opt type=tmpfs atl-t-abc123-relay"
+	labels := `{"atelier.agent":"t-abc123","atelier.task":"t-abc123"}`
+	opts := `{"device":"tmpfs","o":"mode=0700,uid=1000,gid=1001","type":"tmpfs"}`
+	for _, tc := range []struct {
+		name, out string
+		err       error
+		rm        error
+		want      []string
+		wantErr   string
+	}{
+		{"none", "", errors.New("docker volume: Error response from daemon: get atl-t-abc123-relay: no such volume"), nil, []string{inspect, create}, ""},
+		{"atl's", labels + " " + opts, nil, nil, []string{inspect}, ""},
+		{"another user's", labels + ` {"device":"tmpfs","o":"mode=0700,uid=501,gid=20","type":"tmpfs"}`, nil, nil,
+			[]string{inspect, "volume rm atl-t-abc123-relay", create}, ""},
+		{"another user's, in use", labels + " {}", nil, errors.New("docker volume: Error response from daemon: remove atl-t-abc123-relay: volume is in use - [abc]"),
+			[]string{inspect, "volume rm atl-t-abc123-relay"}, "still in use"},
+		{"not atl's", `{"atelier.task":"t-abc123"} ` + opts, nil, nil, []string{inspect}, "not atl's"},
+	} {
+		s := &script{}
+		s.answer("volume inspect", tc.out, tc.err)
+		s.answer("volume rm", "", tc.rm)
+		err := spec.ensureRelayVolume(context.Background(), s.run)
+		if (err != nil) != (tc.wantErr != "") || err != nil && !strings.Contains(err.Error(), tc.wantErr) {
+			t.Errorf("%s: %v; want %q", tc.name, err, tc.wantErr)
+		}
+		if tc.name == "not atl's" && !errors.Is(err, ErrNotAgent) {
+			t.Errorf("%s: %v; want ErrNotAgent", tc.name, err)
+		}
+		if !slices.Equal(s.calls, tc.want) {
+			t.Errorf("%s: calls\n got %q\nwant %q", tc.name, s.calls, tc.want)
+		}
+	}
+	// No relay volume (unix, the assistant): no call.
+	s := &script{}
+	if err := (Spec{ID: "t-abc123"}).ensureRelayVolume(context.Background(), s.run); err != nil || len(s.calls) != 0 {
+		t.Errorf("unix: %v %q", err, s.calls)
+	}
+}

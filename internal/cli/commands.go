@@ -1001,6 +1001,12 @@ func (c *cli) taskGate(ctx context.Context, p config.Paths, slug string, taskID 
 	}
 	// The task by database id, checked against the slug once: a
 	// request never names a task.
+	// The transport atl that started it read (sandbox.Start): the same
+	// environment.
+	tr, err := sandbox.TransportFromEnv()
+	if err != nil {
+		return err
+	}
 	ts, err := hook.OpenTaskServer(p, taskID, slug)
 	if err != nil {
 		return err
@@ -1014,11 +1020,14 @@ func (c *cli) taskGate(ctx context.Context, p config.Paths, slug string, taskID 
 		Upstream:   sandbox.UpstreamSocket(),
 		Log:        sandbox.NewLogger(),
 		Verbose:    os.Getenv("ATL_GATE_DEBUG") != "",
-		Ident:      sandbox.Ident(taskID, bin, roMounts),
+		Ident:      sandbox.Ident(taskID, bin, roMounts, tr),
 		ROMounts:   roMounts,
 		Reserved:   app.ReservedImages(p, os.Getenv("ATL_SANDBOX_IMAGE"), os.Getenv("ATL_BOX_IMAGE")),
 		Registries: registries(p, workspace.UserEnv(sandbox.RegistriesVar)),
 		Ledger:     ts.RecordLedger, // the images it pulls and runs, its volumes: as the task's
+	}
+	if tr.TCP {
+		g.TCPListen, g.RelayVolume = tr.Listen, sandbox.RelayVolume(id)
 	}
 	ts.SetROMounts(roMounts)
 	// A session ended (its agent exits): what it left running in the
@@ -1113,6 +1122,10 @@ func (c *cli) assistantGate(ctx context.Context, p config.Paths) error {
 	if err != nil {
 		return err
 	}
+	tr, err := sandbox.TransportFromEnv()
+	if err != nil {
+		return err
+	}
 	runDir := p.AssistantRunDir()
 	id := sandbox.AssistantID(dir)
 	g := &sandbox.Gate{
@@ -1121,8 +1134,11 @@ func (c *cli) assistantGate(ctx context.Context, p config.Paths) error {
 		SocketHost: sandbox.SocketPath(runDir),
 		Log:        sandbox.NewLogger(),
 		Verbose:    os.Getenv("ATL_GATE_DEBUG") != "",
-		Ident:      sandbox.AssistantIdent(p.Workspace, bin),
+		Ident:      sandbox.AssistantIdent(p.Workspace, bin, tr),
 		NoDocker:   true,
+	}
+	if tr.TCP {
+		g.TCPListen = tr.Listen // no Docker: no relay volume
 	}
 	ctl := &sandbox.Control{Slug: app.AssistantSession, Atl: bin, Task: hook.NewAssistantServer(p), Log: g.Log, Resolve: resolveAtl,
 		Workspace: p.Workspace}

@@ -34,7 +34,7 @@ func TestMain(m *testing.M) {
 		}
 		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM)
 		defer stop()
-		g := &Gate{ID: testID, Root: os.Getenv("GATE_ROOT"), Upstream: "/nonexistent", Ident: Ident(id, os.Args[0], roMounts), ROMounts: roMounts}
+		g := &Gate{ID: testID, Root: os.Getenv("GATE_ROOT"), Upstream: "/nonexistent", Ident: Ident(id, os.Args[0], roMounts, Transport{}), ROMounts: roMounts}
 		if err := Serve(ctx, g, &Control{Slug: "t1", TaskID: id, Atl: "/bin/false"}, os.Getenv("GATE_RUN_DIR")); err != nil {
 			os.Exit(1)
 		}
@@ -100,8 +100,8 @@ func TestStartReplacesStaleGate(t *testing.T) {
 		}
 	}
 	ident1, pid1 := readIdent(t, runDir)
-	if ident1 != Ident(1, bin, nil) || pid1 == "" {
-		t.Fatalf("ident %q pid %q, want %q", ident1, pid1, Ident(1, bin, nil))
+	if ident1 != Ident(1, bin, nil, Transport{}) || pid1 == "" {
+		t.Fatalf("ident %q pid %q, want %q", ident1, pid1, Ident(1, bin, nil, Transport{}))
 	}
 	// Same task, same binary: kept.
 	if err := Start(bin, "t1", 1, runDir, logPath, nil); err != nil {
@@ -115,7 +115,7 @@ func TestStartReplacesStaleGate(t *testing.T) {
 		t.Fatal(err)
 	}
 	ident2, pid2 := readIdent(t, runDir)
-	if ident2 != Ident(2, bin, nil) || pid2 == pid1 || !Alive(runDir) {
+	if ident2 != Ident(2, bin, nil, Transport{}) || pid2 == pid1 || !Alive(runDir) {
 		t.Errorf("after another task id: ident %q pid %s (was %s), alive %v", ident2, pid2, pid1, Alive(runDir))
 	}
 	// A new atl binary: replaced.
@@ -127,7 +127,7 @@ func TestStartReplacesStaleGate(t *testing.T) {
 		t.Fatal(err)
 	}
 	ident3, pid3 := readIdent(t, runDir)
-	if ident3 != Ident(2, bin, nil) || ident3 == ident2 || pid3 == pid2 || !Alive(runDir) {
+	if ident3 != Ident(2, bin, nil, Transport{}) || ident3 == ident2 || pid3 == pid2 || !Alive(runDir) {
 		t.Errorf("after a new binary: ident %q pid %s (was %q, %s)", ident3, pid3, ident2, pid2)
 	}
 	// Read-only mounts listed: replaced, and the new gate has them (its
@@ -147,7 +147,7 @@ func TestStartReplacesStaleGate(t *testing.T) {
 			t.Fatal(err)
 		}
 		ident, now := readIdent(t, runDir)
-		if ident != Ident(2, bin, step.mounts) || (now != pid) != step.replace || !Alive(runDir) {
+		if ident != Ident(2, bin, step.mounts, Transport{}) || (now != pid) != step.replace || !Alive(runDir) {
 			t.Errorf("step %d, mounts %q: ident %q pid %s (was %s), want replaced %v", i, step.mounts, ident, now, pid, step.replace)
 		}
 		pidNow, _ := strconv.Atoi(now)
@@ -165,8 +165,17 @@ func TestStartReplacesStaleGate(t *testing.T) {
 		}
 		pid = now
 	}
-	if Ident(2, bin, []string{"/a", "/b"}) == Ident(2, bin, []string{"/a/b"}) || Ident(2, bin, nil) != Ident(2, bin, []string{}) {
+	if Ident(2, bin, []string{"/a", "/b"}, Transport{}) == Ident(2, bin, []string{"/a/b"}, Transport{}) ||
+		Ident(2, bin, nil, Transport{}) != Ident(2, bin, []string{}, Transport{}) {
 		t.Error("Ident does not tell the lists apart")
+	}
+	// The unix transport adds nothing (an upgrade replaces no gate); tcp
+	// adds where it listens.
+	tcp := func(listen string) Transport { return Transport{TCP: true, Listen: listen, Host: DefaultGateHost} }
+	if unix := Ident(2, bin, nil, Transport{}); strings.Contains(unix, "unix") || strings.Contains(unix, "tcp") ||
+		unix == Ident(2, bin, nil, tcp("127.0.0.1:0")) || Ident(2, bin, nil, tcp("127.0.0.1:0")) == Ident(2, bin, nil, tcp("127.0.0.1:7000")) ||
+		AssistantIdent("/w", bin, Transport{}) == AssistantIdent("/w", bin, tcp("127.0.0.1:0")) {
+		t.Error("Ident does not tell the transports apart")
 	}
 	// StopAndWait returns once the gate has stopped serving.
 	if err := StopAndWait(runDir, 15*time.Second); err != nil {

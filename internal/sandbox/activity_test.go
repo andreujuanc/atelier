@@ -36,6 +36,8 @@ func TestParseActivity(t *testing.T) {
 		"56\t1\t\tpython3 -m http.server --name atl-activity",      // an orphan naming the probe
 		"57\t1\t\tnode watch.js " + InBin + " statusline",          // ... or atl's status line
 		"58\t1\t\t" + InBin + " hook Stop",                         // atl's hook, exec'd by its shell
+		"59\t1\t\t" + printed(InBin, "relay"),                      // the main command of the tcp transport
+		"66\t1\t\t" + printed(InBin, "relay", "-x"),                // not it
 		"60\t0\t4\tclaude",                                         // another session
 		"61\t60\t4\tsh -c sleep 100",
 		"62\t60\t4\t/bin/sh -c '" + InBin + "' hook PostToolUse", // atl's hook, as gen.HookCommand writes it
@@ -58,6 +60,7 @@ func TestParseActivity(t *testing.T) {
 		{PID: 57, Command: "node watch.js " + InBin + " statusline"},
 		{PID: 61, Session: 4, Command: "sh -c sleep 100"},
 		{PID: 65, Session: 4, Command: "/bin/sh -c '" + InBin + "' hook PostToolUse; make"},
+		{PID: 66, Command: InBin + " relay -x"},
 	}
 	got, roots := ParseActivity(out)
 	if !reflect.DeepEqual(got, want) {
