@@ -176,7 +176,8 @@ func (c *Control) writeTimeout() time.Duration {
 // (each copy is a paste buffer there too).
 const MaxCopy = 1 << 20
 
-// copyTimeout bounds putting one copy in the clipboard (two tmux commands).
+// copyTimeout bounds putting one copy in the clipboard (two tmux commands,
+// and pbcopy on macOS).
 const copyTimeout = 10 * time.Second
 
 // bodyTimeout bounds reading a request's body.

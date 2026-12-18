@@ -5,13 +5,15 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
-// TestUseConfig: for a server of atl's own UseConfig writes ServerConfig
-// with the user's file sourced last (rewriting a file that differs,
+// TestUseConfig: for a server of atl's own UseConfig writes this system's
+// config with the user's file sourced last (rewriting a file that differs,
 // leaving an equal one alone) and passes it with -f; for tmux's default
 // server, or none named, it does nothing.
 func TestUseConfig(t *testing.T) {
@@ -45,7 +47,7 @@ func TestUseConfig(t *testing.T) {
 		t.Errorf("%s: %v %v, want 0700", filepath.Dir(path), fi.Mode(), err)
 	}
 	b, err := os.ReadFile(path)
-	if err != nil || string(b) != ServerConfigWith(user) || !strings.HasPrefix(string(b), ServerConfig) ||
+	if err != nil || string(b) != ServerConfigWith(user) || !strings.HasPrefix(string(b), ServerConfigWith("")) ||
 		!strings.HasSuffix(string(b), "\nsource-file -q '"+user+"'\n") {
 		t.Fatalf("%s = %q, %v", path, b, err)
 	}
@@ -68,11 +70,11 @@ func TestUseConfig(t *testing.T) {
 	if b, _ := os.ReadFile(path); string(b) != ServerConfigWith(user) {
 		t.Errorf("a changed config was not rewritten: %q", b)
 	}
-	// No user file (no workspace): ServerConfig alone.
+	// No user file (no workspace): no source-file.
 	if err := (&Client{Socket: "atl-alpha"}).UseConfig(path, ""); err != nil {
 		t.Fatal(err)
 	}
-	if b, _ := os.ReadFile(path); string(b) != ServerConfig {
+	if b, _ := os.ReadFile(path); string(b) != ServerConfigWith("") || strings.Contains(string(b), "source-file") {
 		t.Errorf("without a user file: %q", b)
 	}
 
@@ -98,6 +100,103 @@ func TestSourcePath(t *testing.T) {
 	}
 }
 
+// TestServerConfigFor: macOS's config pipes copies to pbcopy (before the
+// user's file, which can change that); other systems' does not set
+// copy-command; all start with the same settings.
+func TestServerConfigFor(t *testing.T) {
+	const user = "/ws/tmux.conf"
+	const line = "\nset -s copy-command 'LANG=en_US.UTF-8 /usr/bin/pbcopy'\n"
+	mac := ServerConfigFor("darwin", user)
+	if !strings.HasPrefix(mac, baseConfig) || !strings.Contains(mac, line) ||
+		strings.Index(mac, line) > strings.Index(mac, "source-file") ||
+		!strings.HasSuffix(mac, "\nsource-file -q '"+user+"'\n") {
+		t.Errorf("darwin:\n%s", mac)
+	}
+	if got := ServerConfigFor("darwin", ""); !strings.Contains(got, line) || strings.Contains(got, "source-file") {
+		t.Errorf("darwin without a user file:\n%s", got)
+	}
+	for _, goos := range []string{"linux", "freebsd", "windows"} {
+		want := baseConfig + "# Yours, if it exists (not rewritten by atl):\nsource-file -q '" + user + "'\n"
+		if got := ServerConfigFor(goos, user); got != want {
+			t.Errorf("%s:\n%s", goos, got)
+		}
+		if got := ServerConfigFor(goos, ""); got != baseConfig {
+			t.Errorf("%s without a user file:\n%s", goos, got)
+		}
+	}
+	if ServerConfigWith(user) != ServerConfigFor(runtime.GOOS, user) {
+		t.Error("ServerConfigWith is not this system's config")
+	}
+}
+
+// TestCopyCommand: with macOS's copy-command (pbcopy replaced by a fake
+// one), what tmux's default mouse binding runs at the end of a selection
+// (copy-pipe-and-cancel, no command) pipes the selection to it, in UTF-8
+// with LANG naming that, and still sets the paste buffer.
+func TestCopyCommand(t *testing.T) {
+	c := freshClient(t)
+	ctx := context.Background()
+	t.Setenv("LANG", "C")
+	clip := fakeClipboard(t, "")
+	conf := ServerConfigFor("darwin", "")
+	if !strings.Contains(conf, pbcopy) {
+		t.Fatalf("no %s in:\n%s", pbcopy, conf)
+	}
+	c.config = filepath.Join(t.TempDir(), "tmux.conf")
+	if err := os.WriteFile(c.config, []byte(strings.Replace(conf, pbcopy, clip.tool, 1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	const text = "héllo wörld"
+	if _, err := c.NewWindow(ctx, WindowSpec{Session: "s", Argv: []string{"sh", "-c", "printf '%s\\n' '" + text + "'; exec sleep 60"}}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := c.run(ctx, "show-options", "-sv", "copy-command"); err != nil || got != "LANG=en_US.UTF-8 "+clip.tool {
+		t.Fatalf("copy-command = %q, %v", got, err)
+	}
+	for _, table := range []string{"copy-mode", "copy-mode-vi"} {
+		got, err := c.run(ctx, "list-keys", "-T", table, "MouseDragEnd1Pane")
+		if err != nil || !strings.HasSuffix(got, "send-keys -X copy-pipe-and-cancel") {
+			t.Errorf("%s MouseDragEnd1Pane: %q (%v), want copy-pipe-and-cancel with no command", table, got, err)
+		}
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		out, err := c.run(ctx, "capture-pane", "-p", "-t", "=s:")
+		if err == nil && strings.Contains(out, text) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("pane: %q, %v", out, err)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if _, err := c.runCmds(ctx, "",
+		[]string{"copy-mode", "-t", "=s:"},
+		[]string{"send-keys", "-t", "=s:", "-X", "top-line"},
+		[]string{"send-keys", "-t", "=s:", "-X", "start-of-line"},
+		[]string{"send-keys", "-t", "=s:", "-X", "begin-selection"},
+		[]string{"send-keys", "-t", "=s:", "-X", "end-of-line"},
+		[]string{"send-keys", "-t", "=s:", "-X", "copy-pipe-and-cancel"}); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		b, err := os.ReadFile(clip.out)
+		if err == nil && strings.TrimRight(string(b), "\n") == text {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("copy-command got %q, %v; want %q", b, err, text)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if b, err := os.ReadFile(clip.env); err != nil || !strings.Contains("\n"+string(b), "\nLANG=en_US.UTF-8\n") {
+		t.Errorf("copy-command's environment: %q, %v", b, err)
+	}
+	if out, err := c.run(ctx, "show-buffer"); err != nil || out != text {
+		t.Errorf("paste buffer = %q, %v", out, err)
+	}
+}
+
 func socketArgs(sock string) []string {
 	if sock == "" {
 		return nil
@@ -106,7 +205,7 @@ func socketArgs(sock string) []string {
 }
 
 // TestServerConfigTakesEffect: a server a Client with UseConfig starts
-// (new-session, through NewWindow) has ServerConfig's settings, and says it was
+// (new-session, through NewWindow) has the config's settings, and says it was
 // started with the file. Without the user's file it starts all the same;
 // with it (in a directory whose name needs quoting) its settings apply.
 func TestServerConfigTakesEffect(t *testing.T) {

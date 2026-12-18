@@ -466,6 +466,7 @@ sends the text to the gate, which puts it in a tmux buffer and your terminal's c
 
 - Needs a terminal that accepts OSC 52 and that tmux knows does (`xterm*` by default; add
   others to `terminal-features`).
+- On macOS the gate also puts it in the clipboard with `pbcopy`, so Terminal.app (no OSC 52) works.
 - Nothing is copied when no terminal is attached to the task's tmux session.
 - At most 1 MiB per copy. `wl-copy --primary` copies nothing.
 - Write-only: `wl-paste` is refused; pasting an image into a sandboxed Claude does not work

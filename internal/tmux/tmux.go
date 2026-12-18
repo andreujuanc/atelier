@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -52,13 +53,13 @@ type Client struct {
 	config string
 }
 
-// ServerConfig is the tmux configuration atl starts a server of its own
-// with (see UseConfig, which adds the user's file, ServerConfigWith): tmux
-// out of the way: no status bar, mouse scrolling, Ctrl-q detaches (back to
-// atl), and a terminal with 256 colours and RGB. The copy relay (Copy)
-// needs nothing here: load-buffer -w sends OSC 52 whatever set-clipboard
-// says (checked with tmux 3.5a).
-const ServerConfig = `# Written by atl: tmux reads this file when atl starts this workspace's
+// baseConfig is the tmux configuration atl starts a server of its own with
+// on every system (see ServerConfigFor): tmux out of the way: no status
+// bar, mouse scrolling, Ctrl-q detaches (back to atl), and a terminal with
+// 256 colours and RGB. The copy relay (Copy) needs nothing here:
+// load-buffer -w sends OSC 52 whatever set-clipboard says (checked with
+// tmux 3.5a).
+const baseConfig = `# Written by atl: tmux reads this file when atl starts this workspace's
 # tmux server. atl rewrites it when it differs; changes here do not last.
 set -g status off
 set -g mouse on
@@ -68,16 +69,64 @@ set -g default-terminal "tmux-256color"
 set -as terminal-features ",*:RGB"
 `
 
-// ServerConfigWith is ServerConfig followed by `source-file -q user`: the
-// user's own settings for atl's server (the workspace's tmux.conf), read
-// last, so they win; -q: a missing file is no error (checked with tmux
-// 3.5a). With user "" it is ServerConfig.
-func ServerConfigWith(user string) string {
-	if user == "" {
-		return ServerConfig
+// ServerConfigFor is the configuration atl starts a server of its own with
+// (see UseConfig) on the system goos (a GOOS value): baseConfig, then, on
+// macOS, copy-command, then `source-file -q user`: the user's own settings
+// for atl's server (the workspace's tmux.conf), read last, so they win;
+// -q: a missing file is no error (checked with tmux 3.5a). With user ""
+// there is no source-file.
+//
+// copy-command, on macOS only, pipes copies to pbcopy (clipboardTool):
+// Terminal.app ignores OSC 52, so a selection copied in tmux reached no
+// clipboard there. tmux ≥ 3.2 (what atl needs) runs copy-command (with
+// /bin/sh -c) for copy-pipe and its friends given no command, which is
+// what its default copy bindings are: copy-pipe-and-cancel for
+// MouseDragEnd1Pane, the double and triple clicks, M-w, C-w and Enter, in
+// copy-mode and copy-mode-vi (checked with tmux 3.5a). They still set the
+// paste buffer and send OSC 52 (set-clipboard), so a terminal that takes
+// OSC 52 (iTerm2, kitty, ...) gets the same text twice: harmless.
+func ServerConfigFor(goos, user string) string {
+	conf := baseConfig
+	if tool := clipboardTool(goos); tool != "" {
+		conf += "# Copies go to the clipboard through pbcopy too: Terminal.app ignores OSC 52.\n" +
+			"set -s copy-command '" + clipboardLang + " " + tool + "'\n"
 	}
-	return ServerConfig + "# Yours, if it exists (not rewritten by atl):\nsource-file -q " + sourcePath(user) + "\n"
+	if user != "" {
+		conf += "# Yours, if it exists (not rewritten by atl):\nsource-file -q " + sourcePath(user) + "\n"
+	}
+	return conf
 }
+
+// ServerConfigWith is ServerConfigFor this system (runtime.GOOS).
+func ServerConfigWith(user string) string { return ServerConfigFor(runtime.GOOS, user) }
+
+// pbcopy is macOS's clipboard tool, by its absolute path: it is always
+// there, and neither the PATH of atl's tmux server (whatever the shell
+// that started it had) nor the gate's picks another.
+const pbcopy = "/usr/bin/pbcopy"
+
+// clipboardLang is the environment pbcopy runs with: it takes the encoding
+// of its input from LANG, and reads the bytes as Mac Roman (é as "√©")
+// when LANG names none, as in a process started with LANG unset. What it
+// gets (tmux's copies, Claude Code's) is UTF-8.
+const clipboardLang = "LANG=en_US.UTF-8"
+
+// clipboardTool is the program that puts its standard input in the
+// system clipboard on goos, for terminals that ignore OSC 52: pbcopy on
+// macOS, none ("") elsewhere.
+func clipboardTool(goos string) string {
+	if goos == "darwin" {
+		return pbcopy
+	}
+	return ""
+}
+
+// hostClipboard is clipboardTool on this system: Copy pipes to it too. A
+// variable so that tests can put a fake one there.
+var hostClipboard = clipboardTool(runtime.GOOS)
+
+// hostClipboardTimeout bounds one run of hostClipboard.
+const hostClipboardTimeout = 5 * time.Second
 
 // sourcePath quotes path, a file name, for source-file in a tmux config:
 // source-file expands glob patterns (glob(3)), so *, ?, [ and \ are
@@ -744,12 +793,15 @@ var ErrNoClient = errors.New("no terminal is attached to the session")
 // supports it (its terminfo's Ms, or the clipboard terminal feature; tmux
 // gives xterm* that by default), whatever set-clipboard says (tmux 3.5a
 // sends it with set-clipboard off too, checked). This is what
-// Claude Code does itself when it runs in tmux. Without an attached
-// terminal it returns ErrNoClient (wrapped) and copies nothing: whoever
-// copies does so where the user is looking.
+// Claude Code does itself when it runs in tmux. On macOS it also pipes the
+// text to pbcopy (hostClipboard): Terminal.app ignores OSC 52. pbcopy
+// needs the user's login (GUI) session, which a gate started from atl in
+// the user's terminal is in. Without an attached terminal it returns
+// ErrNoClient (wrapped) and copies nothing: whoever copies does so where
+// the user is looking.
 //
-// The text reaches tmux on its standard input, never on a command line, and
-// is in no error.
+// The text reaches tmux and pbcopy on their standard input, never on a
+// command line, and is in no error.
 func (c *Client) Copy(ctx context.Context, session string, text []byte) error {
 	if len(text) == 0 {
 		return errors.New("tmux: copy: nothing to copy")
@@ -774,8 +826,37 @@ func (c *Client) Copy(ctx context.Context, session string, text []byte) error {
 	if client == "" {
 		return fmt.Errorf("tmux: copy: session %s: %w", session, ErrNoClient)
 	}
+	var errs []error
 	if _, err := c.runIn(ctx, string(text), "load-buffer", "-w", "-t", client, "-"); err != nil {
-		return fmt.Errorf("tmux: copy to the terminal of session %s: %w", session, err)
+		errs = append(errs, fmt.Errorf("tmux: copy to the terminal of session %s: %w", session, err))
+	}
+	if hostClipboard != "" {
+		if err := copyToHost(ctx, hostClipboard, text); err != nil {
+			errs = append(errs, fmt.Errorf("tmux: copy to the clipboard (%s): %w", filepath.Base(hostClipboard), err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// copyToHost runs tool (hostClipboard) with text on its standard input,
+// for at most hostClipboardTimeout. An error carries its trimmed stderr.
+func copyToHost(ctx context.Context, tool string, text []byte) error {
+	ctx, cancel := context.WithTimeout(ctx, hostClipboardTimeout)
+	defer cancel()
+	var stderr bytes.Buffer
+	cmd := exec.CommandContext(ctx, tool)
+	cmd.Env = append(os.Environ(), clipboardLang) // the last LANG wins
+	cmd.Stdin = bytes.NewReader(text)
+	cmd.Stderr = &stderr
+	cmd.WaitDelay = time.Second
+	if err := cmd.Run(); err != nil {
+		if cerr := ctx.Err(); cerr != nil {
+			err = cerr
+		}
+		if msg := strings.TrimSpace(stderr.String()); msg != "" {
+			return fmt.Errorf("%w: %s", err, msg)
+		}
+		return err
 	}
 	return nil
 }

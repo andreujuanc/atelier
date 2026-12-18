@@ -415,7 +415,7 @@ All workspaces share one Docker daemon, the host's ports and possibly canonical 
   a switch. `RunContext` returns `tui.ErrSwitchWorkspace` after the usual shutdown; the
   CLI then re-executes. The workspace's name is drawn in the task TUI's top bar (it was
   at the right end of the status line before the top bar existed).
-- W4, tmux config: `tmux.ServerConfig` (the box's `/etc/tmux.conf` settings, under a
+- W4, tmux config: `tmux.ServerConfigWith` (the box's `/etc/tmux.conf` settings, under a
   comment saying atl rewrites the file) is written by `Client.UseConfig(path, user)` to
   `Paths.TmuxConf()` (`<StateDir>/tmux.conf`) when the file's content differs
   (`atomicfile.Write`, parent dir created), and then passed with `-f` on every command of
@@ -436,6 +436,11 @@ All workspaces share one Docker daemon, the host's ports and possibly canonical 
 - The copy relay needs nothing in the config: `load-buffer -w` sent OSC 52 to an attached
   `xterm-256color` client with `set-clipboard` external (the default) and also with it
   off (tmux 3.5a).
+- macOS (Terminal.app ignores OSC 52): `tmux.ServerConfigFor("darwin", …)` adds `set -s
+  copy-command 'LANG=en_US.UTF-8 /usr/bin/pbcopy'` (before the user's file), which tmux's
+  default copy bindings (`copy-pipe-and-cancel`, no command) pipe to; `Client.Copy` also
+  runs `/usr/bin/pbcopy` (text on stdin, 5 s bound) after `load-buffer -w`. OSC 52 is
+  kept, so a terminal that takes it gets the same text twice.
 - Doctor's `tmux server` check: for tmux's default server, a pass saying it runs with the
   user's config; otherwise `#{config_files}` of the running server (which lists every
   `-f` file, existing or not, joined with commas unquoted: `tmux.ConfigListed` takes the

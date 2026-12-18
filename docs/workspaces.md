@@ -84,7 +84,8 @@ tmux -L atl-<name> attach -t atl-<slug>
 
 atl starts that server with `<workspace>/state/tmux.conf`, which it regenerates (edits there
 are lost): no status bar, mouse on, `escape-time 10`, **Ctrl-q** detaches, `tmux-256color`
-with RGB. It ends with `source-file -q <workspace>/tmux.conf`: put your settings there (e.g.
+with RGB; on macOS also `copy-command` `pbcopy`, so a mouse selection reaches the clipboard
+in terminals without OSC 52 (Terminal.app). It ends with `source-file -q <workspace>/tmux.conf`: put your settings there (e.g.
 `source-file ~/.tmux.conf`), but keep Ctrl-q free. Neither `/etc/tmux.conf` nor
 `~/.tmux.conf` is read otherwise.
 
