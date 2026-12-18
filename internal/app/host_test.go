@@ -26,6 +26,7 @@ func anyBin(string) error { return nil }
 // is asked for its version only) with an atl binary a task container
 // cannot run; the error is one line that says how to build one.
 func TestSandboxRefusesDynamicAtl(t *testing.T) {
+	setCompanion(t, false) // a Linux host: containers run atl itself
 	e, fd := sandboxEnv(t)
 	e.app.CheckBin = nil // the real check: AtlBin is a shell script
 	e.task(t, "boxed", model.StatusActive, true)
@@ -59,8 +60,7 @@ func TestSandboxRefusesDynamicAtl(t *testing.T) {
 // the Docker daemon's architecture, and what the run dir gets; a refusal
 // says how to get one.
 func TestSandboxCompanion(t *testing.T) {
-	defer func(c bool) { sandbox.Companion = c }(sandbox.Companion)
-	sandbox.Companion = true
+	setCompanion(t, true)
 	e, fd := sandboxEnv(t)
 	ctx := context.Background()
 	task := e.task(t, "boxed", model.StatusActive, true)
@@ -99,6 +99,7 @@ func TestSandboxCompanion(t *testing.T) {
 }
 
 func TestDoctorAtlBinary(t *testing.T) {
+	setCompanion(t, false) // a Linux host: containers run atl itself
 	e := newEnv(t)
 	check := func() Check {
 		for _, c := range e.app.checkSandboxFor(t) {
@@ -317,4 +318,12 @@ func TestDoctorGateTransport(t *testing.T) {
 	if c := a.checkGateTransport(ctx, tcp("172.17.0.1:0")); len(c) != 1 || c[0].Level() != "warn" || !strings.Contains(c[0].Detail, "down") {
 		t.Errorf("docker down: %+v", c)
 	}
+}
+
+// setCompanion sets sandbox.Companion, which follows the OS the tests run
+// on, to the host a test is about, for the test.
+func setCompanion(t *testing.T, c bool) {
+	old := sandbox.Companion
+	sandbox.Companion = c
+	t.Cleanup(func() { sandbox.Companion = old })
 }

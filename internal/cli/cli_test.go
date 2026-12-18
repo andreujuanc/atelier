@@ -70,7 +70,13 @@ func git(t *testing.T, dir string, args ...string) {
 // (bare origin with default branch main, canonical clone in $ATL_REPOS).
 func setup(t *testing.T) string {
 	t.Helper()
-	root := t.TempDir()
+	// Short, not t.TempDir: a workspace's gate socket path must fit in
+	// macOS's 103 bytes (sandbox.MaxSocketPath), or atl refuses it.
+	root, err := os.MkdirTemp("", "cli")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(root) })
 	sock := fmt.Sprintf("atlcli-%d", os.Getpid())
 	t.Cleanup(func() { _ = exec.Command("tmux", "-L", sock, "kill-server").Run() })
 	for k, v := range map[string]string{
@@ -392,8 +398,12 @@ func TestSandboxMountsSetting(t *testing.T) {
 			t.Errorf("doctor with %q: %d\n%s", v, code, out)
 		}
 	}
-	// ~ is the home dir (root here; host is next to it).
-	t.Setenv("ATL_SANDBOX_MOUNTS", "~/../"+filepath.Base(host)+"/npmrc:")
+	// ~ is the home dir (root here).
+	rel, err := filepath.Rel(root, file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ATL_SANDBOX_MOUNTS", "~/"+rel+":")
 	if code, _, errs := atl(t, "ls"); code != 0 {
 		t.Errorf("ls with a good list: %d %q", code, errs)
 	}
