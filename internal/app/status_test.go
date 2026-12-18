@@ -441,3 +441,46 @@ func TestDoctorDockerLeftovers(t *testing.T) {
 		t.Fatalf("none: %+v", c)
 	}
 }
+
+// TestDoctorRelays: with the tcp transport a task container gets a relay
+// of this atl's version of the gate's protocol; doctor names a container
+// whose relay is of another version, or from before containers named it,
+// and how it is replaced. A session start with none running replaces it.
+func TestDoctorRelays(t *testing.T) {
+	e, fd := sandboxEnv(t)
+	ctx := context.Background()
+	e.app.Sandbox.Transport = sandbox.Transport{TCP: true, Listen: sandbox.DefaultListen, Host: sandbox.DefaultGateHost}
+	e.app.Docker = func(ctx context.Context, args ...string) (string, error) {
+		if len(args) > 1 && args[0] == "volume" && args[1] == "inspect" { // the relay volume, made anew
+			return "", fmt.Errorf("Error response from daemon: get %s: no such volume", args[len(args)-1])
+		}
+		return fd.run(ctx, args...)
+	}
+	task := e.task(t, "boxed", model.StatusActive, true)
+	if _, err := e.app.ensureSandbox(ctx, task); err != nil {
+		t.Fatal(err)
+	}
+	if c := e.app.checkRelays(ctx); c.Warn || fd.relay != sandbox.GateProtocol {
+		t.Errorf("a new container: relay %q, %+v", fd.relay, c)
+	}
+	for relay, want := range map[string]string{"2": "boxed (version 2)", "": "boxed (version unknown"} {
+		fd.relay = relay
+		c := e.app.checkRelays(ctx)
+		if !c.Warn || !strings.HasPrefix(c.Detail, want) || !strings.Contains(c.Detail, "next session start") ||
+			!strings.Contains(c.Detail, "restart <task>") {
+			t.Errorf("relay %q: %+v", relay, c)
+		}
+	}
+
+	// Made by an atl of another version: another spec, replaced.
+	fd.label, fd.relay = "of-version-2", "2"
+	if _, err := e.app.ensureSandbox(ctx, task); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(fd.find("rm")); n != 1 || fd.relay != sandbox.GateProtocol {
+		t.Errorf("not replaced: %d docker rm, relay %q", n, fd.relay)
+	}
+	if c := e.app.checkRelays(ctx); c.Warn {
+		t.Errorf("replaced: %+v", c)
+	}
+}

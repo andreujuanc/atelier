@@ -370,10 +370,11 @@ How task containers (and the assistant's) reach their gate, `ATL_GATE_TRANSPORT`
     in it, or now by `atl restart <task>` (its sessions are resumed; see
     [Lifecycle](#lifecycle)). The assistant's is replaced when the assistant starts with its
     window closed. A gate refuses a relay of a version it does not speak, and its log says
-    so; Docker and atl in that container fail. Rule for a change to the protocol: a new
-    version, and the gate keeps serving relays of the version before, so that a container
-    kept for its live sessions works on until it is replaced. Version 3 is the first
-    released; no earlier one is served.
+    so; Docker and atl in that container fail. `atl doctor` names each container whose relay
+    is of another version (or from before the label). Rule for a change to the protocol: a
+    new version, and the gate keeps serving relays of the version before, so that a
+    container kept for its live sessions works on until it is replaced. Version 3 is the
+    first released; no earlier one is served.
   - The task container's `/run/atl-relay` is a tmpfs volume of its user, `atl-<slug>-<hash>-relay`,
     which atl makes before the container, with the task's Docker tag: it goes with the task's
     other volumes (backlog, close, `atl res free --volumes`), and is made again for the next
@@ -396,7 +397,8 @@ How task containers (and the assistant's) reach their gate, `ATL_GATE_TRANSPORT`
   another transport or `ATL_GATE_HOST` makes task containers stale, as any change to their
   environment does ([Lifecycle](#lifecycle)).
 - `atl doctor` shows the tcp transport (nothing for unix on Linux; unix on a Mac fails), and
-  warns of a gate on the loopback on Linux and of a daemon older than Docker Engine 26.
+  warns of a gate on the loopback on Linux, of a daemon older than Docker Engine 26 and of
+  containers whose relay speaks another version of the protocol than this atl.
 
 ## Claude Code login: the token
 

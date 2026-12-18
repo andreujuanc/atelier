@@ -180,6 +180,9 @@ func (a *App) checkSandbox(ctx context.Context) []Check {
 			checks = append(checks, pass(dockerCheck, ver+" via "+sandbox.UpstreamSocket()))
 		}
 		checks = append(checks, a.checkGateTransport(ctx, sb.Transport)...)
+		if ws && sb.Transport.TCP {
+			checks = append(checks, a.checkRelays(ctx))
+		}
 		if ws {
 			checks = append(checks, a.checkDockerLeftovers(ctx), a.checkTaskImage(ctx))
 		}
@@ -260,6 +263,55 @@ func (a *App) checkGateTransport(ctx context.Context, t sandbox.Transport) []Che
 			"(API "+sandbox.SubpathAPI+"), this daemon's API is "+strings.TrimSpace(api))}
 	}
 	return []Check{pass(name, detail)}
+}
+
+// checkRelays names, with the tcp transport, the open tasks and the
+// assistant whose container runs the relay of another atl than this one:
+// it speaks another version of the gate's protocol (sandbox.GateProtocol),
+// or is from before atl labelled containers with it. A gate of this atl
+// may refuse that relay, and Docker and atl in the container fail then.
+// Such a container is stale: replaced at the next session start while
+// none runs in it (sandbox.Ensure), or now by atl restart.
+func (a *App) checkRelays(ctx context.Context) Check {
+	const name = "task relays"
+	st, err := store.OpenReadOnly(a.Paths.DB, readOnlyBusy)
+	if err != nil {
+		return warn(name, fmt.Sprintf("cannot read this workspace's tasks: %v", err))
+	}
+	defer st.Close()
+	tasks, err := st.ListTasks(ctx, model.StatusBacklog, model.StatusActive, model.StatusReview)
+	if err != nil {
+		return warn(name, fmt.Sprintf("cannot read this workspace's tasks: %v", err))
+	}
+	ids := []string{a.assistantID()}
+	names := map[string]string{a.assistantID(): "the assistant"}
+	for i := range tasks {
+		id := a.sandboxID(&tasks[i])
+		ids = append(ids, id)
+		names[id] = tasks[i].Slug
+	}
+	found, _, err := sandbox.Agents(ctx, a.docker(), ids)
+	if err != nil {
+		return warn(name, fmt.Sprintf("cannot list the task containers: %s", cleanLine(err.Error())))
+	}
+	var old []string
+	for _, id := range ids {
+		c, ok := found[id]
+		switch {
+		case !ok || c.Relay == sandbox.GateProtocol:
+		case c.Relay == "":
+			old = append(old, names[id]+" (version unknown: made before atl labelled it)")
+		default:
+			old = append(old, names[id]+" (version "+c.Relay+")")
+		}
+	}
+	if len(old) == 0 {
+		return pass(name, "every task container's relay speaks this atl's version of the gate's protocol ("+sandbox.GateProtocol+")")
+	}
+	return warn(name, strings.Join(old, ", ")+": the container's relay is of another atl than this one, which speaks version "+sandbox.GateProtocol+
+		" of the gate's protocol: its gate may refuse that relay, and Docker and atl in the container fail. A task's container is replaced "+
+		"at its next session start while no session runs in it, or now (its sessions resumed) by `"+a.AtlCommand()+" restart <task>`; "+
+		"the assistant's when it starts with its window closed")
 }
 
 const mountsCheck = "sandbox mounts"

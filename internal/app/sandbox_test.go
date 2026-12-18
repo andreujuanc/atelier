@@ -285,6 +285,7 @@ type fakeDocker struct {
 	label   string          // atelier.spec of the existing container; "" → none exists
 	agent   string          // its atelier.agent (set by docker run)
 	task    string          // its atelier.task: a task's container that has the name; "" → atl's own
+	relay   string          // its atelier.relay (set by docker run); "" → none
 	missing map[string]bool // images not on the daemon, which docker run cannot pull either
 	down    bool            // the daemon cannot be reached
 	ps      string          // what the activity probe prints (sandbox.ActivityArgs)
@@ -342,6 +343,9 @@ func (f *fakeDocker) run(_ context.Context, args ...string) (string, error) {
 		if f.task != "" {
 			labels["atelier.task"] = f.task
 		}
+		if f.relay != "" {
+			labels["atelier.relay"] = f.relay
+		}
 		b, _ := json.Marshal(labels)
 		image := "sha256:0123"
 		if f.oldImage {
@@ -373,7 +377,11 @@ func (f *fakeDocker) run(_ context.Context, args ...string) (string, error) {
 			return "", errors.New("docker run: Unable to find image '" + image + ":latest' locally\n" +
 				"docker: Error response from daemon: pull access denied for " + image + ", repository does not exist")
 		}
+		f.relay = ""
 		for i, a := range args {
+			if a == "--label" && strings.HasPrefix(args[i+1], "atelier.relay=") {
+				f.relay = strings.TrimPrefix(args[i+1], "atelier.relay=")
+			}
 			if a == "--label" && strings.HasPrefix(args[i+1], "atelier.spec=") {
 				f.label = strings.TrimPrefix(args[i+1], "atelier.spec=")
 			}
