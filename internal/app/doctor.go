@@ -149,9 +149,14 @@ func (a *App) checkSandbox(ctx context.Context) []Check {
 		checks = append(checks, fail("docker", err.Error()))
 	} else {
 		if host := a.dockerEndpoint(ctx); host != "" {
+			upstream := "(the unix socket $DOCKER_HOST or else the current docker context names, else /var/run/docker.sock): " +
+				"point DOCKER_HOST or the docker context at a local daemon's unix socket"
+			if !sandbox.FollowsContext {
+				upstream = "($DOCKER_HOST's unix socket, else /var/run/docker.sock; docker contexts are not supported): " +
+					"set DOCKER_HOST=unix://<the daemon's socket>, or run `docker context use default`"
+			}
 			checks = append(checks, warn("docker", "daemon "+ver+" via "+host+" (docker's current context or $DOCKER_HOST), "+
-				"but tasks' Docker API goes to "+sandbox.UpstreamSocket()+" (the unix socket $DOCKER_HOST or else the current docker context names, else /var/run/docker.sock): "+
-				"point DOCKER_HOST or the docker context at a local daemon's unix socket"))
+				"but tasks' Docker API goes to "+sandbox.UpstreamSocket()+" "+upstream))
 		} else {
 			checks = append(checks, pass("docker", "daemon "+ver+" via "+sandbox.UpstreamSocket()))
 		}

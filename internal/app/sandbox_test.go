@@ -1219,23 +1219,49 @@ func TestDoctorSandboxMode(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("DOCKER_HOST", "")
-	t.Setenv("DOCKER_CONFIG", t.TempDir()) // no context of this machine's
-	for endpoint, split := range map[string]bool{
-		"":                                  false,
-		"unix:///var/run/docker.sock":       false,
-		"unix:///run/user/1000/docker.sock": true,
-		"ssh://me@builder":                  true,
-	} {
-		fd.endpoint = endpoint
-		c := checks()["docker"]
-		switch {
-		case split && (c.Level() != "warn" || !strings.Contains(c.Detail, "via "+endpoint) || !strings.Contains(c.Detail, "goes to /var/run/docker.sock") ||
-			!strings.Contains(c.Detail, "at a local daemon's unix socket")):
-			t.Errorf("endpoint %q: %s %q; want a warning", endpoint, c.Level(), c.Detail)
-		case !split && (c.Level() != "ok" || !strings.Contains(c.Detail, "via /var/run/docker.sock")):
-			t.Errorf("endpoint %q: %s %q", endpoint, c.Level(), c.Detail)
+	// The current context is desktop-linux, whose socket the endpoint
+	// names: the gate's upstream where it follows contexts (not on Linux),
+	// another daemon where it does not.
+	cfg := t.TempDir()
+	desktop := "unix:///home/me/.docker/desktop/docker.sock"
+	meta := filepath.Join(cfg, "contexts", "meta", "fe9c6bd7a66301f49ca9b6a70b217107cd1284598bfc254700c989b916da791e") // sha256("desktop-linux")
+	if err := os.MkdirAll(meta, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(meta, "meta.json"), []byte(`{"Name":"desktop-linux","Endpoints":{"docker":{"Host":"`+desktop+`"}}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfg, "config.json"), []byte(`{"currentContext":"desktop-linux"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DOCKER_CONFIG", cfg)
+	followsContext := sandbox.FollowsContext
+	defer func() { sandbox.FollowsContext = followsContext }()
+	for _, follows := range []bool{false, true} {
+		sandbox.FollowsContext = follows
+		upstream, hint := "/var/run/docker.sock", "docker contexts are not supported"
+		if follows {
+			upstream, hint = "/home/me/.docker/desktop/docker.sock", "at a local daemon's unix socket"
+		}
+		for endpoint, split := range map[string]bool{
+			"":                                  false,
+			"unix://" + upstream:                false,
+			"unix:///run/user/1000/docker.sock": true,
+			"ssh://me@builder":                  true,
+			desktop:                             !follows,
+		} {
+			fd.endpoint = endpoint
+			c := checks()["docker"]
+			switch {
+			case split && (c.Level() != "warn" || !strings.Contains(c.Detail, "via "+endpoint) || !strings.Contains(c.Detail, "goes to "+upstream+" ") ||
+				!strings.Contains(c.Detail, hint)):
+				t.Errorf("following contexts %v, endpoint %q: %s %q; want a warning", follows, endpoint, c.Level(), c.Detail)
+			case !split && (c.Level() != "ok" || !strings.Contains(c.Detail, "via "+upstream)):
+				t.Errorf("following contexts %v, endpoint %q: %s %q", follows, endpoint, c.Level(), c.Detail)
+			}
 		}
 	}
+	sandbox.FollowsContext = followsContext
 	t.Setenv("DOCKER_HOST", "unix://"+sock)
 	fd.endpoint = "unix://" + link // the same socket
 	if c := checks()["docker"]; c.Level() != "ok" || !strings.Contains(c.Detail, "via "+sock) {

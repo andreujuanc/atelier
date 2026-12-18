@@ -17,10 +17,11 @@ gate over TCP, and containers a task starts that mount the Docker socket need Do
 - `gh` (logged in), for `atl pr`, which runs on the host
 - Docker CLI with access to the system daemon (your user in the `docker` group). Rootless
   Docker and Podman are not supported: a rootless daemon maps your UID to another one, so
-  tasks could not write their worktrees. Tasks reach the daemon at the unix socket that
-  `DOCKER_HOST`, else the Docker CLI's current context, names, else `/var/run/docker.sock`:
-  `atl doctor` warns when the Docker CLI talks to another daemon (an `ssh://` or `tcp://`
-  endpoint).
+  tasks could not write their worktrees. Tasks reach the daemon at `DOCKER_HOST`'s unix
+  socket, else `/var/run/docker.sock`, never through a docker context on Linux; on a Mac the
+  unix socket of the Docker CLI's current context comes before `/var/run/docker.sock` (Docker
+  Desktop, OrbStack and Colima each set one). `atl doctor` warns when the Docker CLI talks to
+  another daemon.
 
 Not needed: Go (atl builds in Docker), and Claude Code: task sessions, the assistant and
 `atl harness login` run `claude` (Antigravity sessions `agy`) from the task image. Only

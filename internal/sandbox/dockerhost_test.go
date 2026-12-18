@@ -5,13 +5,19 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
-// TestUpstreamSocket: the socket the docker CLI would use, as it picks it:
-// $DOCKER_HOST, else $DOCKER_CONTEXT's, else the config's current context's
-// endpoint; a unix one only, else /var/run/docker.sock.
+// TestUpstreamSocket: where it follows docker contexts (not on Linux), the
+// socket the docker CLI would use, as it picks it: $DOCKER_HOST, else
+// $DOCKER_CONTEXT's, else the config's current context's endpoint; a unix
+// one only, else /var/run/docker.sock. Where it does not (Linux), contexts
+// change nothing: $DOCKER_HOST's unix socket, else /var/run/docker.sock.
 func TestUpstreamSocket(t *testing.T) {
+	if FollowsContext != (runtime.GOOS != "linux") {
+		t.Errorf("FollowsContext %v on %s", FollowsContext, runtime.GOOS)
+	}
 	cfg := t.TempDir()
 	context := func(name, host string) {
 		sum := sha256.Sum256([]byte(name))
@@ -26,15 +32,15 @@ func TestUpstreamSocket(t *testing.T) {
 	context("colima", "unix:///Users/me/.colima/default/docker.sock")
 	context("remote", "ssh://me@builder")
 	t.Setenv("DOCKER_CONFIG", cfg)
-	for _, c := range []struct{ host, ctx, current, want string }{
-		{"", "", "", "/var/run/docker.sock"},                               // no config.json
-		{"", "", "default", "/var/run/docker.sock"},                        // the default context
-		{"", "", "colima", "/Users/me/.colima/default/docker.sock"},        // the current context
-		{"", "", "gone", "/var/run/docker.sock"},                           // a context without metadata
-		{"", "", "remote", "/var/run/docker.sock"},                         // no unix socket
-		{"", "colima", "default", "/Users/me/.colima/default/docker.sock"}, // $DOCKER_CONTEXT first
-		{"unix:///run/d.sock", "colima", "colima", "/run/d.sock"},          // $DOCKER_HOST first
-		{"tcp://127.0.0.1:2375", "", "colima", "/var/run/docker.sock"},     // ... even when not a unix socket
+	for _, c := range []struct{ host, ctx, current, want, linux string }{
+		{"", "", "", "/var/run/docker.sock", ""},                                                   // no config.json
+		{"", "", "default", "/var/run/docker.sock", ""},                                            // the default context
+		{"", "", "colima", "/Users/me/.colima/default/docker.sock", "/var/run/docker.sock"},        // the current context
+		{"", "", "gone", "/var/run/docker.sock", ""},                                               // a context without metadata
+		{"", "", "remote", "/var/run/docker.sock", ""},                                             // no unix socket
+		{"", "colima", "default", "/Users/me/.colima/default/docker.sock", "/var/run/docker.sock"}, // $DOCKER_CONTEXT first
+		{"unix:///run/d.sock", "colima", "colima", "/run/d.sock", ""},                              // $DOCKER_HOST first
+		{"tcp://127.0.0.1:2375", "", "colima", "/var/run/docker.sock", ""},                         // ... even when not a unix socket
 	} {
 		os.Remove(filepath.Join(cfg, "config.json"))
 		if c.current != "" {
@@ -42,8 +48,14 @@ func TestUpstreamSocket(t *testing.T) {
 		}
 		t.Setenv("DOCKER_HOST", c.host)
 		t.Setenv("DOCKER_CONTEXT", c.ctx)
-		if got := UpstreamSocket(); got != c.want {
-			t.Errorf("DOCKER_HOST %q, DOCKER_CONTEXT %q, current %q: %s, want %s", c.host, c.ctx, c.current, got, c.want)
+		if c.linux == "" {
+			c.linux = c.want
+		}
+		if got := upstreamSocket(true); got != c.want {
+			t.Errorf("following contexts: DOCKER_HOST %q, DOCKER_CONTEXT %q, current %q: %s, want %s", c.host, c.ctx, c.current, got, c.want)
+		}
+		if got := upstreamSocket(false); got != c.linux {
+			t.Errorf("not following contexts: DOCKER_HOST %q, DOCKER_CONTEXT %q, current %q: %s, want %s", c.host, c.ctx, c.current, got, c.linux)
 		}
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -13,19 +14,31 @@ import (
 // docker CLI's "default" context without $DOCKER_HOST.
 const defaultSocket = "/var/run/docker.sock"
 
-// UpstreamSocket is the host daemon's socket, the one the docker CLI (which
-// atl's own docker calls run) talks to: $DOCKER_HOST, else the current
-// docker context's endpoint ($DOCKER_CONTEXT, else the CLI config's
-// currentContext), when it is a unix socket; else defaultSocket. Docker
-// Desktop, Colima and OrbStack each set a context of their own, whose
-// socket is not always linked at defaultSocket. An endpoint that is no
-// unix socket (tcp://, ssh://) is not one the gate can proxy: atl doctor
-// says so.
-func UpstreamSocket() string {
+// FollowsContext reports whether UpstreamSocket follows the docker CLI's
+// current context: on a host that is not Linux, where Docker Desktop,
+// Colima and OrbStack each set a context of their own, whose socket is not
+// always linked at defaultSocket. Not on Linux, where the upstream stays
+// $DOCKER_HOST's or the system daemon's: a context there names a daemon
+// the unix transport does not work with (Docker Desktop for Linux's, in a
+// VM) or atl does not support (a rootless one); atl doctor warns of it.
+var FollowsContext = runtime.GOOS != "linux"
+
+// UpstreamSocket is the host daemon's socket, the gate's upstream: the unix
+// socket $DOCKER_HOST names, else, where FollowsContext, the current docker
+// context's endpoint ($DOCKER_CONTEXT, else the CLI config's
+// currentContext) when it is a unix socket; else defaultSocket. An endpoint
+// that is no unix socket (tcp://, ssh://) is not one the gate can proxy:
+// atl doctor says so.
+func UpstreamSocket() string { return upstreamSocket(FollowsContext) }
+
+func upstreamSocket(followContext bool) string {
 	if h := os.Getenv("DOCKER_HOST"); h != "" {
 		if p, ok := strings.CutPrefix(h, "unix://"); ok {
 			return p
 		}
+		return defaultSocket
+	}
+	if !followContext {
 		return defaultSocket
 	}
 	if p, ok := strings.CutPrefix(contextHost(), "unix://"); ok && p != "" {
