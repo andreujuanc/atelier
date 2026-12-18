@@ -86,3 +86,58 @@ func contextHost() string {
 	}
 	return meta.Endpoints.Docker.Host
 }
+
+// LimaGateHost is the host as containers in a Lima VM (Colima's too) reach
+// it: Lima's name for it. They do not have DefaultGateHost.
+const LimaGateHost = "host.lima.internal"
+
+// vmGateHost returns LimaGateHost and the VM's name when socket, the
+// daemon's (UpstreamSocket), is one that Colima or Lima forwards from its
+// VM; else "" and "". Colima's is <home>/<profile>/docker.sock, its home
+// $COLIMA_HOME, ~/.colima or $XDG_CONFIG_HOME/colima (~/.config/colima);
+// Lima's own (its docker templates') <home>/<instance>/sock/docker.sock, its
+// home $LIMA_HOME or ~/.lima. Symlinks are resolved first: a
+// /var/run/docker.sock linked to Colima's socket is Colima's. The path
+// alone tells: the daemon is not asked.
+func vmGateHost(socket string) (host, vm string) {
+	socket = resolve(socket)
+	if filepath.Base(socket) != "docker.sock" {
+		return "", ""
+	}
+	home, _ := os.UserHomeDir()
+	at := func(base string, elem ...string) string {
+		if !filepath.IsAbs(base) {
+			return ""
+		}
+		return filepath.Join(append([]string{base}, elem...)...)
+	}
+	isOne := func(dir string, homes ...string) bool {
+		for _, h := range homes {
+			if h != "" && dir == resolve(h) {
+				return true
+			}
+		}
+		return false
+	}
+	dir := filepath.Dir(socket)
+	if isOne(filepath.Dir(dir), at(os.Getenv("COLIMA_HOME")), at(home, ".colima"),
+		at(os.Getenv("XDG_CONFIG_HOME"), "colima"), at(home, ".config", "colima")) {
+		return LimaGateHost, "Colima"
+	}
+	if filepath.Base(dir) == "sock" && isOne(filepath.Dir(filepath.Dir(dir)), at(os.Getenv("LIMA_HOME")), at(home, ".lima")) {
+		return LimaGateHost, "Lima"
+	}
+	return "", ""
+}
+
+// resolve is p with its symlinks resolved, as far as it exists: what is not
+// there is joined to its resolved parent.
+func resolve(p string) string {
+	if r, err := filepath.EvalSymlinks(p); err == nil {
+		return r
+	}
+	if d := filepath.Dir(p); d != p {
+		return filepath.Join(resolve(d), filepath.Base(p))
+	}
+	return p
+}

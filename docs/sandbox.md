@@ -343,7 +343,8 @@ How task containers (and the assistant's) reach their gate, `ATL_GATE_TRANSPORT`
   `sleep infinity`): it serves the gate's two sockets in `/run/atl-relay`, where
   `$DOCKER_HOST` and `$ATL_CONTROL_SOCK` point, and carries each connection to the gate's
   port at `ATL_GATE_HOST` (default `host.docker.internal`, which Docker Desktop and OrbStack
-  route to the Mac's loopback), opened with the key. The gate answers a connection that
+  route to the Mac's loopback; with Colima `host.lima.internal`, see below), opened with the
+  key. The gate answers a connection that
   does with one byte and an ID of the connection (16 random bytes), and drops one that does
   not within a second, unanswered, with a line in
   its log (at most one a minute); it awaits at most 256 such openings at once, and one more
@@ -383,19 +384,27 @@ How task containers (and the assistant's) reach their gate, `ATL_GATE_TRANSPORT`
     gate asks the daemon for API 1.45 when the client asked for an older one, and refuses the
     container on an older daemon, saying so.
   - The assistant's container has a tmpfs of its own there, with the control socket only.
-  - Colima: `ATL_GATE_HOST=host.lima.internal`. Linux (not the default there): containers do
-    not reach the host's loopback, so set `ATL_GATE_LISTEN` to the address of the Docker
-    bridge's gateway (`172.17.0.1:0`, say, as `docker network inspect bridge` shows it); atl
-    maps `host.docker.internal` to the host (`--add-host host.docker.internal:host-gateway`).
-    A firewall must let containers reach the port.
+  - Colima: its containers reach the Mac's loopback at `host.lima.internal` (Lima's name), and
+    atl detects Colima to make that the default. It goes by the daemon socket tasks reach
+    (`$DOCKER_HOST`'s, else the current docker context's, else `/var/run/docker.sock`),
+    symlinks resolved: Colima's is `<home>/<profile>/docker.sock`, the home `$COLIMA_HOME`,
+    `~/.colima` or `$XDG_CONFIG_HOME/colima` (`~/.config/colima`); plain Lima's,
+    `<$LIMA_HOME or ~/.lima>/<instance>/sock/docker.sock`, counts too. The daemon is not
+    asked. An `ATL_GATE_HOST` that is set wins; `atl doctor` shows the host and the VM it
+    was picked for.
+  - Linux (not the default there): containers do not reach the host's loopback, so set
+    `ATL_GATE_LISTEN` to the address of the Docker bridge's gateway (`172.17.0.1:0`, say, as
+    `docker network inspect bridge` shows it); atl maps `host.docker.internal` to the host
+    (`--add-host host.docker.internal:host-gateway`). A firewall must let containers reach
+    the port.
   - Whatever can reach the port (on loopback, every process of the Mac and the Docker VM; on
     a bridge address, every container on that bridge) can connect; without the gate's key it
     gets nothing.
   - Not verified on a Mac yet: how a forwarder answers a connection to a gate port nothing
     listens on (the relay tries again either way).
 - Another transport or `ATL_GATE_LISTEN` replaces each gate at its task's next session start;
-  another transport or `ATL_GATE_HOST` makes task containers stale, as any change to their
-  environment does ([Lifecycle](#lifecycle)).
+  another transport or gate host (`ATL_GATE_HOST`, or Colima detected or no longer) makes
+  task containers stale, as any change to their environment does ([Lifecycle](#lifecycle)).
 - `atl doctor` shows the tcp transport (nothing for unix on Linux; unix on a Mac fails), and
   warns of a gate on the loopback on Linux, of a daemon older than Docker Engine 26 and of
   containers whose relay speaks another version of the protocol than this atl.
@@ -552,8 +561,8 @@ complete list of atl commands the session may run (`atl note`, `atl notes`, `atl
   `$ATL_CONTAINER_BIN`), a token, Claude Code in the task image, and Docker reachable.
   `atl doctor` checks each and says what to do.
 - On a Mac, the tcp transport ([The gate's transport](#the-gates-transport)): a Docker whose
-  containers reach the Mac's loopback at `host.docker.internal` (Docker Desktop, OrbStack;
-  Colima with `ATL_GATE_HOST=host.lima.internal`), and Docker Engine 26 or later for
+  containers reach the Mac's loopback at `host.docker.internal` (Docker Desktop, OrbStack)
+  or, Colima detected, `host.lima.internal`, and Docker Engine 26 or later for
   containers a task starts that mount the Docker socket.
 - The workspace, repos and mount paths must exist at the same paths for atl and the daemon.
 - The gate socket `<workspace>/run/<12 chars>/docker.sock` must fit in a unix socket path

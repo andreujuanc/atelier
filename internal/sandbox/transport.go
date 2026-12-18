@@ -48,7 +48,8 @@ const (
 )
 
 // Defaults of the tcp transport: the gate on the host's loopback, which
-// Docker Desktop and OrbStack forward host.docker.internal to.
+// Docker Desktop and OrbStack forward host.docker.internal to (Colima
+// host.lima.internal: see vmGateHost).
 const (
 	DefaultListen   = "127.0.0.1:0"
 	DefaultGateHost = "host.docker.internal"
@@ -70,13 +71,19 @@ type Transport struct {
 	TCP    bool
 	Listen string // tcp: the gate's address on the host (IP, port 0: any free one)
 	Host   string // tcp: what containers dial for it (name or IP)
+	// HostVM is the VM Host is the default for, "Colima" say, when it is
+	// not $ATL_GATE_HOST's or DefaultGateHost (see TransportFromEnv).
+	HostVM string
 }
 
 // TransportFromEnv reads $ATL_GATE_TRANSPORT, and for tcp $ATL_GATE_LISTEN
 // and $ATL_GATE_HOST. Unset or empty picks the default: tcp on a host that
 // is not Linux, where Docker runs containers in a VM (as Companion), unix
-// on Linux. Any other value is an error, as is a listen address that is not
-// an IP address and port 0 or a host that is not a host name or IP address.
+// on Linux; for the host, LimaGateHost when the daemon's socket
+// (UpstreamSocket) is Colima's or Lima's (vmGateHost), else
+// DefaultGateHost. Any other value is an error, as is a listen address
+// that is not an IP address and port 0 or a host that is not a host name
+// or IP address.
 func TransportFromEnv() (Transport, error) {
 	tcp := runtime.GOOS != "linux"
 	switch v := strings.ToLower(strings.TrimSpace(os.Getenv(TransportVar))); v {
@@ -96,7 +103,9 @@ func TransportFromEnv() (Transport, error) {
 		t.Listen = DefaultListen
 	}
 	if t.Host == "" {
-		t.Host = DefaultGateHost
+		if t.Host, t.HostVM = vmGateHost(UpstreamSocket()); t.Host == "" {
+			t.Host = DefaultGateHost
+		}
 	}
 	ap, err := netip.ParseAddrPort(t.Listen)
 	if err != nil {

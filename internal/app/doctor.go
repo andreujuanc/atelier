@@ -248,8 +248,12 @@ func (a *App) checkGateTransport(ctx context.Context, t sandbox.Transport) []Che
 		return []Check{fail(name, "unix ($"+sandbox.TransportVar+"): task containers cannot reach their gate's unix sockets where Docker runs them in a VM; "+
 			"unset $"+sandbox.TransportVar+" (tcp is the default here)")}
 	}
+	host := t.Host + " ($" + sandbox.GateHostVar + ")"
+	if t.HostVM != "" {
+		host = t.Host + " (for " + t.HostVM + "; $" + sandbox.GateHostVar + " sets another)"
+	}
 	detail := "tcp: each gate also listens on " + t.Listen + " ($" + sandbox.ListenVar + "), with a key of its own, and task containers dial " +
-		t.Host + " ($" + sandbox.GateHostVar + ") through `atl relay`, their main command"
+		host + " through `atl relay`, their main command"
 	if addr, err := netip.ParseAddrPort(t.Listen); err == nil && addr.Addr().IsLoopback() && runtime.GOOS == "linux" {
 		return []Check{warn(name, detail+"; on Linux containers do not reach the host's loopback: set $"+sandbox.ListenVar+
 			" to the Docker bridge's gateway address, as `docker network inspect bridge` shows it (172.17.0.1:0, say)")}

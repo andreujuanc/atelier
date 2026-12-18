@@ -28,6 +28,7 @@ import (
 // address that is not an IP and port 0, or a host that is no host name, is
 // an error.
 func TestTransportFromEnv(t *testing.T) {
+	t.Setenv("DOCKER_HOST", "unix:///nonexistent/docker.sock") // no VM's: DefaultGateHost
 	defaultTransport := Transport{}
 	if runtime.GOOS != "linux" {
 		defaultTransport = Transport{TCP: true, Listen: DefaultListen, Host: DefaultGateHost}
@@ -62,6 +63,34 @@ func TestTransportFromEnv(t *testing.T) {
 		}
 		if err != nil || got != tc.want {
 			t.Errorf("%q %q %q: %+v, %v; want %+v", tc.transport, tc.listen, tc.host, got, err, tc.want)
+		}
+	}
+}
+
+// TestTransportFromEnvColima: with a Colima daemon, tcp's host is Colima's
+// name for the host unless $ATL_GATE_HOST names one; unix is unix.
+func TestTransportFromEnvColima(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("COLIMA_HOME", "")
+	sock := filepath.Join(home, ".colima", "default", "docker.sock")
+	must(t, os.MkdirAll(filepath.Dir(sock), 0o755))
+	must(t, os.WriteFile(sock, nil, 0o600))
+	t.Setenv("DOCKER_HOST", "unix://"+sock)
+	t.Setenv(ListenVar, "")
+	for _, tc := range []struct {
+		transport, host string
+		want            Transport
+	}{
+		{"tcp", "", Transport{TCP: true, Listen: DefaultListen, Host: LimaGateHost, HostVM: "Colima"}},
+		{"tcp", "192.168.5.2", Transport{TCP: true, Listen: DefaultListen, Host: "192.168.5.2"}}, // $ATL_GATE_HOST wins
+		{"tcp", DefaultGateHost, Transport{TCP: true, Listen: DefaultListen, Host: DefaultGateHost}},
+		{"unix", "", Transport{}},
+	} {
+		t.Setenv(TransportVar, tc.transport)
+		t.Setenv(GateHostVar, tc.host)
+		if got, err := TransportFromEnv(); err != nil || got != tc.want {
+			t.Errorf("%q %q: %+v, %v; want %+v", tc.transport, tc.host, got, err, tc.want)
 		}
 	}
 }

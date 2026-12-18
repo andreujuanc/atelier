@@ -358,9 +358,9 @@ func TestOriginPinPrivate(t *testing.T) {
 
 // TestDoctorGateTransport: doctor says nothing of the unix transport on
 // Linux (it fails it elsewhere); tcp says where gates listen and what
-// containers dial, warns of a loopback address on Linux, and of a daemon
-// before Docker Engine 26, whose containers cannot mount the Docker socket
-// through the relay.
+// containers dial (and the VM it is the default for), warns of a loopback
+// address on Linux, and of a daemon before Docker Engine 26, whose
+// containers cannot mount the Docker socket through the relay.
 func TestDoctorGateTransport(t *testing.T) {
 	api, apiErr := "1.51", error(nil)
 	a := &App{Docker: func(_ context.Context, args ...string) (string, error) {
@@ -380,6 +380,11 @@ func TestDoctorGateTransport(t *testing.T) {
 	c := a.checkGateTransport(ctx, tcp("172.17.0.1:0"))
 	if len(c) != 1 || c[0].Level() != "ok" || !strings.Contains(c[0].Detail, "172.17.0.1:0") || !strings.Contains(c[0].Detail, "host.docker.internal") {
 		t.Errorf("tcp: %+v", c)
+	}
+	colima := tcp("172.17.0.1:0")
+	colima.Host, colima.HostVM = sandbox.LimaGateHost, "Colima"
+	if c := a.checkGateTransport(ctx, colima); len(c) != 1 || !strings.Contains(c[0].Detail, "host.lima.internal (for Colima;") {
+		t.Errorf("tcp with Colima: %+v", c)
 	}
 	c = a.checkGateTransport(ctx, tcp(sandbox.DefaultListen))
 	if want := map[bool]string{true: "warn", false: "ok"}[runtime.GOOS == "linux"]; len(c) != 1 || c[0].Level() != want {

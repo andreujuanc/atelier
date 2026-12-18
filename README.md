@@ -611,7 +611,7 @@ A variable set in the environment wins over `atelier.toml`.
 | `ATL_CONTAINER_BIN` | `lib/atl/atl-linux-<arch>` beside atl's dir | on a Mac, atl's companion: the static Linux build of the same atl that task containers run (yours: `atl update` and the installer leave one named here alone, and update the installed one) |
 | `ATL_GATE_TRANSPORT` | `tcp` on a Mac, `unix` on Linux | how task containers reach their gate: its unix sockets, bind-mounted, or TCP through a relay in the container ([docs/sandbox.md](docs/sandbox.md#the-gates-transport)). Anything else is an error |
 | `ATL_GATE_LISTEN` | `127.0.0.1:0` | with `tcp`: the IP address gates listen on, with port 0 (each gate takes a free port of its own; another port is an error) |
-| `ATL_GATE_HOST` | `host.docker.internal` | with `tcp`: the host name or address task containers dial for their gate (Colima: `host.lima.internal`) |
+| `ATL_GATE_HOST` | `host.docker.internal`; `host.lima.internal` with Colima | with `tcp`: the host name or address task containers dial for their gate. Colima (or Lima) is detected by the daemon's socket, such as `~/.colima/default/docker.sock` |
 | `ATL_UPDATE_CHECK` | on | `off`: the TUI does not check for newer releases (`atl update` still works) |
 | `CLAUDE_CODE_OAUTH_TOKEN` | the token from `atl harness login claude` | token for sandboxed sessions and the assistant; wins over the stored one |
 | `ANTHROPIC_API_KEY` | none | API key instead of a token (also wins) |

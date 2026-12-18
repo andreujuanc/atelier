@@ -60,6 +60,60 @@ func TestUpstreamSocket(t *testing.T) {
 	}
 }
 
+// TestVMGateHost: a daemon socket that Colima (in any profile, under any of
+// its homes) or Lima forwards, directly or by a symlink, has Lima's name for
+// the host; any other socket none.
+func TestVMGateHost(t *testing.T) {
+	tmp := t.TempDir()
+	home := filepath.Join(tmp, "home")
+	t.Setenv("HOME", home)
+	t.Setenv("COLIMA_HOME", filepath.Join(tmp, "colima"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmp, "xdg"))
+	t.Setenv("LIMA_HOME", filepath.Join(tmp, "lima"))
+	for _, c := range []struct{ path, link, vm string }{
+		{"home/.colima/default/docker.sock", "", "Colima"},
+		{"home/.colima/work/docker.sock", "", "Colima"}, // another profile
+		{"home/.config/colima/default/docker.sock", "", "Colima"},
+		{"xdg/colima/default/docker.sock", "", "Colima"},
+		{"colima/default/docker.sock", "", "Colima"}, // $COLIMA_HOME
+		{"run/docker.sock", "home/.colima/default/docker.sock", "Colima"},
+		{"home/.lima/docker/sock/docker.sock", "", "Lima"},
+		{"lima/docker/sock/docker.sock", "", "Lima"}, // $LIMA_HOME
+		{"home/.colima/default/containerd.sock", "", ""},
+		{"home/.colima/docker.sock", "", ""},
+		{"home/.colima/_lima/colima/sock/docker.sock", "", ""},
+		{"home/.lima/docker/docker.sock", "", ""},
+		{"home/.docker/run/docker.sock", "", ""}, // Docker Desktop
+		{"home/.orbstack/run/docker.sock", "", ""},
+		{"run/docker.sock", "", ""},
+		{"run/docker.sock", "home/.docker/run/docker.sock", ""},
+	} {
+		p := filepath.Join(tmp, c.path)
+		os.RemoveAll(p)
+		must(t, os.MkdirAll(filepath.Dir(p), 0o755))
+		if c.link != "" {
+			target := filepath.Join(tmp, c.link)
+			must(t, os.MkdirAll(filepath.Dir(target), 0o755))
+			must(t, os.WriteFile(target, nil, 0o600))
+			must(t, os.Symlink(target, p))
+		} else {
+			must(t, os.WriteFile(p, nil, 0o600))
+		}
+		host, vm := vmGateHost(p)
+		want := ""
+		if c.vm != "" {
+			want = LimaGateHost
+		}
+		if host != want || vm != c.vm {
+			t.Errorf("%s (-> %q): %q %q; want %q %q", c.path, c.link, host, vm, want, c.vm)
+		}
+	}
+	// A socket not there (the daemon down) is told by its path alone.
+	if host, vm := vmGateHost(filepath.Join(tmp, "colima", "gone", "docker.sock")); host != LimaGateHost || vm != "Colima" {
+		t.Errorf("a socket not there: %q %q", host, vm)
+	}
+}
+
 func must(t *testing.T, err error) {
 	t.Helper()
 	if err != nil {
