@@ -223,6 +223,10 @@ func TestSpecRunArgs(t *testing.T) {
 	if got := s.RunArgs(); !slices.Equal(got, want) {
 		t.Errorf("RunArgs:\n got %q\nwant %q", got, want)
 	}
+	// What it always was: no container made by an earlier atl is stale.
+	if h := s.Hash(); h != "0c2106cf6dc03ba5" {
+		t.Errorf("Hash %s; want 0c2106cf6dc03ba5", h)
+	}
 	other := testSpec()
 	other.Mounts = append(other.Mounts, Mount{Src: "/repos/docs", Dst: "/repos/docs", RO: true})
 	if other.Hash() == s.Hash() {
@@ -884,7 +888,7 @@ func TestAgents(t *testing.T) {
 	)
 	own := &container{Id: ownID, Image: oldImage}
 	own.State.Running = true
-	own.Config.Labels = map[string]string{LabelAgent: "t-a", labelSpec: "h"}
+	own.Config.Labels = map[string]string{LabelAgent: "t-a", labelSpec: "h", labelRelay: "2"}
 	impostor := &container{Id: impostorID} // has t-b's name, another sandbox's label
 	impostor.Config.Labels = map[string]string{LabelAgent: "t-other"}
 	stranger := &container{Id: strangerID} // not one of the sandboxes asked for
@@ -922,7 +926,7 @@ func TestAgents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]AgentContainer{"t-a": {ID: ownID, Running: true, Hash: "h", Image: oldImage}}
+	want := map[string]AgentContainer{"t-a": {ID: ownID, Running: true, Hash: "h", Relay: "2", Image: oldImage}}
 	if len(calls) != 2 || !strings.HasPrefix(calls[1], "inspect ") || !strings.HasSuffix(calls[1], " "+ownID+" "+impostorID) {
 		t.Errorf("docker calls %q; want ps, then one inspect of t-a's and t-b's", calls)
 	}

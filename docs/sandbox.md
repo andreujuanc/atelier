@@ -73,14 +73,16 @@ Other containers on Docker's default bridge, other tasks' included, are reachabl
   (`docker rm -v`, never forced), and the next session start makes a new container from the
   image as it is now. A move to backlog does both and more: it also removes the volumes,
   networks and built images, and kills the task's tmux session.
-- Replaced when the task's repos, image, mounts or environment change, at the next session
-  start while no other session runs in it. A rebuilt image (`atl image build`, with or
-  without `--update`) counts: the container's image ID (`docker inspect`) is compared with
-  the one its image name has now, so containers made by any atl version are caught; so does
-  a workspace's move from the shared `atelier-task` to its own image. Every rebuild makes
-  them stale, so when the image is all that changed the container is replaced only once
-  nothing at all runs in it (the check `atl restart` makes: a dev server a closed session
-  left running counts). One kept gets a warning naming `atl restart <task>`.
+- Replaced when the task's repos, image, mounts or environment change (or, with the tcp
+  transport, the version of its relay's protocol: [The gate's
+  transport](#the-gates-transport)), at the next session start while no other session runs
+  in it. A rebuilt image (`atl image build`, with or without `--update`) counts: the
+  container's image ID (`docker inspect`) is compared with the one its image name has now,
+  so containers made by any atl version are caught; so does a workspace's move from the
+  shared `atelier-task` to its own image. Every rebuild makes them stale, so when the image
+  is all that changed the container is replaced only once nothing at all runs in it (the
+  check `atl restart` makes: a dev server a closed session left running counts). One kept
+  gets a warning naming `atl restart <task>`.
 - `atl restart <task>... [--force-restart]` (TUI `S`, which asks first) moves tasks onto a
   new container now: live sessions are closed, the container removed and the same
   conversations resumed, each in its own harness; a task with no live session only loses its
@@ -349,19 +351,29 @@ How task containers (and the assistant's) reach their gate, `ATL_GATE_TRANSPORT`
   mostly its own, as a relay sends the key at once. The relay carries a connection only once
   the gate has answered, and reads `gate.tcp` for each: a replaced gate (atl upgraded) is
   reached at its new port, and a connection the gate does not take (it restarts, or a flood
-  pushed it out) is tried again, up to 10 seconds. A relay of an atl whose handshake differs
-  from its gate's is refused, and the gate's log says so: restart the task (`atl restart`).
-  An input a client has finished sending, and a client hanging up, reach the gate as they
-  would on its socket (`docker run` without `-i` still gets the output; a `docker attach`
-  that is killed ends its stream). The relay passes the end of input on as such (a FIN). A
-  client that hangs up while the gate still holds its connection (an attach or exec stream:
-  anything else the gate ends by itself) gets that connection reset, and a hang-up message
-  to the gate, a connection of its own with the key that names the first by its ID (tried
-  for up to 3 seconds): the port forwarders of Docker Desktop and Colima (user-mode
-  networking: they end the container's connection and open their own to the Mac) pass a
-  reset on as a mere end of input, or not at all. The gate drops the connection the message
-  names, and with it the daemon's end of the stream; an ID it does not know (the connection
-  has ended) does nothing.
+  pushed it out) is tried again, up to 10 seconds. An input a client has finished sending,
+  and a client hanging up, reach the gate as they would on its socket (`docker run` without
+  `-i` still gets the output; a `docker attach` that is killed ends its stream). The relay
+  passes the end of input on as such (a FIN). A client that hangs up while the gate still
+  holds its connection (an attach or exec stream: anything else the gate ends by itself)
+  gets that connection reset, and a hang-up message to the gate, a connection of its own
+  with the key that names the first by its ID (tried for up to 3 seconds): the port
+  forwarders of Docker Desktop and Colima (user-mode networking: they end the container's
+  connection and open their own to the Mac) pass a reset on as a mere end of input, or not
+  at all. The gate drops the connection the message names, and with it the daemon's end of
+  the stream; an ID it does not know (the connection has ended) does nothing.
+  - The relay is the atl the container was made with; an update of atl replaces the gate at
+    the task's next session start. Relay and gate speak a protocol (the opening, the answer,
+    the hang-up message) of a version, `3`, which the container carries as its label
+    `atelier.relay` and which is part of its spec: an atl that speaks another version makes
+    the container stale, so it is replaced at the next session start while no session runs
+    in it, or now by `atl restart <task>` (its sessions are resumed; see
+    [Lifecycle](#lifecycle)). The assistant's is replaced when the assistant starts with its
+    window closed. A gate refuses a relay of a version it does not speak, and its log says
+    so; Docker and atl in that container fail. Rule for a change to the protocol: a new
+    version, and the gate keeps serving relays of the version before, so that a container
+    kept for its live sessions works on until it is replaced. Version 3 is the first
+    released; no earlier one is served.
   - The task container's `/run/atl-relay` is a tmpfs volume of its user, `atl-<slug>-<hash>-relay`,
     which atl makes before the container, with the task's Docker tag: it goes with the task's
     other volumes (backlog, close, `atl res free --volumes`), and is made again for the next

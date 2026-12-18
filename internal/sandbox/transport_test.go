@@ -377,19 +377,25 @@ func TestServeTCP(t *testing.T) {
 	}
 	conn.Close()
 
-	// Without the key: closed, unanswered; the gate goes on.
+	// Without the key, or with it but of another version (a relay of
+	// another atl: 2 never shipped): closed, unanswered; the gate goes on.
+	refused := func(what string, p []byte) {
+		t.Helper()
+		conn, err := net.Dial("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		conn.Write(append(p, "GET /_ping HTTP/1.1\r\nHost: d\r\n\r\n"...))
+		conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		// Closed with the request unread: a reset, or the end.
+		if b, err := io.ReadAll(conn); len(b) != 0 || errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Errorf("a connection %s got %q, %v; want it closed", what, b, err)
+		}
+	}
+	refused("of version 2", append([]byte("ATLGATE2 "), preamble(key, chanDocker)[len(preambleMagic):]...))
 	key[0] ^= 1
-	conn, err = net.Dial("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	conn.Write(append(preamble(key, chanDocker), "GET /_ping HTTP/1.1\r\nHost: d\r\n\r\n"...))
-	conn.SetReadDeadline(time.Now().Add(5 * time.Second))
-	// Closed with the request unread: a reset, or the end.
-	if b, err := io.ReadAll(conn); len(b) != 0 || errors.Is(err, os.ErrDeadlineExceeded) {
-		t.Errorf("a connection with another key got %q, %v; want it closed", b, err)
-	}
-	conn.Close()
+	refused("with another key", preamble(key, chanDocker))
 	if code, _, err := Ask(filepath.Join(l.relay, "atl.sock"), ControlRequest{Op: OpNote}, nil, io.Discard, io.Discard, 5*time.Second); code != 5 || err != nil {
 		t.Errorf("after a refused connection: %d %v", code, err)
 	}
@@ -967,8 +973,12 @@ func TestRelaySpec(t *testing.T) {
 	Transport{}.Configure(&unix, true)
 	legacy := base()
 	legacy.Env["DOCKER_HOST"] = "unix://" + InSocket
-	if !slices.Equal(unix.RunArgs(), legacy.RunArgs()) || unix.Relay != nil {
+	if !slices.Equal(unix.RunArgs(), legacy.RunArgs()) || unix.Relay != nil || strings.Contains(strings.Join(unix.RunArgs(), " "), labelRelay) {
 		t.Errorf("unix: %q", unix.RunArgs())
+	}
+	// What it always was: no container made by an earlier atl is stale.
+	if h := unix.Hash(); h != "1abfe4836a77e063" {
+		t.Errorf("unix: Hash %s; want 1abfe4836a77e063", h)
 	}
 
 	tcp := Transport{TCP: true, Listen: DefaultListen, Host: DefaultGateHost}
@@ -978,6 +988,7 @@ func TestRelaySpec(t *testing.T) {
 	for _, want := range []string{
 		"--env ATL_CONTROL_SOCK=" + RelayControlSocket, "--env DOCKER_HOST=unix://" + RelaySocket, "--env ATL_GATE_HOST=host.docker.internal",
 		"--mount type=volume,src=atl-t-abc123-relay,dst=" + RelayDir, " img " + InBin + " relay",
+		"--label atelier.relay=" + GateProtocol,
 	} {
 		if !strings.Contains(args, want) {
 			t.Errorf("task: %s; want %q", args, want)
@@ -994,7 +1005,7 @@ func TestRelaySpec(t *testing.T) {
 	tcp.Configure(&assistant, false)
 	args = strings.Join(assistant.RunArgs(), " ")
 	if !strings.Contains(args, "--tmpfs "+RelayDir+":mode=0700,uid=1000,gid=1001") || strings.Contains(args, "DOCKER_HOST") ||
-		!strings.Contains(args, "--env ATL_CONTROL_SOCK="+RelayControlSocket) {
+		!strings.Contains(args, "--env ATL_CONTROL_SOCK="+RelayControlSocket) || !strings.Contains(args, "--label atelier.relay="+GateProtocol) {
 		t.Errorf("assistant: %s", args)
 	}
 
@@ -1003,6 +1014,51 @@ func TestRelaySpec(t *testing.T) {
 	Transport{TCP: true, Listen: "172.17.0.1:0", Host: "172.17.0.1"}.Configure(&other, true)
 	if args := strings.Join(other.RunArgs(), " "); strings.Contains(args, "--add-host") || !strings.Contains(args, "ATL_GATE_HOST=172.17.0.1") {
 		t.Errorf("gate host by address: %s", args)
+	}
+}
+
+// TestEnsureRelayProtocol: a container of the tcp transport whose relay
+// speaks another version of the gate's protocol (its spec was hashed with
+// that one), or from before the version was part of the spec, is stale as
+// for any other change of its spec: replaced while no session runs in it,
+// kept while one does. The new one's label names this version (Agent).
+func TestEnsureRelayProtocol(t *testing.T) {
+	ctx := context.Background()
+	spec := Spec{ID: "t-abc123", Image: "img", User: "1000:1001"}
+	Transport{TCP: true, Listen: DefaultListen, Host: DefaultGateHost}.Configure(&spec, false)
+	// hashOf is spec's hash with a relay of version v; "": none named.
+	hashOf := func(v string) string {
+		var args []string
+		for _, a := range spec.runArgs("") {
+			if a == labelRelay+"="+GateProtocol {
+				if v == "" {
+					args = args[:len(args)-1] // its --label
+					continue
+				}
+				a = labelRelay + "=" + v
+			}
+			args = append(args, a)
+		}
+		return shortHash(strings.Join(args, "\x00"), 16)
+	}
+	if hashOf(GateProtocol) != spec.Hash() {
+		t.Fatalf("hashOf(%s) is not the spec's hash", GateProtocol)
+	}
+	for _, v := range []string{"2", "4", ""} {
+		for _, busy := range []bool{false, true} {
+			d := &agentDaemon{t: t, c: atlsContainer(spec, true, hashOf(v)), image: oldImage}
+			id, stale, err := Ensure(ctx, d.run, spec, func(bool) bool { return busy }, nil)
+			want, wantID := "inspect rm run", newID
+			if busy {
+				want, wantID = "inspect", oldID
+			}
+			if err != nil || stale != busy || d.verbs() != want || id != wantID {
+				t.Errorf("relay %q, busy %v: calls %q stale %v id %.4s… err %v; want %q", v, busy, d.verbs(), stale, id, err, want)
+			}
+			if c, err := Agent(ctx, d.run, spec.ID); err != nil || c.Relay != map[bool]string{false: GateProtocol, true: ""}[busy] {
+				t.Errorf("relay %q, busy %v: the container's relay %q, %v", v, busy, c.Relay, err)
+			}
+		}
 	}
 }
 

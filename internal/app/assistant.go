@@ -282,7 +282,7 @@ func (a *App) ensureAssistantSandbox(ctx context.Context, busy bool) (string, er
 		return "", err
 	}
 	if stale {
-		a.warnf(ctx, "the assistant's container predates a change (image, paths, $HOME, $LANG, $LC_ALL, $TZ or $ATL_CONTEXT); it is replaced once the assistant is closed")
+		a.warnf(ctx, "the assistant's container predates a change (image, paths, $HOME, $LANG, $LC_ALL, $TZ, $ATL_CONTEXT or the protocol of its relay to the gate); it is replaced once the assistant is closed")
 	}
 	return container, nil
 }

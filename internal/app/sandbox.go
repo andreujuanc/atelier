@@ -521,7 +521,7 @@ func (a *App) ensureContainer(ctx context.Context, t *model.Task, img *launchIma
 		a.CleanImages(ctx)
 	}
 	if stale {
-		a.warnf(ctx, "task %s: its container predates a change (repos, a rebuilt image, atl paths or environment, an Antigravity login, or $%s); it is replaced at a later session start once nothing runs in it, or now (restarting its sessions) with %s",
+		a.warnf(ctx, "task %s: its container predates a change (repos, a rebuilt image, atl paths or environment, an Antigravity login, $%s, or the protocol of its relay to the gate); it is replaced at a later session start once nothing runs in it, or now (restarting its sessions) with %s",
 			t.Slug, sandbox.MountsVar, a.restartHint(t))
 	}
 	return container, nil

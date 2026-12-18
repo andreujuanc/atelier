@@ -194,12 +194,20 @@ func (t Transport) Configure(spec *Spec, docker bool) {
 // gate answers one it takes with preambleAck and the connection's ID,
 // before anything else; one it does not, it closes unanswered.
 //
-// The relay of a container and its gate may be of different builds of
-// atl (a gate replaced after an upgrade, its container's relay not yet):
-// a change to the handshake changes the version, which the gate names in
-// its log when it differs.
+// GateProtocol, the version in the magic, is that of all of it: preamble,
+// ack and channels. The relay of a container and its gate may be of
+// different builds of atl: after an update the task's next session start
+// replaces the gate, and the container (whose relay is the atl it was
+// made with) only while no session runs in it. A change to the protocol
+// is a new version, which is part of a container's spec (Spec.runArgs):
+// its container is replaced for one with a relay of the new version.
+// Until then the gate must serve the relay of the version before as well:
+// with a change, readPreamble takes both and the gate answers each as its
+// relay expects. Any other version it refuses, naming it in its log. 3 is
+// the first released (1, with no ack, and 2, with no ID in it, never were).
 const (
-	preambleMagic = "ATLGATE3 " // 2: the ack; 3: the connection's ID in it, chanHangup
+	GateProtocol  = "3" // 2: the ack; 3: the connection's ID in it, chanHangup
+	preambleMagic = "ATLGATE" + GateProtocol + " "
 	keySize       = 32
 	preambleSize  = len(preambleMagic) + 2*keySize + 3
 	preambleAck   = '+'
@@ -238,7 +246,8 @@ func readPreamble(r io.Reader, key []byte) (byte, error) {
 	var b [preambleSize]byte
 	got, err := io.ReadFull(r, b[:])
 	if v := len(preambleMagic) - 2; got > v && string(b[:v]) == preambleMagic[:v] && b[v] != preambleMagic[v] {
-		return 0, fmt.Errorf("preamble of version %q, not %q: a relay of another atl than the gate's: `atl restart` the task",
+		return 0, fmt.Errorf("preamble of version %q, not %q: the relay of a container made by another atl than the gate's, "+
+			"replaced at the task's next session start while no session runs in it, or now by `atl restart` of the task",
 			b[v], preambleMagic[v])
 	}
 	if err != nil {

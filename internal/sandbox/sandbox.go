@@ -73,7 +73,13 @@ const (
 	InEnv = "ATL_SANDBOX_ID"
 )
 
-const labelSpec = "atelier.spec"
+// Labels atl puts on a container it makes: the hash of its spec
+// (Spec.Hash), and with a relay the version of the gate's protocol it
+// speaks (GateProtocol).
+const (
+	labelSpec  = "atelier.spec"
+	labelRelay = "atelier.relay"
+)
 
 // Config is the workspace's sandbox setting; nil means tasks run next to atl.
 type Config struct {
@@ -269,6 +275,9 @@ func (s Spec) runArgs(hash string) []string {
 	if s.Relay == nil {
 		return append(args, s.Image, "sleep", "infinity")
 	}
+	// Part of the hash: a container whose relay speaks another version is
+	// replaced (Ensure), as is one whose command line changed.
+	args = append(args, "--label", labelRelay+"="+GateProtocol)
 	if s.Relay.HostGateway {
 		args = append(args, "--add-host", DefaultGateHost+":host-gateway")
 	}
@@ -490,6 +499,10 @@ type AgentContainer struct {
 	ID      string // full ID: what atl addresses it by once checked
 	Running bool
 	Hash    string // its atelier.spec label (see Spec.Hash)
+	// Relay is its atelier.relay label: the version of the gate's protocol
+	// its relay speaks (GateProtocol). "": it has no relay (the unix
+	// transport), or was made before atl put the label on.
+	Relay string
 	// Image is the ID of the image it was made from (docker inspect's
 	// .Image). The spec names the image, not its ID, so this is what tells
 	// that the image was rebuilt under that name since (OnOldImage).
@@ -569,7 +582,7 @@ func parseAgent(line, name, id string) (AgentContainer, error) {
 		return AgentContainer{}, fmt.Errorf("container %s (%.12s) is %w: it lacks the label %s=%s or has a label %s; "+
 			"atl neither uses nor removes it: remove or rename it yourself", name, fields[0], ErrNotAgent, LabelAgent, id, LabelTask)
 	}
-	return AgentContainer{ID: fields[0], Running: fields[1] == "true", Image: fields[2], Hash: labels[labelSpec]}, nil
+	return AgentContainer{ID: fields[0], Running: fields[1] == "true", Image: fields[2], Hash: labels[labelSpec], Relay: labels[labelRelay]}, nil
 }
 
 // Agents is Agent for the sandboxes ids at once, in two docker calls
@@ -680,9 +693,9 @@ func IsInUse(err error) bool { return err != nil && inUseObject.MatchString(err.
 
 // Ensure makes the task container exist and run, and returns its full ID.
 // A container made from another spec (the task's repos or the atl paths
-// changed since), or from an older image of the spec's image name (it was
-// rebuilt since: OnOldImage; also from a spec that differs only by one of
-// its PriorImages), is replaced unless busy reports that it is in use;
+// changed since, or its relay speaks another GateProtocol), or from an
+// older image of the spec's image name (it was rebuilt since: OnOldImage;
+// also from a spec that differs only by one of its PriorImages), is replaced unless busy reports that it is in use;
 // then it is kept and stale is true. busy is told whether the
 // image is all that changed (imageOnly), for which a caller may look
 // harder: every rebuild makes such a container stale, its mounts are
