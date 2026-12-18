@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -42,8 +44,17 @@ func fail(name, detail string) Check { return Check{Name: name, Detail: detail} 
 
 // Doctor checks the external tools, directories and database atelier needs.
 // It does not use a.Store (it opens the database itself), so it works on an
-// App whose store failed to open.
+// App whose store failed to open. Without a workspace (a.WorkspaceErr) it
+// checks what does not need one: the tools, $ATL_CONTEXT and the sandbox's
+// host side (checkSandbox).
 func (a *App) Doctor(ctx context.Context) []Check {
+	// With the sandbox on, the agent harnesses run in containers only
+	// (task sessions, the assistant, atl harness login): no rows for them
+	// where atl runs; which are in the task image is checked when a
+	// session starts. A $ATL_SANDBOX atl refuses counts as on (any value
+	// but off means on): the sandbox row fails, saying why.
+	sb, sbErr := sandbox.FromEnv()
+	boxed := sb != nil || sbErr != nil
 	type tool struct {
 		name string
 		args []string
@@ -53,12 +64,19 @@ func (a *App) Doctor(ctx context.Context) []Check {
 		{"git", []string{"--version"}, nil},
 		{"tmux", []string{"-V"}, checkTmuxVersion},
 	}
-	// A row per harness, named by its binary: its version probe
-	// (VersionArgv, after the binary).
+	if boxed {
+		// With the sandbox off atl calls docker only to clear what a task
+		// left there while it was on, and does without when it fails.
+		tools = append(tools, tool{"docker", []string{"--version"}, nil})
+	}
+	// With the sandbox off, a row per harness, named by its binary: its
+	// version probe (VersionArgv, after the binary).
 	row := map[harness.Name]int{}
-	for _, h := range harness.All() {
-		row[h.Name()] = len(tools)
-		tools = append(tools, tool{h.Binary(), h.VersionArgv()[1:], nil})
+	if !boxed {
+		for _, h := range harness.All() {
+			row[h.Name()] = len(tools)
+			tools = append(tools, tool{h.Binary(), h.VersionArgv()[1:], nil})
+		}
 	}
 	tools = append(tools, tool{"gh", []string{"--version"}, nil})
 	checks := make([]Check, len(tools))
@@ -71,41 +89,40 @@ func (a *App) Doctor(ctx context.Context) []Check {
 		}()
 	}
 	wg.Wait()
-	claude, agy := row[harness.Claude], row[harness.Antigravity]
 	// Antigravity rows only for those who may use it (agyRelevant): a
 	// Claude-only setup hears nothing of it.
-	showAgy := a.agyRelevant(checks[agy].OK && !checks[agy].Warn)
-	// With the sandbox on, the agent harnesses run in containers only
-	// (task sessions, the assistant, atl harness login): not needed where
-	// atl runs; which are in the task image is checked when a session
-	// starts.
-	if sb, err := sandbox.FromEnv(); err == nil && sb != nil {
-		checks[claude] = claudeNotNeeded(checks[claude])
-		checks[agy] = agyNotNeeded(checks[agy])
+	var showAgy bool
+	if boxed {
+		_, err := exec.LookPath(harness.MustGet(harness.Antigravity).Binary())
+		showAgy = a.agyRelevant(err == nil)
 	} else {
+		claude, agy := row[harness.Claude], row[harness.Antigravity]
+		showAgy = a.agyRelevant(checks[agy].OK && !checks[agy].Warn)
 		checks[claude], checks[agy] = hostHarnessChecks(checks[claude], checks[agy])
-	}
-	if !showAgy {
-		checks = slices.Delete(checks, agy, agy+1)
+		if !showAgy {
+			checks = slices.Delete(checks, agy, agy+1)
+		}
 	}
 	if a.WorkspaceErr != nil {
-		return append(checks, fail("workspace", a.WorkspaceErr.Error()))
+		// No workspace, no paths: none of its checks below.
+		checks = append(checks, fail("workspace", a.WorkspaceErr.Error()))
+	} else {
+		if a.Workspace != nil {
+			checks = append(checks, workspaceChecks(a.Workspace)...)
+		} else if a.Paths.Workspace != "" {
+			checks = append(checks, pass("workspace", a.Paths.Workspace))
+		}
+		checks = append(checks,
+			a.checkTasksDir(),
+			a.checkReposDir(),
+			a.checkDB(ctx),
+			a.checkPortOffsets(ctx),
+			a.checkWorktrees(ctx),
+			a.checkStateDir(),
+		)
+		checks = append(checks, a.checkTmuxServer(ctx)...)
+		checks = append(checks, a.checkRepoConfigs(ctx)...)
 	}
-	if a.Workspace != nil {
-		checks = append(checks, workspaceChecks(a.Workspace)...)
-	} else if a.Paths.Workspace != "" {
-		checks = append(checks, pass("workspace", a.Paths.Workspace))
-	}
-	checks = append(checks,
-		a.checkTasksDir(),
-		a.checkReposDir(),
-		a.checkDB(ctx),
-		a.checkPortOffsets(ctx),
-		a.checkWorktrees(ctx),
-		a.checkStateDir(),
-	)
-	checks = append(checks, a.checkTmuxServer(ctx)...)
-	checks = append(checks, a.checkRepoConfigs(ctx)...)
 	if os.Getenv("ATL_CONTEXT") != "" || os.Getenv(hook.SandboxContextVar) != "" {
 		checks = append(checks, checkEnvContext())
 	}
@@ -119,7 +136,10 @@ func (a *App) Doctor(ctx context.Context) []Check {
 // checkSandbox reports the sandbox mode (on unless $ATL_SANDBOX=off) and,
 // when it is on, whether the Docker daemon and the default task image are
 // usable, Claude Code has a token for task sessions and how Antigravity
-// sessions authenticate (checkAgyAuth).
+// sessions authenticate (checkAgyAuth). Without a workspace
+// (a.WorkspaceErr) only the host's side: the atl binary, the mounts, Docker
+// and the gate transport; the rest is the workspace's (its tasks, image,
+// logins and Claude dirs, in its run dir).
 func (a *App) checkSandbox(ctx context.Context) []Check {
 	const name = "sandbox"
 	if sandbox.Inside() {
@@ -140,38 +160,35 @@ func (a *App) checkSandbox(ctx context.Context) []Check {
 	if strings.TrimSpace(os.Getenv("ATL_SANDBOX")) == "" {
 		mode += " (the default)"
 	}
-	checks := []Check{pass(name, mode+": each task's sessions run in the task's own container"), a.checkAtlBinary(), a.checkSandboxMounts()}
 	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
 	defer cancel()
+	checks := []Check{pass(name, mode+": each task's sessions run in the task's own container"), a.checkAtlBinary(ctx), a.checkSandboxMounts()}
+	ws := a.WorkspaceErr == nil
 	if ver, err := a.checkDocker(ctx); err != nil {
-		checks = append(checks, fail("docker", err.Error()))
+		checks = append(checks, fail(dockerCheck, err.Error()))
 	} else {
 		if host := a.dockerEndpoint(ctx); host != "" {
-			checks = append(checks, warn("docker", "daemon "+ver+" via "+host+" (docker's current context or $DOCKER_HOST), "+
-				"but tasks' Docker API goes to "+sandbox.UpstreamSocket()+" ($DOCKER_HOST's unix socket, else /var/run/docker.sock; docker contexts are not supported): "+
-				"set DOCKER_HOST=unix://<the daemon's socket>, or run `docker context use default`"))
-		} else {
-			checks = append(checks, pass("docker", "daemon "+ver+" via "+sandbox.UpstreamSocket()))
-		}
-		checks = append(checks, a.checkDockerLeftovers(ctx))
-		// When WorkspaceImage cannot tell, its error is docker's on an image
-		// inspect that ImageMissing would only repeat.
-		if tag, legacy, err := a.WorkspaceImage(ctx); err != nil {
-			checks = append(checks, warn("task image", err.Error()))
-		} else {
-			switch missing, err := sandbox.ImageMissing(ctx, a.docker(), tag); {
-			case err != nil:
-				checks = append(checks, warn("task image", err.Error()))
-			case missing && sandbox.AtlImage(tag):
-				checks = append(checks, fail("task image", missingImageDetail(tag, "default")))
-			case missing:
-				checks = append(checks, warn("task image", tag+" (from $ATL_SANDBOX_IMAGE) is not on the Docker daemon (docker will try to pull it); build it with "+sandbox.BuildImage+", or pull it"))
-			case legacy:
-				checks = append(checks, warn("task image", tag+": the shared legacy image; this workspace has no own image yet: rebuild to move to "+a.OwnImage()+" with `"+a.AtlCommand()+" image build`"))
-			default:
-				checks = append(checks, pass("task image", tag))
+			upstream := "(the unix socket $DOCKER_HOST or else the current docker context names, else /var/run/docker.sock): " +
+				"point DOCKER_HOST or the docker context at a local daemon's unix socket"
+			if !sandbox.FollowsContext {
+				upstream = "($DOCKER_HOST's unix socket, else /var/run/docker.sock; docker contexts are not supported): " +
+					"set DOCKER_HOST=unix://<the daemon's socket>, or run `docker context use default`"
 			}
+			checks = append(checks, warn(dockerCheck, ver+" via "+host+" (docker's current context or $DOCKER_HOST), "+
+				"but tasks' Docker API goes to "+sandbox.UpstreamSocket()+" "+upstream))
+		} else {
+			checks = append(checks, pass(dockerCheck, ver+" via "+sandbox.UpstreamSocket()))
 		}
+		checks = append(checks, a.checkGateTransport(ctx, sb.Transport)...)
+		if ws && sb.Transport.TCP {
+			checks = append(checks, a.checkRelays(ctx))
+		}
+		if ws {
+			checks = append(checks, a.checkDockerLeftovers(ctx), a.checkTaskImage(ctx))
+		}
+	}
+	if !ws {
+		return checks
 	}
 	tok := a.checkClaudeToken()
 	if !tok.OK && agyPreferred() {
@@ -187,6 +204,118 @@ func (a *App) checkSandbox(ctx context.Context) []Check {
 	}
 	checks = append(checks, pass("claude config", detail))
 	return checks
+}
+
+// dockerCheck is the name of checkSandbox's check of the Docker daemon;
+// "docker" is the CLI's row among the tools.
+const dockerCheck = "docker daemon"
+
+// checkTaskImage says whether the workspace's task image (WorkspaceImage)
+// is on the Docker daemon.
+func (a *App) checkTaskImage(ctx context.Context) Check {
+	const name = "task image"
+	// When WorkspaceImage cannot tell, its error is docker's on an image
+	// inspect that ImageMissing would only repeat.
+	tag, legacy, err := a.WorkspaceImage(ctx)
+	if err != nil {
+		return warn(name, err.Error())
+	}
+	switch missing, err := sandbox.ImageMissing(ctx, a.docker(), tag); {
+	case err != nil:
+		return warn(name, err.Error())
+	case missing && sandbox.AtlImage(tag):
+		return fail(name, missingImageDetail(tag, "default"))
+	case missing:
+		return warn(name, tag+" (from $ATL_SANDBOX_IMAGE) is not on the Docker daemon (docker will try to pull it); build it with "+sandbox.BuildImage+", or pull it")
+	case legacy:
+		return warn(name, tag+": the shared legacy image; this workspace has no own image yet: rebuild to move to "+a.OwnImage()+" with `"+a.AtlCommand()+" image build`")
+	}
+	return pass(name, tag)
+}
+
+// checkGateTransport reports how task containers reach their gates (see
+// sandbox.Transport), when that is not the unix transport on Linux, which
+// needs nothing: tcp, with what it needs of the host (Linux: a gate on an
+// address containers reach) and of Docker (Engine 26 for nested containers
+// that mount the Docker socket); unix where Docker runs in a VM, which
+// cannot work. Docker answers when it is called.
+func (a *App) checkGateTransport(ctx context.Context, t sandbox.Transport) []Check {
+	const name = "gate transport"
+	if !t.TCP {
+		if runtime.GOOS == "linux" {
+			return nil
+		}
+		return []Check{fail(name, "unix ($"+sandbox.TransportVar+"): task containers cannot reach their gate's unix sockets where Docker runs them in a VM; "+
+			"unset $"+sandbox.TransportVar+" (tcp is the default here)")}
+	}
+	host := t.Host + " ($" + sandbox.GateHostVar + ")"
+	if t.HostVM != "" {
+		host = t.Host + " (for " + t.HostVM + "; $" + sandbox.GateHostVar + " sets another)"
+	}
+	detail := "tcp: each gate also listens on " + t.Listen + " ($" + sandbox.ListenVar + "), with a key of its own, and task containers dial " +
+		host + " through `atl relay`, their main command"
+	if addr, err := netip.ParseAddrPort(t.Listen); err == nil && addr.Addr().IsLoopback() && runtime.GOOS == "linux" {
+		return []Check{warn(name, detail+"; on Linux containers do not reach the host's loopback: set $"+sandbox.ListenVar+
+			" to the Docker bridge's gateway address, as `docker network inspect bridge` shows it (172.17.0.1:0, say)")}
+	}
+	api, err := a.docker()(ctx, "version", "--format", "{{.Server.APIVersion}}")
+	switch {
+	case err != nil:
+		return []Check{warn(name, detail+"; cannot tell the Docker daemon's API version: "+err.Error())}
+	case sandbox.APIBefore(strings.TrimSpace(api), sandbox.SubpathAPI):
+		return []Check{warn(name, detail+"; containers a task starts cannot mount the Docker socket: that needs Docker Engine 26 or later "+
+			"(API "+sandbox.SubpathAPI+"), this daemon's API is "+strings.TrimSpace(api))}
+	}
+	return []Check{pass(name, detail)}
+}
+
+// checkRelays names, with the tcp transport, the open tasks and the
+// assistant whose container runs the relay of another atl than this one:
+// it speaks another version of the gate's protocol (sandbox.GateProtocol),
+// or is from before atl labelled containers with it. A gate of this atl
+// may refuse that relay, and Docker and atl in the container fail then.
+// Such a container is stale: replaced at the next session start while
+// none runs in it (sandbox.Ensure), or now by atl restart.
+func (a *App) checkRelays(ctx context.Context) Check {
+	const name = "task relays"
+	st, err := store.OpenReadOnly(a.Paths.DB, readOnlyBusy)
+	if err != nil {
+		return warn(name, fmt.Sprintf("cannot read this workspace's tasks: %v", err))
+	}
+	defer st.Close()
+	tasks, err := st.ListTasks(ctx, model.StatusBacklog, model.StatusActive, model.StatusReview)
+	if err != nil {
+		return warn(name, fmt.Sprintf("cannot read this workspace's tasks: %v", err))
+	}
+	ids := []string{a.assistantID()}
+	names := map[string]string{a.assistantID(): "the assistant"}
+	for i := range tasks {
+		id := a.sandboxID(&tasks[i])
+		ids = append(ids, id)
+		names[id] = tasks[i].Slug
+	}
+	found, _, err := sandbox.Agents(ctx, a.docker(), ids)
+	if err != nil {
+		return warn(name, fmt.Sprintf("cannot list the task containers: %s", cleanLine(err.Error())))
+	}
+	var old []string
+	for _, id := range ids {
+		c, ok := found[id]
+		switch {
+		case !ok || c.Relay == sandbox.GateProtocol:
+		case c.Relay == "":
+			old = append(old, names[id]+" (version unknown: made before atl labelled it)")
+		default:
+			old = append(old, names[id]+" (version "+c.Relay+")")
+		}
+	}
+	if len(old) == 0 {
+		return pass(name, "every task container's relay speaks this atl's version of the gate's protocol ("+sandbox.GateProtocol+")")
+	}
+	return warn(name, strings.Join(old, ", ")+": the container's relay is of another atl than this one, which speaks version "+sandbox.GateProtocol+
+		" of the gate's protocol: its gate may refuse that relay, and Docker and atl in the container fail. A task's container is replaced "+
+		"at its next session start while no session runs in it, or now (its sessions resumed) by `"+a.AtlCommand()+" restart <task>`; "+
+		"the assistant's when it starts with its window closed")
 }
 
 const mountsCheck = "sandbox mounts"
@@ -457,29 +586,6 @@ func checkTool(ctx context.Context, name string, args []string, ver func(string)
 	return pass(name, first)
 }
 
-// claudeNoteOnHost is what doctor's claude check says with the sandbox on.
-const claudeNoteOnHost = "not needed on the host: sessions and the assistant run Claude in containers"
-
-// claudeNotNeeded is the claude tool check c with the sandbox on: a pass
-// whether or not claude is installed where atl runs, with what was found.
-func claudeNotNeeded(c Check) Check {
-	if c.OK && !c.Warn && c.Detail != "" {
-		return pass(c.Name, claudeNoteOnHost+" (found: "+c.Detail+")")
-	}
-	return pass(c.Name, claudeNoteOnHost)
-}
-
-// agyNoteOnHost is what doctor's agy check says with the sandbox on.
-const agyNoteOnHost = "not needed on the host: Antigravity sessions run agy in task containers (looked for in the task's container when a session starts)"
-
-// agyNotNeeded is claudeNotNeeded for the agy check c.
-func agyNotNeeded(c Check) Check {
-	if c.OK && !c.Warn && c.Detail != "" {
-		return pass(c.Name, agyNoteOnHost+" (found: "+c.Detail+")")
-	}
-	return pass(c.Name, agyNoteOnHost)
-}
-
 // hostHarnessChecks are the claude and agy tool checks with the sandbox
 // off, where sessions run the harnesses found on PATH: one of them is
 // enough. A missing agy is no failure; a missing claude is one only
@@ -654,18 +760,23 @@ func (a *App) checkTmuxServer(ctx context.Context) []Check {
 }
 
 // checkAtlBinary checks that the atl binary task containers get is a
-// static Linux one (see checkAtlBin).
-func (a *App) checkAtlBinary() Check {
+// static Linux one, on a host other than Linux the same build as atl (see
+// checkContainerBin).
+func (a *App) checkAtlBinary(ctx context.Context) Check {
 	const name = "atl binary"
-	bin := a.AtlBin
-	if bin == "" {
+	host, bin := a.AtlBin, a.containerBin()
+	if host == "" {
 		var err error
-		if bin, err = atlBinary(); err != nil {
+		if host, err = atlBinary(); err != nil {
 			return fail(name, err.Error())
 		}
+		bin = sandbox.ContainerBin(host)
 	}
-	if err := a.checkAtlBin(bin); err != nil {
+	if err := a.checkContainerBin(bin, host, a.daemonArch(ctx)); err != nil {
 		return fail(name, err.Error())
+	}
+	if sandbox.Companion {
+		return pass(name, bin+": a static Linux build of "+host+" (copied into each task's container)")
 	}
 	return pass(name, bin+": a static Linux binary (copied into each task's container)")
 }

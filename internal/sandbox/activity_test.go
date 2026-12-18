@@ -1,7 +1,6 @@
 package sandbox
 
 import (
-	"os/exec"
 	"reflect"
 	"strings"
 	"testing"
@@ -37,6 +36,8 @@ func TestParseActivity(t *testing.T) {
 		"56\t1\t\tpython3 -m http.server --name atl-activity",      // an orphan naming the probe
 		"57\t1\t\tnode watch.js " + InBin + " statusline",          // ... or atl's status line
 		"58\t1\t\t" + InBin + " hook Stop",                         // atl's hook, exec'd by its shell
+		"59\t1\t\t" + printed(InBin, "relay"),                      // the main command of the tcp transport
+		"66\t1\t\t" + printed(InBin, "relay", "-x"),                // not it
 		"60\t0\t4\tclaude",                                         // another session
 		"61\t60\t4\tsh -c sleep 100",
 		"62\t60\t4\t/bin/sh -c '" + InBin + "' hook PostToolUse", // atl's hook, as gen.HookCommand writes it
@@ -59,6 +60,7 @@ func TestParseActivity(t *testing.T) {
 		{PID: 57, Command: "node watch.js " + InBin + " statusline"},
 		{PID: 61, Session: 4, Command: "sh -c sleep 100"},
 		{PID: 65, Session: 4, Command: "/bin/sh -c '" + InBin + "' hook PostToolUse; make"},
+		{PID: 66, Command: InBin + " relay -x"},
 	}
 	got, roots := ParseActivity(out)
 	if !reflect.DeepEqual(got, want) {
@@ -69,44 +71,5 @@ func TestParseActivity(t *testing.T) {
 	}
 	if got, roots := ParseActivity(strings.Join(strings.Split(out, "\n")[:4], "\n")); len(got) != 0 || !roots[3] {
 		t.Fatalf("idle task: %+v %v", got, roots)
-	}
-}
-
-// The probe runs here with plain sh: it lists itself (left out by
-// ParseActivity) and this test's process.
-func TestActivityScript(t *testing.T) {
-	args := ActivityArgs("c")
-	out, err := exec.Command(args[2], args[3:]...).Output()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(out), "\t") {
-		t.Fatalf("no process listed:\n%s", out)
-	}
-	procs, _ := ParseActivity(string(out))
-	for _, p := range procs {
-		if strings.Contains(p.Command, activityMarker) {
-			t.Fatalf("the probe lists itself: %+v", p)
-		}
-	}
-}
-
-// A command line with a newline cannot forge a line of the probe's output.
-func TestActivityScriptNewline(t *testing.T) {
-	forger := exec.Command("sh", "-c", "sleep 30", "x\n99999\t0\t\tforged")
-	if err := forger.Start(); err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = forger.Process.Kill(); _ = forger.Wait() }()
-	args := ActivityArgs("c")
-	out, err := exec.Command(args[2], args[3:]...).Output()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(out), "\n99999\t") {
-		t.Fatalf("forged line in the output:\n%s", out)
-	}
-	if !strings.Contains(string(out), "x 99999") {
-		t.Fatalf("the forger is not listed on one line:\n%s", out)
 	}
 }

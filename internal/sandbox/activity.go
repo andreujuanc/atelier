@@ -58,10 +58,11 @@ var shells = map[string]bool{"sh": true, "bash": true, "zsh": true, "dash": true
 
 // ParseActivity reads the output of ActivityArgs and returns what runs in
 // the container besides an idle task, sorted by PID. An idle task has: the
-// container's init (PID 1) and its `sleep infinity`; one root process per
-// Claude session (started by docker exec, so its parent PID reads 0, with
-// ATL_SESSION set); and their children that are not shells (MCP servers,
-// ripgrep, ...: Claude's own helpers, which a restart ends without loss).
+// container's init (PID 1) and its main command (`sleep infinity`, or
+// `atl relay`); one root process per Claude session (started by docker
+// exec, so its parent PID reads 0, with ATL_SESSION set); and their
+// children that are not shells (MCP servers, ripgrep, ...: Claude's own
+// helpers, which a restart ends without loss).
 // atl's own commands (this probe, the session clean-ups, the hooks and the
 // status line Claude runs) are left out too.
 //
@@ -134,8 +135,9 @@ func ParseActivity(out string) (procs []Proc, roots map[int64]bool) {
 				roots[p.session] = true
 			}
 		case p.ppid == 1:
-			// The container's sleep, else an orphan (a daemonised server).
-			if p.args != "sleep infinity" {
+			// The container's main command (its sleep, or the relay of
+			// the tcp transport), else an orphan (a daemonised server).
+			if p.args != "sleep infinity" && p.args != relayArgs {
 				add(p, 0)
 			}
 		case parent != nil && parent.ppid == 0 && parent.session != 0 && !ours(parent):
@@ -157,6 +159,7 @@ func flatArgs(argv ...string) string {
 // The command lines of atl's own docker execs: this probe, and the session
 // clean-ups (KillSessionArgs, EndSessionCmd) up to their session argument.
 var (
+	relayArgs         = flatArgs(InBin, "relay") // the main command of Spec.Relay
 	probeArgs         = flatArgs(ActivityArgs("")[2:]...)
 	killSessionPrefix = flatArgs(sessionCmd("kill", 0)[:5]...) + " "
 	endSessionPrefix  = flatArgs(sessionCmd("end", 0)[:5]...) + " "

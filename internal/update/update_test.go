@@ -9,6 +9,8 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
+	"debug/macho"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/pem"
 	"fmt"
@@ -21,6 +23,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/andreujuanc/atelier/internal/sandbox"
 )
 
 func newKey(t *testing.T) ed25519.PrivateKey {
@@ -35,11 +39,13 @@ func newKey(t *testing.T) ed25519.PrivateKey {
 func pub(k ed25519.PrivateKey) ed25519.PublicKey { return k.Public().(ed25519.PublicKey) }
 
 // fakeGitHub serves a latest release tag with assets atl-linux-arm64
-// (bin), SHA256SUMS (sums; computed from bin when empty) and
-// SHA256SUMS.sig (made with key for signTag, default tag; sig if set).
+// (bin), atl-darwin-arm64 (mac, if set), SHA256SUMS (sums; computed from
+// bin and mac when empty) and SHA256SUMS.sig (made with key for signTag,
+// default tag; sig if set).
 type fakeGitHub struct {
 	tag      string
 	bin      []byte
+	mac      []byte
 	sums     string
 	noAssets bool
 	key      ed25519.PrivateKey
@@ -54,7 +60,12 @@ func (f *fakeGitHub) sumsText() string {
 		return f.sums
 	}
 	h := sha256.Sum256(f.bin)
-	return hex.EncodeToString(h[:]) + "  atl-linux-amd64\n" + hex.EncodeToString(h[:]) + " *atl-linux-arm64\n"
+	s := hex.EncodeToString(h[:]) + "  atl-linux-amd64\n" + hex.EncodeToString(h[:]) + " *atl-linux-arm64\n"
+	if f.mac != nil {
+		h := sha256.Sum256(f.mac)
+		s += hex.EncodeToString(h[:]) + "  atl-darwin-arm64\n"
+	}
+	return s
 }
 
 func (f *fakeGitHub) serve(t *testing.T) *httptest.Server {
@@ -84,6 +95,12 @@ func (f *fakeGitHub) serve(t *testing.T) *httptest.Server {
 		switch r.URL.Path {
 		case "/assets/atl-linux-arm64":
 			w.Write(f.bin)
+		case "/assets/atl-darwin-arm64":
+			if f.mac == nil {
+				http.NotFound(w, r)
+				return
+			}
+			w.Write(f.mac)
 		case "/assets/SHA256SUMS":
 			fmt.Fprint(w, f.sumsText())
 		case "/assets/SHA256SUMS.sig":
@@ -108,18 +125,21 @@ func (f *fakeGitHub) serve(t *testing.T) *httptest.Server {
 	return srv
 }
 
-// testUpdater talks to srv and trusts key; the binary "runs" by printing
-// its contents' first line (RunVersion).
+// testUpdater talks to srv and trusts key, for linux/arm64; the binary
+// "runs" by printing its contents' first line (RunVersion).
 func testUpdater(t *testing.T, srv *httptest.Server, key ed25519.PrivateKey) *Updater {
 	t.Helper()
 	return &Updater{
-		Web:      srv.URL,
-		HTTP:     srv.Client(),
-		Arch:     "arm64",
-		Now:      func() time.Time { return time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC) },
-		Cache:    filepath.Join(t.TempDir(), "state", "update-check.json"),
-		Keys:     []ed25519.PublicKey{pub(key)},
-		CheckBin: func(string) error { return nil },
+		Web:            srv.URL,
+		HTTP:           srv.Client(),
+		OS:             "linux",
+		Arch:           "arm64",
+		Now:            func() time.Time { return time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC) },
+		Cache:          filepath.Join(t.TempDir(), "state", "update-check.json"),
+		Keys:           []ed25519.PublicKey{pub(key)},
+		CheckBin:       func(string) error { return nil },
+		CheckHost:      func(string, string) error { panic("CheckHost on Linux") },
+		CheckCompanion: func(string, string, string) error { panic("CheckCompanion on Linux") },
 		RunVersion: func(_ context.Context, path string) (string, error) {
 			data, err := os.ReadFile(path)
 			if err != nil {
@@ -348,4 +368,264 @@ func TestNoBinaryForArch(t *testing.T) {
 		t.Errorf("Install error %v", err)
 	}
 	assertNoTemp(t, dst)
+}
+
+// macEnv is a Mac's install: atl in <root>/bin, its companion in
+// <root>/lib/atl (none yet unless companion), and the Updater that
+// installs release gh there (CheckHost and CheckCompanion pass, and say
+// what they were given in checked).
+func macEnv(t *testing.T, gh *fakeGitHub, key ed25519.PrivateKey, companion bool) (u *Updater, host, comp string, checked *[]string) {
+	t.Helper()
+	t.Setenv(sandbox.ContainerBinVar, "")
+	u = testUpdater(t, gh.serve(t), key)
+	u.OS = "darwin"
+	u.CheckBin = func(string) error { panic("CheckBin of a Mac's atl") }
+	checked = new([]string)
+	u.CheckHost = func(p, arch string) error {
+		*checked = append(*checked, "host "+readTest(t, p)+" "+arch)
+		return nil
+	}
+	u.CheckCompanion = func(bin, hostBin, arch string) error {
+		*checked = append(*checked, "companion "+readTest(t, bin)+" of "+readTest(t, hostBin)+" "+arch)
+		return nil
+	}
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	host = filepath.Join(root, "bin", "atl")
+	comp = filepath.Join(root, "lib", "atl", "atl-linux-arm64")
+	files := []string{host}
+	if companion {
+		files = append(files, comp)
+	}
+	for _, f := range files {
+		if err := os.MkdirAll(filepath.Dir(f), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(f, []byte("old\n"), 0o750); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return u, host, comp, checked
+}
+
+func readTest(t *testing.T, p string) string {
+	t.Helper()
+	data, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.ReplaceAll(string(data), "\n", "|")
+}
+
+// TestInstallMac: on macOS Install puts the release's atl-darwin-<arch>
+// in place of atl and its atl-linux-<arch> beside it as the companion,
+// the host binary checked as a Mac's and run, the companion checked
+// against it; the companion's directory is made when missing, and an
+// existing companion keeps its permissions.
+func TestInstallMac(t *testing.T) {
+	key := newKey(t)
+	for _, had := range []bool{false, true} {
+		gh := &fakeGitHub{tag: "v0.1.5", bin: []byte("linux v0.1.5\n"), mac: []byte("v0.1.5\nmac"), key: key}
+		u, host, comp, checked := macEnv(t, gh, key, had)
+		rel, err := u.Latest(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := u.Install(context.Background(), rel, host); err != nil {
+			t.Fatalf("companion there %v: %v", had, err)
+		}
+		if got := readTest(t, host); got != "v0.1.5|mac" {
+			t.Errorf("atl = %q", got)
+		}
+		if got := readTest(t, comp); got != "linux v0.1.5|" {
+			t.Errorf("companion = %q", got)
+		}
+		want := []string{"host v0.1.5|mac arm64", "companion linux v0.1.5| of v0.1.5|mac arm64"}
+		if strings.Join(*checked, "; ") != strings.Join(want, "; ") {
+			t.Errorf("checked %q, want %q", *checked, want)
+		}
+		mode := os.FileMode(0o755)
+		if had {
+			mode = 0o750
+		}
+		if fi, _ := os.Stat(comp); fi.Mode().Perm() != mode {
+			t.Errorf("companion there %v: mode %v, want %v", had, fi.Mode().Perm(), mode)
+		}
+		assertNoTemp(t, host)
+		assertNoTemp(t, comp)
+	}
+}
+
+// TestInstallMacContainerBin: the companion $ATL_CONTAINER_BIN names is
+// the user's: Install replaces atl and the companion installed beside it,
+// which atl runs once the variable goes, and leaves the user's alone;
+// ContainerBinNote says which of the two task containers run. A variable
+// that names the installed one itself makes no note. On Linux, which has
+// no companion, the variable names none.
+func TestInstallMacContainerBin(t *testing.T) {
+	key := newKey(t)
+	gh := &fakeGitHub{tag: "v0.1.5", bin: []byte("linux v0.1.5\n"), mac: []byte("v0.1.5\nmac"), key: key}
+	u, host, comp, checked := macEnv(t, gh, key, true)
+	own := filepath.Join(t.TempDir(), "atl-linux")
+	if err := os.WriteFile(own, []byte("dev\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(sandbox.ContainerBinVar, own)
+	if got := u.CompanionTarget(host); got != comp {
+		t.Errorf("CompanionTarget = %q, want the installed %q", got, comp)
+	}
+	rel, err := u.Latest(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := u.Install(context.Background(), rel, host); err != nil {
+		t.Fatal(err)
+	}
+	if got := readTest(t, host); got != "v0.1.5|mac" {
+		t.Errorf("atl = %q", got)
+	}
+	if got := readTest(t, comp); got != "linux v0.1.5|" {
+		t.Errorf("the installed companion = %q, want the release's", got)
+	}
+	if got := readTest(t, own); got != "dev|" {
+		t.Errorf("$%s's companion = %q, want it left alone", sandbox.ContainerBinVar, got)
+	}
+	want := []string{"host v0.1.5|mac arm64", "companion linux v0.1.5| of v0.1.5|mac arm64"}
+	if strings.Join(*checked, "; ") != strings.Join(want, "; ") {
+		t.Errorf("checked %q, want %q", *checked, want)
+	}
+	assertNoTemp(t, host)
+	assertNoTemp(t, comp)
+	note := u.ContainerBinNote(host)
+	for _, want := range []string{"$" + sandbox.ContainerBinVar + " is set", "task containers run " + own + ", not " + comp, "unset it"} {
+		if !strings.Contains(note, want) {
+			t.Errorf("note %q lacks %q", note, want)
+		}
+	}
+
+	t.Setenv(sandbox.ContainerBinVar, comp)
+	if note := u.ContainerBinNote(host); note != "" {
+		t.Errorf("$%s naming the installed companion: note %q", sandbox.ContainerBinVar, note)
+	}
+	t.Setenv(sandbox.ContainerBinVar, "")
+	if note := u.ContainerBinNote(host); note != "" {
+		t.Errorf("$%s unset: note %q", sandbox.ContainerBinVar, note)
+	}
+
+	u.OS = "linux"
+	t.Setenv(sandbox.ContainerBinVar, own)
+	if got, note := u.CompanionTarget(host), u.ContainerBinNote(host); got != "" || note != "" {
+		t.Errorf("on Linux, CompanionTarget = %q, note %q", got, note)
+	}
+}
+
+// TestInstallMacCompanionRenameFails: atl is replaced first; when the
+// companion then cannot be, the error says which is new, which is old and
+// what installs both again, and no temp file is left.
+func TestInstallMacCompanionRenameFails(t *testing.T) {
+	key := newKey(t)
+	gh := &fakeGitHub{tag: "v0.1.5", bin: []byte("linux v0.1.5\n"), mac: []byte("v0.1.5\nmac"), key: key}
+	u, host, comp, _ := macEnv(t, gh, key, false)
+	// A directory with something in it: no file is renamed over it.
+	if err := os.MkdirAll(filepath.Join(comp, "x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rel, err := u.Latest(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = u.Install(context.Background(), rel, host)
+	for _, want := range []string{"atl v0.1.5 is installed at " + host, "its Linux companion is not", comp + " is still the old one", "atl update --force"} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("Install error %v, want one containing %q", err, want)
+		}
+	}
+	if got := readTest(t, host); got != "v0.1.5|mac" {
+		t.Errorf("atl = %q, want the new one", got)
+	}
+	assertNoTemp(t, host)
+	assertNoTemp(t, comp)
+}
+
+// TestInstallMacRefuses: whatever fails, neither atl nor its companion
+// changes and no temp file is left.
+func TestInstallMacRefuses(t *testing.T) {
+	key := newKey(t)
+	h := func(b string) string { s := sha256.Sum256([]byte(b)); return hex.EncodeToString(s[:]) }
+	for _, c := range []struct {
+		name  string
+		gh    *fakeGitHub
+		setup func(u *Updater)
+		want  string
+	}{
+		{"no mac build", &fakeGitHub{tag: "v0.1.5", bin: []byte("linux\n"), key: key}, nil, "no checksum for atl-darwin-arm64 (no build for darwin/arm64)"},
+		{"no companion", &fakeGitHub{tag: "v0.1.5", bin: []byte("linux\n"), mac: []byte("v0.1.5\n"), key: key,
+			sums: h("v0.1.5\n") + "  atl-darwin-arm64\n"}, nil, "no checksum for atl-linux-arm64 (no build for linux/arm64)"},
+		{"companion checksum", &fakeGitHub{tag: "v0.1.5", bin: []byte("linux\n"), mac: []byte("v0.1.5\n"), key: key,
+			sums: h("v0.1.5\n") + "  atl-darwin-arm64\n" + strings.Repeat("ab", 32) + "  atl-linux-arm64\n"}, nil, "download atl-linux-arm64: checksum"},
+		{"not a mac binary", &fakeGitHub{tag: "v0.1.5", bin: []byte("linux\n"), mac: []byte("v0.1.5\n"), key: key}, func(u *Updater) {
+			u.CheckHost = func(p, _ string) error { return fmt.Errorf("%s is not a macOS (Mach-O) binary", p) }
+		}, "is not a macOS (Mach-O) binary"},
+		{"wrong version", &fakeGitHub{tag: "v0.1.5", bin: []byte("linux\n"), mac: []byte("v0.1.4\n"), key: key}, nil, `says it is "v0.1.4"`},
+		{"companion of another build", &fakeGitHub{tag: "v0.1.5", bin: []byte("linux\n"), mac: []byte("v0.1.5\n"), key: key}, func(u *Updater) {
+			u.CheckCompanion = func(bin, hostBin, _ string) error { return fmt.Errorf("%s is not the same build as %s", bin, hostBin) }
+		}, "release v0.1.5: atl-linux-arm64: "},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			u, host, comp, _ := macEnv(t, c.gh, key, true)
+			if c.setup != nil {
+				c.setup(u)
+			}
+			rel, err := u.Latest(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = u.Install(context.Background(), rel, host)
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("Install error %v, want one containing %q", err, c.want)
+			}
+			for _, f := range []string{host, comp} {
+				if got := readTest(t, f); got != "old|" {
+					t.Errorf("%s changed to %q", f, got)
+				}
+				assertNoTemp(t, f)
+			}
+		})
+	}
+}
+
+// TestCheckMachO: a Mac executable for the architecture asked passes.
+func TestCheckMachO(t *testing.T) {
+	dir := t.TempDir()
+	header := func(name string, cpu macho.Cpu, typ macho.Type) string {
+		p := filepath.Join(dir, name)
+		var b bytes.Buffer
+		_ = binary.Write(&b, binary.LittleEndian, macho.FileHeader{Magic: macho.Magic64, Cpu: cpu, Type: typ})
+		b.Write(make([]byte, 4)) // the 64-bit header's reserved word
+		if err := os.WriteFile(p, b.Bytes(), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	arm := header("arm", macho.CpuArm64, macho.TypeExec)
+	if err := CheckMachO(arm, "arm64"); err != nil {
+		t.Errorf("arm64 executable: %v", err)
+	}
+	elf := filepath.Join(dir, "elf")
+	if err := os.WriteFile(elf, []byte("\x7fELF\x02\x01\x01"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ path, arch, want string }{
+		{arm, "amd64", arm + " is built for CpuArm64, not for amd64"},
+		{header("intel", macho.CpuAmd64, macho.TypeExec), "arm64", "is built for CpuAmd64, not for arm64"},
+		{header("object", macho.CpuArm64, macho.TypeObj), "arm64", "is not an executable"},
+		{elf, "arm64", elf + " is not a macOS (Mach-O) binary"},
+		{filepath.Join(dir, "missing"), "arm64", "no such file"},
+	} {
+		if err := CheckMachO(c.path, c.arch); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s for %s: %v, want %q", c.path, c.arch, err, c.want)
+		}
+	}
 }

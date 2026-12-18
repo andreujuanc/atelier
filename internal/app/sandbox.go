@@ -60,7 +60,10 @@ func outsideSandbox(what string) error {
 // antigravity` stored (Paths.AgyAuthToken), if any, read-only on top; and
 // the host paths of
 // $ATL_SANDBOX_MOUNTS (sandbox.ROMounts), read-only. The run dir, with the
-// gate's sockets and the atl binary, is at sandbox.RunMount. It does not see the
+// gate's sockets and the atl binary, is at sandbox.RunMount; with the tcp
+// transport the container reaches the gate through its relay instead
+// (sandbox.Transport.Configure), which reads the gate's port and key
+// there. It does not see the
 // host's Docker socket, the SSH agent, other repos, other tasks' dirs, the user's
 // Claude config dir (login, other sessions' transcripts), nor atelier's
 // database, state or config dirs: atl in there (hooks, status line, notes,
@@ -87,7 +90,6 @@ func (a *App) sandboxSpecFor(ctx context.Context, t *model.Task, img *launchImag
 		PriorImages: a.priorImages(image),
 		Env: map[string]string{
 			"HOME":            home,
-			"DOCKER_HOST":     "unix://" + sandbox.InSocket,
 			"DOCKER_BUILDKIT": "0", // the gate does not carry BuildKit sessions
 			sandbox.InEnv:     id,
 			"ATL_CONTAINER":   sandbox.ContainerName(id),
@@ -96,6 +98,8 @@ func (a *App) sandboxSpecFor(ctx context.Context, t *model.Task, img *launchImag
 			composeVar: sandbox.ComposeProject(id),
 		},
 	}
+	// $DOCKER_HOST and, with the tcp transport, the relay.
+	a.Sandbox.Transport.Configure(&spec, true)
 	for _, k := range []string{"LANG", "LC_ALL", "TZ"} {
 		if v := os.Getenv(k); v != "" {
 			spec.Env[k] = v
@@ -328,10 +332,10 @@ func (a *App) checkDocker(ctx context.Context) (version string, err error) {
 // dockerEndpoint returns the docker CLI's endpoint (its current context's,
 // or $DOCKER_HOST) when it is not the gate's upstream socket
 // (sandbox.UpstreamSocket), else "". atl's docker calls go to the endpoint,
-// tasks' Docker API through the gate to the socket: with a context that
-// names another daemon (contexts are not supported) task containers run on
-// one daemon and what they create on the other. "" too when docker cannot
-// tell.
+// tasks' Docker API through the gate to the socket: with an endpoint that
+// is not that socket (ssh://, tcp://, on Linux any context's: see
+// sandbox.FollowsContext) task containers run on one daemon and what they
+// create on the other. "" too when docker cannot tell.
 func (a *App) dockerEndpoint(ctx context.Context) string {
 	host, err := a.docker()(ctx, "context", "inspect", "--format", "{{.Endpoints.docker.Host}}")
 	if err != nil || host == "" {
@@ -361,23 +365,50 @@ func dockerUnreachable(err error) error {
 		strings.Join(strings.Fields(err.Error()), " "))
 }
 
-// checkAtlBin refuses an atl binary that cannot run in a task container
-// (it is copied there, see sandbox.InstallBin): one line that says how to
-// build one that can.
-func (a *App) checkAtlBin(path string) error {
+// containerBin is the atl binary task containers get (App.ContainerBin).
+func (a *App) containerBin() string {
+	if a.ContainerBin != "" {
+		return a.ContainerBin
+	}
+	return a.AtlBin
+}
+
+// checkContainerBin refuses bin, the atl binary task containers get (it is
+// copied there, see sandbox.InstallBin), when they cannot run it, or when
+// it is a companion that is not the same build as the host's atl hostBin
+// for the Docker daemon's architecture arch ("" unknown): one line that
+// says how to get one that can.
+func (a *App) checkContainerBin(bin, hostBin, arch string) error {
 	check := a.CheckBin
 	if check == nil {
 		check = sandbox.CheckStaticBin
+		if sandbox.Companion {
+			check = func(p string) error { return sandbox.CheckCompanion(p, hostBin, arch) }
+		}
 	}
-	if err := check(path); err != nil {
-		return sandbox.StaticBinError(err)
+	if err := check(bin); err != nil {
+		return sandbox.ContainerBinError(err, bin)
 	}
 	return nil
 }
 
+// daemonArch is the Docker daemon's architecture (GOARCH's names), ""
+// when it does not say. Asked only where task containers get a companion
+// (sandbox.Companion), which must match it.
+func (a *App) daemonArch(ctx context.Context) string {
+	if !sandbox.Companion {
+		return ""
+	}
+	arch, err := a.docker()(ctx, "version", "--format", "{{.Server.Arch}}")
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(arch)
+}
+
 // checkSandboxNeeds refuses, one line each and in this order, to start a
 // container for Claude Code without a Docker daemon (without one, `atl
-// token` would not help), an atl binary that runs in it (checkAtlBin) or a
+// token` would not help), an atl binary that runs in it (checkContainerBin) or a
 // Claude Code token (claudeAuth).
 func (a *App) checkSandboxNeeds(ctx context.Context) error {
 	if err := a.checkContainerNeeds(ctx); err != nil {
@@ -393,7 +424,7 @@ func (a *App) checkContainerNeeds(ctx context.Context) error {
 	if _, err := a.checkDocker(ctx); err != nil {
 		return err
 	}
-	return a.checkAtlBin(a.AtlBin)
+	return a.checkContainerBin(a.containerBin(), a.AtlBin, a.daemonArch(ctx))
 }
 
 func fileExists(path string) bool {
@@ -421,7 +452,7 @@ func (a *App) ensureContainer(ctx context.Context, t *model.Task, img *launchIma
 	if err := os.WriteFile(filepath.Join(runDir, "task"), []byte(t.Slug+"\n"), 0o644); err != nil {
 		return "", err
 	}
-	if err := sandbox.InstallBin(a.AtlBin, runDir); err != nil {
+	if err := sandbox.InstallBin(a.containerBin(), runDir); err != nil {
 		return "", fmt.Errorf("install atl for the task container: %w", err)
 	}
 	// Before the container can reach the repos' config (see pinOrigin).
@@ -490,7 +521,7 @@ func (a *App) ensureContainer(ctx context.Context, t *model.Task, img *launchIma
 		a.CleanImages(ctx)
 	}
 	if stale {
-		a.warnf(ctx, "task %s: its container predates a change (repos, a rebuilt image, atl paths or environment, an Antigravity login, or $%s); it is replaced at a later session start once nothing runs in it, or now (restarting its sessions) with %s",
+		a.warnf(ctx, "task %s: its container predates a change (repos, a rebuilt image, atl paths or environment, an Antigravity login, $%s, or the protocol of its relay to the gate); it is replaced at a later session start once nothing runs in it, or now (restarting its sessions) with %s",
 			t.Slug, sandbox.MountsVar, a.restartHint(t))
 	}
 	return container, nil

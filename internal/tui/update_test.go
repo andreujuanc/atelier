@@ -14,6 +14,7 @@ type fakeUpdater struct {
 	available  string
 	checkErr   error
 	installErr error
+	note       string // Install's
 	checks     int
 	installs   int
 }
@@ -23,12 +24,12 @@ func (f *fakeUpdater) Available(context.Context) (string, error) {
 	return f.available, f.checkErr
 }
 
-func (f *fakeUpdater) Install(context.Context) (string, error) {
+func (f *fakeUpdater) Install(context.Context) (string, string, error) {
 	f.installs++
 	if f.installErr != nil {
-		return "", f.installErr
+		return "", "", f.installErr
 	}
-	return f.available, nil
+	return f.available, f.note, nil
 }
 
 // newUpdateTest is newTest with up as the model's Updater.
@@ -144,5 +145,18 @@ func TestUpdateFails(t *testing.T) {
 	}
 	if h := headerOf(m); !strings.Contains(h, "U update") {
 		t.Errorf("header %q no longer offers the update to retry", h)
+	}
+}
+
+// TestUpdateNote: the install's note (task containers run
+// $ATL_CONTAINER_BIN's companion, not the one updated) is on the status
+// line with the update's.
+func TestUpdateNote(t *testing.T) {
+	note := "note: $ATL_CONTAINER_BIN is set: task containers run /src/atl-linux, not /x/lib/atl/atl-linux-arm64"
+	up := &fakeUpdater{available: "v0.2.0", note: note}
+	m, _ := newUpdateTest(t, up)
+	key(m, "U")
+	if !m.statusOK || !strings.Contains(m.status, "atl updated to v0.2.0") || !strings.HasSuffix(m.status, "; "+note) {
+		t.Errorf("status %q (ok %v)", m.status, m.statusOK)
 	}
 }

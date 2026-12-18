@@ -84,7 +84,8 @@ tmux -L atl-<name> attach -t atl-<slug>
 
 atl starts that server with `<workspace>/state/tmux.conf`, which it regenerates (edits there
 are lost): no status bar, mouse on, `escape-time 10`, **Ctrl-q** detaches, `tmux-256color`
-with RGB. It ends with `source-file -q <workspace>/tmux.conf`: put your settings there (e.g.
+with RGB; on macOS also `copy-command` `pbcopy`, so a mouse selection reaches the clipboard
+in terminals without OSC 52 (Terminal.app). It ends with `source-file -q <workspace>/tmux.conf`: put your settings there (e.g.
 `source-file ~/.tmux.conf`), but keep Ctrl-q free. Neither `/etc/tmux.conf` nor
 `~/.tmux.conf` is read otherwise.
 
@@ -123,7 +124,7 @@ creates `<name>/` with `atelier.toml` and the subdirectories. On an existing dir
 `atelier.toml` it adopts it, keeping its contents. It refuses when:
 
 - `atelier.toml` already exists;
-- the gate socket path would exceed 107 bytes;
+- the gate socket path would exceed 107 bytes (103 on macOS);
 - no repos dir is given (`--repos`, `$ATL_REPOS` or, adopting, the box's
   `devcontainer.json`): there is no default. On a terminal it asks for it first ("Where are your
   git repos?", asking again after an empty or refused answer; ctrl-c or the end of input

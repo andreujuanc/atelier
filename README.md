@@ -8,15 +8,20 @@ Session state is tracked in SQLite through the agent's hooks.
 
 ## Install on the host
 
-atl runs on a Linux host. Requirements, on `PATH`:
+atl runs on a Linux host, or on a Mac with Apple Silicon (with Docker Desktop, or another
+Docker that runs Linux in a VM, such as OrbStack or Colima; there task containers reach their
+gate over TCP, and containers a task starts that mount the Docker socket need Docker Engine
+26 or later: [docs/sandbox.md](docs/sandbox.md#the-gates-transport)). Requirements, on `PATH`:
 
 - tmux ≥ 3.2, git
 - `gh` (logged in), for `atl pr`, which runs on the host
 - Docker CLI with access to the system daemon (your user in the `docker` group). Rootless
   Docker and Podman are not supported: a rootless daemon maps your UID to another one, so
-  tasks could not write their worktrees. Tasks reach the daemon at `DOCKER_HOST`'s unix socket,
-  else `/var/run/docker.sock`, never through a docker context: `atl doctor` warns when the
-  Docker CLI's current context names another daemon.
+  tasks could not write their worktrees. Tasks reach the daemon at `DOCKER_HOST`'s unix
+  socket, else `/var/run/docker.sock`, never through a docker context on Linux; on a Mac the
+  unix socket of the Docker CLI's current context comes before `/var/run/docker.sock` (Docker
+  Desktop, OrbStack and Colima each set one). `atl doctor` warns when the Docker CLI talks to
+  another daemon.
 
 Not needed: Go (atl builds in Docker), and Claude Code: task sessions, the assistant and
 `atl harness login` run `claude` (Antigravity sessions `agy`) from the task image. Only
@@ -36,13 +41,16 @@ git clone https://github.com/andreujuanc/atelier ~/src/atelier-build && cd ~/src
 Later, `atl update` keeps atl current ([Updating](#updating)), and `atl image build` the task
 image: no clone needed for either.
 
-**1. Get `atl`** (a static Linux binary; it also runs inside containers).
+**1. Get `atl`** (on Linux a static binary, which also runs inside containers; on a Mac a
+macOS binary plus its companion, the static Linux build of the same atl that task containers
+run, in `lib/atl` beside atl's directory: `~/.local/lib/atl/atl-linux-arm64`).
 
 The quick way, the installer ([`site/install.sh`](site/install.sh), served by the project's
 site). It runs the same checks as the manual steps below, but against the release key
 it fetches from GitHub at that release's tag instead of the one in your clone. It installs
-into `~/.local/bin` (`ATL_INSTALL_DIR` overrides; `ATL_VERSION` picks a release) and stops
-at the first failed check. Needs curl and openssl ≥ 3:
+into `~/.local/bin` (`ATL_INSTALL_DIR` overrides; `ATL_VERSION` picks a release), on a Mac the
+companion too, and stops at the first failed check. Needs curl and openssl ≥ 3 (on a Mac,
+whose `openssl` is LibreSSL: `brew install openssl@3`):
 
 ```bash
 curl -fsSL https://andreujuanc.github.io/atelier/install.sh | sh
@@ -65,10 +73,25 @@ sha256sum --check --ignore-missing SHA256SUMS
 mkdir -p ~/.local/bin && install -m 0755 "atl-linux-$arch" ~/.local/bin/atl && atl version
 ```
 
-Run it line by line: stop if `openssl` does not say `Signature Verified Successfully` or
-`sha256sum` does not say `OK`.
+On a Mac, the same with both binaries, Homebrew's OpenSSL 3 and `shasum`:
 
-Or build it without Go (the Dockerfile's `build` stage writes `/out/atl`):
+```bash
+src=~/src/atelier-build
+gh=https://github.com/andreujuanc/atelier/releases
+tag=$(curl -fsS -o /dev/null -w '%{redirect_url}' "$gh/latest" | sed 's|.*/tag/||'); echo "$tag"
+cd "$(mktemp -d)"
+for f in atl-darwin-arm64 atl-linux-arm64 SHA256SUMS SHA256SUMS.sig; do curl -fsSLO "$gh/download/$tag/$f"; done
+{ printf 'atelier release %s\n' "$tag"; cat SHA256SUMS; } > signed
+"$(brew --prefix openssl@3)/bin/openssl" pkeyutl -verify -pubin -inkey "$src/internal/update/release-key.pub" -rawin -in signed -sigfile SHA256SUMS.sig
+grep -E ' [ *]?atl-(darwin|linux)-arm64$' SHA256SUMS | shasum -a 256 --check
+mkdir -p ~/.local/bin ~/.local/lib/atl && install -m 0755 atl-linux-arm64 ~/.local/lib/atl/atl-linux-arm64
+install -m 0755 atl-darwin-arm64 ~/.local/bin/atl && atl version
+```
+
+Run it line by line: stop if `openssl` does not say `Signature Verified Successfully` or
+`sha256sum` (`shasum`) does not say `OK` for each binary.
+
+Or, on Linux, build it without Go (the Dockerfile's `build` stage writes `/out/atl`):
 
 ```bash
 mkdir -p ~/.local/bin \
@@ -86,6 +109,15 @@ CGO_ENABLED=0 go build -buildmode=exe -o ~/.local/bin/atl ./cmd/atl
 
 `CGO_ENABLED=0` and `-buildmode=exe` are required: a dynamically linked or PIE binary
 fails in containers; `atl doctor` and session starts reject it.
+
+On a Mac, build atl and its companion from the same checkout, with the same Go (atl refuses
+a companion that is not the same build: Go, modules, commit):
+
+```bash
+CGO_ENABLED=0 go build -o ~/.local/bin/atl ./cmd/atl
+mkdir -p ~/.local/lib/atl \
+  && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -buildmode=exe -o ~/.local/lib/atl/atl-linux-arm64 ./cmd/atl
+```
 
 **2. Create a workspace.**
 
@@ -175,7 +207,13 @@ atl update           # install it
 
 An update is installed only when the release's `SHA256SUMS.sig` is a valid signature of its
 `SHA256SUMS` and tag, made with the release key (atl has its public half built in), and the
-binary's SHA-256 is the one listed. Nothing else is needed on the host: no `gh`, no login.
+binaries' SHA-256 are the ones listed. On a Mac it replaces the companion too, once both are
+checked (the companion as the same build as the new atl, which cannot run it): atl first, so
+that if the companion cannot be replaced the new atl is there to try again (`atl update --force`,
+as the error says). A companion `ATL_CONTAINER_BIN` names is yours and left alone; the one
+installed beside atl is updated all the same, for when you unset the variable, and the update
+notes that task containers run yours (sessions refuse it until it matches atl). Nothing else
+is needed on the host: no `gh`, no login.
 Only the release workflow on `main` can sign (see [Releases](#releases)). A task can push
 branches, and a workflow on such a branch could publish a release, but it could not sign it,
 so atl refuses it. Without the sandbox, hooks and the status line run the new binary at
@@ -570,6 +608,10 @@ A variable set in the environment wins over `atelier.toml`.
 | `ATL_SANDBOX_MOUNTS` | `[sandbox] mounts` | `:`-separated absolute paths |
 | `ATL_SANDBOX_CONTEXT` | `[sandbox] context` | see `[sandbox] context` |
 | `ATL_SANDBOX_REGISTRIES` | `[sandbox] registries` | separated by commas or blanks |
+| `ATL_CONTAINER_BIN` | `lib/atl/atl-linux-<arch>` beside atl's dir | on a Mac, atl's companion: the static Linux build of the same atl that task containers run (yours: `atl update` and the installer leave one named here alone, and update the installed one) |
+| `ATL_GATE_TRANSPORT` | `tcp` on a Mac, `unix` on Linux | how task containers reach their gate: its unix sockets, bind-mounted, or TCP through a relay in the container ([docs/sandbox.md](docs/sandbox.md#the-gates-transport)). Anything else is an error |
+| `ATL_GATE_LISTEN` | `127.0.0.1:0` | with `tcp`: the IP address gates listen on, with port 0 (each gate takes a free port of its own; another port is an error) |
+| `ATL_GATE_HOST` | `host.docker.internal`; `host.lima.internal` with Colima | with `tcp`: the host name or address task containers dial for their gate. Colima (or Lima) is detected by the daemon's socket, such as `~/.colima/default/docker.sock` |
 | `ATL_UPDATE_CHECK` | on | `off`: the TUI does not check for newer releases (`atl update` still works) |
 | `CLAUDE_CODE_OAUTH_TOKEN` | the token from `atl harness login claude` | token for sandboxed sessions and the assistant; wins over the stored one |
 | `ANTHROPIC_API_KEY` | none | API key instead of a token (also wins) |
@@ -598,7 +640,7 @@ Design notes: [docs/WORKSPACES.md](docs/WORKSPACES.md), [docs/PLAN.md](docs/PLAN
 ## Releases
 
 Every merge to `main` that changes atl (not only docs, `site/`, `test/`, `build-images` or the
-pages and image workflows) is released automatically by
+pages, image and macOS workflows) is released automatically by
 `.github/workflows/release.yml`:
 
 1. `test`: `ci.yml`.
@@ -610,7 +652,8 @@ pages and image workflows) is released automatically by
    task image. What the stage downloads (Debian packages, Node.js) is refreshed only by a
    change to the stage. The job fails unless the image can be pulled without credentials.
 3. `release` (the only job with the signing key; it runs no third-party action): builds static
-   `atl-linux-amd64` and `atl-linux-arm64` with the version and that image's digest built in
+   `atl-linux-amd64` and `atl-linux-arm64`, and `atl-darwin-arm64` for Macs (whose task
+   containers run `atl-linux-arm64`), with the version and that image's digest built in
    (`atl image build` builds on exactly that image, and the signed `SHA256SUMS` covers the
    choice), writes `SHA256SUMS`, signs it (`SHA256SUMS.sig`, `.github/sign-release.sh`),
    attests the build's provenance and publishes GitHub release `v<VERSION>.<n>`. Its notes
@@ -654,11 +697,16 @@ the install).
 
 Pull requests run `ci.yml` (gofmt, `go mod tidy -diff` and `go mod verify`, vet, staticcheck,
 govulncheck, shellcheck on every shell script, `go test -race ./...` including e2e, the static
-build; `TestCIChecks` in `test/build_test.go` keeps them there) and,
+build, vet and build for macOS; `TestCIChecks` in `test/build_test.go` keeps them there) and,
 when they change the images or the atl code that builds or runs them (`Dockerfile`,
 `build-images`, `internal/image`, `internal/sandbox`, `internal/harness`, …), `image.yml`
 (builds the base with `build-images`, then the task image on it with
 `atl image build`; the base for linux/arm64 too, under QEMU, when the `Dockerfile` changed).
+Pull requests and pushes to `main` also run `macos.yml` on an Apple Silicon runner: vet, the
+build, the tests of `internal/nofollow`, `internal/sandbox`, `internal/update`, `internal/gitx`
+and `internal/atomicfile` (code or file-system behaviour of their own on macOS; none needs
+Docker or tmux), and `sh -n site/install.sh`. It is not part of `ci.yml`, so a failure there
+does not hold a release up.
 
 ## Tests
 

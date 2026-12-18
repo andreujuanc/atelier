@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -24,12 +25,13 @@ func lockPath(runDir string) string   { return filepath.Join(runDir, "gate.lock"
 func identPath(runDir string) string  { return filepath.Join(runDir, "gate.ident") }
 
 // Ident names what a gate serves: the task (database id), the atl binary
-// it runs (size and modification time of bin) and the paths it lets the
-// task mount read-only (Gate.ROMounts, by a hash). A gate that answers with
-// another ident is replaced by Start: it serves a task that was deleted
-// meanwhile, runs code older than the atl in the task container, or has
-// another list of $ATL_SANDBOX_MOUNTS.
-func Ident(taskID int64, bin string, roMounts []string) string {
+// it runs (size and modification time of bin), the paths it lets the
+// task mount read-only (Gate.ROMounts, by a hash) and its transport t
+// (nothing for unix). A gate that answers with another ident is replaced
+// by Start: it serves a task that was deleted meanwhile, runs code older
+// than the atl in the task container, has another list of
+// $ATL_SANDBOX_MOUNTS, or another transport.
+func Ident(taskID int64, bin string, roMounts []string, t Transport) string {
 	s := fmt.Sprintf("task %d", taskID)
 	if fi, err := os.Stat(bin); err == nil {
 		s += fmt.Sprintf(", atl %d bytes %d", fi.Size(), fi.ModTime().UnixNano())
@@ -37,20 +39,11 @@ func Ident(taskID int64, bin string, roMounts []string) string {
 	if len(roMounts) > 0 {
 		s += ", read-only mounts " + shortHash(strings.Join(roMounts, "\x00"), 16)
 	}
-	return s
+	return s + t.ident()
 }
 
 // SocketPath is the gate's socket in runDir.
 func SocketPath(runDir string) string { return socketPath(runDir) }
-
-// UpstreamSocket is the host daemon's socket: $DOCKER_HOST if it names a
-// unix socket, else /var/run/docker.sock.
-func UpstreamSocket() string {
-	if h := os.Getenv("DOCKER_HOST"); strings.HasPrefix(h, "unix://") {
-		return strings.TrimPrefix(h, "unix://")
-	}
-	return "/var/run/docker.sock"
-}
 
 // lockProbeWait is how long a starting gate tries for the run dir's lock
 // before it takes it for another gate's; shutdownWait how long a stopped
@@ -72,10 +65,6 @@ var (
 	gateIdleTimeout   = 2 * time.Minute
 )
 
-// MaxSocketPath is the longest unix socket path Linux accepts (sun_path
-// holds 108 bytes including the final NUL).
-const MaxSocketPath = 107
-
 // MakeRunDir creates runDir, or makes an existing one (an older atl made
 // them 0755), the owner's only: the gate's sockets in it answer whoever
 // connects. The task container runs as the owner, and the containers a
@@ -89,9 +78,10 @@ func MakeRunDir(runDir string) error {
 }
 
 // Serve runs g on the socket in runDir, and ctl (if not nil) on the control
-// socket there, until ctx ends, the task directory (g.Root) disappears or the
-// gate's socket is removed or replaced. It returns nil at once if another
-// gate already serves runDir.
+// socket there, and with g.TCPListen both on a TCP port too (the tcp
+// transport, see tcpGate), until ctx ends, the task directory (g.Root)
+// disappears or the gate's socket is removed or replaced. It returns nil
+// at once if another gate already serves runDir.
 func Serve(ctx context.Context, g *Gate, ctl *Control, runDir string) error {
 	if err := MakeRunDir(runDir); err != nil {
 		return err
@@ -142,6 +132,24 @@ func Serve(ctx context.Context, g *Gate, ctl *Control, runDir string) error {
 		}
 		go ctl.Serve(cl)
 	}
+	// The TCP port (tcp transport) next, with gate.tcp written: by the
+	// time the Docker socket answers, a relay finds the port too. Both of
+	// its channels are served as their sockets are, below.
+	var tg *tcpGate
+	if g.TCPListen != "" {
+		os.Remove(tcpPath(runDir)) // a dead gate's: no relay dials its port
+		if tg, err = listenTCP(g.TCPListen, runDir, g.logf); err != nil {
+			return err
+		}
+		defer os.Remove(tcpPath(runDir))
+		defer tg.close()
+		go tg.serve()
+		if ctl != nil {
+			go ctl.Serve(tg.control)
+		} else {
+			tg.control.Close()
+		}
+	}
 	os.Remove(sock) // stale, from a gate that died
 	l, err := net.Listen("unix", sock)
 	if err != nil {
@@ -164,6 +172,9 @@ func Serve(ctx context.Context, g *Gate, ctl *Control, runDir string) error {
 		if len(g.ROMounts) > 0 {
 			g.Log.Printf("gate %s: and, read-only only, from $%s: %s", g.ID, MountsVar, strings.Join(g.ROMounts, ", "))
 		}
+	}
+	if tg != nil {
+		g.logf("gate %s: also on TCP %s, for connections with its key (in %s)", g.ID, tg.l.Addr(), tcpPath(runDir))
 	}
 
 	defer g.stopLedger() // after the requests under way: what they queue is dropped
@@ -188,6 +199,11 @@ func Serve(ctx context.Context, g *Gate, ctl *Control, runDir string) error {
 			// No new request; those under way are answered first (for a
 			// while): a container create relayed now lands before whoever
 			// stopped the gate (StopAndWait) lists the task's containers.
+			// A relay that finds the TCP port closed tries again, and
+			// reaches the gate that replaces this one.
+			if tg != nil {
+				tg.close()
+			}
 			sctx, scancel := context.WithTimeout(context.Background(), shutdownWait)
 			defer scancel()
 			if srv.Shutdown(sctx) != nil {
@@ -196,6 +212,9 @@ func Serve(ctx context.Context, g *Gate, ctl *Control, runDir string) error {
 			return
 		}
 	}()
+	if tg != nil {
+		go srv.Serve(tg.docker) // ends with the server, as the socket's below
+	}
 	err = srv.Serve(l)
 	cancel()
 	<-stopped
@@ -219,35 +238,45 @@ func Alive(runDir string) bool {
 // starts `<atlBin> gate <slug> [--ro-mount <path>]... --task-id <taskID>`
 // as a detached process (it outlives this atl, like the tmux server) logging
 // to logPath, and waits until it answers. roMounts are the paths of
-// $ATL_SANDBOX_MOUNTS (see ROMounts). A gate that answers for another task,
-// from another atl binary or with other roMounts (see Ident) is stopped and
-// replaced first.
+// $ATL_SANDBOX_MOUNTS (see ROMounts). The gate runs with this process's
+// environment, and so reads the transport (TransportFromEnv) Start reads.
+// A gate that answers for another task, from another atl binary, with
+// other roMounts or another transport (see Ident) is stopped and replaced
+// first.
 func Start(atlBin, slug string, taskID int64, runDir, logPath string, roMounts []string) error {
+	t, err := TransportFromEnv()
+	if err != nil {
+		return err
+	}
 	args := []string{"gate", slug}
 	for _, m := range roMounts {
 		args = append(args, "--ro-mount", m)
 	}
 	args = append(args, "--task-id", strconv.FormatInt(taskID, 10))
-	return start(atlBin, args, Ident(taskID, atlBin, roMounts), slug, runDir, logPath)
+	return start(atlBin, args, Ident(taskID, atlBin, roMounts, t), slug, runDir, logPath)
 }
 
 // AssistantIdent is the Ident of the assistant's gate for the workspace dir
-// workspace, running the atl binary bin.
-func AssistantIdent(workspace, bin string) string {
+// workspace, running the atl binary bin, with transport t.
+func AssistantIdent(workspace, bin string, t Transport) string {
 	s := "assistant of " + workspace
 	if fi, err := os.Stat(bin); err == nil {
 		s += fmt.Sprintf(", atl %d bytes %d", fi.Size(), fi.ModTime().UnixNano())
 	}
-	return s
+	return s + t.ident()
 }
 
 // StartAssistant makes sure the assistant's gate for workspace (its dir)
 // serves runDir, as Start does for a task: `<atlBin> gate --assistant`, run
 // with this process's environment, which has the workspace applied. A gate
-// that answers for another workspace or from another atl binary
-// (AssistantIdent) is replaced.
+// that answers for another workspace, from another atl binary or with
+// another transport (AssistantIdent) is replaced.
 func StartAssistant(atlBin, workspace, runDir, logPath string) error {
-	return start(atlBin, []string{"gate", "--assistant"}, AssistantIdent(workspace, atlBin), "the assistant", runDir, logPath)
+	t, err := TransportFromEnv()
+	if err != nil {
+		return err
+	}
+	return start(atlBin, []string{"gate", "--assistant"}, AssistantIdent(workspace, atlBin, t), "the assistant", runDir, logPath)
 }
 
 // start starts `<atlBin> <args>`, a gate with ident whose log is logPath,
@@ -330,8 +359,7 @@ func awaitUnlocked(runDir string, wait time.Duration) error {
 func Stop(runDir string) {
 	if data, err := os.ReadFile(pidPath(runDir)); err == nil && locked(runDir) {
 		if pid, err := strconv.Atoi(strings.TrimSpace(string(data))); err == nil && pid > 1 {
-			if cmdline, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid)); err == nil &&
-				strings.Contains(string(cmdline), "\x00gate\x00") {
+			if args, err := procArgs(pid); err == nil && len(args) > 1 && slices.Contains(args[1:], "gate") {
 				_ = syscall.Kill(pid, syscall.SIGTERM)
 			}
 		}

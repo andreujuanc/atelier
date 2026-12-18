@@ -285,6 +285,7 @@ type fakeDocker struct {
 	label   string          // atelier.spec of the existing container; "" → none exists
 	agent   string          // its atelier.agent (set by docker run)
 	task    string          // its atelier.task: a task's container that has the name; "" → atl's own
+	relay   string          // its atelier.relay (set by docker run); "" → none
 	missing map[string]bool // images not on the daemon, which docker run cannot pull either
 	down    bool            // the daemon cannot be reached
 	ps      string          // what the activity probe prints (sandbox.ActivityArgs)
@@ -342,6 +343,9 @@ func (f *fakeDocker) run(_ context.Context, args ...string) (string, error) {
 		if f.task != "" {
 			labels["atelier.task"] = f.task
 		}
+		if f.relay != "" {
+			labels["atelier.relay"] = f.relay
+		}
 		b, _ := json.Marshal(labels)
 		image := "sha256:0123"
 		if f.oldImage {
@@ -373,7 +377,11 @@ func (f *fakeDocker) run(_ context.Context, args ...string) (string, error) {
 			return "", errors.New("docker run: Unable to find image '" + image + ":latest' locally\n" +
 				"docker: Error response from daemon: pull access denied for " + image + ", repository does not exist")
 		}
+		f.relay = ""
 		for i, a := range args {
+			if a == "--label" && strings.HasPrefix(args[i+1], "atelier.relay=") {
+				f.relay = strings.TrimPrefix(args[i+1], "atelier.relay=")
+			}
 			if a == "--label" && strings.HasPrefix(args[i+1], "atelier.spec=") {
 				f.label = strings.TrimPrefix(args[i+1], "atelier.spec=")
 			}
@@ -887,6 +895,45 @@ func TestSandboxSpecHidesAtelierDirs(t *testing.T) {
 	}
 }
 
+// TestSandboxSpecTransport: with the unix transport a task container gets
+// the gate's socket as $DOCKER_HOST and sleeps, as it always did; with tcp
+// it runs the relay, with its volume, its sockets as $DOCKER_HOST and
+// $ATL_CONTROL_SOCK and the gate's host, and the run dir all the same
+// (gate.tcp, atl). The assistant's container gets the relay without Docker.
+func TestSandboxSpecTransport(t *testing.T) {
+	e, _ := sandboxEnv(t)
+	ctx := context.Background()
+	task := e.task(t, "boxed", model.StatusActive, true)
+	unix, err := taskSpec(ctx, e.app, task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if unix.Relay != nil || unix.Env["DOCKER_HOST"] != "unix://"+sandbox.InSocket || unix.Env["ATL_CONTROL_SOCK"] != "" ||
+		!slices.Equal(unix.RunArgs()[len(unix.RunArgs())-2:], []string{"sleep", "infinity"}) {
+		t.Errorf("unix: relay %+v, env %v", unix.Relay, unix.Env)
+	}
+	e.app.Sandbox.Transport = sandbox.Transport{TCP: true, Listen: sandbox.DefaultListen, Host: sandbox.DefaultGateHost}
+	tcp, err := taskSpec(ctx, e.app, task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := e.app.sandboxID(task)
+	if tcp.Relay == nil || tcp.Relay.Volume != sandbox.RelayVolume(id) || tcp.Env["DOCKER_HOST"] != "unix://"+sandbox.RelaySocket ||
+		tcp.Env["ATL_CONTROL_SOCK"] != sandbox.RelayControlSocket || tcp.Env[sandbox.GateHostVar] != sandbox.DefaultGateHost {
+		t.Errorf("tcp: relay %+v, env %v", tcp.Relay, tcp.Env)
+	}
+	if !slices.ContainsFunc(tcp.Mounts, func(m sandbox.Mount) bool { return m.Dst == sandbox.RunMount && m.RO }) {
+		t.Errorf("tcp: mounts %+v; want the run dir, read-only", tcp.Mounts)
+	}
+	as, err := e.app.assistantSpec(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if as.Relay == nil || as.Relay.Volume != "" || as.Env["DOCKER_HOST"] != "" || as.Env["ATL_CONTROL_SOCK"] != sandbox.RelayControlSocket {
+		t.Errorf("assistant, tcp: relay %+v, env %v", as.Relay, as.Env)
+	}
+}
+
 // TestSandboxClaudeToken: without a token nothing starts for Claude Code
 // (the only harness the task image can have: it has no agy) and the error
 // says how to get one; an API key alone does; either goes by name only, and
@@ -1146,7 +1193,7 @@ func TestDoctorSandboxMode(t *testing.T) {
 		if c := m["sandbox"]; c.Level() != "ok" || !strings.HasPrefix(c.Detail, want) {
 			t.Errorf("ATL_SANDBOX=%q: sandbox %s %q", v, c.Level(), c.Detail)
 		}
-		if c := m["docker"]; c.Level() != "ok" || !strings.Contains(c.Detail, "daemon 29.0.0") {
+		if c := m[dockerCheck]; c.Level() != "ok" || !strings.Contains(c.Detail, "29.0.0 via ") {
 			t.Errorf("ATL_SANDBOX=%q: docker %s %q", v, c.Level(), c.Detail)
 		}
 		if c := m["task image"]; c.Level() != "ok" || c.Detail != sandbox.DefaultImage {
@@ -1162,7 +1209,7 @@ func TestDoctorSandboxMode(t *testing.T) {
 	}
 
 	fd.down = true
-	if c := checks()["docker"]; c.Level() != "FAIL" || strings.Contains(c.Detail, "\n") ||
+	if c := checks()[dockerCheck]; c.Level() != "FAIL" || strings.Contains(c.Detail, "\n") ||
 		!strings.Contains(c.Detail, "cannot reach Docker") || !strings.Contains(c.Detail, "Is the docker daemon running?") ||
 		!strings.Contains(c.Detail, "set ATL_SANDBOX=off") {
 		t.Errorf("Docker down: %s %q", c.Level(), c.Detail)
@@ -1180,25 +1227,52 @@ func TestDoctorSandboxMode(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("DOCKER_HOST", "")
-	for endpoint, split := range map[string]bool{
-		"":                                  false,
-		"unix:///var/run/docker.sock":       false,
-		"unix:///run/user/1000/docker.sock": true,
-		"ssh://me@builder":                  true,
-	} {
-		fd.endpoint = endpoint
-		c := checks()["docker"]
-		switch {
-		case split && (c.Level() != "warn" || !strings.Contains(c.Detail, "via "+endpoint) || !strings.Contains(c.Detail, "goes to /var/run/docker.sock") ||
-			!strings.Contains(c.Detail, "docker contexts are not supported")):
-			t.Errorf("endpoint %q: %s %q; want a warning", endpoint, c.Level(), c.Detail)
-		case !split && (c.Level() != "ok" || !strings.Contains(c.Detail, "via /var/run/docker.sock")):
-			t.Errorf("endpoint %q: %s %q", endpoint, c.Level(), c.Detail)
+	// The current context is desktop-linux, whose socket the endpoint
+	// names: the gate's upstream where it follows contexts (not on Linux),
+	// another daemon where it does not.
+	cfg := t.TempDir()
+	desktop := "unix:///home/me/.docker/desktop/docker.sock"
+	meta := filepath.Join(cfg, "contexts", "meta", "fe9c6bd7a66301f49ca9b6a70b217107cd1284598bfc254700c989b916da791e") // sha256("desktop-linux")
+	if err := os.MkdirAll(meta, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(meta, "meta.json"), []byte(`{"Name":"desktop-linux","Endpoints":{"docker":{"Host":"`+desktop+`"}}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfg, "config.json"), []byte(`{"currentContext":"desktop-linux"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DOCKER_CONFIG", cfg)
+	followsContext := sandbox.FollowsContext
+	defer func() { sandbox.FollowsContext = followsContext }()
+	for _, follows := range []bool{false, true} {
+		sandbox.FollowsContext = follows
+		upstream, hint := "/var/run/docker.sock", "docker contexts are not supported"
+		if follows {
+			upstream, hint = "/home/me/.docker/desktop/docker.sock", "at a local daemon's unix socket"
+		}
+		for endpoint, split := range map[string]bool{
+			"":                                  false,
+			"unix://" + upstream:                false,
+			"unix:///run/user/1000/docker.sock": true,
+			"ssh://me@builder":                  true,
+			desktop:                             !follows,
+		} {
+			fd.endpoint = endpoint
+			c := checks()[dockerCheck]
+			switch {
+			case split && (c.Level() != "warn" || !strings.Contains(c.Detail, "via "+endpoint) || !strings.Contains(c.Detail, "goes to "+upstream+" ") ||
+				!strings.Contains(c.Detail, hint)):
+				t.Errorf("following contexts %v, endpoint %q: %s %q; want a warning", follows, endpoint, c.Level(), c.Detail)
+			case !split && (c.Level() != "ok" || !strings.Contains(c.Detail, "via "+upstream)):
+				t.Errorf("following contexts %v, endpoint %q: %s %q", follows, endpoint, c.Level(), c.Detail)
+			}
 		}
 	}
+	sandbox.FollowsContext = followsContext
 	t.Setenv("DOCKER_HOST", "unix://"+sock)
 	fd.endpoint = "unix://" + link // the same socket
-	if c := checks()["docker"]; c.Level() != "ok" || !strings.Contains(c.Detail, "via "+sock) {
+	if c := checks()[dockerCheck]; c.Level() != "ok" || !strings.Contains(c.Detail, "via "+sock) {
 		t.Errorf("same socket: %s %q", c.Level(), c.Detail)
 	}
 	fd.endpoint = ""

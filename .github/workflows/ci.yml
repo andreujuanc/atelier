@@ -56,3 +56,9 @@ jobs:
           if readelf -l "$RUNNER_TEMP/atl" | grep -q INTERP; then
             echo "atl is dynamically linked"; exit 1
           fi
+      # atl also ships for macOS on Apple Silicon (release.yml): its code
+      # and tests there must at least build.
+      - name: macOS build
+        run: |
+          GOOS=darwin GOARCH=arm64 go vet ./...
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -o "$RUNNER_TEMP/atl-darwin-arm64" ./cmd/atl

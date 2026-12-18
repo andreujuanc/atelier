@@ -721,7 +721,7 @@ func TestCreate(t *testing.T) {
 	if _, _, err := create(root, "m", Config{Repos: src, Sandbox: &SandboxConfig{Mounts: []string{"/a:b"}}}); err == nil || !strings.Contains(err.Error(), "':'") {
 		t.Error("mount with ':' accepted")
 	}
-	// The gate socket must fit: <ws>/run/<12>/docker.sock ≤ 107 bytes.
+	// The gate socket must fit: <ws>/run/<12>/docker.sock ≤ sandbox.MaxSocketPath bytes.
 	long := filepath.Join(root, strings.Repeat("d", 100-len(root)))
 	if _, _, err := create(long, "w", Config{}); err == nil || !strings.Contains(err.Error(), "too long") {
 		t.Errorf("long path: %v", err)

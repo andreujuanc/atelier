@@ -23,7 +23,8 @@ LABEL dev.atelier.task-layer=1
 # the base cannot have fails before the big downloads below. Its name must
 # be free in the base or already have its UID (a host user named like a
 # system account, e.g. daemon, is refused), and its UID free or already
-# its own. Its primary group is the base's group of GID if there is one,
+# its own. Its primary group is the base's group of GID if there is one
+# (only the number matters: macOS's staff, GID 20, is Debian's dialout),
 # else a new one named after the user (atl-<GID> if the base has a group of
 # that name already).
 ARG USERNAME=atelier

@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -14,6 +15,16 @@ import (
 	"testing"
 	"time"
 )
+
+// falseAtl is an atl whose push and fetch exit 1: false(1), looked up, as
+// macOS has no /bin/false (only /usr/bin/false).
+var falseAtl = func() string {
+	p, err := exec.LookPath("false")
+	if err != nil {
+		panic(err)
+	}
+	return p
+}()
 
 // controlLab serves a Control for task "t1" on a temp socket. Its atl is a
 // shell script that records its argv (one per line) and the
@@ -221,7 +232,7 @@ func TestControlTaskOps(t *testing.T) {
 	}
 	defer l.Close()
 	task := &fakeTask{}
-	go (&Control{Slug: "t1", TaskID: 7, Atl: "/bin/false", Task: task}).Serve(l)
+	go (&Control{Slug: "t1", TaskID: 7, Atl: falseAtl, Task: task}).Serve(l)
 
 	big := bytes.Repeat([]byte("0123456789abcdef"), 1<<20) // 16 MiB, far past the request line
 	for _, c := range []struct {
@@ -281,12 +292,12 @@ func TestControlTaskOps(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer l2.Close()
-	go (&Control{Slug: "t1", TaskID: 7, Atl: "/bin/false"}).Serve(l2)
+	go (&Control{Slug: "t1", TaskID: 7, Atl: falseAtl}).Serve(l2)
 	if code, ran, err := Ask(sock2, ControlRequest{Op: OpHook, Event: "Stop"}, nil, io.Discard, io.Discard, 0); err != nil || ran || code != exitRefused {
 		t.Errorf("hook without Task: exit %d, ran %v, %v", code, ran, err)
 	}
 	if code, ran, err := Ask(sock2, ControlRequest{Op: OpFetch}, nil, io.Discard, io.Discard, 0); err != nil || !ran || code != 1 {
-		t.Errorf("fetch: exit %d, ran %v, %v; want /bin/false's 1", code, ran, err)
+		t.Errorf("fetch: exit %d, ran %v, %v; want false's 1", code, ran, err)
 	}
 }
 

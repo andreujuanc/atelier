@@ -210,8 +210,9 @@ func fakeRestartDocker(t *testing.T) (dir string) {
 	script := `#!/bin/sh
 d="` + dir + `"
 printf '%s\n' "$*" >> "$d/log"
-cid() { printf '%s' "$1" | sha256sum | cut -c1-64; }
-agent() { printf '%s-%s' "$1" "$(printf '%s' "$ATL_TASKS/$1" | sha256sum | cut -c1-6)"; }
+sha256() { if command -v sha256sum > /dev/null; then sha256sum; else shasum -a 256; fi; } # macOS: shasum
+cid() { printf '%s' "$1" | sha256 | cut -c1-64; }
+agent() { printf '%s-%s' "$1" "$(printf '%s' "$ATL_TASKS/$1" | sha256 | cut -c1-6)"; }
 for a; do last=$a; done
 case $1 in
 version) echo 29.0.0 ;;

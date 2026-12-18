@@ -33,7 +33,11 @@ type App struct {
 	Tmux   *tmux.Client
 	Out    io.Writer        // progress/warnings (but a call's WithOut)
 	Now    func() time.Time // nil → time.Now
-	AtlBin string           // for hook commands
+	AtlBin string           // the host's atl: hook commands next to atl, gates
+	// ContainerBin is the atl binary task and assistant containers get
+	// (sandbox.InstallBin): AtlBin on a Linux host, its Linux companion on
+	// another (sandbox.ContainerBin); "" → AtlBin.
+	ContainerBin string
 
 	// Sandbox, if not nil, runs every task's Claude sessions in the task's
 	// own Docker container (the default; nil with $ATL_SANDBOX=off, and in a
@@ -51,8 +55,9 @@ type App struct {
 	// StartAssistantGate starts the assistant's gate if none runs; nil →
 	// sandbox.StartAssistant.
 	StartAssistantGate func(atlBin, workspace, runDir, logPath string) error
-	// CheckBin checks that AtlBin can run in a task container; nil →
-	// sandbox.CheckStaticBin.
+	// CheckBin checks that ContainerBin can run in a task container; nil →
+	// sandbox.CheckStaticBin on a Linux host, else sandbox.CheckCompanion
+	// against AtlBin.
 	CheckBin func(path string) error
 	// LookPath finds a harness binary on PATH with the sandbox off (which
 	// harnesses are available); nil → exec.LookPath.
@@ -121,11 +126,12 @@ func New(out io.Writer) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &App{Paths: paths, Store: st, Tmux: NewTmux(paths, out), Out: out, Now: time.Now, AtlBin: bin, Sandbox: sb}, nil
+	return &App{Paths: paths, Store: st, Tmux: NewTmux(paths, out), Out: out, Now: time.Now,
+		AtlBin: bin, ContainerBin: sandbox.ContainerBin(bin), Sandbox: sb}, nil
 }
 
-// atlBinary is the atl binary hooks run and task containers get: $ATL_BIN,
-// else the running one.
+// atlBinary is the host's atl, which hooks next to atl and gates run (and,
+// on a Linux host, task containers get): $ATL_BIN, else the running one.
 func atlBinary() (string, error) {
 	if bin := os.Getenv("ATL_BIN"); bin != "" {
 		return bin, nil

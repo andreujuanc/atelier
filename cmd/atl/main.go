@@ -24,6 +24,11 @@ func main() {
 			os.Exit(hook.Main(os.Args[2:]))
 		case "statusline":
 			os.Exit(hook.StatusLineMain(os.Args[2:]))
+		case "relay":
+			// A container's main command (tcp transport), before
+			// the assistant's container sends every command to its
+			// gate, which the relay is the way to.
+			os.Exit(sandbox.RelayMain(os.Args[2:], os.Stderr))
 		}
 	}
 	os.Exit(cli.Execute())

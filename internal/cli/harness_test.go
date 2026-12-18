@@ -51,7 +51,8 @@ func TestSessionHarnessChoice(t *testing.T) {
 			}
 		}
 	}
-	if code, out, _ := atl(t, "show", "x"); code != 0 || strings.Contains(out, "claude-") || strings.Contains(out, "agy-") {
+	// Only its Sessions: the temp dir in its paths may hold "claude-".
+	if code, out, _ := atl(t, "show", "x"); code != 0 || !strings.Contains(out, "\nSessions\n  (none)\n") {
 		t.Fatalf("a session was created before the choice: %d\n%s", code, out)
 	}
 

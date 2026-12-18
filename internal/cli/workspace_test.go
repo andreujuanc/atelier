@@ -87,6 +87,14 @@ func TestWorkspaces(t *testing.T) {
 	if code != exitErr || doctorLevel(out, "workspace") != "FAIL" || doctorLevel(out, "git") == "" || doctorLevel(out, "database") != "" {
 		t.Errorf("doctor, none selected: %d\n%s", code, out)
 	}
+	// With the sandbox on, also the host's side of it; nothing of a workspace's.
+	t.Setenv("ATL_SANDBOX", "docker")
+	t.Setenv("DOCKER_HOST", "unix:///nonexistent/docker.sock")
+	_, out, _ = atl(t, "doctor")
+	if doctorLevel(out, "sandbox") != "ok" || doctorLevel(out, "docker daemon") != "FAIL" || doctorLevel(out, "claude token") != "" {
+		t.Errorf("doctor, none selected, sandbox on:\n%s", out)
+	}
+	t.Setenv("ATL_SANDBOX", "off")
 	// help needs none; neither does atl alone off a terminal (the help).
 	if code, out, _ := atl(t); code != 0 || !strings.Contains(out, "--workspace") || !strings.Contains(out, "workspace") {
 		t.Errorf("atl: %d\n%s", code, out)

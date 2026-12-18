@@ -37,11 +37,15 @@ func guards(p config.Paths) []guard {
 	if p.Workspace != "" {
 		add(p.Workspace, "the workspace dir ($ATL_WORKSPACE)")
 	} else {
-		add(filepath.Dir(p.DB), "atelier's data dir (its database)")
+		if p.DB != "" { // no paths (doctor without a workspace): Dir("") would guard the working dir
+			add(filepath.Dir(p.DB), "atelier's data dir (its database)")
+		}
 		add(p.StateDir, "atelier's state dir (hook and gate logs)")
 		add(p.ConfigDir, "atelier's config dir (projects)")
 	}
-	add(p.RunRoot(), "atelier's run dir (gate sockets, task Claude and Antigravity dirs, origin pins, the stored Claude token and Antigravity login)")
+	if p.Workspace != "" || p.StateDir != "" { // else RunRoot is a relative "-run"
+		add(p.RunRoot(), "atelier's run dir (gate sockets, task Claude and Antigravity dirs, origin pins, the stored Claude token and Antigravity login)")
+	}
 	add(p.Repos, "the repos dir ($ATL_REPOS)")
 	add(p.Tasks, "the tasks dir")
 	add(config.ClaudeConfigDir(), "your Claude Code config dir")
@@ -76,6 +80,7 @@ func guards(p config.Paths) []guard {
 		add(filepath.Join(x, "git"), "your git config dir ($XDG_CONFIG_HOME/git)")
 	}
 	add(RunMount, "where a task container has its run dir")
+	add(RelayDir, "where a task container has its relay's sockets (tcp transport)")
 	for _, k := range []string{"/proc", "/sys", "/dev"} {
 		add(k, "a kernel file system")
 	}
@@ -120,7 +125,7 @@ func checkMount(path string, gs []guard) (string, error) {
 	}
 	for _, g := range gs {
 		forms := []string{filepath.Clean(g.path)}
-		if r, err := resolveExisting(g.path); err == nil && r != forms[0] {
+		if r, _, err := resolveExisting(g.path); err == nil && r != forms[0] {
 			forms = append(forms, r)
 		}
 		for _, gp := range forms {

@@ -22,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -53,6 +54,14 @@ type Gate struct {
 	Log        *log.Logger // refusals (and every call if Verbose); nil: discarded
 	Verbose    bool
 	Ident      string // which task and atl binary this gate serves (see Ident); Serve writes it to the run dir
+	// TCPListen, for the tcp transport (Transport.Listen), is the address
+	// Serve also listens on, for both of the gate's channels.
+	TCPListen string
+	// RelayVolume, for the tcp transport, is the task container's relay
+	// volume (see RelayVolume): a mount of the Docker socket becomes a
+	// mount of the relay's socket in it, which the daemon finds in its own
+	// VM, where SocketHost, a path of the host, is nothing.
+	RelayVolume string
 	// ROMounts are host paths (symlinks resolved, see ROMounts) a mount may
 	// also come from, or from inside, read-only only: a read-write request
 	// is made read-only.
@@ -88,6 +97,10 @@ type Gate struct {
 	execs   map[string]bool // exec IDs created through this gate (see addExec)
 	execsAt int             // size of execs at which addExec prunes it next
 	pruning bool            // a pruneExecs runs
+
+	// The daemon's API version, once asked (daemonAPI).
+	apiMu sync.Mutex
+	api   string
 
 	// volumes orders the task's requests that name volumes. A volume is
 	// the one object the gate forwards by name (its name is its ID), and
@@ -462,37 +475,61 @@ const hangupCheck = 500 * time.Millisecond
 
 // awaitHangup waits until conn, a client that has stopped sending, hangs
 // up altogether, and reports whether it did; false once done is closed. A
-// unix socket tells that apart from a client that only shut its sending
-// side and still reads (docker run without -i): POLLHUP. Other conns are
-// not watched.
+// socket tells that apart from a client that only shut its sending side
+// and still reads (docker run without -i): POLLHUP. On a unix socket the
+// client's close is one. On TCP (the tcp transport) a forwarder between
+// relay and gate may pass the relay's reset on as a mere FIN, or not at
+// all, so the relay also says so in a message of its own, which closes the
+// gateConn's hungUp (tcpGate.hangUp); a reset that does get here is
+// POLLHUP all the same. Conns with neither are not watched.
 func awaitHangup(conn net.Conn, done <-chan struct{}) bool {
-	uc, ok := conn.(*net.UnixConn)
-	if !ok {
-		return false
+	var hungUp <-chan struct{} // nil: never
+	if h, ok := conn.(interface{ hungUp() <-chan struct{} }); ok {
+		hungUp = h.hungUp()
 	}
-	rc, err := uc.SyscallConn()
-	if err != nil {
+	var rc syscall.RawConn
+	if sc, ok := conn.(syscall.Conn); ok {
+		rc, _ = sc.SyscallConn()
+	}
+	if rc == nil && hungUp == nil {
 		return false
 	}
 	tick := time.NewTicker(hangupCheck)
 	defer tick.Stop()
 	for {
+		select {
+		case <-hungUp:
+			return true
+		default:
+		}
 		hup := false
-		err := rc.Control(func(fd uintptr) {
-			fds := []unix.PollFd{{Fd: int32(fd)}}
-			if n, _ := unix.Poll(fds, 0); n > 0 {
-				hup = fds[0].Revents&(unix.POLLHUP|unix.POLLERR) != 0
-			}
-		})
+		var err error
+		if rc != nil {
+			err = rc.Control(func(fd uintptr) {
+				// POLLOUT: macOS polls for nothing at all without an
+				// event, and reports a shut receiving side (a FIN) as
+				// POLLHUP on the read event; on the write event, only a
+				// connection that is gone. Linux reports POLLHUP and
+				// POLLERR whatever is asked.
+				fds := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLOUT}}
+				if n, _ := unix.Poll(fds, 0); n > 0 {
+					hup = fds[0].Revents&(unix.POLLHUP|unix.POLLERR) != 0
+				}
+			})
+		}
 		switch {
-		case err != nil:
-			return false
 		case hup:
 			return true
+		case err != nil && hungUp == nil:
+			return false
+		case err != nil:
+			rc = nil // closed: by a hang-up message, which the select sees, or after done
 		}
 		select {
 		case <-done:
 			return false
+		case <-hungUp:
+			return true
 		case <-tick.C:
 		}
 	}
@@ -1136,9 +1173,16 @@ func gateContainerCreate(g *Gate, w http.ResponseWriter, r *http.Request, _ []st
 	}
 	g.volumes.RLock()
 	defer g.volumes.RUnlock()
-	if err := g.checkCreate(body); err != nil {
+	relayed, err := g.checkCreate(body)
+	if err != nil {
 		g.deny(w, r, http.StatusForbidden, err.Error())
 		return
+	}
+	if relayed {
+		if err := g.needAPI(r, SubpathAPI); err != nil {
+			g.deny(w, r, http.StatusForbidden, "a mount of the Docker socket: "+err.Error())
+			return
+		}
 	}
 	g.label(body)
 	// A container takes the labels of its image that its own do not set,
@@ -1184,12 +1228,14 @@ var hostChecked = []string{"Binds", "Mounts", "NetworkMode", "VolumesFrom", "Log
 
 // checkCreate checks a container create's body, changing in it what the
 // gate forwards otherwise (see checkHostConfig and checkNetworking).
-func (g *Gate) checkCreate(body map[string]any) error {
+// relayed reports a mount of the Docker socket made a mount of the
+// relay's (see relayMount).
+func (g *Gate) checkCreate(body map[string]any) (relayed bool, err error) {
 	if err := fieldKeys(body, "HostConfig", "NetworkingConfig", "Labels"); err != nil {
-		return err
+		return false, err
 	}
 	if err := g.checkProjectLabel(body["Labels"]); err != nil {
-		return err
+		return false, err
 	}
 	// Docker 24 and older also read HostConfig settings at the top level:
 	// all of them when there is no HostConfig, a few besides one.
@@ -1197,38 +1243,48 @@ func (g *Gate) checkCreate(body map[string]any) error {
 		known := slices.ContainsFunc(createFields, func(f string) bool { return strings.EqualFold(k, f) })
 		paths := strings.EqualFold(k, "MaskedPaths") || strings.EqualFold(k, "ReadonlyPaths")
 		if !known && (!isZero(v) || paths && v != nil) {
-			return fmt.Errorf("container setting %s is not allowed here (host settings go in HostConfig)", k)
+			return false, fmt.Errorf("container setting %s is not allowed here (host settings go in HostConfig)", k)
 		}
 	}
 	hc, err := as[map[string]any]("HostConfig", body["HostConfig"])
 	if err != nil {
-		return err
+		return false, err
 	}
-	if err := g.checkHostConfig(hc); err != nil {
-		return err
+	if relayed, err = g.checkHostConfig(hc); err != nil {
+		return false, err
 	}
 	nc, err := as[map[string]any]("NetworkingConfig", body["NetworkingConfig"])
 	if err != nil {
-		return err
+		return false, err
 	}
-	return g.checkNetworking(nc)
+	return relayed, g.checkNetworking(nc)
 }
 
 // checkHostConfig checks a container create's HostConfig: each setting is
 // harmless (hostAllowed), passes its own check here or is unset. What the
-// gate forwards otherwise (a mount made read-only, objects by full ID) is
-// changed in hc.
-func (g *Gate) checkHostConfig(hc map[string]any) error {
+// gate forwards otherwise (a mount made read-only, objects by full ID, a
+// mount of the Docker socket made the relay's) is changed in hc. relayed
+// reports the last.
+func (g *Gate) checkHostConfig(hc map[string]any) (relayed bool, err error) {
 	if err := fieldKeys(hc, append(slices.Collect(maps.Keys(hostAllowed)), hostChecked...)...); err != nil {
-		return err
+		return false, err
 	}
+	// Binds of the Docker socket that become Mounts (a bind cannot name a
+	// volume's subpath), added once the loop is done: it must not check
+	// them as the task's mounts.
+	var moved []any
 	for k, v := range hc {
 		var err error
 		switch k {
 		case "Binds":
-			err = g.binds(v)
+			var kept []any
+			if kept, moved, err = g.binds(v); err == nil && len(moved) > 0 {
+				hc[k] = kept
+			}
 		case "Mounts":
-			err = g.mounts(v)
+			var n int
+			n, err = g.mounts(v)
+			relayed = relayed || n > 0
 		case "NetworkMode":
 			var s string
 			if s, err = as[string](k, v); err == nil {
@@ -1286,10 +1342,15 @@ func (g *Gate) checkHostConfig(hc map[string]any) error {
 			}
 		}
 		if err != nil {
-			return err
+			return false, err
 		}
 	}
-	return nil
+	if len(moved) > 0 {
+		mounts, _ := hc["Mounts"].([]any) // checked above, if there
+		hc["Mounts"] = append(mounts, moved...)
+		relayed = true
+	}
+	return relayed, nil
 }
 
 // checkNetworking checks a container create's NetworkingConfig: each
@@ -1363,37 +1424,68 @@ func (g *Gate) network(mode string) (string, error) {
 	return id, nil
 }
 
-func (g *Gate) binds(v any) error {
+// binds checks HostConfig.Binds, v, changing in it what the gate forwards
+// otherwise. A bind of the Docker socket, with a relay volume, cannot stay a
+// bind: it is taken out (kept is the rest) and returned as a mount in moved
+// (relayMount).
+func (g *Gate) binds(v any) (kept, moved []any, err error) {
 	list, err := as[[]any]("Binds", v)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	for i, item := range list {
 		spec, _ := item.(string)
 		parts := strings.Split(spec, ":")
 		if len(parts) < 2 || len(parts) > 3 {
-			return fmt.Errorf("unreadable mount %q", spec)
-		}
-		src, ro, err := g.source(parts[0])
-		if err != nil {
-			return err
+			return nil, nil, fmt.Errorf("unreadable mount %q", spec)
 		}
 		var opts []string
 		if len(parts) == 3 {
 			opts = strings.Split(parts[2], ",")
 			for _, opt := range opts {
 				if !oneOf(opt, "ro", "rw", "z", "Z", "nocopy", "cached", "delegated", "consistent") {
-					return fmt.Errorf("mount option %s is not allowed", opt)
+					return nil, nil, fmt.Errorf("mount option %s is not allowed", opt)
 				}
 			}
+		}
+		if g.RelayVolume != "" && dockerSocket(parts[0]) {
+			// The rest of the options are a bind's: none says anything
+			// of a volume's subpath.
+			moved = append(moved, g.relayMount(parts[1], slices.Contains(opts, "ro") && !slices.Contains(opts, "rw")))
+			continue
+		}
+		src, ro, err := g.source(parts[0])
+		if err != nil {
+			return nil, nil, err
 		}
 		parts[0] = src
 		if ro {
 			parts = append(parts[:2], strings.Join(g.readOnlyBind(src, opts), ","))
 		}
 		list[i] = strings.Join(parts, ":")
+		kept = append(kept, list[i])
 	}
-	return nil
+	return kept, moved, nil
+}
+
+// relayMount is the mount at target of the relay's Docker socket, in the
+// task container's relay volume (Gate.RelayVolume), read-only if ro: as a
+// subpath of the volume, which the daemon (API 1.45, Docker Engine 26)
+// resolves in its own file system, inside the volume. It is the gate's
+// socket all the same, through the task's relay.
+func (g *Gate) relayMount(target string, ro bool) map[string]any {
+	g.logf("note  mount of the Docker socket at %s: the relay's, from volume %s", target, g.RelayVolume)
+	return map[string]any{
+		"Type": "volume", "Source": g.RelayVolume, "Target": target, "ReadOnly": ro,
+		"VolumeOptions": map[string]any{"Subpath": filepath.Base(RelaySocket), "NoCopy": true},
+	}
+}
+
+// dockerSocket reports whether a mount source names the Docker socket: the
+// daemon's usual paths, or the task's $DOCKER_HOST (InSocket, the relay's
+// RelaySocket), which testcontainers mounts into Ryuk.
+func dockerSocket(src string) bool {
+	return oneOf(filepath.Clean(src), "/var/run/docker.sock", "/run/docker.sock", InSocket, RelaySocket)
 }
 
 // readOnlyBind returns the options of a bind of src, a path of ROMounts,
@@ -1419,52 +1511,63 @@ func (g *Gate) readOnlyBind(src string, opts []string) []string {
 	return append(out, "ro")
 }
 
-func (g *Gate) mounts(v any) error {
+// mounts checks HostConfig.Mounts, v, changing in it what the gate forwards
+// otherwise, and returns how many mounts of the Docker socket it made the
+// relay's (relayMount).
+func (g *Gate) mounts(v any) (relayed int, err error) {
 	list, err := as[[]any]("Mounts", v)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	for _, item := range list {
 		m, ok := item.(map[string]any)
 		if !ok {
-			return errors.New("setting Mounts has the wrong type")
+			return 0, errors.New("setting Mounts has the wrong type")
 		}
 		if err := fieldKeys(m, "Type", "Source", "ReadOnly", "BindOptions", "VolumeOptions"); err != nil {
-			return err
+			return 0, err
 		}
 		bindOpts, err := as[map[string]any]("Mounts.BindOptions", m["BindOptions"])
 		if err != nil {
-			return err
+			return 0, err
 		}
 		if err := fieldKeys(bindOpts, "Propagation", "ReadOnlyNonRecursive"); err != nil {
-			return err
+			return 0, err
 		}
 		volumeOpts, err := as[map[string]any]("Mounts.VolumeOptions", m["VolumeOptions"])
 		if err != nil {
-			return err
+			return 0, err
 		}
 		if err := fieldKeys(volumeOpts, "DriverConfig"); err != nil {
-			return err
+			return 0, err
 		}
 		src, err := as[string]("Mounts.Source", m["Source"])
 		if err != nil {
-			return err
+			return 0, err
 		}
 		switch m["Type"] {
 		case "bind":
 			p, err := as[string]("Mounts.BindOptions.Propagation", bindOpts["Propagation"])
 			if err != nil {
-				return err
+				return 0, err
 			}
 			if !oneOf(p, "", "private", "rprivate") {
-				return fmt.Errorf("mount propagation %s is not allowed", p)
+				return 0, fmt.Errorf("mount propagation %s is not allowed", p)
 			}
 			if !strings.HasPrefix(src, "/") {
-				return fmt.Errorf("unreadable mount source %q", src)
+				return 0, fmt.Errorf("unreadable mount source %q", src)
+			}
+			if g.RelayVolume != "" && dockerSocket(src) {
+				ro, _ := m["ReadOnly"].(bool)
+				target, _ := m["Target"].(string)
+				clear(m) // the rest is a bind's (BindOptions, Consistency)
+				maps.Copy(m, g.relayMount(target, ro))
+				relayed++
+				continue
 			}
 			real, ro, err := g.source(src)
 			if err != nil {
-				return err
+				return 0, err
 			}
 			m["Source"] = real
 			if ro {
@@ -1472,12 +1575,12 @@ func (g *Gate) mounts(v any) error {
 			}
 		case "volume":
 			if !isZero(volumeOpts["DriverConfig"]) {
-				return errors.New("volume drivers and driver options are not allowed")
+				return 0, errors.New("volume drivers and driver options are not allowed")
 			}
 			if src != "" {
 				_, ro, err := g.source(src)
 				if err != nil {
-					return err
+					return 0, err
 				}
 				if ro { // not a volume name: the daemon refuses it, read-only all the same
 					g.readOnlyMount(src, m)
@@ -1485,10 +1588,10 @@ func (g *Gate) mounts(v any) error {
 			}
 		case "tmpfs":
 		default:
-			return fmt.Errorf("mount type %v is not allowed", m["Type"])
+			return 0, fmt.Errorf("mount type %v is not allowed", m["Type"])
 		}
 	}
-	return nil
+	return relayed, nil
 }
 
 // readOnlyMount makes m, an entry of HostConfig.Mounts whose source src is
@@ -1507,11 +1610,18 @@ func (g *Gate) readOnlyMount(src string, m map[string]any) {
 // source checks the left side of a mount and returns what to mount instead:
 // a volume of this task (made, labelled, if none has the name and the name
 // is in the task's namespace), the gate's own socket in place of the Docker socket
-// or of InSocket, the task's $DOCKER_HOST, which testcontainers mounts into
-// Ryuk (so nested Docker clients stay gated), or a path inside the task directory
+// (dockerSocket: also the task's $DOCKER_HOST, which testcontainers mounts into
+// Ryuk; so nested Docker clients stay gated; with a RelayVolume the callers
+// mount the relay's socket instead), or a path inside the task directory
 // with its symlinks resolved. A path that resolves to one of ROMounts, or
 // into one, is allowed too, if it exists (the daemon would create a missing
 // bind source there), with ro true: it must be mounted read-only.
+//
+// The daemon gets the path resolved, without a symlink (when checked), so
+// that it cannot read one otherwise: a daemon in a VM (the tcp transport)
+// resolves an absolute target in the VM's file system. So a symlink to
+// nothing here (dangling) is refused: the VM's /proc/1/root, its Docker
+// socket or its mount of the host's files may be there.
 func (g *Gate) source(src string) (path string, ro bool, err error) {
 	if !strings.HasPrefix(src, "/") {
 		// By name, as the daemon looks it up: exactly, no prefix.
@@ -1531,12 +1641,15 @@ func (g *Gate) source(src string) (path string, ro bool, err error) {
 		}
 		return src, false, err
 	}
-	if oneOf(filepath.Clean(src), "/var/run/docker.sock", "/run/docker.sock", InSocket) {
+	if dockerSocket(src) {
 		return g.SocketHost, false, nil
 	}
-	real, err := resolveExisting(src)
+	real, dangling, err := resolveExisting(src)
 	if err != nil {
 		return "", false, err
+	}
+	if dangling != "" {
+		return "", false, fmt.Errorf("mount source %s: %s is a symlink to nothing, which the Docker daemon could resolve to anything", src, dangling)
 	}
 	if real == g.Root || strings.HasPrefix(real, g.Root+"/") {
 		return real, false, nil
@@ -1556,17 +1669,25 @@ func (g *Gate) source(src string) (path string, ro bool, err error) {
 	return "", false, fmt.Errorf("mount source %s is outside the task directory", src)
 }
 
-// resolveExisting follows the symlinks of the part of path that exists.
-func resolveExisting(path string) (string, error) {
+// resolveExisting follows the symlinks of the part of path that exists and
+// keeps the rest as it is. dangling is the first component of the rest if
+// it is there all the same: a symlink to nothing (or to one), which real
+// keeps unresolved; "" if there is none.
+func resolveExisting(path string) (real, dangling string, err error) {
 	path = filepath.Clean(path)
 	rest := ""
 	for {
-		real, err := filepath.EvalSymlinks(path)
+		r, err := filepath.EvalSymlinks(path)
 		if err == nil {
-			return filepath.Join(real, rest), nil
+			return filepath.Join(r, rest), dangling, nil
 		}
 		if !os.IsNotExist(err) || path == "/" {
-			return "", fmt.Errorf("cannot resolve mount source: %v", err)
+			return "", "", fmt.Errorf("cannot resolve mount source: %v", err)
+		}
+		// Lstat finds it only if its parent resolves: then it is the
+		// symlink that does not.
+		if _, err := os.Lstat(path); err == nil {
+			dangling = path
 		}
 		rest = filepath.Join(filepath.Base(path), rest)
 		path = filepath.Dir(path)
@@ -1642,4 +1763,74 @@ func anyNonEmpty(vs []string) bool {
 		}
 	}
 	return false
+}
+
+// SubpathAPI is the Docker API version that mounts a volume's subpath
+// (VolumeOptions.Subpath, Docker Engine 26), which relayMount needs.
+const SubpathAPI = "1.45"
+
+// needAPI makes r, a request the gate changed into one that needs API
+// version want, ask for at least that version: a version in its path below
+// it is raised, as the daemon would refuse what the gate added otherwise
+// (the API mostly adds to a container create from one version to the next;
+// the few defaults that changed in between, such as the cgroup namespace's
+// at 1.41, are then the later version's); one without a version gets the
+// daemon's own. A daemon older than want is an error that says so.
+func (g *Gate) needAPI(r *http.Request, want string) error {
+	asked := strings.TrimPrefix(versionPrefix.FindString(r.URL.Path), "/v")
+	if asked != "" && !APIBefore(asked, want) {
+		return nil
+	}
+	has, err := g.daemonAPI()
+	if err != nil {
+		return fmt.Errorf("cannot tell the Docker daemon's API version: %v", err)
+	}
+	if APIBefore(has, want) {
+		return fmt.Errorf("needs Docker Engine 26 or later (API %s) where Docker runs in a VM (atl's tcp transport); this daemon's API is %s", want, has)
+	}
+	if asked != "" {
+		g.logf("note  %s %s asked for API %s: sent as %s", r.Method, versionPrefix.ReplaceAllString(r.URL.Path, ""), asked, want)
+		r.URL.Path = "/v" + want + versionPrefix.ReplaceAllString(r.URL.Path, "")
+		r.URL.RawPath = ""
+	}
+	return nil
+}
+
+// daemonAPI is the API version of the daemon (GET /version), asked once:
+// an error is not kept.
+func (g *Gate) daemonAPI() (string, error) {
+	g.apiMu.Lock()
+	defer g.apiMu.Unlock()
+	if g.api != "" {
+		return g.api, nil
+	}
+	status, out, err := g.call("GET", "/version", nil)
+	if err != nil {
+		return "", err
+	}
+	var v struct{ ApiVersion string }
+	if status != http.StatusOK || json.Unmarshal(out, &v) != nil || !apiVersion.MatchString(v.ApiVersion) {
+		return "", fmt.Errorf("unexpected answer to /version (status %d)", status)
+	}
+	g.api = v.ApiVersion
+	return g.api, nil
+}
+
+var apiVersion = regexp.MustCompile(`^[0-9]+\.[0-9]+$`)
+
+// APIBefore reports whether Docker API version a ("1.41") is older than b.
+// A version that does not read as one is older than any.
+func APIBefore(a, b string) bool {
+	num := func(v string) (int, int) {
+		maj, min, _ := strings.Cut(v, ".")
+		x, err1 := strconv.Atoi(maj)
+		y, err2 := strconv.Atoi(min)
+		if err1 != nil || err2 != nil {
+			return -1, -1
+		}
+		return x, y
+	}
+	ax, ay := num(a)
+	bx, by := num(b)
+	return ax < bx || ax == bx && ay < by
 }

@@ -70,7 +70,13 @@ func git(t *testing.T, dir string, args ...string) {
 // (bare origin with default branch main, canonical clone in $ATL_REPOS).
 func setup(t *testing.T) string {
 	t.Helper()
-	root := t.TempDir()
+	// Short, not t.TempDir: a workspace's gate socket path must fit in
+	// macOS's 103 bytes (sandbox.MaxSocketPath), or atl refuses it.
+	root, err := os.MkdirTemp("", "cli")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(root) })
 	sock := fmt.Sprintf("atlcli-%d", os.Getpid())
 	t.Cleanup(func() { _ = exec.Command("tmux", "-L", sock, "kill-server").Run() })
 	for k, v := range map[string]string{
@@ -292,9 +298,21 @@ func TestEnvContextTooLong(t *testing.T) {
 
 // doctorLevel returns the level doctor printed for check name, or "".
 func doctorLevel(out, name string) string {
+	if f := strings.Fields(doctorLine(out, name)); len(f) > 0 {
+		return f[0]
+	}
+	return ""
+}
+
+// doctorLine returns the line doctor printed for check name, or "". Names
+// may have a space ("docker daemon" is not "docker"); the columns are at
+// least two apart.
+func doctorLine(out, name string) string {
 	for _, line := range strings.Split(out, "\n") {
-		if f := strings.Fields(line); len(f) >= 2 && f[1] == name {
-			return f[0]
+		level, rest, _ := strings.Cut(line, " ")
+		n, _, _ := strings.Cut(strings.TrimLeft(rest, " "), "  ")
+		if level != "" && strings.TrimSpace(n) == name {
+			return line
 		}
 	}
 	return ""
@@ -309,18 +327,11 @@ func TestSandboxSetting(t *testing.T) {
 	t.Setenv("DOCKER_HOST", "unix:///nonexistent/docker.sock") // no daemon, whatever this machine has
 	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "")
 	t.Setenv("ANTHROPIC_API_KEY", "")
-	line := func(out, name string) string {
-		for _, l := range strings.Split(out, "\n") {
-			if f := strings.Fields(l); len(f) >= 2 && f[1] == name {
-				return l
-			}
-		}
-		return ""
-	}
+	line := doctorLine
 
 	_, out, _ := atl(t, "doctor") // TestMain: ATL_SANDBOX=off
 	if l := line(out, "sandbox"); !strings.HasPrefix(l, "ok") || !strings.Contains(l, "off ($ATL_SANDBOX=off)") ||
-		!strings.Contains(l, "going away") || line(out, "docker") != "" {
+		!strings.Contains(l, "going away") || line(out, "docker") != "" || line(out, "docker daemon") != "" {
 		t.Errorf("doctor, off:\n%s", out)
 	}
 	for v, want := range map[string]string{"": "docker (the default): ", "docker": "docker: ", "DOCKER": "docker: "} {
@@ -329,7 +340,7 @@ func TestSandboxSetting(t *testing.T) {
 		if l := line(out, "sandbox"); code != 1 || !strings.HasPrefix(l, "ok") || !strings.Contains(l, want+"each task's sessions run in the task's own container") {
 			t.Errorf("doctor, ATL_SANDBOX=%q: %d\n%s", v, code, out)
 		}
-		if l := line(out, "docker"); !strings.HasPrefix(l, "FAIL") || !strings.Contains(l, "cannot reach Docker") ||
+		if l := line(out, "docker daemon"); !strings.HasPrefix(l, "FAIL") || !strings.Contains(l, "cannot reach Docker") ||
 			!strings.Contains(l, "set ATL_SANDBOX=off") {
 			t.Errorf("doctor, ATL_SANDBOX=%q, no Docker:\n%s", v, out)
 		}
@@ -392,8 +403,12 @@ func TestSandboxMountsSetting(t *testing.T) {
 			t.Errorf("doctor with %q: %d\n%s", v, code, out)
 		}
 	}
-	// ~ is the home dir (root here; host is next to it).
-	t.Setenv("ATL_SANDBOX_MOUNTS", "~/../"+filepath.Base(host)+"/npmrc:")
+	// ~ is the home dir (root here).
+	rel, err := filepath.Rel(root, file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ATL_SANDBOX_MOUNTS", "~/"+rel+":")
 	if code, _, errs := atl(t, "ls"); code != 0 {
 		t.Errorf("ls with a good list: %d %q", code, errs)
 	}

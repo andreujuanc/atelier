@@ -171,9 +171,11 @@ func (a *App) assistantGateLog() string {
 // project's). It sees, at the same paths as here, the
 // assistant dir and its own Claude config dir (Paths.AssistantClaudeDir,
 // as $CLAUDE_CONFIG_DIR), and its run dir (the atl binary, its gate's
-// sockets) at sandbox.RunMount, read-only; nothing else: no tasks, no repos,
-// no other part of the workspace, no $ATL_SANDBOX_MOUNTS, and no Docker
-// (no $DOCKER_HOST; its gate refuses every Docker request). atl in it sends
+// sockets) at sandbox.RunMount, read-only (with the tcp transport, a relay
+// for its gate's control socket: sandbox.Transport.Configure); nothing
+// else: no tasks, no repos, no other part of the workspace, no
+// $ATL_SANDBOX_MOUNTS, and no Docker (no $DOCKER_HOST; its gate refuses
+// every Docker request). atl in it sends
 // its commands to that gate (sandbox.AssistantEnv), which runs the ones
 // the assistant may use where atl runs. $ATL_CONTEXT, which describes the
 // place atl runs in, is passed as it is: the assistant manages it. Its
@@ -215,6 +217,10 @@ func (a *App) assistantSpec(ctx context.Context) (sandbox.Spec, error) {
 			spec.Env[k] = v
 		}
 	}
+	// With the tcp transport, the relay, for its control socket only.
+	if a.Sandbox != nil {
+		a.Sandbox.Transport.Configure(&spec, false)
+	}
 	return spec, nil
 }
 
@@ -242,7 +248,7 @@ func (a *App) ensureAssistantSandbox(ctx context.Context, busy bool) (string, er
 	if err := sandbox.MakeRunDir(runDir); err != nil {
 		return "", err
 	}
-	if err := sandbox.InstallBin(a.AtlBin, runDir); err != nil {
+	if err := sandbox.InstallBin(a.containerBin(), runDir); err != nil {
 		return "", fmt.Errorf("install atl for the assistant's container: %w", err)
 	}
 	if err := os.MkdirAll(a.Paths.AssistantClaudeDir(), 0o700); err != nil {
@@ -276,7 +282,7 @@ func (a *App) ensureAssistantSandbox(ctx context.Context, busy bool) (string, er
 		return "", err
 	}
 	if stale {
-		a.warnf(ctx, "the assistant's container predates a change (image, paths, $HOME, $LANG, $LC_ALL, $TZ or $ATL_CONTEXT); it is replaced once the assistant is closed")
+		a.warnf(ctx, "the assistant's container predates a change (image, paths, $HOME, $LANG, $LC_ALL, $TZ, $ATL_CONTEXT or the protocol of its relay to the gate); it is replaced once the assistant is closed")
 	}
 	return container, nil
 }

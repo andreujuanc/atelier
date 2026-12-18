@@ -32,10 +32,16 @@ func TestMain(m *testing.M) {
 				roMounts = append(roMounts, os.Args[i+1])
 			}
 		}
+		// The transport Start read, from the same environment, as `atl
+		// gate` reads it.
+		tr, err := TransportFromEnv()
+		if err != nil {
+			os.Exit(1)
+		}
 		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM)
 		defer stop()
-		g := &Gate{ID: testID, Root: os.Getenv("GATE_ROOT"), Upstream: "/nonexistent", Ident: Ident(id, os.Args[0], roMounts), ROMounts: roMounts}
-		if err := Serve(ctx, g, &Control{Slug: "t1", TaskID: id, Atl: "/bin/false"}, os.Getenv("GATE_RUN_DIR")); err != nil {
+		g := &Gate{ID: testID, Root: os.Getenv("GATE_ROOT"), Upstream: "/nonexistent", Ident: Ident(id, os.Args[0], roMounts, tr), ROMounts: roMounts}
+		if err := Serve(ctx, g, &Control{Slug: "t1", TaskID: id, Atl: falseAtl}, os.Getenv("GATE_RUN_DIR")); err != nil {
 			os.Exit(1)
 		}
 		os.Exit(0)
@@ -75,6 +81,9 @@ func TestStartReplacesStaleGate(t *testing.T) {
 	t.Setenv("ATL_SANDBOX_TEST_GATE", "1")
 	t.Setenv("GATE_ROOT", t.TempDir())
 	t.Setenv("GATE_RUN_DIR", runDir)
+	// The unix transport on any host (tcp is macOS's default), which Start
+	// and the gates it starts read: the Idents below are unix's.
+	t.Setenv(TransportVar, "unix")
 	// The "atl binary": a copy of the test binary, so it can change.
 	self, err := os.Executable()
 	if err != nil {
@@ -100,8 +109,8 @@ func TestStartReplacesStaleGate(t *testing.T) {
 		}
 	}
 	ident1, pid1 := readIdent(t, runDir)
-	if ident1 != Ident(1, bin, nil) || pid1 == "" {
-		t.Fatalf("ident %q pid %q, want %q", ident1, pid1, Ident(1, bin, nil))
+	if ident1 != Ident(1, bin, nil, Transport{}) || pid1 == "" {
+		t.Fatalf("ident %q pid %q, want %q", ident1, pid1, Ident(1, bin, nil, Transport{}))
 	}
 	// Same task, same binary: kept.
 	if err := Start(bin, "t1", 1, runDir, logPath, nil); err != nil {
@@ -115,7 +124,7 @@ func TestStartReplacesStaleGate(t *testing.T) {
 		t.Fatal(err)
 	}
 	ident2, pid2 := readIdent(t, runDir)
-	if ident2 != Ident(2, bin, nil) || pid2 == pid1 || !Alive(runDir) {
+	if ident2 != Ident(2, bin, nil, Transport{}) || pid2 == pid1 || !Alive(runDir) {
 		t.Errorf("after another task id: ident %q pid %s (was %s), alive %v", ident2, pid2, pid1, Alive(runDir))
 	}
 	// A new atl binary: replaced.
@@ -127,7 +136,7 @@ func TestStartReplacesStaleGate(t *testing.T) {
 		t.Fatal(err)
 	}
 	ident3, pid3 := readIdent(t, runDir)
-	if ident3 != Ident(2, bin, nil) || ident3 == ident2 || pid3 == pid2 || !Alive(runDir) {
+	if ident3 != Ident(2, bin, nil, Transport{}) || ident3 == ident2 || pid3 == pid2 || !Alive(runDir) {
 		t.Errorf("after a new binary: ident %q pid %s (was %q, %s)", ident3, pid3, ident2, pid2)
 	}
 	// Read-only mounts listed: replaced, and the new gate has them (its
@@ -147,11 +156,15 @@ func TestStartReplacesStaleGate(t *testing.T) {
 			t.Fatal(err)
 		}
 		ident, now := readIdent(t, runDir)
-		if ident != Ident(2, bin, step.mounts) || (now != pid) != step.replace || !Alive(runDir) {
+		if ident != Ident(2, bin, step.mounts, Transport{}) || (now != pid) != step.replace || !Alive(runDir) {
 			t.Errorf("step %d, mounts %q: ident %q pid %s (was %s), want replaced %v", i, step.mounts, ident, now, pid, step.replace)
 		}
-		cmdline, _ := os.ReadFile("/proc/" + now + "/cmdline")
-		args := strings.Join(strings.Split(strings.TrimRight(string(cmdline), "\x00"), "\x00")[1:], " ")
+		pidNow, _ := strconv.Atoi(now)
+		argv, err := procArgs(pidNow)
+		if err != nil || len(argv) == 0 {
+			t.Fatalf("step %d: arguments of gate %s: %q, %v", i, now, argv, err)
+		}
+		args := strings.Join(argv[1:], " ")
 		want := "gate t1 --task-id 2"
 		if len(step.mounts) > 0 {
 			want = "gate t1 --ro-mount " + strings.Join(step.mounts, " --ro-mount ") + " --task-id 2"
@@ -161,8 +174,17 @@ func TestStartReplacesStaleGate(t *testing.T) {
 		}
 		pid = now
 	}
-	if Ident(2, bin, []string{"/a", "/b"}) == Ident(2, bin, []string{"/a/b"}) || Ident(2, bin, nil) != Ident(2, bin, []string{}) {
+	if Ident(2, bin, []string{"/a", "/b"}, Transport{}) == Ident(2, bin, []string{"/a/b"}, Transport{}) ||
+		Ident(2, bin, nil, Transport{}) != Ident(2, bin, []string{}, Transport{}) {
 		t.Error("Ident does not tell the lists apart")
+	}
+	// The unix transport adds nothing (an upgrade replaces no gate); tcp
+	// adds where it listens.
+	tcp := func(listen string) Transport { return Transport{TCP: true, Listen: listen, Host: DefaultGateHost} }
+	if unix := Ident(2, bin, nil, Transport{}); strings.Contains(unix, "unix") || strings.Contains(unix, "tcp") ||
+		unix == Ident(2, bin, nil, tcp("127.0.0.1:0")) || Ident(2, bin, nil, tcp("127.0.0.1:0")) == Ident(2, bin, nil, tcp("127.0.0.1:7000")) ||
+		AssistantIdent("/w", bin, Transport{}) == AssistantIdent("/w", bin, tcp("127.0.0.1:0")) {
+		t.Error("Ident does not tell the transports apart")
 	}
 	// StopAndWait returns once the gate has stopped serving.
 	if err := StopAndWait(runDir, 15*time.Second); err != nil {
@@ -191,7 +213,7 @@ func TestServeRunDirIsPrivate(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		done <- Serve(ctx, &Gate{ID: testID, Root: t.TempDir(), Upstream: upstream}, &Control{Slug: "t1", TaskID: 1, Atl: "/bin/false"}, runDir)
+		done <- Serve(ctx, &Gate{ID: testID, Root: t.TempDir(), Upstream: upstream}, &Control{Slug: "t1", TaskID: 1, Atl: falseAtl}, runDir)
 	}()
 	deadline := time.Now().Add(5 * time.Second)
 	for !Alive(runDir) {
@@ -323,12 +345,17 @@ func TestStopStalePidFile(t *testing.T) {
 	}
 }
 
-// openFDs counts this process's open file descriptors.
+// openFDs counts this process's open file descriptors (macOS lists them in
+// /dev/fd).
 func openFDs(t *testing.T) int {
 	t.Helper()
-	ents, err := os.ReadDir("/proc/self/fd")
+	dir := "/proc/self/fd"
+	if runtime.GOOS == "darwin" {
+		dir = "/dev/fd"
+	}
+	ents, err := os.ReadDir(dir)
 	if err != nil {
-		t.Skip("no /proc/self/fd")
+		t.Skipf("no %s", dir)
 	}
 	return len(ents)
 }
@@ -369,7 +396,7 @@ func TestGateLeaksNothing(t *testing.T) {
 	baseG, baseFD := runtime.NumGoroutine(), openFDs(t)
 	done := make(chan error, 1)
 	go func() {
-		done <- Serve(ctx, g, &Control{Slug: "t1", TaskID: 1, Atl: "/bin/false"}, runDir)
+		done <- Serve(ctx, g, &Control{Slug: "t1", TaskID: 1, Atl: falseAtl}, runDir)
 	}()
 	for deadline := time.Now().Add(5 * time.Second); !Alive(runDir); time.Sleep(10 * time.Millisecond) {
 		if time.Now().After(deadline) {

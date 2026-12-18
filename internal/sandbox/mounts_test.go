@@ -129,10 +129,14 @@ func TestROMountsRules(t *testing.T) {
 			filepath.Join(home, "tasks-link"): "(" + p.Tasks + ") is the tasks dir",
 			filepath.Join(root, "docker"):     "contains the Docker socket",
 			filepath.Join(root, "agent"):      "contains the SSH agent's socket ($SSH_AUTH_SOCK)",
-			"/proc/self":                      "lies inside a kernel file system",
 			"/dev":                            "is a kernel file system",
 			filepath.Join(sockDir, "s.sock"):  "is neither a file nor a directory",
 			comma:                             "has a comma",
+		}
+		// Where there is a /proc (Linux; macOS has /dev only): checked
+		// only for a path that exists.
+		if _, err := os.Stat("/proc/self"); err == nil {
+			cases["/proc/self"] = "lies inside a kernel file system"
 		}
 		if workspace {
 			cases[p.Workspace] = "is the workspace dir ($ATL_WORKSPACE)"
@@ -179,6 +183,21 @@ func TestROMountsGuardsResolved(t *testing.T) {
 	t.Setenv(MountsVar, filepath.Join(filepath.Dir(home), "ws", "config"))
 	if _, err := ROMounts(p); err == nil || !strings.Contains(err.Error(), "lies inside the workspace dir") {
 		t.Errorf("inside the symlinked workspace's real path: %v", err)
+	}
+}
+
+// TestROMountsNoPaths: without paths (doctor without a workspace) the
+// working dir is not taken for atelier's data or run dir.
+func TestROMountsNoPaths(t *testing.T) {
+	_, home := mountsEnv(t, false)
+	dir := filepath.Join(home, "certs", "sub")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+	t.Setenv(MountsVar, filepath.Dir(dir)+":"+dir)
+	if paths, errs := CheckROMounts(config.Paths{}); len(errs) > 0 || len(paths) != 2 {
+		t.Errorf("CheckROMounts: %q %v", paths, errs)
 	}
 }
 

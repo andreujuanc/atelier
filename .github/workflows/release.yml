@@ -5,8 +5,9 @@
 # A release is: tests, then the base image of the task image
 # (ghcr.io/andreujuanc/atelier-base, linux/amd64 and linux/arm64, with
 # its own provenance attestation; rebuilt only when the Dockerfile's base
-# stage changes, .github/base-key.sh), static binaries
-# for linux/amd64 and linux/arm64 that name it by digest, SHA256SUMS, its
+# stage changes, .github/base-key.sh), static binaries for linux/amd64
+# and linux/arm64 and one for darwin/arm64 (a Mac's atl, whose task
+# containers run atl-linux-arm64) that name it by digest, SHA256SUMS, its
 # signature SHA256SUMS.sig and a build provenance attestation, published
 # as GitHub release v<VERSION>.<n> (see .github/next-version.sh); then the
 # base image is tagged :<tag> and :latest. `atl update` installs a release
@@ -32,6 +33,7 @@ on:
       - build-images
       - .github/workflows/pages.yml
       - .github/workflows/image.yml
+      - .github/workflows/macos.yml
 
 permissions: {}
 
@@ -177,15 +179,27 @@ jobs:
           *) echo "unexpected base image digest '$DIGEST'"; exit 1 ;;
           esac
           base="$BASE_IMAGE@$DIGEST"
+          ldflags="-s -w -X github.com/andreujuanc/atelier/internal/version.Version=$TAG -X github.com/andreujuanc/atelier/internal/image.BaseRef=$base"
           mkdir dist
-          for arch in amd64 arm64; do
-            CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -buildmode=exe -trimpath \
-              -ldflags="-s -w -X github.com/andreujuanc/atelier/internal/version.Version=$TAG -X github.com/andreujuanc/atelier/internal/image.BaseRef=$base" \
-              -o "dist/atl-linux-$arch" ./cmd/atl
-            grep -q "$base" "dist/atl-linux-$arch"
+          for platform in linux/amd64 linux/arm64 darwin/arm64; do
+            os=${platform%/*} arch=${platform#*/}
+            # Linux: static, -buildmode=exe over a PIE default (task
+            # containers run it). macOS on Apple Silicon has only PIE, which
+            # Go's default there is.
+            mode=()
+            if [ "$os" = linux ]; then mode=(-buildmode=exe); fi
+            CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build "${mode[@]}" -trimpath -ldflags="$ldflags" \
+              -o "dist/atl-$os-$arch" ./cmd/atl
+            grep -q "$base" "dist/atl-$os-$arch"
+            # One commit, no changes (dist/ is in .gitignore, so the
+            # binaries before do not count as one): what tells a Mac's atl
+            # that its Linux companion is the same build (sandbox.SameBuild).
+            info=$(go version -m "dist/atl-$os-$arch")
+            grep -q "vcs.revision=$GITHUB_SHA" <<< "$info"
+            grep -q "vcs.modified=false" <<< "$info"
           done
           test "$(dist/atl-linux-amd64 version)" = "$TAG"
-          (cd dist && sha256sum atl-linux-* > SHA256SUMS && cat SHA256SUMS)
+          (cd dist && sha256sum atl-* > SHA256SUMS && cat SHA256SUMS)
       - name: Sign
         env:
           TAG: ${{ steps.version.outputs.tag }}
@@ -204,7 +218,7 @@ jobs:
       # it with `gh attestation verify`.
       - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
         with:
-          subject-path: dist/atl-linux-*
+          subject-path: dist/atl-*
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}

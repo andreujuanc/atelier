@@ -25,8 +25,9 @@ type Updater interface {
 	// Available returns the version of a release newer than the running
 	// atl, or "" when there is none.
 	Available(ctx context.Context) (string, error)
-	// Install replaces atl with the latest release and returns its version.
-	Install(ctx context.Context) (string, error)
+	// Install replaces atl with the latest release and returns its
+	// version, and a note for the user ("" none: update.ContainerBinNote).
+	Install(ctx context.Context) (version, note string, err error)
 }
 
 type (
@@ -36,8 +37,8 @@ type (
 		err     error
 	}
 	updateDoneMsg struct {
-		version string
-		err     error
+		version, note string
+		err           error
 	}
 )
 
@@ -86,8 +87,8 @@ func (m *Model) startUpdate() tea.Cmd {
 	m.updating = true
 	up, ctx := m.updater, m.ctx
 	return func() tea.Msg {
-		v, err := up.Install(ctx)
-		return updateDoneMsg{version: v, err: err}
+		v, note, err := up.Install(ctx)
+		return updateDoneMsg{version: v, note: note, err: err}
 	}
 }
 
@@ -100,7 +101,11 @@ func (m *Model) updateDone(msg updateDoneMsg) tea.Cmd {
 		return nil
 	}
 	m.available, m.updated = "", msg.version
-	m.setOK("atl updated to " + msg.version + ": restarting once nothing runs")
+	ok := "atl updated to " + msg.version + ": restarting once nothing runs"
+	if msg.note != "" {
+		ok += "; " + msg.note
+	}
+	m.setOK(ok)
 	return nil
 }
 
@@ -133,20 +138,20 @@ func (r releases) Available(ctx context.Context) (string, error) {
 
 // Install installs the latest release, asked for again: the one the bar
 // offered may have been superseded since.
-func (r releases) Install(ctx context.Context) (string, error) {
+func (r releases) Install(ctx context.Context) (string, string, error) {
 	rel, err := r.u.Latest(ctx)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if !version.Newer(version.Current(), rel.Tag) {
-		return "", errors.New("atl " + version.Current() + " is already the latest release")
+		return "", "", errors.New("atl " + version.Current() + " is already the latest release")
 	}
 	target, err := update.Target()
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if err := r.u.Install(ctx, rel, target); err != nil {
-		return "", err
+		return "", "", err
 	}
-	return rel.Tag, nil
+	return rel.Tag, r.u.ContainerBinNote(target), nil
 }
