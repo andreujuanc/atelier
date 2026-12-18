@@ -91,10 +91,14 @@ func TestPreamble(t *testing.T) {
 			t.Errorf("%s: taken, channel %c", name, ch)
 		}
 	}
-	// Another version, of any length, is named.
-	for _, p := range []string{"ATLGATE2 " + strings.Repeat("07", keySize) + " d\n", "ATLGATE2 short"} {
-		if _, err := readPreamble(strings.NewReader(p), key); err == nil || !strings.Contains(err.Error(), `version '2', not '1'`) {
-			t.Errorf("%q: %v; want an error that names the version", p, err)
+	// Another version, of any length, is named: 1 is a relay from before
+	// the ack, which would take a closed connection for the gate's.
+	for p, want := range map[string]string{
+		"ATLGATE1 " + strings.Repeat("07", keySize) + " d\n": `version '1', not '2'`,
+		"ATLGATE3 short": `version '3', not '2'`,
+	} {
+		if _, err := readPreamble(strings.NewReader(p), key); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: %v; want an error with %q", p, err, want)
 		}
 	}
 }

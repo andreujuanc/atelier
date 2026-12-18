@@ -198,7 +198,7 @@ func (t Transport) Configure(spec *Spec, docker bool) {
 // a change to the handshake changes the version, which the gate names in
 // its log when it differs.
 const (
-	preambleMagic = "ATLGATE1 "
+	preambleMagic = "ATLGATE2 " // 2: the ack
 	keySize       = 32
 	preambleSize  = len(preambleMagic) + 2*keySize + 3
 	preambleAck   = '+'
