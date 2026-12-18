@@ -302,6 +302,35 @@ func TestMacOSWorkflow(t *testing.T) {
 	}
 }
 
+// TestPagesWorkflow: pages.yml deploys in a job of its own, after the job
+// that uploads site/ (deploy-pages in the upload's job races the upload:
+// actions/deploy-pages#451), and uploads site/'s dotfiles (.nojekyll),
+// which upload-pages-artifact leaves out unless told otherwise.
+func TestPagesWorkflow(t *testing.T) {
+	pages, err := os.ReadFile(filepath.Join("..", ".github", "workflows", "pages.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	upload, deploy := "", ""
+	for name, job := range workflowJobs(string(pages)) {
+		if strings.Contains(job, "uses: actions/upload-pages-artifact@") {
+			upload = name
+		}
+		if strings.Contains(job, "uses: actions/deploy-pages@") {
+			deploy = name
+			if !regexp.MustCompile(`(?m)^    needs: `).MatchString(job) {
+				t.Errorf("pages.yml: job %s deploys without needing the upload's job", name)
+			}
+		}
+	}
+	if upload == "" || deploy == "" || upload == deploy {
+		t.Errorf("pages.yml: uploads in job %q, deploys in job %q: want two jobs", upload, deploy)
+	}
+	if !regexp.MustCompile(`(?m)^\s+include-hidden-files: true$`).Match(pages) {
+		t.Error("pages.yml does not upload site/'s hidden files (site/.nojekyll)")
+	}
+}
+
 // shellShebang matches a file that starts with a sh, bash or dash shebang.
 var shellShebang = regexp.MustCompile(`^#!\s*\S*(/|env\s+)(ba|da)?sh\b`)
 
