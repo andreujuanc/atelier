@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -35,9 +36,14 @@ const (
 // each connection to the gate's TCP port (see Transport). It runs until
 // SIGTERM or SIGINT (docker stop), and keeps running when it cannot serve:
 // the container is the task's sandbox whatever becomes of the relay, and
-// stops with it; its log (docker logs) says why.
+// stops with it; its log (docker logs) says why. It moves to a new atl at
+// InBin by itself (relayServer.update); `atl relay --adopts <version>` is
+// how the relay before asks whether it can (adoptsArgs).
 func RelayMain(args []string, stderr io.Writer) int {
 	logger := log.New(stderr, "atl relay: ", log.LstdFlags)
+	if code, ok := adoptsArgs(args); ok {
+		return code
+	}
 	if len(args) > 0 {
 		logger.Printf("takes no arguments")
 		return 2
@@ -46,44 +52,74 @@ func RelayMain(args []string, stderr io.Writer) int {
 		logger.Printf("runs in a task container only, as its main command")
 		return 2
 	}
+	r := &relayServer{gateFile: inGateTCP, host: os.Getenv(GateHostVar), dir: RelayDir, docker: !InAssistant(),
+		bin: InBin, wait: relayDialWait, logf: logger.Printf, failed: rateLog{logf: logger.Printf, every: 10 * time.Second}}
+	r.main()
+	return 0
+}
+
+// main runs r until SIGTERM or SIGINT.
+func (r *relayServer) main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
-	r := &relayServer{gateFile: inGateTCP, host: os.Getenv(GateHostVar), dir: RelayDir, docker: !InAssistant(),
-		wait: relayDialWait, failed: rateLog{logf: logger.Printf, every: 10 * time.Second}}
 	if err := r.run(ctx); err != nil {
-		logger.Printf("%v: atl and Docker in this container cannot reach the gate", err)
+		r.log("%v: atl and Docker in this container cannot reach the gate", err)
 		<-ctx.Done()
 	}
-	return 0
 }
 
 // relayServer is the relay of one container.
 type relayServer struct {
-	gateFile string        // the gate's gate.tcp (inGateTCP), read for each connection
-	host     string        // what to dial for the gate ($ATL_GATE_HOST)
-	dir      string        // where its sockets go (RelayDir)
-	docker   bool          // serve the Docker socket too
-	wait     time.Duration // relayDialWait
-	failed   rateLog       // connections it could not carry
+	gateFile string               // the gate's gate.tcp (inGateTCP), read for each connection
+	host     string               // what to dial for the gate ($ATL_GATE_HOST)
+	dir      string               // where its sockets go (RelayDir)
+	docker   bool                 // serve the Docker socket too
+	bin      string               // the atl to move to once it changes (InBin); "": none
+	wait     time.Duration        // relayDialWait
+	logf     func(string, ...any) // its log; nil: none
+	failed   rateLog              // connections it could not carry
+	updates  relayUpdates         // see update
+
+	mu      sync.Mutex
+	ls      map[string]*net.UnixListener // its sockets by path, all of them once run serves
+	pending map[*net.UnixConn]byte       // clients accepted, not yet carried: their channels
+	paused  chan struct{}                // while handOver holds the accept loops; closed to resume them
+	parked  sync.WaitGroup               // the accept loops handOver waits for
 }
 
-// run serves until ctx ends; an error if it cannot serve at all.
+func (r *relayServer) log(format string, args ...any) {
+	if r.logf != nil {
+		r.logf(format, args...)
+	}
+}
+
+// run serves until ctx ends; an error if it cannot serve at all. A relay
+// the one before exec'd (handOver) takes over its sockets and the clients
+// it had not carried yet (takeHandover).
 func (r *relayServer) run(ctx context.Context) error {
+	h := takeHandover(r.log)
+	defer h.closeRest()
+	r.updates.self = r.startedFrom(h)
 	if r.host == "" {
 		return fmt.Errorf("$%s is not set", GateHostVar)
 	}
-	socks := map[string]byte{filepath.Base(RelayControlSocket): chanControl}
+	socks := map[string]byte{filepath.Join(r.dir, filepath.Base(RelayControlSocket)): chanControl}
 	if r.docker {
-		socks[filepath.Base(RelaySocket)] = chanDocker
+		socks[filepath.Join(r.dir, filepath.Base(RelaySocket))] = chanDocker
 	}
-	var ls []*net.UnixListener
+	ls := map[string]*net.UnixListener{}
 	defer func() {
 		for _, l := range ls {
 			l.Close()
 		}
 	}()
-	for name, ch := range socks {
-		path := filepath.Join(r.dir, name)
+	adopted := 0
+	for path := range socks {
+		if l := h.listener(path, r.log); l != nil {
+			ls[path] = l
+			adopted++
+			continue
+		}
 		if c, err := net.DialTimeout("unix", path, time.Second); err == nil {
 			c.Close()
 			return fmt.Errorf("another relay serves %s", path)
@@ -93,13 +129,30 @@ func (r *relayServer) run(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		ls = append(ls, l)
+		ls[path] = l
 		// Anyone in the container, and in a nested one it is mounted
 		// into, as the gate's own sockets: the dir decides.
 		if err := os.Chmod(path, 0o666); err != nil {
 			return err
 		}
-		go r.serve(l, ch)
+	}
+	conns := h.conns(r.log)
+	h.closeRest()
+	// All sockets in before the first accept loop: handOver counts them.
+	r.mu.Lock()
+	r.ls, r.pending = ls, map[*net.UnixConn]byte{}
+	for _, c := range conns {
+		r.pending[c.UnixConn] = c.ch
+	}
+	r.mu.Unlock()
+	if h != nil {
+		r.log("took over %d sockets and %d clients from the atl before", adopted, len(conns))
+	}
+	for path, l := range ls {
+		go r.serve(l, socks[path])
+	}
+	for _, c := range conns {
+		go r.carry(c.UnixConn, c.ch)
 	}
 	<-ctx.Done()
 	return nil
@@ -114,20 +167,30 @@ func (r *relayServer) serve(l *net.UnixListener, ch byte) {
 			if errors.Is(err, net.ErrClosed) {
 				return
 			}
+			if errors.Is(err, os.ErrDeadlineExceeded) && r.park() {
+				continue
+			}
 			delay = min(max(2*delay, 5*time.Millisecond), time.Second)
 			r.failed.printf("accept on %s (retrying in %s): %v", l.Addr(), delay, err)
 			time.Sleep(delay)
 			continue
 		}
 		delay = 0
+		r.mu.Lock()
+		r.pending[c] = ch
+		r.mu.Unlock()
 		go r.carry(c, ch)
 	}
 }
 
-// carry takes client's connection to the gate.
+// carry takes client's connection to the gate. Until the gate has taken
+// it, client is in r.pending, which handOver hands to the next relay.
 func (r *relayServer) carry(client *net.UnixConn, ch byte) {
 	defer client.Close()
 	gate, id, err := r.dial(ch)
+	r.mu.Lock()
+	delete(r.pending, client)
+	r.mu.Unlock()
 	if err != nil {
 		r.failed.printf("cannot reach the gate: %v", err)
 		return
@@ -140,10 +203,14 @@ func (r *relayServer) carry(client *net.UnixConn, ch byte) {
 // returns the connection and the ID the gate's ack gave it; it tries
 // again, for up to r.wait, while the gate is not there (gate.tcp missing,
 // the port closed: it may be restarting, on another port) or does not take
-// the connection (no ack: the key of a gate since replaced, or a flood of
-// connections pushed it out before its preamble was read).
+// the connection (no ack: the key of a gate since replaced, the gate of an
+// atl whose handshake differs, or a flood of connections pushed it out
+// before its preamble was read). Before each try the relay moves to a new
+// atl at r.bin (update): one installed for a new gate (atl updated) speaks
+// that gate's handshake.
 func (r *relayServer) dial(ch byte) (gate *net.TCPConn, id connID, err error) {
 	err = retry(r.wait, func() error {
+		r.update()
 		gate, id, err = r.dialOnce(ch, connID{})
 		return err
 	})

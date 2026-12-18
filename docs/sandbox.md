@@ -350,7 +350,7 @@ How task containers (and the assistant's) reach their gate, `ATL_GATE_TRANSPORT`
   the gate has answered, and reads `gate.tcp` for each: a replaced gate (atl upgraded) is
   reached at its new port, and a connection the gate does not take (it restarts, or a flood
   pushed it out) is tried again, up to 10 seconds. A relay of an atl whose handshake differs
-  from its gate's is refused, and the gate's log says so: restart the task (`atl restart`).
+  from its gate's is refused, and the gate's log says so.
   An input a client has finished sending, and a client hanging up, reach the gate as they
   would on its socket (`docker run` without `-i` still gets the output; a `docker attach`
   that is killed ends its stream). The relay passes the end of input on as such (a FIN). A
@@ -362,6 +362,21 @@ How task containers (and the assistant's) reach their gate, `ATL_GATE_TRANSPORT`
   reset on as a mere end of input, or not at all. The gate drops the connection the message
   names, and with it the daemon's end of the stream; an ID it does not know (the connection
   has ended) does nothing.
+  - After an update of atl the relay moves to the new atl by itself; no restart needed. The
+    next session start installs the new atl in the run dir and replaces the gate. Before it
+    tries the gate for a connection, the relay checks whether `/run/atl/bin/atl` is still the
+    file it runs. If not, it asks the new one (`atl relay --adopts <version>`) whether it can
+    take over, and if so execs it as the same process: the container keeps running, and its
+    `atl relay` keeps the same PID. The relay's sockets and the clients it has accepted but not
+    yet carried go over as open file descriptors, so a client never finds a socket missing or
+    refusing (a container that mounted the Docker socket keeps a working one), and the
+    connection that noticed the new atl is served by it. The connections the relay was carrying
+    end: they went to the old gate, whose connections end anyway. A new atl that does not run
+    in the container, or cannot take over (an older one), is named in the relay's log
+    (`docker logs`), and the relay keeps serving as it was. It does not try that file again
+    until it changes. A new relay that reaches the old gate, which refuses its handshake,
+    tries again (up to 10 seconds, as above) until the new gate answers. A relay of an atl
+    from before this cannot move: its container needs one `atl restart`.
   - The task container's `/run/atl-relay` is a tmpfs volume of its user, `atl-<slug>-<hash>-relay`,
     which atl makes before the container, with the task's Docker tag: it goes with the task's
     other volumes (backlog, close, `atl res free --volumes`), and is made again for the next
@@ -504,7 +519,8 @@ complete list of atl commands the session may run (`atl note`, `atl notes`, `atl
   its mount of the files the Mac shares with it (Docker Desktop: all of `/Users`).
 - After a gate restart (atl upgraded), services that mounted the Docker socket must be
   recreated. With the tcp transport they hold the relay's socket, which outlives a gate
-  restart; after a restart or replacement of the task container they must be recreated too.
+  restart and the relay's move to a new atl; after a restart or replacement of the task
+  container they must be recreated too.
 - Notes and transcripts a task writes reach the assistant as prompt input. Claude Code's
   permission prompt runs in the assistant's container, so a hostile one skips it: the gate's
   allowlist is the only real limit ([assistant.md](assistant.md#permissions)).

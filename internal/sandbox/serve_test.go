@@ -22,8 +22,11 @@ import (
 
 // TestMain lets TestStartReplacesStaleGate run the test binary as
 // `atl gate <slug> [--ro-mount P]... --task-id N`: a gate for task N on
-// $GATE_RUN_DIR.
+// $GATE_RUN_DIR; and the relay tests as `atl relay` (relayChild).
 func TestMain(m *testing.M) {
+	if os.Getenv("ATL_SANDBOX_TEST_RELAY") == "1" {
+		os.Exit(relayChild())
+	}
 	if os.Getenv("ATL_SANDBOX_TEST_GATE") == "1" {
 		id, _ := strconv.ParseInt(os.Args[len(os.Args)-1], 10, 64)
 		var roMounts []string

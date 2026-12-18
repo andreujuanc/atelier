@@ -238,7 +238,7 @@ func readPreamble(r io.Reader, key []byte) (byte, error) {
 	var b [preambleSize]byte
 	got, err := io.ReadFull(r, b[:])
 	if v := len(preambleMagic) - 2; got > v && string(b[:v]) == preambleMagic[:v] && b[v] != preambleMagic[v] {
-		return 0, fmt.Errorf("preamble of version %q, not %q: a relay of another atl than the gate's: `atl restart` the task",
+		return 0, fmt.Errorf("preamble of version %q, not %q: a relay of another atl than the gate's, until it moves to the new atl (one from before relays did that: `atl restart` the task)",
 			b[v], preambleMagic[v])
 	}
 	if err != nil {
