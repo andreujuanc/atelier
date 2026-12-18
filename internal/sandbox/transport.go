@@ -182,13 +182,21 @@ func (t Transport) Configure(spec *Spec, docker bool) {
 	spec.Env[GateHostVar] = t.Host
 }
 
-// The preamble a connection to a gate's TCP port opens with: the magic, the
-// gate's key in hex, the channel, a newline. Fixed length, so the gate
-// reads exactly it and nothing of what follows.
+// The preamble a connection to a gate's TCP port opens with: the magic (its
+// version last), the gate's key in hex, the channel, a newline. Fixed
+// length, so the gate reads exactly it and nothing of what follows. The
+// gate answers one it takes with preambleAck, before anything else; one it
+// does not, it closes unanswered.
+//
+// The relay of a container and its gate may be of different builds of
+// atl (a gate replaced after an upgrade, its container's relay not yet):
+// a change to the handshake changes the version, which the gate names in
+// its log when it differs.
 const (
 	preambleMagic = "ATLGATE1 "
 	keySize       = 32
 	preambleSize  = len(preambleMagic) + 2*keySize + 3
+	preambleAck   = '+'
 )
 
 // The channels of a gate's TCP port: its Docker API and its control
@@ -210,16 +218,22 @@ func preamble(key []byte, ch byte) []byte {
 var errPreamble = errors.New("bad preamble")
 
 // readPreamble reads the preamble from r, and returns its channel if it
-// carries key; the key is compared in constant time.
+// carries key; the key is compared in constant time. The preamble of
+// another version is an error that says so.
 func readPreamble(r io.Reader, key []byte) (byte, error) {
 	var b [preambleSize]byte
-	if _, err := io.ReadFull(r, b[:]); err != nil {
+	got, err := io.ReadFull(r, b[:])
+	if v := len(preambleMagic) - 2; got > v && string(b[:v]) == preambleMagic[:v] && b[v] != preambleMagic[v] {
+		return 0, fmt.Errorf("preamble of version %q, not %q: a relay of another atl than the gate's: `atl restart` the task",
+			b[v], preambleMagic[v])
+	}
+	if err != nil {
 		return 0, err
 	}
 	want := preamble(key, 0)
-	n := len(want) - 3
-	ch := b[n+1]
-	if subtle.ConstantTimeCompare(b[:n], want[:n]) != 1 || b[n] != ' ' || b[n+2] != '\n' || ch != chanDocker && ch != chanControl {
+	k := len(want) - 3
+	ch := b[k+1]
+	if subtle.ConstantTimeCompare(b[:k], want[:k]) != 1 || b[k] != ' ' || b[k+2] != '\n' || ch != chanDocker && ch != chanControl {
 		return 0, errPreamble
 	}
 	return ch, nil
@@ -262,13 +276,15 @@ func readGateTCP(path string) (int, []byte, error) {
 	return f.Port, key, nil
 }
 
-// handshakeTimeout bounds reading a connection's preamble;
-// maxHandshakes bounds the connections whose preamble is awaited at once
-// (one more is closed at once): what anyone who can reach the port can
-// make the gate hold.
+// handshakeTimeout bounds reading a connection's preamble and writing the
+// ack: a relay sends the preamble at once, in the connection's first
+// segment. maxHandshakes bounds the connections whose preamble is awaited
+// at once (one more is closed at once): what anyone who can reach the port
+// can make the gate hold. A relay retries a connection closed so
+// (relayServer.dial), so that one who holds them all must keep doing so.
 const (
-	handshakeTimeout = 5 * time.Second
-	maxHandshakes    = 32
+	handshakeTimeout = time.Second
+	maxHandshakes    = 256
 )
 
 // tcpGate is a gate's TCP port: it hands each connection that opens with
@@ -335,16 +351,19 @@ func (t *tcpGate) serve() {
 	}
 }
 
-// handshake reads conn's preamble and returns the listener of its channel;
-// false if it did not carry the key in time.
+// handshake reads conn's preamble, acks it and returns the listener of its
+// channel; false if it did not carry the key in time.
 func (t *tcpGate) handshake(conn net.Conn) (*chanListener, bool) {
-	conn.SetReadDeadline(time.Now().Add(handshakeTimeout))
+	conn.SetDeadline(time.Now().Add(handshakeTimeout))
 	ch, err := readPreamble(conn, t.key)
 	if err != nil {
 		t.refused.printf("deny  connection to the gate's TCP port from %s: no valid preamble (%v)", conn.RemoteAddr(), err)
 		return nil, false
 	}
-	conn.SetReadDeadline(time.Time{})
+	if _, err := conn.Write([]byte{preambleAck}); err != nil {
+		return nil, false
+	}
+	conn.SetDeadline(time.Time{})
 	if ch == chanControl {
 		return t.control, true
 	}

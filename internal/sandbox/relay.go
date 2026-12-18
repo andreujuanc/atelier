@@ -17,7 +17,12 @@ import (
 
 // relayDialWait is how long the relay tries to reach the gate for one
 // connection: a gate being replaced (atl upgraded) is back within it.
-const relayDialWait = 10 * time.Second
+// relayAckWait is how long one try waits for the gate's ack, which it
+// writes as soon as it has read the preamble.
+const (
+	relayDialWait = 10 * time.Second
+	relayAckWait  = 2 * time.Second
+)
 
 // RelayMain is `atl relay`, the main command of a container of the tcp
 // transport (Spec.Relay): it serves, in RelayDir, the gate's control socket
@@ -128,7 +133,9 @@ func (r *relayServer) carry(client *net.UnixConn, ch byte) {
 
 // dial connects to the gate for channel ch, sending the preamble; it tries
 // again, for up to r.wait, while the gate is not there (gate.tcp missing,
-// the port closed): it may be restarting, on another port.
+// the port closed: it may be restarting, on another port) or does not take
+// the connection (no ack: the key of a gate since replaced, or more
+// handshakes under way than it takes).
 func (r *relayServer) dial(ch byte) (*net.TCPConn, error) {
 	give := time.Now().Add(r.wait)
 	delay := 50 * time.Millisecond
@@ -155,11 +162,30 @@ func (r *relayServer) dialOnce(ch byte) (*net.TCPConn, error) {
 		return nil, err
 	}
 	tc := c.(*net.TCPConn)
-	if _, err := tc.Write(preamble(key, ch)); err != nil {
+	if err := handshakeGate(tc, key, ch); err != nil {
 		tc.Close()
 		return nil, err
 	}
 	return tc, nil
+}
+
+// handshakeGate sends c the preamble for channel ch and reads the gate's
+// ack. A connection is not the gate's to carry before it: a port that
+// accepts it (or a forwarder in front of it, as Docker Desktop's) and then
+// closes it would hand the client an empty answer.
+func handshakeGate(c net.Conn, key []byte, ch byte) error {
+	c.SetDeadline(time.Now().Add(relayAckWait))
+	if _, err := c.Write(preamble(key, ch)); err != nil {
+		return err
+	}
+	var ack [1]byte
+	if _, err := io.ReadFull(c, ack[:]); err != nil {
+		return fmt.Errorf("the gate did not take the connection: %w", err)
+	}
+	if ack[0] != preambleAck {
+		return fmt.Errorf("the gate answered %q, not its ack %q: is it of another atl than this relay?", ack[0], preambleAck)
+	}
+	return c.SetDeadline(time.Time{})
 }
 
 // relayPipe copies between client and gate until both ways have ended. A

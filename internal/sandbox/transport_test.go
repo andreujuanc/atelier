@@ -62,7 +62,8 @@ func TestTransportFromEnv(t *testing.T) {
 }
 
 // TestPreamble: the gate takes the preamble of its own key for either
-// channel, and nothing else: another key, another channel, a short one.
+// channel, and nothing else: another key, another channel, a short one;
+// one of another version (a relay of another atl) says so.
 func TestPreamble(t *testing.T) {
 	key, other := bytes.Repeat([]byte{7}, keySize), bytes.Repeat([]byte{8}, keySize)
 	for _, ch := range []byte{chanDocker, chanControl} {
@@ -87,6 +88,12 @@ func TestPreamble(t *testing.T) {
 	for name, p := range bad {
 		if ch, err := readPreamble(bytes.NewReader(p), key); err == nil {
 			t.Errorf("%s: taken, channel %c", name, ch)
+		}
+	}
+	// Another version, of any length, is named.
+	for _, p := range []string{"ATLGATE2 " + strings.Repeat("07", keySize) + " d\n", "ATLGATE2 short"} {
+		if _, err := readPreamble(strings.NewReader(p), key); err == nil || !strings.Contains(err.Error(), `version '2', not '1'`) {
+			t.Errorf("%q: %v; want an error that names the version", p, err)
 		}
 	}
 }
@@ -194,8 +201,8 @@ func (l *tcpLab) docker() *http.Client {
 // TestServeTCP: a gate on the tcp transport writes gate.tcp (the owner's
 // only) and answers both channels through a relay, as on its sockets:
 // Docker requests reach the daemon, control requests its Task. A
-// connection without its key gets nothing and is closed. Stopped, it
-// removes gate.tcp.
+// connection with its key gets the ack, then the channel's answers; one
+// without gets nothing and is closed. Stopped, it removes gate.tcp.
 func TestServeTCP(t *testing.T) {
 	l := newTCPLab(t)
 	if fi, err := os.Stat(tcpPath(l.runDir)); err != nil || fi.Mode().Perm() != 0o600 {
@@ -217,13 +224,29 @@ func TestServeTCP(t *testing.T) {
 		t.Errorf("note through the relay: %d %v %v %q %q; task got %+v", code, ran, err, stdout.String(), stderr.String(), l.task.reqs)
 	}
 
-	// Without the key: closed, unanswered; the gate goes on.
+	// With the key: the ack, then what the channel answers.
 	port, key, err := readGateTCP(tcpPath(l.runDir))
 	if err != nil {
 		t.Fatal(err)
 	}
-	key[0] ^= 1
 	conn, err := net.Dial("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.Write(append(preamble(key, chanDocker), "GET /_ping HTTP/1.1\r\nHost: d\r\n\r\n"...))
+	conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	in := bufio.NewReader(conn)
+	if ack, err := in.ReadByte(); ack != preambleAck || err != nil {
+		t.Errorf("a connection with the key: %q, %v; want the ack first", ack, err)
+	}
+	if resp, err := http.ReadResponse(in, nil); err != nil || resp.StatusCode != http.StatusOK {
+		t.Errorf("a connection with the key, after the ack: %v %v", resp, err)
+	}
+	conn.Close()
+
+	// Without the key: closed, unanswered; the gate goes on.
+	key[0] ^= 1
+	conn, err = net.Dial("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -346,7 +369,9 @@ func TestRelayAttachEndsWithTheClient(t *testing.T) {
 }
 
 // TestTCPHandshakeCap: past maxHandshakes connections that send no
-// preamble, one more is closed at once.
+// preamble, one more is closed at once; a relay's connection meanwhile is
+// tried again until the gate takes it, not handed to its client closed.
+// An idle connection is closed after handshakeTimeout.
 func TestTCPHandshakeCap(t *testing.T) {
 	l := newTCPLab(t)
 	port, _, err := readGateTCP(tcpPath(l.runDir))
@@ -360,6 +385,7 @@ func TestTCPHandshakeCap(t *testing.T) {
 			c.Close()
 		}
 	})
+	start := time.Now()
 	for range maxHandshakes {
 		c, err := net.Dial("tcp", addr)
 		if err != nil {
@@ -367,7 +393,7 @@ func TestTCPHandshakeCap(t *testing.T) {
 		}
 		idle = append(idle, c)
 	}
-	time.Sleep(200 * time.Millisecond) // all accepted
+	time.Sleep(100 * time.Millisecond) // all accepted
 	c, err := net.Dial("tcp", addr)
 	if err != nil {
 		t.Fatal(err)
@@ -376,6 +402,42 @@ func TestTCPHandshakeCap(t *testing.T) {
 	c.SetReadDeadline(time.Now().Add(2 * time.Second))
 	if _, err := c.Read(make([]byte, 1)); err != io.EOF {
 		t.Errorf("one more connection: %v; want it closed at once", err)
+	}
+	if time.Since(start) >= handshakeTimeout {
+		t.Skip("slow machine: the idle connections may have timed out already")
+	}
+
+	// A note through the relay while all are held: it gets through
+	// once they time out.
+	code, _, err := Ask(filepath.Join(l.relay, "atl.sock"), ControlRequest{Op: OpNote}, nil, io.Discard, io.Discard, 10*time.Second)
+	if code != 5 || err != nil {
+		t.Errorf("a note while the handshakes are all held: %d %v", code, err)
+	}
+	idle[0].SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := idle[0].Read(make([]byte, 1)); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Errorf("an idle connection: %v; want it closed after %s", err, handshakeTimeout)
+	}
+}
+
+// TestRelayHandshake: the relay takes a connection once the gate acks its
+// preamble; one closed before, or answered with anything else (a gate of
+// another atl), is an error that says so.
+func TestRelayHandshake(t *testing.T) {
+	key := bytes.Repeat([]byte{7}, keySize)
+	for answer, want := range map[string]string{"+": "", "": "did not take the connection", "x": "another atl"} {
+		relay, gate := net.Pipe()
+		go func() {
+			defer gate.Close()
+			if ch, err := readPreamble(gate, key); ch != chanControl || err != nil {
+				t.Errorf("the gate read %c, %v", ch, err)
+			}
+			io.WriteString(gate, answer)
+		}()
+		err := handshakeGate(relay, key, chanControl)
+		if want == "" && err != nil || want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
+			t.Errorf("answer %q: %v; want %q", answer, err, want)
+		}
+		relay.Close()
 	}
 }
 
