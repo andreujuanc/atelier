@@ -184,7 +184,8 @@ func TestCompanionPath(t *testing.T) {
 }
 
 // TestContainerBin: on Linux task containers get atl itself, elsewhere its
-// companion; the refusal says how to get one either way.
+// companion; the refusal says how to get one either way, and for one
+// $ATL_CONTAINER_BIN names, not by an update.
 func TestContainerBin(t *testing.T) {
 	t.Setenv(ContainerBinVar, "")
 	defer func(c bool) { Companion = c }(Companion)
@@ -213,5 +214,17 @@ func TestContainerBin(t *testing.T) {
 	}
 	if strings.Contains(msg, "\n") {
 		t.Errorf("macOS refusal %q is not one line", msg)
+	}
+
+	// $ATL_CONTAINER_BIN's: no installer or update replaces it.
+	t.Setenv(ContainerBinVar, "/src/atl-linux")
+	msg = ContainerBinError(reason, "/src/atl-linux").Error()
+	for _, want := range []string{"companion /src/atl-linux ($ATL_CONTAINER_BIN)", reason.Error(), "-o /src/atl-linux ./cmd/atl", "unset ATL_CONTAINER_BIN"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("$ATL_CONTAINER_BIN's refusal %q lacks %q", msg, want)
+		}
+	}
+	if strings.Contains(msg, "atl update") {
+		t.Errorf("$ATL_CONTAINER_BIN's refusal %q suggests atl update, which leaves it alone", msg)
 	}
 }

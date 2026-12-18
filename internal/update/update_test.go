@@ -458,21 +458,22 @@ func TestInstallMac(t *testing.T) {
 	}
 }
 
-// TestInstallMacContainerBin: $ATL_CONTAINER_BIN names the companion,
-// which Install replaces there (through a link: its target).
+// TestInstallMacContainerBin: the companion $ATL_CONTAINER_BIN names is
+// the user's (KeptCompanion): Install replaces atl and leaves it alone,
+// and installs none at the default path either. On Linux, which has no
+// companion, the variable names none.
 func TestInstallMacContainerBin(t *testing.T) {
 	key := newKey(t)
 	gh := &fakeGitHub{tag: "v0.1.5", bin: []byte("linux v0.1.5\n"), mac: []byte("v0.1.5\nmac"), key: key}
-	u, host, comp, _ := macEnv(t, gh, key, false)
-	dir := t.TempDir()
-	real, link := filepath.Join(dir, "atl-linux"), filepath.Join(dir, "link")
-	if err := os.WriteFile(real, []byte("old\n"), 0o755); err != nil {
+	u, host, comp, checked := macEnv(t, gh, key, false)
+	own := filepath.Join(t.TempDir(), "atl-linux")
+	if err := os.WriteFile(own, []byte("dev\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(real, link); err != nil {
-		t.Fatal(err)
+	t.Setenv(sandbox.ContainerBinVar, own)
+	if got := u.KeptCompanion(); got != own {
+		t.Errorf("KeptCompanion = %q, want %q", got, own)
 	}
-	t.Setenv(sandbox.ContainerBinVar, link)
 	rel, err := u.Latest(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -480,15 +481,52 @@ func TestInstallMacContainerBin(t *testing.T) {
 	if err := u.Install(context.Background(), rel, host); err != nil {
 		t.Fatal(err)
 	}
-	if got := readTest(t, real); got != "linux v0.1.5|" {
-		t.Errorf("$%s's target = %q", sandbox.ContainerBinVar, got)
+	if got := readTest(t, host); got != "v0.1.5|mac" {
+		t.Errorf("atl = %q", got)
 	}
-	if target, err := os.Readlink(link); err != nil || target != real {
-		t.Errorf("the link: %q, %v", target, err)
+	if got := readTest(t, own); got != "dev|" {
+		t.Errorf("$%s's companion = %q, want it left alone", sandbox.ContainerBinVar, got)
 	}
 	if _, err := os.Stat(comp); !os.IsNotExist(err) {
-		t.Errorf("installed at the default path too (%v)", err)
+		t.Errorf("installed at the default path (%v)", err)
 	}
+	if want := "host v0.1.5|mac arm64"; strings.Join(*checked, "; ") != want {
+		t.Errorf("checked %q, want %q", *checked, want)
+	}
+	assertNoTemp(t, host)
+
+	u.OS = "linux"
+	if got := u.KeptCompanion(); got != "" {
+		t.Errorf("on Linux, KeptCompanion = %q", got)
+	}
+}
+
+// TestInstallMacCompanionRenameFails: atl is replaced first; when the
+// companion then cannot be, the error says which is new, which is old and
+// what installs both again, and no temp file is left.
+func TestInstallMacCompanionRenameFails(t *testing.T) {
+	key := newKey(t)
+	gh := &fakeGitHub{tag: "v0.1.5", bin: []byte("linux v0.1.5\n"), mac: []byte("v0.1.5\nmac"), key: key}
+	u, host, comp, _ := macEnv(t, gh, key, false)
+	// A directory with something in it: no file is renamed over it.
+	if err := os.MkdirAll(filepath.Join(comp, "x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rel, err := u.Latest(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = u.Install(context.Background(), rel, host)
+	for _, want := range []string{"atl v0.1.5 is installed at " + host, "its Linux companion is not", comp + " is still the old one", "atl update --force"} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("Install error %v, want one containing %q", err, want)
+		}
+	}
+	if got := readTest(t, host); got != "v0.1.5|mac" {
+		t.Errorf("atl = %q, want the new one", got)
+	}
+	assertNoTemp(t, host)
+	assertNoTemp(t, comp)
 }
 
 // TestInstallMacRefuses: whatever fails, neither atl nor its companion

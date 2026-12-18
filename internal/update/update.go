@@ -234,17 +234,30 @@ func Target() (string, error) {
 	return bin, nil
 }
 
+// KeptCompanion is the companion Install leaves alone, on a host that is
+// not Linux: the one $ATL_CONTAINER_BIN names, the user's own (a build of
+// their checkout, say), which no release is to replace; "" if there is
+// none. The check of the companion says when it no longer matches atl.
+func (u *Updater) KeptCompanion() string {
+	if u.OS == "linux" {
+		return ""
+	}
+	return os.Getenv(sandbox.ContainerBinVar)
+}
+
 // Install replaces target, the host's atl, with rel's build for
 // u.OS/u.Arch and, on a host that is not Linux, its Linux companion
-// (sandbox.CompanionPath of target) with rel's for u.Arch, once
-// SHA256SUMS carries a valid signature for rel.Tag (VerifySums) and each
-// binary's checksum is the one it lists. On Linux atl must be a static
-// Linux binary (CheckBin); elsewhere a binary for the host (CheckHost), and
-// the companion a static Linux binary of the same build (CheckCompanion),
-// read as it cannot run there. Then atl must say it is rel.Tag. Each new
-// file, synced to disk and given the permissions of the one it replaces,
-// replaces it in one rename, the companion first, once both are checked:
-// running atl processes go on with the old ones.
+// (sandbox.CompanionPath of target, unless KeptCompanion) with rel's for
+// u.Arch, once SHA256SUMS carries a valid signature for rel.Tag
+// (VerifySums) and each binary's checksum is the one it lists. On Linux
+// atl must be a static Linux binary (CheckBin); elsewhere a binary for the
+// host (CheckHost), and the companion a static Linux binary of the same
+// build (CheckCompanion), read as it cannot run there. Then atl must say
+// it is rel.Tag. Each new file, synced to disk and given the permissions
+// of the one it replaces, replaces it in one rename, once both are
+// checked: running atl processes go on with the old ones. atl goes first:
+// should the companion's rename fail, the new atl is there to install
+// both again (the error says so).
 func (u *Updater) Install(ctx context.Context, rel *Release, target string) error {
 	sums, err := u.get(ctx, rel.URL(SumsAsset), maxSmall)
 	if errors.Is(err, errNotFound) {
@@ -263,7 +276,8 @@ func (u *Updater) Install(ctx context.Context, rel *Release, target string) erro
 	if err := VerifySums(u.Keys, rel.Tag, sums, sig); err != nil {
 		return fmt.Errorf("release %s: %w", rel.Tag, err)
 	}
-	companion := u.OS != "linux"
+	linux := u.OS == "linux"
+	companion := !linux && u.KeptCompanion() == ""
 	assets := []asset{{name: AssetName(u.OS, u.Arch), platform: u.OS + "/" + u.Arch, dst: target}}
 	if companion {
 		dst := sandbox.CompanionPath(target, u.Arch)
@@ -284,10 +298,10 @@ func (u *Updater) Install(ctx context.Context, rel *Release, target string) erro
 		return err
 	}
 	defer host.drop()
-	if companion {
-		err = u.CheckHost(host.tmp, u.Arch)
-	} else {
+	if linux {
 		err = u.CheckBin(host.tmp)
+	} else {
+		err = u.CheckHost(host.tmp, u.Arch)
 	}
 	if err != nil {
 		return fmt.Errorf("release %s: %w", rel.Tag, err)
@@ -313,11 +327,18 @@ func (u *Updater) Install(ctx context.Context, rel *Release, target string) erro
 		if err := u.CheckCompanion(c.tmp, host.tmp, u.Arch); err != nil {
 			return fmt.Errorf("release %s: %s: %w", rel.Tag, c.name, err)
 		}
+	}
+	if err := host.commit(); err != nil {
+		return err
+	}
+	if companion {
+		c := &assets[1]
 		if err := c.commit(); err != nil {
-			return err
+			return fmt.Errorf("atl %s is installed at %s, but its Linux companion is not: %w; %s is still the old one, which sessions refuse with the new atl: run `atl update --force` to install both again",
+				rel.Tag, host.dst, err, c.dst)
 		}
 	}
-	return host.commit()
+	return nil
 }
 
 // asset is a release binary Install puts at dst: its name, the platform

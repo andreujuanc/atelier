@@ -12,9 +12,9 @@
 #      checksum, exactly as the README's "Install on the host" step 1 does.
 #      Any failure aborts; nothing is installed unverified.
 #   4. Installs the binary with mode 0755 as $ATL_INSTALL_DIR/atl; on macOS
-#      the companion first, as lib/atl/atl-linux-arm64 beside that directory
+#      then the companion, as lib/atl/atl-linux-arm64 beside that directory
 #      (~/.local/bin/atl: ~/.local/lib/atl/atl-linux-arm64), where atl
-#      looks for it.
+#      looks for it unless $ATL_CONTAINER_BIN names another (left alone).
 #
 # Environment
 #   ATL_VERSION      release tag to install (e.g. v0.1.7); default: latest
@@ -185,6 +185,11 @@ main() {
 	done
 
 	mkdir -p "$dir"
+	# atl first, as atl update does: should the companion fail, the new atl
+	# is there to install both again (atl update --force).
+	install -m 0755 "$bin" "$dir/atl"
+	say "atl install: installed $dir/atl"
+	say "  $("$dir/atl" version 2>&1 || echo 'atl version failed')"
 	if [ -n "$companion" ]; then
 		# Beside the install dir as atl finds it: links resolved.
 		phys=$(cd "$dir" && pwd -P)
@@ -192,10 +197,11 @@ main() {
 		mkdir -p "$lib"
 		install -m 0755 "$companion" "$lib/$companion"
 		say "atl install: installed $lib/$companion (task containers run it)"
+		if [ -n "${ATL_CONTAINER_BIN:-}" ]; then
+			say "" "note: ATL_CONTAINER_BIN is set: task containers run $ATL_CONTAINER_BIN, not" \
+				"  $lib/$companion; unset it to run the companion installed here"
+		fi
 	fi
-	install -m 0755 "$bin" "$dir/atl"
-	say "atl install: installed $dir/atl"
-	say "  $("$dir/atl" version 2>&1 || echo 'atl version failed')"
 
 	case ":$PATH:" in
 		*":$dir:"*) ;;

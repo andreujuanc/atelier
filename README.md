@@ -207,9 +207,12 @@ atl update           # install it
 
 An update is installed only when the release's `SHA256SUMS.sig` is a valid signature of its
 `SHA256SUMS` and tag, made with the release key (atl has its public half built in), and the
-binaries' SHA-256 are the ones listed. On a Mac it replaces the companion too, first, once
-both are checked (the companion as the same build as the new atl, which cannot run it). Nothing
-else is needed on the host: no `gh`, no login.
+binaries' SHA-256 are the ones listed. On a Mac it replaces the companion too, once both are
+checked (the companion as the same build as the new atl, which cannot run it): atl first, so
+that if the companion cannot be replaced the new atl is there to try again (`atl update --force`,
+as the error says). A companion `ATL_CONTAINER_BIN` names is yours and left alone
+(the update says so; sessions refuse it until it matches atl). Nothing else is needed on the
+host: no `gh`, no login.
 Only the release workflow on `main` can sign (see [Releases](#releases)). A task can push
 branches, and a workflow on such a branch could publish a release, but it could not sign it,
 so atl refuses it. Without the sandbox, hooks and the status line run the new binary at
@@ -604,7 +607,7 @@ A variable set in the environment wins over `atelier.toml`.
 | `ATL_SANDBOX_MOUNTS` | `[sandbox] mounts` | `:`-separated absolute paths |
 | `ATL_SANDBOX_CONTEXT` | `[sandbox] context` | see `[sandbox] context` |
 | `ATL_SANDBOX_REGISTRIES` | `[sandbox] registries` | separated by commas or blanks |
-| `ATL_CONTAINER_BIN` | `lib/atl/atl-linux-<arch>` beside atl's dir | on a Mac, atl's companion: the static Linux build of the same atl that task containers run |
+| `ATL_CONTAINER_BIN` | `lib/atl/atl-linux-<arch>` beside atl's dir | on a Mac, atl's companion: the static Linux build of the same atl that task containers run (yours: `atl update` and the installer leave one named here alone) |
 | `ATL_GATE_TRANSPORT` | `tcp` on a Mac, `unix` on Linux | how task containers reach their gate: its unix sockets, bind-mounted, or TCP through a relay in the container ([docs/sandbox.md](docs/sandbox.md#the-gates-transport)). Anything else is an error |
 | `ATL_GATE_LISTEN` | `127.0.0.1:0` | with `tcp`: the IP address gates listen on, with port 0 (each gate takes a free port of its own; another port is an error) |
 | `ATL_GATE_HOST` | `host.docker.internal` | with `tcp`: the host name or address task containers dial for their gate (Colima: `host.lima.internal`) |

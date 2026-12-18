@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -127,7 +128,7 @@ func runInstallWith(t *testing.T, r installRun) (out, home string, err error) {
 	cmd := exec.Command("sh", "-c", string(script), "install.sh")
 	cmd.Dir = home
 	for _, kv := range os.Environ() {
-		if !strings.HasPrefix(kv, "ATL_VERSION=") && !strings.HasPrefix(kv, "CURL_FAIL=") {
+		if !strings.HasPrefix(kv, "ATL_VERSION=") && !strings.HasPrefix(kv, "CURL_FAIL=") && !strings.HasPrefix(kv, "ATL_CONTAINER_BIN=") {
 			cmd.Env = append(cmd.Env, kv)
 		}
 	}
@@ -226,14 +227,19 @@ var macEnv = []string{"UNAME_S=Darwin", "UNAME_M=arm64"}
 // atl-darwin-arm64 as atl and atl-linux-arm64 as its companion in lib/atl
 // beside the install dir as atl resolves it (through a link to the dir's
 // parent: beside its target), with shasum where there is no sha256sum.
+// With $ATL_CONTAINER_BIN set, which atl then runs instead, it says so.
 func TestInstallScriptMac(t *testing.T) {
 	for _, c := range []struct {
-		name       string
-		shasumOnly bool
-		link       bool
-	}{{"sha256sum", false, false}, {"shasum", true, false}, {"linked install dir", false, true}} {
+		name         string
+		shasumOnly   bool
+		link         bool
+		containerBin string
+	}{{"sha256sum", false, false, ""}, {"shasum", true, false, ""}, {"linked install dir", false, true, ""}, {"ATL_CONTAINER_BIN", false, false, "/src/atl-linux"}} {
 		t.Run(c.name, func(t *testing.T) {
 			r := installRun{fixtures: macRelease(), env: macEnv, shasumOnly: c.shasumOnly}
+			if c.containerBin != "" {
+				r.env = append(slices.Clone(macEnv), "ATL_CONTAINER_BIN="+c.containerBin)
+			}
 			if c.link {
 				r.dir = "link/bin"
 				r.prepare = func(home string) {
@@ -253,6 +259,9 @@ func TestInstallScriptMac(t *testing.T) {
 				if !strings.Contains(out, want) {
 					t.Errorf("output lacks %q:\n%s", want, out)
 				}
+			}
+			if note := "task containers run /src/atl-linux, not"; strings.Contains(out, note) != (c.containerBin != "") {
+				t.Errorf("ATL_CONTAINER_BIN %q, the note %q in the output:\n%s", c.containerBin, note, out)
 			}
 			root := home
 			if c.link {

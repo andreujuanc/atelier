@@ -34,7 +34,7 @@ func (c *cli) updateCmd() *cobra.Command {
 			"ones. Without the sandbox, hooks and the status line run the new binary at once; the\n" +
 			"TUI and running gates keep the old one until they restart (the TUI restarts itself\n" +
 			"when you update from it: U). Sandboxed tasks get it the next time a session starts\n" +
-			"in them.\n\n" +
+			"in them. A companion $ATL_CONTAINER_BIN names is yours, and left alone.\n\n" +
 			"A local build (version dev) is only replaced with --force.",
 		Args: args(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -71,11 +71,15 @@ func (c *cli) updateCmd() *cobra.Command {
 			if err := u.Install(cmd.Context(), rel, target); err != nil {
 				return err
 			}
-			what := target
-			if sandbox.Companion {
+			what, kept := target, u.KeptCompanion()
+			if sandbox.Companion && kept == "" {
 				what += " and its Linux companion " + sandbox.CompanionPath(target, runtime.GOARCH)
 			}
 			fmt.Fprintf(c.stdout, "updated %s: %s → %s (the TUI and gates use it when they restart, sandboxed tasks at their next session)\n", what, cur, rel.Tag)
+			if kept != "" {
+				fmt.Fprintf(c.stdout, "not updated: the Linux companion %s, which $%s names: yours to build from the same atl (sessions refuse it while it does not match)\n",
+					kept, sandbox.ContainerBinVar)
+			}
 			return nil
 		},
 	}

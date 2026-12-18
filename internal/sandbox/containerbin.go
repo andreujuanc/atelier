@@ -94,14 +94,21 @@ func elfArch(path string) (string, error) {
 
 // ContainerBinError is the error of a check of bin, the atl binary task
 // containers get, as one line for the user: why they cannot run it, and
-// how to get one they can.
+// how to get one they can. One $ATL_CONTAINER_BIN names is the user's own,
+// which neither the installer nor atl update replaces.
 func ContainerBinError(err error, bin string) error {
 	if !Companion {
 		return StaticBinError(err)
 	}
+	build := fmt.Sprintf("`CGO_ENABLED=0 GOOS=linux GOARCH=%s go build -buildmode=exe -o %s ./cmd/atl`", runtime.GOARCH, bin)
+	if os.Getenv(ContainerBinVar) != "" {
+		return fmt.Errorf("task containers run atl's Linux companion %s ($%s), a static Linux build of this same atl: %v; "+
+			"build it from atl's checkout: %s, or unset %s to run the one installed with atl",
+			bin, ContainerBinVar, err, build, ContainerBinVar)
+	}
 	return fmt.Errorf("task containers run atl's Linux companion %s, a static Linux build of this same atl: %v; "+
-		"reinstall atl, or run `atl update --force`, or build both from one checkout: `CGO_ENABLED=0 GOOS=linux GOARCH=%s go build -buildmode=exe -o %s ./cmd/atl`",
-		bin, err, runtime.GOARCH, bin)
+		"reinstall atl, or run `atl update --force`, or build both from one checkout: %s",
+		bin, err, build)
 }
 
 // versionVar is what a release build sets with -X (package version).
