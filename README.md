@@ -49,8 +49,10 @@ The quick way, the installer ([`site/install.sh`](site/install.sh), served by th
 site). It runs the same checks as the manual steps below, but against the release key
 it fetches from GitHub at that release's tag instead of the one in your clone. It installs
 into `~/.local/bin` (`ATL_INSTALL_DIR` overrides; `ATL_VERSION` picks a release), on a Mac the
-companion too, and stops at the first failed check. Needs curl and openssl ≥ 3 (on a Mac,
-whose `openssl` is LibreSSL: `brew install openssl@3`):
+companion too, and stops at the first failed check. Needs curl and openssl ≥ 3. On a Mac,
+whose `openssl` is LibreSSL, that is OpenSSL 3 from Homebrew (`brew install openssl@3`) or,
+without Homebrew, the Xcode Command Line Tools (`xcode-select --install`): the installer then
+checks the signature with their Swift and Apple's CryptoKit.
 
 ```bash
 curl -fsSL https://andreujuanc.github.io/atelier/install.sh | sh

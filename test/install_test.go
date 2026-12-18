@@ -1,14 +1,25 @@
 package e2e
 
 import (
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/hex"
+	"encoding/pem"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/andreujuanc/atelier/internal/update"
 )
 
 // installStubs fake the network and the host for site/install.sh: curl
@@ -16,8 +27,13 @@ import (
 // $CURL_FAIL is set), openssl is $OPENSSL_VERSION (default version 3) and
 // verifies any signature, uname says $UNAME_S/$UNAME_M (default
 // Linux/x86_64), and sysctl says $PROC_TRANSLATED for whether the shell
-// runs under Rosetta (no such key if unset, as on Linux). sha256sum (or
-// shasum), sed and install are the real ones.
+// runs under Rosetta (no such key if unset, as on Linux). xcode-select -p
+// says $XCODE_DEVELOPER_DIR, where the Command Line Tools are (none if
+// unset), and xcrun finds their swift, which checks that install.sh hands
+// it a CryptoKit script and the release's files and exits $SWIFT_EXIT
+// (default 0, verified); without the tools, xcrun leaves $HOME/xcrun-dialog
+// for the install dialog macOS's would pop up. sha256sum (or shasum), sed
+// and install are the real ones.
 var installStubs = map[string]string{
 	"curl": `#!/bin/sh
 out= url=
@@ -50,6 +66,24 @@ esac
 case $1 in
 	-s) echo "${UNAME_S:-Linux}" ;;
 	-m) echo "${UNAME_M:-x86_64}" ;;
+esac
+`,
+	"xcode-select": `#!/bin/sh
+[ "$*" = -p ] && [ -n "${XCODE_DEVELOPER_DIR:-}" ] || { echo "xcode-select: error: unable to get active developer directory" >&2; exit 2; }
+echo "$XCODE_DEVELOPER_DIR"
+`,
+	"xcrun": `#!/bin/sh
+[ -d "${XCODE_DEVELOPER_DIR:-/nonexistent}" ] || { touch "$HOME/xcrun-dialog"; echo "xcrun: error: invalid active developer path" >&2; exit 1; }
+case $1 in
+	--find) [ "$2" = swift ] && echo "$XCODE_DEVELOPER_DIR/usr/bin/swift" ;;
+	swift)
+		{ printf 'atelier release v9.9.9\n'; cat "$FIXTURES/SHA256SUMS"; } >"$HOME/want-signed"
+		grep -qx 'import CryptoKit' "$2" && [ "$3 $4 $5" = "release-key.pub signed SHA256SUMS.sig" ] &&
+			cmp -s "$4" "$HOME/want-signed" && cmp -s "$3" "$FIXTURES/release-key.pub" && cmp -s "$5" "$FIXTURES/SHA256SUMS.sig" ||
+			{ echo "swift: unexpected: $*" >&2; exit 1; }
+		[ "${SWIFT_EXIT:-0}" = 0 ] || echo "swift: exit $SWIFT_EXIT" >&2
+		exit "${SWIFT_EXIT:-0}" ;;
+	*) exit 1 ;;
 esac
 `,
 	"sysctl": `#!/bin/sh
@@ -286,14 +320,15 @@ func TestInstallScriptMac(t *testing.T) {
 // TestInstallScriptMacRefuses: on a Mac install.sh installs nothing, with
 // one line that says why, for an Intel Mac (but a shell under Rosetta on
 // Apple Silicon is fine), a LibreSSL openssl and no OpenSSL 3 where
-// Homebrew puts it, and a companion SHA256SUMS does not list, or lists
-// with another checksum.
+// Homebrew puts it, without the Command Line Tools (not even asking xcrun,
+// which would offer to install them) or with their swift failing to check
+// the signature, and a companion SHA256SUMS does not list, or lists with
+// another checksum.
 func TestInstallScriptMacRefuses(t *testing.T) {
-	for _, o := range []string{"/opt/homebrew/opt/openssl@3/bin/openssl", "/usr/local/opt/openssl@3/bin/openssl"} {
-		if _, err := os.Stat(o); err == nil {
-			t.Skip("Homebrew's OpenSSL 3 is installed: install.sh would use it")
-		}
-	}
+	skipHomebrewOpenSSL(t)
+	libre := append(slices.Clone(macEnv), "OPENSSL_VERSION=LibreSSL 3.3.6")
+	clt := append(slices.Clone(libre), "XCODE_DEVELOPER_DIR="+t.TempDir())
+	const noVerifier = "openssl >= 3 or the Xcode Command Line Tools are required to verify the release signature (found: openssl LibreSSL 3.3.6, no Command Line Tools; macOS's own openssl is LibreSSL): brew install openssl@3, or xcode-select --install"
 	unlisted := macRelease()
 	unlisted["SHA256SUMS"] = strings.Join(strings.Split(unlisted["SHA256SUMS"], "\n")[:1], "\n") + "\n"
 	tampered := macRelease()
@@ -305,7 +340,11 @@ func TestInstallScriptMacRefuses(t *testing.T) {
 		want  string
 	}{
 		{"Intel", macRelease(), []string{"UNAME_S=Darwin", "UNAME_M=x86_64"}, "atl runs on macOS on Apple Silicon only (this Mac is x86_64)"},
-		{"LibreSSL", macRelease(), append(macEnv[:len(macEnv):len(macEnv)], "OPENSSL_VERSION=LibreSSL 3.3.6"), "openssl >= 3 is required to verify the release signature (found: LibreSSL 3.3.6; macOS's own is LibreSSL): brew install openssl@3"},
+		{"LibreSSL", macRelease(), libre, noVerifier},
+		{"LibreSSL, Command Line Tools removed", macRelease(), append(slices.Clone(libre), "XCODE_DEVELOPER_DIR=/nonexistent/CommandLineTools"), noVerifier},
+		{"swift: bad signature", macRelease(), append(slices.Clone(clt), "SWIFT_EXIT=10"), "signature verification FAILED for SHA256SUMS of v9.9.9; nothing installed"},
+		{"swift: bad key", macRelease(), append(slices.Clone(clt), "SWIFT_EXIT=11"), "signature verification FAILED for SHA256SUMS of v9.9.9; nothing installed"},
+		{"swift fails", macRelease(), append(slices.Clone(clt), "SWIFT_EXIT=1"), "swift could not check the signature (exit status 1); nothing installed (or verify with OpenSSL 3: brew install openssl@3)"},
 		{"companion not listed", unlisted, macEnv, "atl-linux-arm64 is not listed in SHA256SUMS; nothing installed"},
 		{"companion tampered", tampered, macEnv, "checksum verification FAILED for atl-linux-arm64; nothing installed"},
 		{"another OS", macRelease(), []string{"UNAME_S=FreeBSD"}, "atl runs on Linux and macOS only (this is FreeBSD)"},
@@ -320,6 +359,9 @@ func TestInstallScriptMacRefuses(t *testing.T) {
 					t.Errorf("%s installed anyway (%v)", f, err)
 				}
 			}
+			if _, err := os.Stat(filepath.Join(home, "xcrun-dialog")); err == nil {
+				t.Error("install.sh ran xcrun without the Command Line Tools: macOS would offer to install them")
+			}
 		})
 	}
 
@@ -330,5 +372,142 @@ func TestInstallScriptMacRefuses(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(home, "lib", "atl", "atl-linux-arm64")); err != nil {
 		t.Errorf("under Rosetta: %v", err)
+	}
+}
+
+// skipHomebrewOpenSSL skips t where Homebrew's OpenSSL 3 is installed:
+// install.sh would find it there, whatever the stubs say.
+func skipHomebrewOpenSSL(t *testing.T) {
+	t.Helper()
+	for _, o := range []string{"/opt/homebrew/opt/openssl@3/bin/openssl", "/usr/local/opt/openssl@3/bin/openssl"} {
+		if _, err := os.Stat(o); err == nil {
+			t.Skip("Homebrew's OpenSSL 3 is installed: install.sh would use it")
+		}
+	}
+}
+
+// TestInstallScriptMacSwift: on a Mac without OpenSSL 3, install.sh checks
+// the signature with the Command Line Tools' swift (CryptoKit) and installs;
+// with OpenSSL 3 it uses openssl, as it does on Linux, swift or not, where
+// an older openssl is refused.
+func TestInstallScriptMacSwift(t *testing.T) {
+	skipHomebrewOpenSSL(t)
+	clt := "XCODE_DEVELOPER_DIR=" + t.TempDir()
+	const viaSwift, viaOpenSSL = "  signature: Signature Verified Successfully (swift, CryptoKit)\n", "  signature: Signature Verified Successfully\n"
+
+	out, home, err := runInstallWith(t, installRun{fixtures: macRelease(), env: append(slices.Clone(macEnv), "OPENSSL_VERSION=LibreSSL 3.3.6", clt)})
+	if err != nil || !strings.Contains(out, viaSwift) || !strings.Contains(out, "atl-linux-arm64: OK") {
+		t.Fatalf("LibreSSL and swift: %v\n%s", err, out)
+	}
+	for _, f := range []string{"bin/atl", "lib/atl/atl-linux-arm64"} {
+		if _, err := os.Stat(filepath.Join(home, f)); err != nil {
+			t.Errorf("LibreSSL and swift: %v", err)
+		}
+	}
+
+	out, _, err = runInstallWith(t, installRun{fixtures: macRelease(), env: append(slices.Clone(macEnv), clt, "SWIFT_EXIT=10")})
+	if err != nil || !strings.Contains(out, viaOpenSSL) {
+		t.Errorf("OpenSSL 3 and swift: %v\n%s", err, out)
+	}
+
+	out, _, err = runInstallWith(t, installRun{fixtures: release("  ", "atl-linux-amd64"), env: []string{clt, "OPENSSL_VERSION=OpenSSL 1.1.1w  11 Sep 2023"}})
+	if err == nil || !strings.Contains(out, "atl install: error: openssl >= 3 is required to verify the release signature (found: OpenSSL 1.1.1w  11 Sep 2023)\n") {
+		t.Errorf("Linux, OpenSSL 1.1 and swift: %v\n%s", err, out)
+	}
+}
+
+// TestInstallSwiftVerifier runs the CryptoKit check install.sh writes for a
+// Mac without OpenSSL 3 (macos.yml runs it; it needs the Command Line
+// Tools): it accepts a signature of update.SignedMessage by any Ed25519 key
+// of the PEM file, other blocks ignored, as atl update does, and refuses
+// anything else, by exit status (10: no key signed it; 11: unfit files).
+func TestInstallSwiftVerifier(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("CryptoKit is macOS's")
+	}
+	if err := exec.Command("xcode-select", "-p").Run(); err != nil {
+		t.Skip("no Command Line Tools")
+	}
+	script, err := os.ReadFile("../site/install.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`(?s)<<-'SWIFT'\n(.*?)\n\tSWIFT\n`).FindSubmatch(script)
+	if m == nil {
+		t.Fatal("install.sh has no verify.swift heredoc")
+	}
+	dir := t.TempDir()
+	write := func(name string, b []byte) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	swift := write("verify.swift", regexp.MustCompile(`(?m)^\t+`).ReplaceAll(append(m[1], '\n'), nil))
+
+	pub := func() (string, ed25519.PrivateKey) {
+		k, priv, err := ed25519.GenerateKey(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		der, err := x509.MarshalPKIXPublicKey(k)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der})), priv
+	}
+	k1, priv1 := pub()
+	k2, priv2 := pub()
+	ec, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ecDER, err := x509.MarshalPKIXPublicKey(&ec.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ecPEM := string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: ecDER}))
+	other := "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n"
+
+	sums := []byte("0123  atl-darwin-arm64\n")
+	msg := write("signed", update.SignedMessage("v9.9.9", sums))
+	sig1, sig2 := ed25519.Sign(priv1, update.SignedMessage("v9.9.9", sums)), ed25519.Sign(priv2, update.SignedMessage("v9.9.9", sums))
+	for _, c := range []struct {
+		name, keys string
+		sig        []byte
+		want       int
+	}{
+		{"key", "# the release key\n" + k1, sig1, 0},
+		{"another key", k1, sig2, 10},
+		{"first of two keys", k1 + k2, sig1, 0},
+		{"second of two keys", k1 + k2, sig2, 0},
+		{"CRLF", strings.ReplaceAll(k1+k2, "\n", "\r\n"), sig2, 0},
+		{"another block", other + k1, sig1, 0},
+		{"not Ed25519", ecPEM + k1, sig1, 11},
+		{"no key", "# none\n", sig1, 11},
+		{"short signature", k1, sig1[:63], 11},
+		{"another tag", k1, ed25519.Sign(priv1, update.SignedMessage("v9.9.8", sums)), 10},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			keys, sig := write("keys.pem", []byte(c.keys)), write("sig", c.sig)
+			out, err := exec.Command("xcrun", "swift", swift, keys, msg, sig).CombinedOutput()
+			got := 0
+			if err != nil {
+				var exit *exec.ExitError
+				if !errors.As(err, &exit) {
+					t.Fatal(err)
+				}
+				got = exit.ExitCode()
+			}
+			if got != c.want {
+				t.Errorf("exit status %d, want %d:\n%s", got, c.want, out)
+			}
+			// As atl update decides it.
+			parsed, err := update.ParseKeys([]byte(c.keys))
+			if goOK := err == nil && update.VerifySums(parsed, "v9.9.9", sums, c.sig) == nil; goOK != (got == 0) {
+				t.Errorf("verify.swift: exit status %d, but atl update says %v", got, goOK)
+			}
+		})
 	}
 }

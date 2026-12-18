@@ -901,14 +901,14 @@ svg.dw{overflow:visible;font-family:var(--mono)}
         <li><i>P3</i>git<em>req.</em></li>
         <li><i>P4</i>Docker, rootful, not Podman · Linux: user in docker group; Mac: Docker Desktop, OrbStack or Colima<em>req.</em></li>
         <li><i>P5</i>gh, logged in<em>for PRs</em></li>
-        <li><i>P6</i>curl, openssl ≥ 3 · on a Mac <code>brew install openssl@3</code><em>installer</em></li>
+        <li><i>P6</i>curl, openssl ≥ 3 · on a Mac <code>brew install openssl@3</code> or, without Homebrew, <code>xcode-select --install</code><em>installer</em></li>
       </ul>
       <div class="nn"><b>NOT REQUIRED</b>Go — the installer fetches a signed release (on Linux you can also build in Docker).<br>Host <code>claude</code> — agents run from the task image.</div>
     </aside>
     <ol class="steps">
       <li class="step rv"><div class="sn">1<small>GET</small></div><div>
         <h3>Get atl</h3>
-        <p>The installer downloads the latest signed release, verifies the signature of <code>SHA256SUMS</code> and the binaries' checksums, and installs <code>atl</code> to <code>~/.local/bin</code> (on a Mac also its Linux build, which task containers run, to <code>~/.local/lib/atl</code>) (<a href="https://andreujuanc.github.io/atelier/install.sh">read the script</a>). On a Mac, <code>brew install openssl@3</code> first: macOS ships LibreSSL, which cannot verify the signature.</p>
+        <p>The installer downloads the latest signed release, verifies the signature of <code>SHA256SUMS</code> and the binaries' checksums, and installs <code>atl</code> to <code>~/.local/bin</code> (on a Mac also its Linux build, which task containers run, to <code>~/.local/lib/atl</code>) (<a href="https://andreujuanc.github.io/atelier/install.sh">read the script</a>). macOS ships LibreSSL, which cannot verify the signature: on a Mac the installer uses OpenSSL 3 from Homebrew (<code>brew install openssl@3</code>) or, without Homebrew, the Xcode Command Line Tools (<code>xcode-select --install</code>), whose Swift checks it with Apple's CryptoKit.</p>
         <div class="cmd"><code>curl -fsSL https://andreujuanc.github.io/atelier/install.sh | sh</code><button class="cp" type="button" aria-label="Copy install command">COPY</button></div>
         <p class="alt">To check the release against the key in your own clone, or to build from source, see the README's <a href="https://github.com/andreujuanc/atelier#install-on-the-host">Install on the host</a>.</p>
         <p class="alt">Releases: <a href="https://github.com/andreujuanc/atelier/releases">github.com/andreujuanc/atelier/releases</a></p>

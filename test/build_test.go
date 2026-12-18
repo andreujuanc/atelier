@@ -276,8 +276,10 @@ func TestCIChecks(t *testing.T) {
 
 // TestMacOSWorkflow: macos.yml vets, builds and tests atl on a macOS
 // runner, with the packages that have code of their own there, and checks
-// install.sh's syntax; it is a workflow of its own, which release.yml
-// does not run: a failure on macOS holds no release up.
+// install.sh's syntax and its CryptoKit signature check
+// (TestInstallSwiftVerifier, skipped elsewhere); it is a workflow of its
+// own, which release.yml does not run: a failure on macOS holds no
+// release up.
 func TestMacOSWorkflow(t *testing.T) {
 	mac, err := os.ReadFile(filepath.Join("..", ".github", "workflows", "macos.yml"))
 	if err != nil {
@@ -288,6 +290,7 @@ func TestMacOSWorkflow(t *testing.T) {
 		`run: go vet \./\.\.\.`,
 		`run: go test \./internal/nofollow \./internal/sandbox \./internal/update( \S+)*`,
 		`run: sh -n site/install\.sh`,
+		`run: go test -run '\^TestInstallSwiftVerifier\$' -v \./test`,
 	} {
 		if !regexp.MustCompile(`(?m)^\s*(-\s+)?` + want + `$`).Match(mac) {
 			t.Errorf("macos.yml does not have %s", want)
