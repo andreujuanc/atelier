@@ -67,7 +67,7 @@ const (
 // zero value is the unix transport.
 type Transport struct {
 	TCP    bool
-	Listen string // tcp: the gate's address on the host (IP and port, 0 any)
+	Listen string // tcp: the gate's address on the host (IP, port 0: any free one)
 	Host   string // tcp: what containers dial for it (name or IP)
 }
 
@@ -75,7 +75,7 @@ type Transport struct {
 // and $ATL_GATE_HOST. Unset or empty picks the default: tcp on a host that
 // is not Linux, where Docker runs containers in a VM (as Companion), unix
 // on Linux. Any other value is an error, as is a listen address that is not
-// an IP address and port or a host that is not a host name or IP address.
+// an IP address and port 0 or a host that is not a host name or IP address.
 func TransportFromEnv() (Transport, error) {
 	tcp := runtime.GOOS != "linux"
 	switch v := strings.ToLower(strings.TrimSpace(os.Getenv(TransportVar))); v {
@@ -97,8 +97,13 @@ func TransportFromEnv() (Transport, error) {
 	if t.Host == "" {
 		t.Host = DefaultGateHost
 	}
-	if _, err := netip.ParseAddrPort(t.Listen); err != nil {
-		return Transport{}, fmt.Errorf("$%s=%q: want an IP address and port, such as %s (port 0: any free one)", ListenVar, t.Listen, DefaultListen)
+	ap, err := netip.ParseAddrPort(t.Listen)
+	if err != nil {
+		return Transport{}, fmt.Errorf("$%s=%q: want an IP address and port 0, such as %s", ListenVar, t.Listen, DefaultListen)
+	}
+	// Every gate (one per task) listens on it, each on a port of its own.
+	if ap.Port() != 0 {
+		return Transport{}, fmt.Errorf("$%s=%q: want port 0: each task's gate listens on a free port of its own (%s)", ListenVar, t.Listen, netip.AddrPortFrom(ap.Addr(), 0))
 	}
 	if !validGateHost(t.Host) {
 		return Transport{}, fmt.Errorf("$%s=%q: want a host name or IP address, such as %s", GateHostVar, t.Host, DefaultGateHost)

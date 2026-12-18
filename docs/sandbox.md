@@ -333,9 +333,10 @@ How task containers (and the assistant's) reach their gate, `ATL_GATE_TRANSPORT`
 - `tcp`, the default on a Mac. Docker Desktop, OrbStack and Colima run containers in a Linux
   VM, where a unix socket of the Mac, bind-mounted, is a file nothing can connect to. The
   gate keeps its unix sockets (atl on the host finds and stops it by them) and also listens
-  on a TCP port of `ATL_GATE_LISTEN` (an IP address and port, default `127.0.0.1:0`: the
-  Mac's loopback, any free port). Each gate makes a key of its own (32 random bytes) when it
-  starts and writes port and key to `gate.tcp` in its run dir (mode 0600; only the task's own
+  on a TCP port of `ATL_GATE_LISTEN` (an IP address and port 0, default `127.0.0.1:0`: the
+  Mac's loopback; each gate takes a free port of its own, so another port is an error). Each
+  gate makes a key of its own (32 random bytes) when it starts and writes port and key to
+  `gate.tcp` in its run dir (mode 0600; only the task's own
   container mounts that dir). The container's main command is `atl relay` (instead of
   `sleep infinity`): it serves the gate's two sockets in `/run/atl-relay`, where
   `$DOCKER_HOST` and `$ATL_CONTROL_SOCK` point, and carries each connection to the gate's

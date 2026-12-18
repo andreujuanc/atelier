@@ -21,7 +21,7 @@ import (
 
 // TestTransportFromEnv: tcp by default where Docker runs in a VM (not
 // Linux), unix on Linux; either asked for by name; anything else, a listen
-// address that is not an IP and port, or a host that is no host name, is
+// address that is not an IP and port 0, or a host that is no host name, is
 // an error.
 func TestTransportFromEnv(t *testing.T) {
 	defaultTransport := Transport{}
@@ -38,10 +38,11 @@ func TestTransportFromEnv(t *testing.T) {
 		{" UNIX ", "10.0.0.1:1", "x", Transport{}, ""}, // the tcp settings are not read
 		{"tcp", "", "", Transport{TCP: true, Listen: DefaultListen, Host: DefaultGateHost}, ""},
 		{"tcp", "172.17.0.1:0", "host.lima.internal", Transport{TCP: true, Listen: "172.17.0.1:0", Host: "host.lima.internal"}, ""},
-		{"tcp", "[::1]:7000", "192.168.5.2", Transport{TCP: true, Listen: "[::1]:7000", Host: "192.168.5.2"}, ""},
+		{"tcp", "[::1]:0", "192.168.5.2", Transport{TCP: true, Listen: "[::1]:0", Host: "192.168.5.2"}, ""},
 		{"vsock", "", "", Transport{}, "ATL_GATE_TRANSPORT"},
 		{"tcp", "localhost:0", "", Transport{}, "ATL_GATE_LISTEN"},
 		{"tcp", "127.0.0.1", "", Transport{}, "ATL_GATE_LISTEN"},
+		{"tcp", "127.0.0.1:7000", "", Transport{}, "want port 0"}, // every gate would take it
 		{"tcp", "", "host docker", Transport{}, "ATL_GATE_HOST"},
 		{"tcp", "", "-x", Transport{}, "ATL_GATE_HOST"},
 	} {
