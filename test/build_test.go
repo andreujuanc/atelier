@@ -274,6 +274,34 @@ func TestCIChecks(t *testing.T) {
 	}
 }
 
+// TestMacOSWorkflow: macos.yml vets, builds and tests atl on a macOS
+// runner, with the packages that have code of their own there, and checks
+// install.sh's syntax; it is a workflow of its own, which release.yml
+// does not run: a failure on macOS holds no release up.
+func TestMacOSWorkflow(t *testing.T) {
+	mac, err := os.ReadFile(filepath.Join("..", ".github", "workflows", "macos.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`runs-on: macos-[0-9]+`,
+		`run: go vet \./\.\.\.`,
+		`run: go test \./internal/nofollow \./internal/sandbox \./internal/update( \S+)*`,
+		`run: sh -n site/install\.sh`,
+	} {
+		if !regexp.MustCompile(`(?m)^\s*(-\s+)?` + want + `$`).Match(mac) {
+			t.Errorf("macos.yml does not have %s", want)
+		}
+	}
+	release, err := os.ReadFile(filepath.Join("..", ".github", "workflows", "release.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(release), "uses: ./.github/workflows/macos.yml") {
+		t.Error("release.yml runs macos.yml: a failure on macOS would hold releases up")
+	}
+}
+
 // shellShebang matches a file that starts with a sh, bash or dash shebang.
 var shellShebang = regexp.MustCompile(`^#!\s*\S*(/|env\s+)(ba|da)?sh\b`)
 
@@ -622,7 +650,7 @@ func TestReleaseTriggers(t *testing.T) {
 		"README.md", "SPEC.md", "docs/PROGRESS.md", "LICENSE",
 		"site/index.html", "site/install.sh", "site/.nojekyll", "site/og.png",
 		"test/build_test.go", "test/e2e.sh", "test/stubs/docker", "build-images",
-		".github/workflows/pages.yml", ".github/workflows/image.yml",
+		".github/workflows/pages.yml", ".github/workflows/image.yml", ".github/workflows/macos.yml",
 	} {
 		if released(p) {
 			t.Errorf("a merge that changes only %s is released", p)

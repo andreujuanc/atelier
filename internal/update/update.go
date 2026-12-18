@@ -3,7 +3,7 @@
 // Linux companion too (sandbox.Companion).
 //
 // Every merge to main that changes atl (not only its docs, site, tests or
-// image and pages workflows) is released by .github/workflows/release.yml: a
+// image, pages and macOS workflows) is released by .github/workflows/release.yml: a
 // static Linux binary per architecture, a macOS one for Apple Silicon,
 // SHA256SUMS, and SHA256SUMS.sig, an
 // Ed25519 signature of SignedMessage made with the release key. That key

@@ -639,7 +639,7 @@ Design notes: [docs/WORKSPACES.md](docs/WORKSPACES.md), [docs/PLAN.md](docs/PLAN
 ## Releases
 
 Every merge to `main` that changes atl (not only docs, `site/`, `test/`, `build-images` or the
-pages and image workflows) is released automatically by
+pages, image and macOS workflows) is released automatically by
 `.github/workflows/release.yml`:
 
 1. `test`: `ci.yml`.
@@ -701,6 +701,11 @@ when they change the images or the atl code that builds or runs them (`Dockerfil
 `build-images`, `internal/image`, `internal/sandbox`, `internal/harness`, …), `image.yml`
 (builds the base with `build-images`, then the task image on it with
 `atl image build`; the base for linux/arm64 too, under QEMU, when the `Dockerfile` changed).
+Pull requests and pushes to `main` also run `macos.yml` on an Apple Silicon runner: vet, the
+build, the tests of `internal/nofollow`, `internal/sandbox`, `internal/update`, `internal/gitx`
+and `internal/atomicfile` (code or file-system behaviour of their own on macOS; none needs
+Docker or tmux), and `sh -n site/install.sh`. It is not part of `ci.yml`, so a failure there
+does not hold a release up.
 
 ## Tests
 

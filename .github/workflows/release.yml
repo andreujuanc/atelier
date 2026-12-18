@@ -33,6 +33,7 @@ on:
       - build-images
       - .github/workflows/pages.yml
       - .github/workflows/image.yml
+      - .github/workflows/macos.yml
 
 permissions: {}
 

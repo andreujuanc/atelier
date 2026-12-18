@@ -1,0 +1,40 @@
+# Vets, builds and tests atl on macOS (Apple Silicon), where it also ships
+# (release.yml's atl-darwin-arm64). Not part of ci.yml, which release.yml
+# runs before each release: a failure here does not hold a release up.
+# The tests are those of the packages with code or file-system behaviour
+# of their own on macOS; none needs Docker or tmux (the runner has neither).
+name: macos
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: macos-14
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version: stable
+      - run: go vet ./...
+      # As release.yml builds it.
+      - name: Build
+        run: CGO_ENABLED=0 go build -o "$RUNNER_TEMP/atl" ./cmd/atl
+      # The tests bind unix sockets in temp dirs: a path there must fit in
+      # macOS's 104 bytes, which the default $TMPDIR (/var/folders/...)
+      # leaves too little of.
+      - name: go test
+        env:
+          TMPDIR: ${{ runner.temp }}
+        run: go test ./internal/nofollow ./internal/sandbox ./internal/update ./internal/gitx ./internal/atomicfile
+      # install.sh runs on macOS's /bin/sh too (ci.yml shellchecks it).
+      - name: install.sh
+        run: sh -n site/install.sh
