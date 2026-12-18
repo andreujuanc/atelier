@@ -18,10 +18,15 @@ import (
 // relayDialWait is how long the relay tries to reach the gate for one
 // connection: a gate being replaced (atl upgraded) is back within it.
 // relayAckWait is how long one try waits for the gate's ack, which it
-// writes as soon as it has read the preamble.
+// writes as soon as it has read the preamble. relayHangupGrace is how long
+// a connection whose client hung up may take to end by itself before the
+// gate is told (relayPipe); relayHangupWait how long the relay tries to
+// tell it.
 const (
-	relayDialWait = 10 * time.Second
-	relayAckWait  = 2 * time.Second
+	relayDialWait    = 10 * time.Second
+	relayAckWait     = 2 * time.Second
+	relayHangupGrace = 200 * time.Millisecond
+	relayHangupWait  = 3 * time.Second
 )
 
 // RelayMain is `atl relay`, the main command of a container of the tcp
@@ -122,102 +127,145 @@ func (r *relayServer) serve(l *net.UnixListener, ch byte) {
 // carry takes client's connection to the gate.
 func (r *relayServer) carry(client *net.UnixConn, ch byte) {
 	defer client.Close()
-	gate, err := r.dial(ch)
+	gate, id, err := r.dial(ch)
 	if err != nil {
 		r.failed.printf("cannot reach the gate: %v", err)
 		return
 	}
 	defer gate.Close()
-	relayPipe(client, gate)
+	relayPipe(client, gate, func() { r.hangUp(id) })
 }
 
-// dial connects to the gate for channel ch, sending the preamble; it tries
+// dial connects to the gate for channel ch, sending the preamble, and
+// returns the connection and the ID the gate's ack gave it; it tries
 // again, for up to r.wait, while the gate is not there (gate.tcp missing,
 // the port closed: it may be restarting, on another port) or does not take
 // the connection (no ack: the key of a gate since replaced, or a flood of
 // connections pushed it out before its preamble was read).
-func (r *relayServer) dial(ch byte) (*net.TCPConn, error) {
-	give := time.Now().Add(r.wait)
+func (r *relayServer) dial(ch byte) (gate *net.TCPConn, id connID, err error) {
+	err = retry(r.wait, func() error {
+		gate, id, err = r.dialOnce(ch, connID{})
+		return err
+	})
+	return gate, id, err
+}
+
+// hangUp tells the gate that the client of its connection id hung up (see
+// tcpGate.hangUp). It tries again, for up to relayHangupWait, as dial
+// does: a gate gone meanwhile has ended the connection anyway.
+func (r *relayServer) hangUp(id connID) {
+	err := retry(relayHangupWait, func() error {
+		c, _, err := r.dialOnce(chanHangup, id)
+		if err == nil {
+			c.Close()
+		}
+		return err
+	})
+	if err != nil {
+		r.failed.printf("cannot tell the gate a client hung up: %v", err)
+	}
+}
+
+// retry calls f until it succeeds, waiting longer each time, for up to
+// wait; f's last error if it never does.
+func retry(wait time.Duration, f func() error) error {
+	give := time.Now().Add(wait)
 	delay := 50 * time.Millisecond
 	for {
-		c, err := r.dialOnce(ch)
-		if err == nil {
-			return c, nil
-		}
-		if time.Now().Add(delay).After(give) {
-			return nil, err
+		err := f()
+		if err == nil || time.Now().Add(delay).After(give) {
+			return err
 		}
 		time.Sleep(delay)
 		delay = min(2*delay, time.Second)
 	}
 }
 
-func (r *relayServer) dialOnce(ch byte) (*net.TCPConn, error) {
+// dialOnce connects to the gate once and makes the handshake for channel
+// ch (handshakeGate).
+func (r *relayServer) dialOnce(ch byte, hungUp connID) (*net.TCPConn, connID, error) {
 	port, key, err := readGateTCP(r.gateFile)
 	if err != nil {
-		return nil, err
+		return nil, connID{}, err
 	}
 	c, err := net.DialTimeout("tcp", net.JoinHostPort(r.host, strconv.Itoa(port)), 5*time.Second)
 	if err != nil {
-		return nil, err
+		return nil, connID{}, err
 	}
 	tc := c.(*net.TCPConn)
-	if err := handshakeGate(tc, key, ch); err != nil {
+	id, err := handshakeGate(tc, key, ch, hungUp)
+	if err != nil {
 		tc.Close()
-		return nil, err
+		return nil, connID{}, err
 	}
-	return tc, nil
+	return tc, id, nil
 }
 
 // handshakeGate sends c the preamble for channel ch and reads the gate's
-// ack. A connection is not the gate's to carry before it: a port that
-// accepts it and then closes it (the gate, or a forwarder in front of it,
-// as Docker Desktop's may be when nothing listens behind it) would hand
-// the client an empty answer.
-func handshakeGate(c net.Conn, key []byte, ch byte) error {
+// ack, and in it the connection's ID. A connection is not the gate's to
+// carry before it: a port that accepts it and then closes it (the gate, or
+// a forwarder in front of it, as Docker Desktop's may be when nothing
+// listens behind it) would hand the client an empty answer. For
+// chanHangup it sends hungUp after the preamble, and the ack is all.
+func handshakeGate(c net.Conn, key []byte, ch byte, hungUp connID) (connID, error) {
+	var id connID
 	c.SetDeadline(time.Now().Add(relayAckWait))
-	if _, err := c.Write(preamble(key, ch)); err != nil {
-		return err
+	msg := preamble(key, ch)
+	if ch == chanHangup {
+		msg = append(msg, hungUp[:]...)
+	}
+	if _, err := c.Write(msg); err != nil {
+		return id, err
 	}
 	var ack [1]byte
 	if _, err := io.ReadFull(c, ack[:]); err != nil {
-		return fmt.Errorf("the gate did not take the connection: %w", err)
+		return id, fmt.Errorf("the gate did not take the connection: %w", err)
 	}
 	if ack[0] != preambleAck {
-		return fmt.Errorf("the gate answered %q, not its ack %q: is it of another atl than this relay?", ack[0], preambleAck)
+		return id, fmt.Errorf("the gate answered %q, not its ack %q: is it of another atl than this relay?", ack[0], preambleAck)
 	}
-	return c.SetDeadline(time.Time{})
+	if ch != chanHangup {
+		if _, err := io.ReadFull(c, id[:]); err != nil {
+			return id, fmt.Errorf("the gate's ack: %w", err)
+		}
+	}
+	return id, c.SetDeadline(time.Time{})
 }
 
 // relayPipe copies between client and gate until both ways have ended. A
 // side that shuts its sending side has it shut on the other (CloseWrite):
 // a docker client that has sent all its input still gets the output. A
 // client that hangs up altogether (awaitHangup) has the gate's connection
-// reset, which the gate tells from a shut sending side (its own
-// awaitHangup on TCP), as it tells them apart on a unix socket.
-func relayPipe(client *net.UnixConn, gate *net.TCPConn) {
+// reset and hangUp called (the gate's hang-up message), which the gate
+// tells from a shut sending side (its own awaitHangup on TCP), as it tells
+// them apart on a unix socket: a forwarder in front of the gate may pass
+// the reset on as a shut sending side, but not the message. Neither for a
+// connection the gate ends by itself within relayHangupGrace, as it does
+// any but a stream once the client is done.
+func relayPipe(client *net.UnixConn, gate *net.TCPConn, hangUp func()) {
 	done := make(chan struct{})
 	up := make(chan struct{})
 	go func() {
 		defer close(up)
-		if _, err := io.Copy(gate, client); err != nil {
-			hangUp(gate)
+		if _, err := io.Copy(gate, client); err == nil {
+			gate.CloseWrite()
+			if !awaitHangup(client, done) {
+				return
+			}
+		}
+		grace := time.NewTimer(relayHangupGrace)
+		defer grace.Stop()
+		select {
+		case <-done:
 			return
+		case <-grace.C:
 		}
-		gate.CloseWrite()
-		if awaitHangup(client, done) {
-			hangUp(gate)
-		}
+		gate.SetLinger(0)
+		gate.Close()
+		hangUp()
 	}()
 	io.Copy(client, gate)
 	client.CloseWrite()
 	close(done)
 	<-up
-}
-
-// hangUp closes c with a reset, not a FIN: the peer learns the other end
-// is gone, not only done sending.
-func hangUp(c *net.TCPConn) {
-	c.SetLinger(0)
-	c.Close()
 }

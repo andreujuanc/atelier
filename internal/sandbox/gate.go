@@ -477,43 +477,59 @@ const hangupCheck = 500 * time.Millisecond
 // up altogether, and reports whether it did; false once done is closed. A
 // socket tells that apart from a client that only shut its sending side
 // and still reads (docker run without -i): POLLHUP. On a unix socket the
-// client's close is one; on TCP (the tcp transport) the relay resets the
-// connection when its client hangs up (see relayPipe), while it passes a
-// shut sending side on as a FIN. Conns without a file descriptor are not
-// watched.
+// client's close is one. On TCP (the tcp transport) a forwarder between
+// relay and gate may pass the relay's reset on as a mere FIN, or not at
+// all, so the relay also says so in a message of its own, which closes the
+// gateConn's hungUp (tcpGate.hangUp); a reset that does get here is
+// POLLHUP all the same. Conns with neither are not watched.
 func awaitHangup(conn net.Conn, done <-chan struct{}) bool {
-	sc, ok := conn.(syscall.Conn)
-	if !ok {
-		return false
+	var hungUp <-chan struct{} // nil: never
+	if h, ok := conn.(interface{ hungUp() <-chan struct{} }); ok {
+		hungUp = h.hungUp()
 	}
-	rc, err := sc.SyscallConn()
-	if err != nil {
+	var rc syscall.RawConn
+	if sc, ok := conn.(syscall.Conn); ok {
+		rc, _ = sc.SyscallConn()
+	}
+	if rc == nil && hungUp == nil {
 		return false
 	}
 	tick := time.NewTicker(hangupCheck)
 	defer tick.Stop()
 	for {
+		select {
+		case <-hungUp:
+			return true
+		default:
+		}
 		hup := false
-		err := rc.Control(func(fd uintptr) {
-			// POLLOUT: macOS polls for nothing at all without an event,
-			// and reports a shut receiving side (a FIN) as POLLHUP on
-			// the read event; on the write event, only a connection that
-			// is gone. Linux reports POLLHUP and POLLERR whatever is
-			// asked.
-			fds := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLOUT}}
-			if n, _ := unix.Poll(fds, 0); n > 0 {
-				hup = fds[0].Revents&(unix.POLLHUP|unix.POLLERR) != 0
-			}
-		})
+		var err error
+		if rc != nil {
+			err = rc.Control(func(fd uintptr) {
+				// POLLOUT: macOS polls for nothing at all without an
+				// event, and reports a shut receiving side (a FIN) as
+				// POLLHUP on the read event; on the write event, only a
+				// connection that is gone. Linux reports POLLHUP and
+				// POLLERR whatever is asked.
+				fds := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLOUT}}
+				if n, _ := unix.Poll(fds, 0); n > 0 {
+					hup = fds[0].Revents&(unix.POLLHUP|unix.POLLERR) != 0
+				}
+			})
+		}
 		switch {
-		case err != nil:
-			return false
 		case hup:
 			return true
+		case err != nil && hungUp == nil:
+			return false
+		case err != nil:
+			rc = nil // closed: by a hang-up message, which the select sees, or after done
 		}
 		select {
 		case <-done:
 			return false
+		case <-hungUp:
+			return true
 		case <-tick.C:
 		}
 	}

@@ -191,26 +191,34 @@ func (t Transport) Configure(spec *Spec, docker bool) {
 // The preamble a connection to a gate's TCP port opens with: the magic (its
 // version last), the gate's key in hex, the channel, a newline. Fixed
 // length, so the gate reads exactly it and nothing of what follows. The
-// gate answers one it takes with preambleAck, before anything else; one it
-// does not, it closes unanswered.
+// gate answers one it takes with preambleAck and the connection's ID,
+// before anything else; one it does not, it closes unanswered.
 //
 // The relay of a container and its gate may be of different builds of
 // atl (a gate replaced after an upgrade, its container's relay not yet):
 // a change to the handshake changes the version, which the gate names in
 // its log when it differs.
 const (
-	preambleMagic = "ATLGATE2 " // 2: the ack
+	preambleMagic = "ATLGATE3 " // 2: the ack; 3: the connection's ID in it, chanHangup
 	keySize       = 32
 	preambleSize  = len(preambleMagic) + 2*keySize + 3
 	preambleAck   = '+'
 )
 
 // The channels of a gate's TCP port: its Docker API and its control
-// socket, each what its unix socket serves.
+// socket, each what its unix socket serves; and the hang-up message: its
+// preamble is followed by the ID of a connection whose client hung up
+// (tcpGate.hangUp), and the gate answers it with preambleAck alone.
 const (
 	chanDocker  = 'd'
 	chanControl = 'c'
+	chanHangup  = 'h'
 )
+
+// connID is the ID a gate's ack gives a connection to its TCP port, which
+// a hang-up message names it by. Random: no relay can name a connection
+// it was not given, even one to its own gate.
+type connID [16]byte
 
 // preamble is what a connection for channel ch to the gate with key opens with.
 func preamble(key []byte, ch byte) []byte {
@@ -239,7 +247,8 @@ func readPreamble(r io.Reader, key []byte) (byte, error) {
 	want := preamble(key, 0)
 	k := len(want) - 3
 	ch := b[k+1]
-	if subtle.ConstantTimeCompare(b[:k], want[:k]) != 1 || b[k] != ' ' || b[k+2] != '\n' || ch != chanDocker && ch != chanControl {
+	if subtle.ConstantTimeCompare(b[:k], want[:k]) != 1 || b[k] != ' ' || b[k+2] != '\n' ||
+		ch != chanDocker && ch != chanControl && ch != chanHangup {
 		return 0, errPreamble
 	}
 	return ch, nil
@@ -334,12 +343,15 @@ func (h *handshakes) done(e *list.Element) bool {
 // the gate's preamble, without it, to the listener of its channel, which
 // the gate serves as it serves its unix socket.
 type tcpGate struct {
-	l       net.Listener
+	l       *net.TCPListener
 	key     []byte
 	docker  *chanListener
 	control *chanListener
 	pending handshakes
 	refused rateLog
+
+	mu   sync.Mutex
+	live map[connID]*gateConn // the connections handed on, until closed
 }
 
 // listenTCP listens on addr (Transport.Listen) with a new key and writes
@@ -353,8 +365,8 @@ func listenTCP(addr, runDir string, logf func(string, ...any)) (*tcpGate, error)
 	if err != nil {
 		return nil, fmt.Errorf("gate TCP port on %s ($%s): %w", addr, ListenVar, err)
 	}
-	t := &tcpGate{l: l, key: key, docker: newChanListener(l.Addr()), control: newChanListener(l.Addr()),
-		refused: rateLog{logf: logf, every: time.Minute}}
+	t := &tcpGate{l: l.(*net.TCPListener), key: key, docker: newChanListener(l.Addr()), control: newChanListener(l.Addr()),
+		refused: rateLog{logf: logf, every: time.Minute}, live: map[connID]*gateConn{}}
 	if err := writeGateTCP(runDir, l.Addr().(*net.TCPAddr).Port, key); err != nil {
 		l.Close()
 		return nil, err
@@ -366,7 +378,7 @@ func listenTCP(addr, runDir string, logf func(string, ...any)) (*tcpGate, error)
 func (t *tcpGate) serve() {
 	var delay time.Duration
 	for {
-		conn, err := t.l.Accept()
+		conn, err := t.l.AcceptTCP()
 		if err != nil {
 			if errors.Is(err, net.ErrClosed) {
 				return
@@ -389,37 +401,108 @@ func (t *tcpGate) serve() {
 			runtime.Gosched()
 		}
 		go func() {
-			l, ok := t.handshake(conn, e)
-			if !ok || !l.deliver(conn) {
-				conn.Close()
+			l, c := t.handshake(conn, e)
+			if l == nil || !l.deliver(c) {
+				c.Close()
 			}
 		}()
 	}
 }
 
-// handshake reads conn's preamble, acks it and returns the listener of its
-// channel; false if it did not carry the key in time, or was dropped for
-// a newer connection meanwhile. e is conn's in t.pending.
-func (t *tcpGate) handshake(conn net.Conn, e *list.Element) (*chanListener, bool) {
+// handshake reads conn's preamble and acks it. It returns the listener of
+// its channel and conn as it is handed on (a gateConn, its ID in the ack),
+// or no listener and conn to close: it did not carry the key in time, was
+// dropped for a newer connection meanwhile, or was a hang-up message,
+// which handshake carries out. e is conn's in t.pending.
+func (t *tcpGate) handshake(conn *net.TCPConn, e *list.Element) (*chanListener, net.Conn) {
 	conn.SetDeadline(time.Now().Add(handshakeTimeout))
 	ch, err := readPreamble(conn, t.key)
+	var id connID
+	if err == nil && ch == chanHangup {
+		_, err = io.ReadFull(conn, id[:])
+	}
 	// Out of pending before the ack: the relay hands a connection it has
 	// the ack of to its client, so serve must not close it after.
 	if !t.pending.done(e) {
-		return nil, false
+		return nil, conn
 	}
 	if err != nil {
 		t.refused.printf("deny  connection to the gate's TCP port from %s: no valid preamble (%v)", conn.RemoteAddr(), err)
-		return nil, false
+		return nil, conn
 	}
-	if _, err := conn.Write([]byte{preambleAck}); err != nil {
-		return nil, false
+	if ch == chanHangup {
+		t.hangUp(id)
+		conn.Write([]byte{preambleAck})
+		return nil, conn
 	}
-	conn.SetDeadline(time.Time{})
+	// In live before the ack: the relay may name it as soon as it has it.
+	c := t.register(conn)
+	if _, err := c.Write(append([]byte{preambleAck}, c.id[:]...)); err != nil {
+		return nil, c
+	}
+	c.SetDeadline(time.Time{})
 	if ch == chanControl {
-		return t.control, true
+		return t.control, c
 	}
-	return t.docker, true
+	return t.docker, c
+}
+
+// register gives conn a new ID, under which it is in t.live until closed.
+func (t *tcpGate) register(conn *net.TCPConn) *gateConn {
+	c := &gateConn{TCPConn: conn, gate: t, hup: make(chan struct{})}
+	rand.Read(c.id[:])
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.live[c.id] = c
+	return c
+}
+
+// hangUp takes the client of the connection id as gone: a hang-up message.
+// A relay sends one when its client hangs up (relayPipe) as it resets its
+// connection, because a reset may never get here as one: a port forwarder
+// between container and gate (Docker Desktop's, Colima's: user-mode
+// networking) ends the container's connection itself and passes on at
+// most the end of input, which a client that only stopped sending makes
+// too. An ID no connection has (it ended meanwhile) is no error.
+func (t *tcpGate) hangUp(id connID) {
+	t.mu.Lock()
+	c := t.live[id]
+	t.mu.Unlock()
+	if c != nil {
+		c.hangUp()
+	}
+}
+
+// gateConn is a connection the gate's TCP port handed on, in its gate's
+// live under its ID until closed.
+type gateConn struct {
+	*net.TCPConn
+	id      connID
+	gate    *tcpGate
+	hup     chan struct{} // closed by a hang-up message
+	hupOnce sync.Once
+	closed  sync.Once
+}
+
+// hungUp is closed once the relay has said the client hung up; awaitHangup
+// watches it.
+func (c *gateConn) hungUp() <-chan struct{} { return c.hup }
+
+// hangUp closes c, its client gone: what is reading it (a Docker request,
+// a stream's input) ends, as with a reset; a stream's output waiting for
+// a quiet container ends by hup.
+func (c *gateConn) hangUp() {
+	c.hupOnce.Do(func() { close(c.hup) })
+	c.Close()
+}
+
+func (c *gateConn) Close() error {
+	c.closed.Do(func() {
+		c.gate.mu.Lock()
+		delete(c.gate.live, c.id)
+		c.gate.mu.Unlock()
+	})
+	return c.TCPConn.Close()
 }
 
 // close stops the port: no new connection, and none handed on any more.

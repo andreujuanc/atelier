@@ -66,12 +66,12 @@ func TestTransportFromEnv(t *testing.T) {
 	}
 }
 
-// TestPreamble: the gate takes the preamble of its own key for either
+// TestPreamble: the gate takes the preamble of its own key for any
 // channel, and nothing else: another key, another channel, a short one;
 // one of another version (a relay of another atl) says so.
 func TestPreamble(t *testing.T) {
 	key, other := bytes.Repeat([]byte{7}, keySize), bytes.Repeat([]byte{8}, keySize)
-	for _, ch := range []byte{chanDocker, chanControl} {
+	for _, ch := range []byte{chanDocker, chanControl, chanHangup} {
 		p := preamble(key, ch)
 		if len(p) != preambleSize {
 			t.Fatalf("preamble is %d bytes, want %d", len(p), preambleSize)
@@ -96,10 +96,13 @@ func TestPreamble(t *testing.T) {
 		}
 	}
 	// Another version, of any length, is named: 1 is a relay from before
-	// the ack, which would take a closed connection for the gate's.
+	// the ack, which would take a closed connection for the gate's; 2 one
+	// from before the connection's ID in it, which would take the ID for
+	// the stream's first bytes.
 	for p, want := range map[string]string{
-		"ATLGATE1 " + strings.Repeat("07", keySize) + " d\n": `version '1', not '2'`,
-		"ATLGATE3 short": `version '3', not '2'`,
+		"ATLGATE1 " + strings.Repeat("07", keySize) + " d\n": `version '1', not '3'`,
+		"ATLGATE2 " + strings.Repeat("07", keySize) + " d\n": `version '2', not '3'`,
+		"ATLGATE4 short": `version '4', not '3'`,
 	} {
 		if _, err := readPreamble(strings.NewReader(p), key); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%q: %v; want an error with %q", p, err, want)
@@ -136,13 +139,20 @@ type tcpLab struct {
 	d       *daemon
 	task    *fakeTask
 	runDir  string
-	relay   string // the relay's dir
+	relay   string       // the relay's dir
+	r       *relayServer // the relay
 	stopped chan error
 	stop    func()
 }
 
 // newTCPLab starts the gate and the relay.
-func newTCPLab(t *testing.T) *tcpLab {
+func newTCPLab(t *testing.T) *tcpLab { return newTCPLabVia(t, false) }
+
+// newTCPLabVia starts the gate and the relay, with forwarder (slirp) between
+// them, as user-mode networking has one: the relay reads a gate.tcp of its
+// own, with the forwarder's port and the gate's key, so the lab's gate
+// must not be restarted.
+func newTCPLabVia(t *testing.T, forwarder bool) *tcpLab {
 	t.Helper()
 	dir, err := os.MkdirTemp("", "tcp") // short: socket paths
 	if err != nil {
@@ -156,7 +166,23 @@ func newTCPLab(t *testing.T) *tcpLab {
 	var upstream string
 	l.d, upstream = newDaemon(t)
 	l.startGate(t, upstream)
-	r := &relayServer{gateFile: tcpPath(l.runDir), host: "127.0.0.1", dir: l.relay, docker: true, wait: 3 * time.Second}
+	gateFile := tcpPath(l.runDir)
+	if forwarder {
+		port, key, err := readGateTCP(gateFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fwd := filepath.Join(dir, "fwd")
+		if err := os.Mkdir(fwd, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := writeGateTCP(fwd, slirp(t, net.JoinHostPort("127.0.0.1", strconv.Itoa(port))), key); err != nil {
+			t.Fatal(err)
+		}
+		gateFile = tcpPath(fwd)
+	}
+	r := &relayServer{gateFile: gateFile, host: "127.0.0.1", dir: l.relay, docker: true, wait: 3 * time.Second}
+	l.r = r
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
@@ -207,11 +233,106 @@ func (l *tcpLab) docker() *http.Client {
 	}}}
 }
 
+// attach opens an attach stream to the container "mine" on the Docker
+// socket sock (the relay's, or one of the test's): the client's end, a
+// reader of it past the answer, and the daemon's end.
+func (l *tcpLab) attach(t *testing.T, sock string) (client *net.UnixConn, in *bufio.Reader, container net.Conn) {
+	t.Helper()
+	l.d.mu.Lock()
+	n := len(l.d.attached)
+	l.d.mu.Unlock()
+	conn, err := net.Dial("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	io.WriteString(conn, "POST /v1.45/containers/mine/attach?stream=1&stdout=1 HTTP/1.1\r\nHost: d\r\n"+
+		"Connection: Upgrade\r\nUpgrade: tcp\r\n\r\n")
+	in = bufio.NewReader(conn)
+	resp, err := http.ReadResponse(in, nil)
+	if err != nil || resp.StatusCode != http.StatusSwitchingProtocols {
+		t.Fatalf("attach: %v %v", resp, err)
+	}
+	until(func() bool { l.d.mu.Lock(); defer l.d.mu.Unlock(); return len(l.d.attached) > n })
+	l.d.mu.Lock()
+	defer l.d.mu.Unlock()
+	return conn.(*net.UnixConn), in, l.d.attached[len(l.d.attached)-1]
+}
+
+// released reports whether the gate let go of container, the daemon's end
+// of a stream, within wait, and after how long; nothing is written there,
+// which would end the stream all the same.
+func released(container net.Conn, wait time.Duration) (bool, time.Duration) {
+	start := time.Now()
+	done := make(chan struct{})
+	defer time.AfterFunc(wait, func() { close(done) }).Stop()
+	return awaitHangup(container, done), time.Since(start)
+}
+
+// slirp is a port forwarder to target as user-mode networking makes one
+// (libslirp, gvproxy, vpnkit: Colima, Docker Desktop): it ends each
+// connection itself, opens one of its own to target, and passes on an
+// end of input, or a reset, of either as an end of input (a FIN) only. It
+// returns its port.
+func slirp(t *testing.T, target string) int {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var conns []net.Conn
+	t.Cleanup(func() {
+		ln.Close()
+		mu.Lock()
+		defer mu.Unlock()
+		for _, c := range conns {
+			c.Close()
+		}
+	})
+	// pipe copies src to dst, then shuts dst's sending side, whatever
+	// ended the copy; src is read to its end first, so that closing it
+	// later sends no reset (unread data would).
+	pipe := func(dst, src *net.TCPConn) {
+		io.Copy(dst, src)
+		io.Copy(io.Discard, src)
+		dst.CloseWrite()
+	}
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				in := c.(*net.TCPConn)
+				out, err := net.Dial("tcp", target)
+				if err != nil {
+					in.Close()
+					return
+				}
+				mu.Lock()
+				conns = append(conns, in, out)
+				mu.Unlock()
+				var wg sync.WaitGroup
+				wg.Add(2)
+				go func() { defer wg.Done(); pipe(out.(*net.TCPConn), in) }()
+				go func() { defer wg.Done(); pipe(in, out.(*net.TCPConn)) }()
+				wg.Wait()
+				in.Close()
+				out.Close()
+			}()
+		}
+	}()
+	return ln.Addr().(*net.TCPAddr).Port
+}
+
 // TestServeTCP: a gate on the tcp transport writes gate.tcp (the owner's
 // only) and answers both channels through a relay, as on its sockets:
 // Docker requests reach the daemon, control requests its Task. A
-// connection with its key gets the ack, then the channel's answers; one
-// without gets nothing and is closed. Stopped, it removes gate.tcp.
+// connection with its key gets the ack and its ID, then the channel's
+// answers; one without gets nothing and is closed. Stopped, it removes
+// gate.tcp.
 func TestServeTCP(t *testing.T) {
 	l := newTCPLab(t)
 	if fi, err := os.Stat(tcpPath(l.runDir)); err != nil || fi.Mode().Perm() != 0o600 {
@@ -247,6 +368,9 @@ func TestServeTCP(t *testing.T) {
 	in := bufio.NewReader(conn)
 	if ack, err := in.ReadByte(); ack != preambleAck || err != nil {
 		t.Errorf("a connection with the key: %q, %v; want the ack first", ack, err)
+	}
+	if _, err := io.ReadFull(in, make([]byte, len(connID{}))); err != nil {
+		t.Errorf("a connection with the key: %v; want its ID after the ack", err)
 	}
 	if resp, err := http.ReadResponse(in, nil); err != nil || resp.StatusCode != http.StatusOK {
 		t.Errorf("a connection with the key, after the ack: %v %v", resp, err)
@@ -317,63 +441,211 @@ func TestRelayFollowsTheGate(t *testing.T) {
 }
 
 // TestRelayAttachEndsWithTheClient is TestGateAttachEndsWithTheClient
-// through the relay and the gate's TCP port: a client that only stops
-// sending (docker run without -i) still gets what the container prints;
-// one that hangs up ends the stream of a quiet container.
+// through the relay and the gate's TCP port, directly and through a
+// forwarder that passes a reset on as an end of input (slirp): a client
+// that only stops sending (docker run without -i) still gets what the
+// container prints; one that hangs up, at once or once it has stopped
+// sending, ends the stream of a quiet container, within a second or so.
 func TestRelayAttachEndsWithTheClient(t *testing.T) {
-	l := newTCPLab(t)
-	attach := func() (client *net.UnixConn, in *bufio.Reader, container net.Conn) {
+	for _, fwd := range []bool{false, true} {
+		t.Run(map[bool]string{false: "direct", true: "forwarder"}[fwd], func(t *testing.T) {
+			l := newTCPLabVia(t, fwd)
+			sock := filepath.Join(l.relay, "docker.sock")
+
+			client, in, container := l.attach(t, sock)
+			client.CloseWrite()
+			time.Sleep(3 * hangupCheck) // past the relay's grace, and the gate's checks
+			io.WriteString(container, "late\n")
+			client.SetReadDeadline(time.Now().Add(5 * time.Second))
+			if line, err := in.ReadString('\n'); line != "late\n" {
+				t.Errorf("after the client stopped sending, it got %q, %v; want the container's output", line, err)
+			}
+			// The daemon saw the end of the client's input.
+			container.SetReadDeadline(time.Now().Add(5 * time.Second))
+			if b, err := io.ReadAll(container); len(b) != 0 || err != nil {
+				t.Errorf("the daemon's side read %q, %v; want the end of input", b, err)
+			}
+			container.Close()
+			if b, err := io.ReadAll(in); len(b) != 0 || err != nil {
+				t.Errorf("after the container: %q, %v; want the end of the stream", b, err)
+			}
+
+			for _, stoppedFirst := range []bool{false, true} {
+				client, _, container := l.attach(t, sock)
+				if stoppedFirst {
+					client.CloseWrite()
+					time.Sleep(3 * hangupCheck)
+				}
+				client.Close()
+				if ok, took := released(container, 5*time.Second); !ok || took > 2*time.Second {
+					t.Errorf("a client that hung up (having stopped sending first: %v): the gate let go of the stream: %v, after %s; want it within 2s",
+						stoppedFirst, ok, took)
+				}
+			}
+		})
+	}
+}
+
+// TestRelayHangupThroughAForwarder: a forwarder that passes the relay's
+// reset on as an end of input (slirp, as Colima's and Docker Desktop's
+// do) hides a client's hang-up from the gate: with the reset alone (the
+// relay before its hang-up message) the stream of a quiet container
+// outlives its client; the relay's message ends it.
+func TestRelayHangupThroughAForwarder(t *testing.T) {
+	l := newTCPLabVia(t, true)
+
+	// The relay before the message: a client's hang-up resets the gate's
+	// connection, nothing more.
+	old := filepath.Join(filepath.Dir(l.relay), "old.sock")
+	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: old, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	piped := make(chan error, 1)
+	go func() {
+		c, err := ln.AcceptUnix()
+		if err != nil {
+			piped <- err
+			return
+		}
+		defer c.Close()
+		gate, _, err := l.r.dial(chanDocker)
+		if err != nil {
+			piped <- err
+			return
+		}
+		defer gate.Close()
+		relayPipe(c, gate, func() {})
+		piped <- nil
+	}()
+	client, _, container := l.attach(t, old)
+	client.Close()
+	if ok, _ := released(container, relayHangupGrace+4*hangupCheck); ok {
+		t.Error("with the reset alone, the gate let go of the stream: the forwarder passed the reset on")
+	}
+	container.Close() // the stream ends as when the container exits
+	if err := <-piped; err != nil {
+		t.Fatal(err)
+	}
+
+	client, _, container = l.attach(t, filepath.Join(l.relay, "docker.sock"))
+	client.Close()
+	ok, took := released(container, 5*time.Second)
+	if !ok || took > 2*time.Second {
+		t.Errorf("with the hang-up message, the gate let go of the stream: %v, after %s; want it within 2s", ok, took)
+	}
+	t.Logf("the gate let go of the stream %s after its client hung up", took)
+}
+
+// TestTCPHangup: a hang-up message with the gate's key and a connection's
+// ID hangs that connection up: awaitHangup reports it, the connection is
+// closed and out of the gate's live ones. One with another key, or
+// without a whole ID, is refused unanswered; one with an ID no connection
+// has (one that ended, too) is acked and does nothing. A connection
+// closed otherwise leaves live as well.
+func TestTCPHangup(t *testing.T) {
+	tg, err := listenTCP("127.0.0.1:0", t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go tg.serve()
+	t.Cleanup(tg.close)
+	addr := tg.l.Addr().String()
+	open := func() (relay net.Conn, id connID, gate *gateConn) {
 		t.Helper()
-		l.d.mu.Lock()
-		n := len(l.d.attached)
-		l.d.mu.Unlock()
-		conn, err := net.Dial("unix", filepath.Join(l.relay, "docker.sock"))
+		relay, err := net.Dial("tcp", addr)
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { conn.Close() })
-		io.WriteString(conn, "POST /v1.45/containers/mine/attach?stream=1&stdout=1 HTTP/1.1\r\nHost: d\r\n"+
-			"Connection: Upgrade\r\nUpgrade: tcp\r\n\r\n")
-		in = bufio.NewReader(conn)
-		resp, err := http.ReadResponse(in, nil)
-		if err != nil || resp.StatusCode != http.StatusSwitchingProtocols {
-			t.Fatalf("attach: %v %v", resp, err)
+		t.Cleanup(func() { relay.Close() })
+		if id, err = handshakeGate(relay, tg.key, chanDocker, connID{}); err != nil {
+			t.Fatal(err)
 		}
-		until(func() bool { l.d.mu.Lock(); defer l.d.mu.Unlock(); return len(l.d.attached) > n })
-		l.d.mu.Lock()
-		defer l.d.mu.Unlock()
-		return conn.(*net.UnixConn), in, l.d.attached[len(l.d.attached)-1]
+		c, err := tg.docker.Accept()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return relay, id, c.(*gateConn)
 	}
-	// ended reports whether the gate let go of the daemon's side within 5
-	// seconds; nothing is written there, which would end it all the same.
-	ended := func(container net.Conn) bool {
-		done := make(chan struct{})
-		defer time.AfterFunc(5*time.Second, func() { close(done) }).Stop()
-		return awaitHangup(container, done)
+	hangUp := func(key []byte, id connID) error {
+		c, err := net.Dial("tcp", addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		_, err = handshakeGate(c, key, chanHangup, id)
+		return err
 	}
-
-	client, in, container := attach()
-	client.CloseWrite()
-	time.Sleep(3 * hangupCheck)
-	io.WriteString(container, "late\n")
-	client.SetReadDeadline(time.Now().Add(5 * time.Second))
-	if line, err := in.ReadString('\n'); line != "late\n" {
-		t.Errorf("after the client stopped sending, it got %q, %v; want the container's output", line, err)
-	}
-	// The daemon saw the end of the client's input.
-	container.SetReadDeadline(time.Now().Add(5 * time.Second))
-	if b, err := io.ReadAll(container); len(b) != 0 || err != nil {
-		t.Errorf("the daemon's side read %q, %v; want the end of input", b, err)
-	}
-	container.Close()
-	if b, err := io.ReadAll(in); len(b) != 0 || err != nil {
-		t.Errorf("after the container: %q, %v; want the end of the stream", b, err)
+	live := func() int {
+		tg.mu.Lock()
+		defer tg.mu.Unlock()
+		return len(tg.live)
 	}
 
-	client, _, container = attach()
-	client.Close()
-	if !ended(container) {
-		t.Error("the stream of a quiet container outlived its client")
+	relay, id, gate := open()
+	done := make(chan struct{})
+	defer close(done)
+	watched := make(chan bool, 1)
+	go func() { watched <- awaitHangup(gate, done) }()
+	other := slices.Clone(tg.key)
+	other[0] ^= 1
+	if err := hangUp(other, id); err == nil {
+		t.Error("a hang-up message with another key was taken")
+	}
+	unknown := id
+	unknown[0] ^= 1
+	if err := hangUp(tg.key, unknown); err != nil {
+		t.Errorf("a hang-up message for no connection: %v; want it acked", err)
+	}
+	short, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer short.Close()
+	short.Write(append(preamble(tg.key, chanHangup), id[:len(id)-1]...))
+	short.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if b, err := io.ReadAll(short); len(b) != 0 || errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Errorf("a hang-up message without a whole ID got %q, %v; want it closed unanswered", b, err)
+	}
+	select {
+	case <-watched:
+		t.Fatal("the connection was hung up by a message with another key, ID, or none")
+	case <-time.After(2 * hangupCheck):
+	}
+	if n := live(); n != 1 {
+		t.Errorf("%d live connections; want 1", n)
+	}
+
+	if err := hangUp(tg.key, id); err != nil {
+		t.Fatalf("a hang-up message for the connection: %v", err)
+	}
+	select {
+	case ok := <-watched:
+		if !ok {
+			t.Error("awaitHangup: false after the hang-up message")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the hang-up message did not reach awaitHangup")
+	}
+	relay.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := relay.Read(make([]byte, 1)); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Errorf("the relay's side after the hang-up message: %v; want it closed", err)
+	}
+	if n := live(); n != 0 {
+		t.Errorf("%d live connections after the hang-up; want none", n)
+	}
+	if err := hangUp(tg.key, id); err != nil {
+		t.Errorf("a second hang-up message: %v; want it acked", err)
+	}
+
+	_, _, gate = open()
+	if n := live(); n != 1 {
+		t.Errorf("%d live connections; want 1", n)
+	}
+	gate.Close()
+	if n := live(); n != 0 {
+		t.Errorf("%d live connections after a close; want none", n)
 	}
 }
 
@@ -537,12 +809,17 @@ func TestTCPHandshakeFlood(t *testing.T) {
 	t.Logf("the gate dropped %d connections during the notes", dropped.Load()-before)
 }
 
-// TestRelayHandshake:the relay takes a connection once the gate acks its
-// preamble; one closed before, or answered with anything else (a gate of
-// another atl), is an error that says so.
+// TestRelayHandshake: the relay takes a connection once the gate acks its
+// preamble, with the connection's ID; one closed before, answered with
+// anything else (a gate of another atl) or without a whole ID, is an
+// error that says so. A hang-up message sends the ID after the preamble,
+// and the ack alone answers it.
 func TestRelayHandshake(t *testing.T) {
 	key := bytes.Repeat([]byte{7}, keySize)
-	for answer, want := range map[string]string{"+": "", "": "did not take the connection", "x": "another atl"} {
+	id := connID{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
+	for answer, want := range map[string]string{
+		"+" + string(id[:]): "", "": "did not take the connection", "x": "another atl", "+" + string(id[:3]): "the gate's ack",
+	} {
 		relay, gate := net.Pipe()
 		go func() {
 			defer gate.Close()
@@ -551,11 +828,27 @@ func TestRelayHandshake(t *testing.T) {
 			}
 			io.WriteString(gate, answer)
 		}()
-		err := handshakeGate(relay, key, chanControl)
-		if want == "" && err != nil || want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
-			t.Errorf("answer %q: %v; want %q", answer, err, want)
+		got, err := handshakeGate(relay, key, chanControl, connID{})
+		if want == "" && (err != nil || got != id) || want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
+			t.Errorf("answer %q: %x, %v; want %q", answer, got, err, want)
 		}
 		relay.Close()
+	}
+
+	relay, gate := net.Pipe()
+	defer relay.Close()
+	go func() {
+		defer gate.Close()
+		var got connID
+		if ch, err := readPreamble(gate, key); ch != chanHangup || err != nil {
+			t.Errorf("the gate read %c, %v", ch, err)
+		} else if _, err := io.ReadFull(gate, got[:]); got != id || err != nil {
+			t.Errorf("the gate read the ID %x, %v; want %x", got, err, id)
+		}
+		io.WriteString(gate, "+")
+	}()
+	if _, err := handshakeGate(relay, key, chanHangup, id); err != nil {
+		t.Errorf("a hang-up message: %v", err)
 	}
 }
 

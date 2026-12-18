@@ -342,7 +342,8 @@ How task containers (and the assistant's) reach their gate, `ATL_GATE_TRANSPORT`
   `$DOCKER_HOST` and `$ATL_CONTROL_SOCK` point, and carries each connection to the gate's
   port at `ATL_GATE_HOST` (default `host.docker.internal`, which Docker Desktop and OrbStack
   route to the Mac's loopback), opened with the key. The gate answers a connection that
-  does with one byte, and drops one that does not within a second, unanswered, with a line in
+  does with one byte and an ID of the connection (16 random bytes), and drops one that does
+  not within a second, unanswered, with a line in
   its log (at most one a minute); it awaits at most 256 such openings at once, and one more
   drops the oldest: whoever floods the port with connections that send nothing pushes out
   mostly its own, as a relay sends the key at once. The relay carries a connection only once
@@ -352,7 +353,15 @@ How task containers (and the assistant's) reach their gate, `ATL_GATE_TRANSPORT`
   from its gate's is refused, and the gate's log says so: restart the task (`atl restart`).
   An input a client has finished sending, and a client hanging up, reach the gate as they
   would on its socket (`docker run` without `-i` still gets the output; a `docker attach`
-  that is killed ends its stream).
+  that is killed ends its stream). The relay passes the end of input on as such (a FIN). A
+  client that hangs up while the gate still holds its connection (an attach or exec stream:
+  anything else the gate ends by itself) gets that connection reset, and a hang-up message
+  to the gate, a connection of its own with the key that names the first by its ID (tried
+  for up to 3 seconds): the port forwarders of Docker Desktop and Colima (user-mode
+  networking: they end the container's connection and open their own to the Mac) pass a
+  reset on as a mere end of input, or not at all. The gate drops the connection the message
+  names, and with it the daemon's end of the stream; an ID it does not know (the connection
+  has ended) does nothing.
   - The task container's `/run/atl-relay` is a tmpfs volume of its user, `atl-<slug>-<hash>-relay`,
     which atl makes before the container, with the task's Docker tag: it goes with the task's
     other volumes (backlog, close, `atl res free --volumes`), and is made again for the next
@@ -369,13 +378,8 @@ How task containers (and the assistant's) reach their gate, `ATL_GATE_TRANSPORT`
   - Whatever can reach the port (on loopback, every process of the Mac and the Docker VM; on
     a bridge address, every container on that bridge) can connect; without the gate's key it
     gets nothing.
-  - Not verified on a Mac yet (the tests run on Linux, with the tcp transport): that the port
-    forwarders of Docker Desktop, OrbStack and Colima pass the relay's reset on as a reset.
-    The gate tells a client that hung up (reset) from one that only stopped sending (end of
-    input) by it; a forwarder that turns the reset into an end of input keeps the stream of a
-    killed `docker attach` to a quiet container open until the container writes. Nor how a
-    forwarder answers a connection to a gate port nothing listens on (the relay tries again
-    either way).
+  - Not verified on a Mac yet: how a forwarder answers a connection to a gate port nothing
+    listens on (the relay tries again either way).
 - Another transport or `ATL_GATE_LISTEN` replaces each gate at its task's next session start;
   another transport or `ATL_GATE_HOST` makes task containers stale, as any change to their
   environment does ([Lifecycle](#lifecycle)).
