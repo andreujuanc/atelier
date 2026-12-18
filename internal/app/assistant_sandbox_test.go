@@ -62,7 +62,7 @@ func TestSandboxAssistant(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	cmd, _, err := e.app.Assistant(ctx, "")
+	cmd, err := e.app.Assistant(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +139,7 @@ func TestSandboxAssistant(t *testing.T) {
 	}
 
 	// Running: reused, gate checked again.
-	if _, _, err := e.app.Assistant(ctx, ""); err != nil {
+	if _, err := e.app.Assistant(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if n := len(fd.find("run")); n != 1 || len(*gates) != 2 {
@@ -147,14 +147,14 @@ func TestSandboxAssistant(t *testing.T) {
 	}
 	// Another image: kept while the assistant runs, replaced once it is closed.
 	e.app.Sandbox.Image = "other-image"
-	if _, _, err := e.app.Assistant(ctx, ""); err != nil {
+	if _, err := e.app.Assistant(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if n := len(fd.find("run")); n != 1 || !strings.Contains(e.app.Out.(*bytes.Buffer).String(), "the assistant's container predates a change") {
 		t.Errorf("changed spec under a running assistant: %d docker runs; output %q", n, e.app.Out.(*bytes.Buffer).String())
 	}
 	e.tmux(t, "kill-session", "-t", "=atl_assistant")
-	if _, _, err := e.app.Assistant(ctx, ""); err != nil {
+	if _, err := e.app.Assistant(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if runs := fd.find("run"); len(runs) != 2 || !strings.Contains(strings.Join(runs[1], " "), " other-image sleep infinity") ||
@@ -169,19 +169,19 @@ func TestSandboxAssistantFails(t *testing.T) {
 	e, fd, gates := assistantSandboxEnv(t)
 	ctx := context.Background()
 	fd.down = true
-	if _, _, err := e.app.Assistant(ctx, ""); err == nil || !strings.Contains(err.Error(), "cannot reach Docker") || strings.Contains(err.Error(), "\n") {
+	if _, err := e.app.Assistant(ctx); err == nil || !strings.Contains(err.Error(), "cannot reach Docker") || strings.Contains(err.Error(), "\n") {
 		t.Errorf("Docker down: %v", err)
 	}
 	fd.down = false
 	e.app.Sandbox.Image = sandbox.DefaultImage
 	fd.missing = map[string]bool{sandbox.DefaultImage: true}
-	if _, _, err := e.app.Assistant(ctx, ""); err == nil || !strings.Contains(err.Error(), "is not on the Docker daemon") ||
+	if _, err := e.app.Assistant(ctx); err == nil || !strings.Contains(err.Error(), "is not on the Docker daemon") ||
 		!strings.Contains(err.Error(), sandbox.BuildImage) {
 		t.Errorf("image missing: %v", err)
 	}
 	fd.missing = nil
 	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "")
-	if _, _, err := e.app.Assistant(ctx, ""); err == nil || !strings.Contains(err.Error(), "atl harness login") {
+	if _, err := e.app.Assistant(ctx); err == nil || !strings.Contains(err.Error(), "atl harness login") {
 		t.Errorf("no token: %v", err)
 	}
 	if n := len(fd.find("run")); n != 0 {
@@ -212,7 +212,7 @@ func TestSandboxAssistantEndsOldWindow(t *testing.T) {
 		return docker(ctx, args...)
 	}
 	for i := 0; i < 2; i++ { // first launch, then a reattach
-		if _, _, err := e.app.Assistant(ctx, ""); err != nil {
+		if _, err := e.app.Assistant(ctx); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -220,7 +220,7 @@ func TestSandboxAssistantEndsOldWindow(t *testing.T) {
 		t.Errorf("stopped with no earlier window or a live one: %q", stops)
 	}
 	e.tmux(t, "kill-session", "-t", "="+AssistantSession)
-	if _, _, err := e.app.Assistant(ctx, ""); err != nil {
+	if _, err := e.app.Assistant(ctx); err != nil {
 		t.Fatal(err)
 	}
 	stops := fd.find("stop")
@@ -239,23 +239,23 @@ func TestSandboxAssistantEndsOldWindow(t *testing.T) {
 func TestSandboxAssistantReattachWarns(t *testing.T) {
 	e, fd, _ := assistantSandboxEnv(t)
 	ctx := context.Background()
-	if _, _, err := e.app.Assistant(ctx, ""); err != nil {
+	if _, err := e.app.Assistant(ctx); err != nil {
 		t.Fatal(err)
 	}
 	out := e.app.Out.(*bytes.Buffer)
 	out.Reset()
 	fd.down = true
-	cmd, _, err := e.app.Assistant(ctx, "")
+	cmd, err := e.app.Assistant(ctx)
 	if err != nil || cmd == nil || !strings.Contains(out.String(), "warning:") || !strings.Contains(out.String(), "cannot reach Docker") {
 		t.Errorf("reattach with Docker down: %v %v %q", cmd, err, out.String())
 	}
 	fd.down = false
 	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "")
-	if _, _, err := e.app.Assistant(ctx, ""); err != nil {
+	if _, err := e.app.Assistant(ctx); err != nil {
 		t.Errorf("reattach without a token: %v", err)
 	}
 	e.tmux(t, "kill-session", "-t", "="+AssistantSession)
-	if _, _, err := e.app.Assistant(ctx, ""); err == nil || !strings.Contains(err.Error(), "atl harness login") {
+	if _, err := e.app.Assistant(ctx); err == nil || !strings.Contains(err.Error(), "atl harness login") {
 		t.Errorf("new window without a token: %v", err)
 	}
 }

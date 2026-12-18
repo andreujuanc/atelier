@@ -84,11 +84,9 @@ type Backend interface {
 	// Rename changes the task's title only (slug, branch and dirs stay).
 	Rename(ctx context.Context, ref, title string) (*model.Task, error)
 	TaskDir(slug string) string
-	// Assistant ensures the atelier assistant runs (told about task slug,
-	// if non-empty) and returns the command that attaches to it and a hint
-	// for the user ("" if none), e.g. how to paste the task sentence into
-	// an assistant that was already running.
-	Assistant(ctx context.Context, slug string) (*exec.Cmd, string, error)
+	// Assistant ensures the atelier assistant runs and returns the command
+	// that attaches to it.
+	Assistant(ctx context.Context) (*exec.Cmd, error)
 
 	// Learnings returns every learning scored now (app.Learnings).
 	Learnings(ctx context.Context) ([]app.LearningView, error)

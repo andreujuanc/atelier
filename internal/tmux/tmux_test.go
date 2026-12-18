@@ -717,7 +717,7 @@ func TestArgsEndingInSemicolon(t *testing.T) {
 		texts = append(texts, "text"+bs+";", bs+";", "text"+bs+";;")
 	}
 	for _, text := range texts {
-		if err := c.SetBuffer(ctx, text); err != nil {
+		if _, err := c.run(ctx, "set-buffer", "--", text); err != nil {
 			t.Fatal(err)
 		}
 		if got, err := c.run(ctx, "show-buffer"); err != nil || got != text {

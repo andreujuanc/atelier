@@ -64,7 +64,6 @@ type fakeBackend struct {
 	setErr     error             // SetNotes' error (other than a conflict)
 	renameErr  error
 	assistErr  error
-	assistHint string
 	dirty      map[int64]bool // DirtyTasks' result
 	dirtyErr   error
 	dirtyHang  bool  // DirtyTasks blocks until its context is done
@@ -251,12 +250,12 @@ func (f *fakeBackend) OpenNew(ctx context.Context, ref, harness string) (*exec.C
 	return exec.Command("true"), nil
 }
 
-func (f *fakeBackend) Assistant(ctx context.Context, slug string) (*exec.Cmd, string, error) {
-	f.rec("Assistant", slug)
+func (f *fakeBackend) Assistant(ctx context.Context) (*exec.Cmd, error) {
+	f.rec("Assistant")
 	if f.assistErr != nil {
-		return nil, "", f.assistErr
+		return nil, f.assistErr
 	}
-	return exec.Command("true"), f.assistHint, nil
+	return exec.Command("true"), nil
 }
 
 func (f *fakeBackend) NewSession(ctx context.Context, ref, harness string) (*model.Session, error) {
@@ -3008,7 +3007,7 @@ func TestAssistantKey(t *testing.T) {
 		t.Fatalf("second A not refused: %q", m.status)
 	}
 	msg := cmd()
-	if c := fb.last("Assistant"); c == nil || c.args[0] != "gamma" || fb.count("Assistant") != 1 {
+	if fb.count("Assistant") != 1 {
 		t.Fatalf("Assistant calls: %+v", fb.calls)
 	}
 	_, next := m.Update(msg)
@@ -3019,25 +3018,12 @@ func TestAssistantKey(t *testing.T) {
 		t.Fatalf("A did not exec the attach command: %s", got)
 	}
 
-	if strings.Contains(m.status, "paste") {
-		t.Fatalf("hint without one: %q", m.status)
-	}
-
-	// a running assistant's paste hint lands in the status line
-	fbh := &fakeBackend{tasks: sampleTasks(), assistHint: "assistant already running: press Ctrl-b ] to paste"}
-	mh, _ := newTest(t, fbh)
-	selectTask(t, mh, "gamma")
-	hc := press(mh, "A")
-	if _, next := mh.Update(hc()); next == nil || !strings.Contains(mh.status, "Ctrl-b ] to paste") || mh.statusErr {
-		t.Fatalf("hint status %q err=%v next=%v", mh.status, mh.statusErr, next)
-	}
-
-	// no task selected: the assistant opens without a task
+	// no task at all: the assistant opens all the same
 	fb2 := &fakeBackend{}
 	m2, _ := newTest(t, fb2)
 	key(m2, "A")
-	if c := fb2.last("Assistant"); c == nil || c.args[0] != "" {
-		t.Fatalf("Assistant without selection: %+v", fb2.calls)
+	if fb2.count("Assistant") != 1 {
+		t.Fatalf("Assistant without tasks: %+v", fb2.calls)
 	}
 
 	// errors land in the status line
@@ -3624,14 +3610,13 @@ func TestLateAttachDoesNotStealKeys(t *testing.T) {
 		t.Fatal("task still busy after open")
 	}
 
-	fbh := &fakeBackend{tasks: sampleTasks(), assistHint: "press Ctrl-b ] to paste"}
-	m, _ = newTest(t, fbh)
+	m, _ = newTest(t, &fakeBackend{tasks: sampleTasks()})
 	cmd = press(m, "A")
 	key(m, "/")
 	if _, next := m.Update(cmd()); next != nil || m.mode != modeFilter || m.assisting {
 		t.Fatalf("late assistant attached: mode %v assisting %v", m.mode, m.assisting)
 	}
-	if !strings.Contains(m.status, "assistant ready — press A again; press Ctrl-b ] to paste") {
+	if !strings.Contains(m.status, "assistant ready — press A again") {
 		t.Fatalf("status %q", m.status)
 	}
 }

@@ -6,30 +6,6 @@ import (
 	"testing"
 )
 
-func TestSetBufferPrefix(t *testing.T) {
-	c := testClient(t)
-	ctx := context.Background()
-	if _, err := c.NewWindow(ctx, WindowSpec{Session: "atl_assistant", Name: "assistant", Argv: []string{"sleep", "300"}}); err != nil {
-		t.Fatal(err)
-	}
-	text := `-n Let's talk; about $HOME "task" a-b.`
-	if err := c.SetBuffer(ctx, text); err != nil {
-		t.Fatal(err)
-	}
-	if out, err := c.run(ctx, "show-buffer"); err != nil || out != text {
-		t.Fatalf("show-buffer = %q, %v", out, err)
-	}
-	if k := c.PrefixKey(ctx); k != "Ctrl-b" {
-		t.Errorf("prefix = %q", k)
-	}
-	if _, err := c.run(ctx, "set-option", "-g", "prefix", "C-a"); err != nil {
-		t.Fatal(err)
-	}
-	if k := c.PrefixKey(ctx); k != "Ctrl-a" {
-		t.Errorf("prefix = %q", k)
-	}
-}
-
 func TestNewWindowUntagged(t *testing.T) {
 	c := testClient(t)
 	ctx := context.Background()

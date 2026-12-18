@@ -9,20 +9,18 @@ import (
 
 func TestAssistantArgs(t *testing.T) {
 	root := setup(t)
-	if code, _, errs := atl(t, "assistant", "a", "b"); code != exitUsage || !strings.Contains(errs, "accepts at most 1 arg") {
-		t.Errorf("two args: %d %q", code, errs)
-	}
-	if code, _, errs := atl(t, "assistant", " "); code != exitUsage || !strings.Contains(errs, "empty task") {
-		t.Errorf("empty task: %d %q", code, errs)
-	}
-	code, _, errs := atl(t, "assistant", "nope")
-	if code != exitErr || !strings.Contains(errs, "nope") {
-		t.Errorf("unknown task: %d %q", code, errs)
+	for _, a := range [][]string{{"assistant", "alpha"}, {"assistant", "a", "b"}} {
+		if code, _, errs := atl(t, a...); code != exitUsage || !strings.Contains(errs, "unknown command") {
+			t.Errorf("%q: %d %q", a, code, errs)
+		}
 	}
 	if _, err := os.Stat(filepath.Join(root, "ws", "data", "assistant")); err == nil {
-		t.Error("assistant dir created for an unknown task")
+		t.Error("assistant dir created for a refused command line")
 	}
 	if code, out, _ := atl(t, "--help"); code != 0 || !strings.Contains(out, "assistant") {
 		t.Errorf("help lacks assistant: %d\n%s", code, out)
+	}
+	if code, out, _ := atl(t, "assistant", "--help"); code != 0 || strings.Contains(out, "[task]") {
+		t.Errorf("assistant help still takes a task: %d\n%s", code, out)
 	}
 }
