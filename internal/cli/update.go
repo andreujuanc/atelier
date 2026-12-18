@@ -2,9 +2,11 @@ package cli
 
 import (
 	"fmt"
+	"runtime"
 
 	"github.com/spf13/cobra"
 
+	"github.com/andreujuanc/atelier/internal/sandbox"
 	"github.com/andreujuanc/atelier/internal/update"
 	"github.com/andreujuanc/atelier/internal/version"
 )
@@ -26,12 +28,13 @@ func (c *cli) updateCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "update [--check] [--force]",
 		Short: "replace atl with its latest release (signed with the release key, checksum checked)",
-		Long: "Replaces the running atl binary with the latest release from GitHub, once the\n" +
-			"release's SHA256SUMS.sig checks out with the release key built into atl and the\n" +
-			"binary's checksum is the signed one. Without the sandbox, hooks and the status line\n" +
-			"run the new binary at once; the TUI and running gates keep the old one until they\n" +
-			"restart (the TUI restarts itself when you update from it: U). Sandboxed tasks get\n" +
-			"it the next time a session starts in them.\n\n" +
+		Long: "Replaces the running atl binary (on macOS, and the Linux companion task containers\n" +
+			"run) with the latest release from GitHub, once the release's SHA256SUMS.sig checks\n" +
+			"out with the release key built into atl and the binaries' checksums are the signed\n" +
+			"ones. Without the sandbox, hooks and the status line run the new binary at once; the\n" +
+			"TUI and running gates keep the old one until they restart (the TUI restarts itself\n" +
+			"when you update from it: U). Sandboxed tasks get it the next time a session starts\n" +
+			"in them.\n\n" +
 			"A local build (version dev) is only replaced with --force.",
 		Args: args(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -68,7 +71,11 @@ func (c *cli) updateCmd() *cobra.Command {
 			if err := u.Install(cmd.Context(), rel, target); err != nil {
 				return err
 			}
-			fmt.Fprintf(c.stdout, "updated %s: %s → %s (the TUI and gates use it when they restart, sandboxed tasks at their next session)\n", target, cur, rel.Tag)
+			what := target
+			if sandbox.Companion {
+				what += " and its Linux companion " + sandbox.CompanionPath(target, runtime.GOARCH)
+			}
+			fmt.Fprintf(c.stdout, "updated %s: %s → %s (the TUI and gates use it when they restart, sandboxed tasks at their next session)\n", what, cur, rel.Tag)
 			return nil
 		},
 	}

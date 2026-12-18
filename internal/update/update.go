@@ -1,9 +1,11 @@
 // Package update finds atl's latest release on GitHub and replaces the
-// running binary with it (`atl update`, the TUI's U).
+// running binary with it (`atl update`, the TUI's U), and on macOS its
+// Linux companion too (sandbox.Companion).
 //
 // Every merge to main that changes atl (not only its docs, site, tests or
 // image and pages workflows) is released by .github/workflows/release.yml: a
-// static binary per architecture, SHA256SUMS, and SHA256SUMS.sig, an
+// static Linux binary per architecture, a macOS one for Apple Silicon,
+// SHA256SUMS, and SHA256SUMS.sig, an
 // Ed25519 signature of SignedMessage made with the release key. That key
 // is a secret of the repository's "release" environment, which only main
 // may use, so a workflow on a pushed task branch cannot sign. Install takes
@@ -16,6 +18,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
+	"debug/macho"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -64,8 +67,8 @@ func CheckEnabled() bool {
 	return version.Current() != version.Dev && os.Getenv(CheckVar) != "off"
 }
 
-// AssetName is the release asset of atl for GOARCH arch.
-func AssetName(arch string) string { return "atl-linux-" + arch }
+// AssetName is the release asset of atl for GOOS goos and GOARCH arch.
+func AssetName(goos, arch string) string { return "atl-" + goos + "-" + arch }
 
 // Release is a GitHub release: its tag, and where its assets are.
 type Release struct {
@@ -82,15 +85,22 @@ func (r *Release) URL(name string) string { return r.base + "/" + url.PathEscape
 type Updater struct {
 	Web   string // GitHub, without a trailing slash
 	HTTP  *http.Client
-	Arch  string // GOARCH of the binary to install
+	OS    string // GOOS of the binary to install; not "linux": with a companion
+	Arch  string // GOARCH of the binary to install, and of its companion
 	Now   func() time.Time
 	Cache string // the check's cache file ("" none)
 	// Keys are the public keys a release's signature may be made with
 	// (ReleaseKeys); none: Install refuses.
 	Keys []ed25519.PublicKey
-	// CheckBin checks that path is a binary task containers can run
-	// (sandbox.CheckStaticBin).
+	// CheckBin checks, on Linux, that path is a binary task containers
+	// can run (sandbox.CheckStaticBin).
 	CheckBin func(path string) error
+	// CheckHost checks, on another OS, that path is atl for it and GOARCH
+	// arch (CheckMachO).
+	CheckHost func(path, arch string) error
+	// CheckCompanion checks that bin is a companion of the host's atl
+	// hostBin for arch (sandbox.CheckCompanion).
+	CheckCompanion func(bin, hostBin, arch string) error
 	// RunVersion runs `<path> version` and returns its output.
 	RunVersion func(ctx context.Context, path string) (string, error)
 }
@@ -98,14 +108,17 @@ type Updater struct {
 // New returns the Updater for atelier's GitHub releases.
 func New() *Updater {
 	return &Updater{
-		Web:        "https://github.com",
-		HTTP:       &http.Client{Timeout: 5 * time.Minute},
-		Arch:       runtime.GOARCH,
-		Now:        time.Now,
-		Cache:      cachePath(),
-		Keys:       ReleaseKeys(),
-		CheckBin:   sandbox.CheckStaticBin,
-		RunVersion: runVersion,
+		Web:            "https://github.com",
+		HTTP:           &http.Client{Timeout: 5 * time.Minute},
+		OS:             runtime.GOOS,
+		Arch:           runtime.GOARCH,
+		Now:            time.Now,
+		Cache:          cachePath(),
+		Keys:           ReleaseKeys(),
+		CheckBin:       sandbox.CheckStaticBin,
+		CheckHost:      CheckMachO,
+		CheckCompanion: sandbox.CheckCompanion,
+		RunVersion:     runVersion,
 	}
 }
 
@@ -202,9 +215,10 @@ func (u *Updater) saveCache(latest string) {
 	atomicfile.Write(u.Cache, append(data, '\n'), 0o644)
 }
 
-// Target is the binary atl update replaces, symlinks resolved: the one
-// atl runs hooks with, gives task containers and re-executes ($ATL_BIN,
-// else the running one).
+// Target is the binary atl update replaces, symlinks resolved: the host's
+// atl, which runs hooks and gates, re-executes and, on Linux, task
+// containers get ($ATL_BIN, else the running one). On another host its
+// Linux companion is replaced too (sandbox.CompanionPath).
 func Target() (string, error) {
 	bin := os.Getenv("ATL_BIN")
 	if bin == "" {
@@ -220,14 +234,18 @@ func Target() (string, error) {
 	return bin, nil
 }
 
-// Install replaces target with rel's binary for u.Arch, once SHA256SUMS
-// carries a valid signature for rel.Tag (VerifySums), the binary's
-// checksum is the one it lists, it is a static Linux binary and it says
-// it is rel.Tag. The new file, synced to disk and given target's
-// permissions, replaces target in one rename: running atl processes go
-// on with the old one.
+// Install replaces target, the host's atl, with rel's build for
+// u.OS/u.Arch and, on a host that is not Linux, its Linux companion
+// (sandbox.CompanionPath of target) with rel's for u.Arch, once
+// SHA256SUMS carries a valid signature for rel.Tag (VerifySums) and each
+// binary's checksum is the one it lists. On Linux atl must be a static
+// Linux binary (CheckBin); elsewhere a binary for the host (CheckHost), and
+// the companion a static Linux binary of the same build (CheckCompanion),
+// read as it cannot run there. Then atl must say it is rel.Tag. Each new
+// file, synced to disk and given the permissions of the one it replaces,
+// replaces it in one rename, the companion first, once both are checked:
+// running atl processes go on with the old ones.
 func (u *Updater) Install(ctx context.Context, rel *Release, target string) error {
-	name := AssetName(u.Arch)
 	sums, err := u.get(ctx, rel.URL(SumsAsset), maxSmall)
 	if errors.Is(err, errNotFound) {
 		return fmt.Errorf("release %s has no %s", rel.Tag, SumsAsset)
@@ -245,67 +263,154 @@ func (u *Updater) Install(ctx context.Context, rel *Release, target string) erro
 	if err := VerifySums(u.Keys, rel.Tag, sums, sig); err != nil {
 		return fmt.Errorf("release %s: %w", rel.Tag, err)
 	}
-	want, err := sumFor(sums, name)
-	if err != nil {
-		return fmt.Errorf("release %s: %w (no build for linux/%s)", rel.Tag, err, u.Arch)
+	companion := u.OS != "linux"
+	assets := []asset{{name: AssetName(u.OS, u.Arch), platform: u.OS + "/" + u.Arch, dst: target}}
+	if companion {
+		dst := sandbox.CompanionPath(target, u.Arch)
+		// A link is followed, as Target follows atl's.
+		if real, err := filepath.EvalSymlinks(dst); err == nil {
+			dst = real
+		}
+		assets = append(assets, asset{name: sandbox.CompanionName(u.Arch), platform: "linux/" + u.Arch, dst: dst})
+	}
+	for i := range assets {
+		if assets[i].sum, err = sumFor(sums, assets[i].name); err != nil {
+			return fmt.Errorf("release %s: %w (no build for %s)", rel.Tag, err, assets[i].platform)
+		}
 	}
 
-	dir := filepath.Dir(target)
-	tmp, err := os.CreateTemp(dir, ".atl-update-*")
+	host := &assets[0]
+	if err := u.stage(ctx, rel, host); err != nil {
+		return err
+	}
+	defer host.drop()
+	if companion {
+		err = u.CheckHost(host.tmp, u.Arch)
+	} else {
+		err = u.CheckBin(host.tmp)
+	}
 	if err != nil {
-		return fmt.Errorf("cannot write next to %s: %w", target, err)
-	}
-	ok := false
-	defer func() {
-		if !ok {
-			tmp.Close()
-			os.Remove(tmp.Name())
-		}
-	}()
-	h := sha256.New()
-	if err := u.download(ctx, rel.URL(name), io.MultiWriter(tmp, h)); err != nil {
-		if errors.Is(err, errNotFound) {
-			return fmt.Errorf("release %s has no %s (no build for linux/%s)", rel.Tag, name, u.Arch)
-		}
-		return fmt.Errorf("download %s: %w", name, err)
-	}
-	// On disk before the rename, so a crash cannot leave target empty.
-	if err := tmp.Sync(); err != nil {
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if got := hex.EncodeToString(h.Sum(nil)); got != want {
-		return fmt.Errorf("download %s: checksum %s, %s says %s", name, got, SumsAsset, want)
-	}
-	// Keep target's permissions; 0755 when there is no target yet.
-	mode := os.FileMode(0o755)
-	if fi, err := os.Stat(target); err == nil {
-		mode = fi.Mode().Perm()
-	}
-	if err := os.Chmod(tmp.Name(), mode); err != nil {
-		return err
-	}
-	if err := u.CheckBin(tmp.Name()); err != nil {
 		return fmt.Errorf("release %s: %w", rel.Tag, err)
 	}
 	// Signed and checked: only now is it ours to run.
-	out, err := u.RunVersion(ctx, tmp.Name())
+	out, err := u.RunVersion(ctx, host.tmp)
 	if err != nil {
 		return fmt.Errorf("release %s: run its atl version: %w", rel.Tag, err)
 	}
 	if got := strings.TrimSpace(out); got != rel.Tag {
 		return fmt.Errorf("release %s: its atl says it is %q", rel.Tag, got)
 	}
-	if err := os.Rename(tmp.Name(), target); err != nil {
-		return fmt.Errorf("replace %s: %w", target, err)
+	if companion {
+		c := &assets[1]
+		if err := os.MkdirAll(filepath.Dir(c.dst), 0o755); err != nil {
+			return fmt.Errorf("cannot write %s: %w", c.dst, err)
+		}
+		if err := u.stage(ctx, rel, c); err != nil {
+			return err
+		}
+		defer c.drop()
+		// Its version is the host binary's, which said it is rel.Tag.
+		if err := u.CheckCompanion(c.tmp, host.tmp, u.Arch); err != nil {
+			return fmt.Errorf("release %s: %s: %w", rel.Tag, c.name, err)
+		}
+		if err := c.commit(); err != nil {
+			return err
+		}
+	}
+	return host.commit()
+}
+
+// asset is a release binary Install puts at dst: its name, the platform
+// it is built for, its checksum, and the temp file it is downloaded to.
+type asset struct {
+	name, platform, sum string
+	dst, tmp            string
+}
+
+// stage downloads a into a temp file next to its dst, synced to disk and
+// given dst's permissions (0755 when there is no dst yet), once its
+// checksum is a.sum. On error nothing is left behind.
+func (u *Updater) stage(ctx context.Context, rel *Release, a *asset) error {
+	tmp, err := os.CreateTemp(filepath.Dir(a.dst), ".atl-update-*")
+	if err != nil {
+		return fmt.Errorf("cannot write next to %s: %w", a.dst, err)
+	}
+	a.tmp = tmp.Name()
+	ok := false
+	defer func() {
+		if !ok {
+			tmp.Close()
+			a.drop()
+		}
+	}()
+	h := sha256.New()
+	if err := u.download(ctx, rel.URL(a.name), io.MultiWriter(tmp, h)); err != nil {
+		if errors.Is(err, errNotFound) {
+			return fmt.Errorf("release %s has no %s (no build for %s)", rel.Tag, a.name, a.platform)
+		}
+		return fmt.Errorf("download %s: %w", a.name, err)
+	}
+	// On disk before the rename, so a crash cannot leave dst empty.
+	if err := tmp.Sync(); err != nil {
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if got := hex.EncodeToString(h.Sum(nil)); got != a.sum {
+		return fmt.Errorf("download %s: checksum %s, %s says %s", a.name, got, SumsAsset, a.sum)
+	}
+	mode := os.FileMode(0o755)
+	if fi, err := os.Stat(a.dst); err == nil {
+		mode = fi.Mode().Perm()
+	}
+	if err := os.Chmod(a.tmp, mode); err != nil {
+		return err
 	}
 	ok = true
+	return nil
+}
+
+// commit renames a's temp file to its dst.
+func (a *asset) commit() error {
+	if err := os.Rename(a.tmp, a.dst); err != nil {
+		return fmt.Errorf("replace %s: %w", a.dst, err)
+	}
+	a.tmp = ""
 	// Best effort: persist the rename itself.
-	if d, err := os.Open(dir); err == nil {
+	if d, err := os.Open(filepath.Dir(a.dst)); err == nil {
 		d.Sync()
 		d.Close()
+	}
+	return nil
+}
+
+// drop removes a's temp file unless commit renamed it.
+func (a *asset) drop() {
+	if a.tmp != "" {
+		os.Remove(a.tmp)
+		a.tmp = ""
+	}
+}
+
+// CheckMachO returns nil if path is a macOS (Mach-O) executable for GOARCH
+// arch.
+func CheckMachO(path, arch string) error {
+	f, err := macho.Open(path)
+	if err != nil {
+		var fe *macho.FormatError
+		if errors.As(err, &fe) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+			return fmt.Errorf("%s is not a macOS (Mach-O) binary", path)
+		}
+		return err
+	}
+	defer f.Close()
+	if f.Type != macho.TypeExec {
+		return fmt.Errorf("%s is not an executable (Mach-O type %v)", path, f.Type)
+	}
+	want := map[string]macho.Cpu{"arm64": macho.CpuArm64, "amd64": macho.CpuAmd64}[arch]
+	if want == 0 || f.Cpu != want {
+		return fmt.Errorf("%s is built for %v, not for %s", path, f.Cpu, arch)
 	}
 	return nil
 }
