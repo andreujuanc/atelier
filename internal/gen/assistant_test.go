@@ -58,10 +58,12 @@ func TestAssistantClaudeMD(t *testing.T) {
 		"would not be in", "the task's git worktrees",
 		"belongs in the task's own Claude", "select the task and press Enter", "`atl open <task>`",
 		"The task session sees the task's worktrees",
-		"When greeted with \"Let's talk about task <slug>.\", immediately gather status",
-		"`atl show <slug> --json` (includes the notes), `atl transcript <slug> --tail 30`",
-		"goal, done, pending, blockers, suggested next step",
-		"ask what the user", "resume it, add a repo, save a note)",
+		"You are tied to no task",
+		"## What you can and cannot do", "When asked what you can do",
+		"- You can: list and summarise tasks", "create tasks;", "add repos to a task", "rename a task",
+		"start or resume its Claude sessions", "open its PRs", "add notes.",
+		"- You cannot: change code or any file in repos", "a task's status (the user does); push;",
+		"accept, reject or edit learnings",
 		"ALWAYS ask for explicit confirmation",
 		"state the exact command",
 		"atl ls [--status", "atl show <task> [--json]", "atl transcript <task> [--session ID] [--tail N]",
@@ -81,6 +83,9 @@ func TestAssistantClaudeMD(t *testing.T) {
 		if !strings.Contains(md, want) {
 			t.Errorf("CLAUDE.md lacks %q", want)
 		}
+	}
+	if strings.Contains(md, "Let's talk about task") {
+		t.Error("CLAUDE.md still greets with a task")
 	}
 	// rename is a state-changing command: in the confirm rule and listed
 	// under "Changes state", not under the read-only commands.
@@ -123,6 +128,32 @@ func TestAssistantClaudeMD(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(filepath.Join(dir, "CLAUDE.md")); string(b) != md {
 		t.Fatal("CLAUDE.md not regenerated")
+	}
+}
+
+// TestAssistantChangeRequests: asked to change code, the assistant says it
+// cannot and offers a new task (atl new, after a yes) or a note on a task
+// that fits, and how to open it; next to atl and in its container alike.
+func TestAssistantChangeRequests(t *testing.T) {
+	for _, inContainer := range []bool{false, true} {
+		md := AssistantClaudeMD(inContainer)
+		_, sec, ok := strings.Cut(md, "## Change requests (\"fix X\", \"add feature Y\", \"change Z\")\n")
+		if !ok {
+			t.Fatalf("container=%v: no change-request section", inContainer)
+		}
+		sec, _, _ = strings.Cut(sec, "\n## ")
+		for _, want := range []string{
+			"Say plainly, in one sentence, that you cannot make code changes yourself",
+			"1. A new task for it", "`atl repo ls`", "the base and a description",
+			"`atl new <title> --repo <name>:rw ... --base <base> -m \"<what to do>\"`", "only\n   after the user's yes",
+			"2. If an existing task fits (check `atl ls`)",
+			"`atl note <task> \"<request>\" --author assistant` (after the user's yes)",
+			"select the task and press Enter, or run `atl open <task>` in a terminal",
+		} {
+			if !strings.Contains(sec, want) {
+				t.Errorf("container=%v: change-request section lacks %q", inContainer, want)
+			}
+		}
 	}
 }
 

@@ -59,19 +59,16 @@ func TestAssistant(t *testing.T) {
 	e.task(t, "alpha", model.StatusActive, true)
 	e.task(t, "beta", model.StatusDone, false)
 
-	cmd, hint, err := e.app.Assistant(ctx, "alpha")
+	cmd, err := e.app.Assistant(ctx)
 	if err != nil {
 		t.Fatal(err)
-	}
-	if hint != "" {
-		t.Errorf("fresh launch hint %q", hint)
 	}
 	if got := strings.Join(cmd.Args[len(cmd.Args)-3:], " "); got != "attach-session -t =atl_assistant" {
 		t.Errorf("attach cmd = %v", cmd.Args)
 	}
-	// No previous conversation: plain claude with the prompt.
-	if got, want := e.assistantArgv(t), []string{"Let's talk about task alpha."}; !reflect.DeepEqual(got, want) {
-		t.Errorf("argv = %q, want %q", got, want)
+	// No previous conversation: plain claude, no prompt.
+	if got := e.assistantArgv(t); len(got) != 0 {
+		t.Errorf("argv = %q, want none", got)
 	}
 	dir := e.app.Paths.AssistantDir()
 	if pwd, _ := os.ReadFile(filepath.Join(e.out, "pwd-")); strings.TrimSpace(string(pwd)) != dir {
@@ -92,31 +89,16 @@ func TestAssistant(t *testing.T) {
 		t.Errorf("assistant window = %q (want named assistant, untagged)", got)
 	}
 
-	// Running already: a second call (closed tasks are fine) puts the
-	// sentence in the paste buffer and returns a hint; nothing is typed.
+	// Running already: a second call just attaches; nothing is typed and
+	// nothing relaunched.
 	if err := os.Remove(filepath.Join(e.out, "argv-")); err != nil {
 		t.Fatal(err)
 	}
-	_, hint, err = e.app.Assistant(ctx, "beta")
-	if err != nil {
+	if _, err := e.app.Assistant(ctx); err != nil {
 		t.Fatal(err)
-	}
-	if !strings.Contains(hint, "Ctrl-b ]") || !strings.Contains(hint, "Let's talk about task beta.") {
-		t.Errorf("hint = %q", hint)
-	}
-	if got := e.tmux(t, "show-buffer"); got != "Let's talk about task beta." {
-		t.Errorf("paste buffer = %q", got)
-	}
-	time.Sleep(100 * time.Millisecond)
-	if got := e.tmux(t, "capture-pane", "-p", "-t", "=atl_assistant:"); strings.Contains(got, "beta") {
-		t.Errorf("sentence typed into the assistant:\n%s", got)
 	}
 	if n := e.tmux(t, "list-windows", "-t", "=atl_assistant:", "-F", "x"); n != "x" {
 		t.Errorf("windows after second call: %q", n)
-	}
-	// Without a task: just attach.
-	if _, hint, err := e.app.Assistant(ctx, ""); err != nil || hint != "" {
-		t.Fatal(hint, err)
 	}
 	time.Sleep(100 * time.Millisecond)
 	if _, err := os.Stat(filepath.Join(e.out, "argv-")); err == nil {
@@ -143,22 +125,12 @@ func TestAssistant(t *testing.T) {
 	}
 }
 
-func TestAssistantUnknownTask(t *testing.T) {
-	e := newEnv(t)
-	if _, _, err := e.app.Assistant(context.Background(), "nope"); err == nil {
-		t.Fatal("unknown task accepted")
-	}
-	if e.app.Tmux.HasSession(context.Background(), AssistantSession) {
-		t.Error("assistant launched for an unknown task")
-	}
-}
-
-func TestAssistantFreshWithoutTask(t *testing.T) {
+func TestAssistantContinue(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
 	e.startServer(t, [2]string{"remain-on-exit", "on"})
 	e.conversation(t)
-	if _, _, err := e.app.Assistant(ctx, ""); err != nil {
+	if _, err := e.app.Assistant(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if got := e.assistantArgv(t); !reflect.DeepEqual(got, []string{"--continue"}) {
@@ -169,18 +141,10 @@ func TestAssistantFreshWithoutTask(t *testing.T) {
 	if err := os.Remove(filepath.Join(e.out, "argv-")); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := e.app.Assistant(ctx, "x-missing"); err == nil {
-		t.Fatal("unknown task accepted")
-	}
-	e.task(t, "gamma", model.StatusActive, false)
-	_, hint, err := e.app.Assistant(ctx, "gamma")
-	if err != nil {
+	if _, err := e.app.Assistant(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if hint != "" {
-		t.Errorf("relaunch hint %q", hint)
-	}
-	if got := e.assistantArgv(t); !reflect.DeepEqual(got, []string{"--continue", "Let's talk about task gamma."}) {
+	if got := e.assistantArgv(t); !reflect.DeepEqual(got, []string{"--continue"}) {
 		t.Errorf("argv after relaunch = %q", got)
 	}
 	if n := e.tmux(t, "list-windows", "-t", "=atl_assistant:", "-F", "#{window_name} #{pane_dead}"); n != "assistant 0" {
@@ -194,7 +158,7 @@ func TestAssistantMissingWindow(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
 	e.tmux(t, "new-session", "-d", "-s", AssistantSession, "-n", "other", "sleep", "300")
-	if _, _, err := e.app.Assistant(ctx, ""); err != nil {
+	if _, err := e.app.Assistant(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if got := e.assistantArgv(t); len(got) != 0 {
@@ -215,7 +179,7 @@ func TestAssistantConcurrent(t *testing.T) {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				_, _, errs[j] = e.app.Assistant(ctx, "")
+				_, errs[j] = e.app.Assistant(ctx)
 			}()
 		}
 		wg.Wait()
@@ -232,10 +196,10 @@ func TestAssistantConcurrent(t *testing.T) {
 }
 
 func TestAssistantArgv(t *testing.T) {
-	if got := assistantArgv(false, nil); !reflect.DeepEqual(got, []string{"claude"}) {
+	if got := assistantArgv(false); !reflect.DeepEqual(got, []string{"claude"}) {
 		t.Errorf("fresh = %q", got)
 	}
-	if got := assistantArgv(true, []string{"hi there"}); !reflect.DeepEqual(got, []string{"claude", "--continue", "hi there"}) {
+	if got := assistantArgv(true); !reflect.DeepEqual(got, []string{"claude", "--continue"}) {
 		t.Errorf("continue = %q", got)
 	}
 }
@@ -339,7 +303,7 @@ func TestAssistantQuarantine(t *testing.T) {
 		if e.app.Tmux.HasSession(ctx, AssistantSession) {
 			e.tmux(t, "kill-session", "-t", "="+AssistantSession)
 		}
-		_, _, err := e.app.Assistant(ctx, "")
+		_, err := e.app.Assistant(ctx)
 		return err
 	}
 	inContainer := e.app.Sandbox
@@ -387,7 +351,7 @@ func TestAssistantQuarantine(t *testing.T) {
 	// Next to atl, Docker unreachable: refused, nothing moved.
 	e.app.Sandbox = nil
 	fd.down = true
-	if _, _, err := e.app.Assistant(ctx, ""); err == nil || !strings.Contains(err.Error(), "cannot make sure that container is gone") ||
+	if _, err := e.app.Assistant(ctx); err == nil || !strings.Contains(err.Error(), "cannot make sure that container is gone") ||
 		strings.Contains(err.Error(), "\n") {
 		t.Errorf("Docker down: %v", err)
 	}
@@ -507,7 +471,7 @@ func TestAssistantSettingsOnHost(t *testing.T) {
 			e.tmux(t, "kill-session", "-t", "="+AssistantSession)
 		}
 		e.app.Sandbox = sb
-		if _, _, err := e.app.Assistant(ctx, ""); err != nil {
+		if _, err := e.app.Assistant(ctx); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -582,7 +546,7 @@ func TestAssistantQuarantineStateDirElsewhere(t *testing.T) {
 		if e.app.Tmux.HasSession(ctx, AssistantSession) {
 			e.tmux(t, "kill-session", "-t", "="+AssistantSession)
 		}
-		if _, _, err := e.app.Assistant(ctx, ""); err != nil {
+		if _, err := e.app.Assistant(ctx); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -638,7 +602,7 @@ func TestAssistantQuarantineFails(t *testing.T) {
 	}
 	refused := func(what, want string) {
 		t.Helper()
-		if _, _, err := e.app.Assistant(ctx, ""); err == nil || !strings.Contains(err.Error(), want) {
+		if _, err := e.app.Assistant(ctx); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: %v, want %q", what, err, want)
 		}
 		if !exists(marker) || e.app.Tmux.HasSession(ctx, AssistantSession) {
@@ -677,7 +641,7 @@ func TestAssistantQuarantineFails(t *testing.T) {
 	if err := os.RemoveAll(filepath.Join(q, "scratch.md")); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := e.app.Assistant(ctx, ""); err != nil {
+	if _, err := e.app.Assistant(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if readFile(t, filepath.Join(q, "scratch.md")) != "scratch.md\n" || exists(filepath.Join(dir, "scratch.md")) || exists(marker) {

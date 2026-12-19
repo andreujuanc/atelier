@@ -773,15 +773,6 @@ func (c *Client) CapturePane(ctx context.Context, window string) (text string, w
 	return text, width, nil
 }
 
-// SetBuffer puts text in a new automatic paste buffer, the one tmux's
-// paste-buffer (prefix ]) pastes by default.
-func (c *Client) SetBuffer(ctx context.Context, text string) error {
-	if _, err := c.run(ctx, "set-buffer", "--", text); err != nil {
-		return fmt.Errorf("tmux: set paste buffer: %w", err)
-	}
-	return nil
-}
-
 // ErrNoClient is returned by Copy when no terminal is attached to the
 // session.
 var ErrNoClient = errors.New("no terminal is attached to the session")
@@ -859,19 +850,6 @@ func copyToHost(ctx context.Context, tool string, text []byte) error {
 		return err
 	}
 	return nil
-}
-
-// PrefixKey returns the server's prefix key for display, e.g. "Ctrl-b";
-// "Ctrl-b" if it cannot be read.
-func (c *Client) PrefixKey(ctx context.Context) string {
-	k, err := c.run(ctx, "show-options", "-gv", "prefix")
-	if err != nil || k == "" || k == "None" {
-		return "Ctrl-b"
-	}
-	if rest, ok := strings.CutPrefix(k, "C-"); ok {
-		return "Ctrl-" + rest
-	}
-	return k
 }
 
 // KillSession kills the named session. A missing session or server is not an

@@ -1,7 +1,15 @@
 # The atelier assistant
 
-`atl assistant [task]` (TUI `A`): one Claude Code session per workspace for managing tasks,
+`atl assistant` (TUI `A`): one Claude Code session per workspace for managing tasks,
 not writing code ("what's the status of X?", "where did I leave off?", "add repo Y to X").
+It is tied to no task: name one in the conversation.
+
+Asked what it can do, it says: list and summarise tasks, read notes, transcripts and diffs,
+create tasks, add repos, rename, start or resume sessions, open PRs, add notes; not change
+code or files in repos, change a task's status, push, or decide on learnings. Asked for a
+change ("fix X", "add Y"), it says it cannot make it and offers a new task for it (`atl new`
+with title, repos, base and `-m` description, run after your yes) or, if a task fits, a note
+on that task (`atl note … --author assistant`) and how to open it.
 
 - Runs in tmux session `atl_assistant`, in `<workspace>/data/assistant/`, with a generated
   `CLAUDE.md` (role, `atl` reference) and `.claude/settings.json` (merged with your keys;
@@ -9,9 +17,8 @@ not writing code ("what's the status of X?", "where did I leave off?", "add repo
 - Continues its previous conversation (`claude --continue`) when one exists in its own
   Claude config dir (`<workspace>/run/claude/assistant/`); conversations from your host
   config dir are not seen.
-- With a task, "Let's talk about task <slug>." is the first prompt. In an already running
-  assistant it goes to the tmux paste buffer instead (typed keys could answer a pending
-  permission prompt): press `<prefix> ]` to paste.
+- Starts without a prompt, and nothing is ever typed into a running assistant (keys could
+  answer a pending permission prompt): `atl assistant` just attaches to it.
 - Not a task session: crash recovery and status changes ignore it.
 - With `ATL_SANDBOX=off` it runs next to atl, with `claude` from the host; if it ran in its
   container before, atl removes that container and moves its dir's files aside first

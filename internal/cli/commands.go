@@ -443,26 +443,17 @@ func (c *cli) openCmd() *cobra.Command {
 
 func (c *cli) assistantCmd() *cobra.Command {
 	return &cobra.Command{
-		Use:   "assistant [task]",
-		Short: "Open the atelier assistant (one Claude session for managing all tasks); with a task, ask it about that task",
-		Args:  args(cobra.MaximumNArgs(1)),
-		RunE: func(cmd *cobra.Command, a []string) error {
-			ref := ""
-			if len(a) == 1 {
-				if ref = strings.TrimSpace(a[0]); ref == "" {
-					return usagef("empty task")
-				}
-			}
+		Use:   "assistant",
+		Short: "Open the atelier assistant (one Claude session for managing all tasks, tied to none)",
+		Args:  args(cobra.NoArgs),
+		RunE: func(cmd *cobra.Command, _ []string) error {
 			ap, err := c.App()
 			if err != nil {
 				return err
 			}
-			attach, hint, err := ap.Assistant(cmd.Context(), ref)
+			attach, err := ap.Assistant(cmd.Context())
 			if err != nil {
 				return err
-			}
-			if hint != "" {
-				fmt.Fprintln(c.stderr, hint)
 			}
 			return c.attach(attach)
 		},

@@ -290,7 +290,7 @@ each change made there. `atl workspace new` prints the same steps as commands
 | `d` / `c` | close the task as done / cancelled (asks first) |
 | `p` | open PRs (`atl pr`) |
 | `D` | diff |
-| `A` | the atelier assistant, about the selected task |
+| `A` | the atelier assistant (not tied to a task) |
 | `L` | the learnings: review what `atl learn` proposes (the top bar says `2 learnings to review (L)` when some wait) |
 | `l` | run `atl learn` (asks first: it calls a model) on the terminal; `enter` at its end comes back |
 | `M` | the monitor: what each task holds on Docker and on disk, and what it costs; suspend, free disk, prune ([Resources](#resources)) |
@@ -361,7 +361,7 @@ atl learnings show <id> [--json]     # a learning and its occurrences (your quot
 atl learnings accept|reject <id>
 atl learnings edit <id> < file       # reword it (one line)
 atl learnings rm <id>                # forget it and its occurrences
-atl assistant [task]                 # the atelier assistant (own container per workspace)
+atl assistant                        # the atelier assistant: tied to no task (own container per workspace)
 atl harness ls [--json]              # each harness: status, version, login, default; tasks on an older image
 atl harness add <name>               # enable it ([harnesses.<name>]), rebuild, log in, offer default and restart
 atl harness rm <name> [--yes]        # disable it and rebuild (refused while live sessions run it)

@@ -33,19 +33,12 @@ const AssistantWindow = "assistant"
 // Assistant call (from any process) to finish launching.
 const assistantLockWait = 10 * time.Second
 
-// AssistantPrompt is the sentence that points the assistant at a task.
-func AssistantPrompt(slug string) string { return "Let's talk about task " + slug + "." }
-
 // Assistant makes sure the atelier assistant runs — one Claude Code session
 // for all tasks, in Paths.AssistantDir(), whose files are regenerated first —
-// and returns the command that attaches the terminal to it.
-//
-// If taskRef is non-empty it must name a task: a freshly launched assistant
-// gets "Let's talk about task <slug>." as its initial prompt. Nothing is ever
-// typed into a running assistant (keys could answer a pending permission
-// prompt): the sentence is put in the tmux paste buffer instead and hint
-// tells the user how to paste it (best effort; on failure hint is empty and
-// a warning is printed).
+// and returns the command that attaches the terminal to it. It is tied to
+// no task: a new window starts claude without a prompt (continuing the
+// last conversation if there is one), and nothing is ever typed into a
+// running assistant.
 //
 // The assistant runs in window AssistantWindow of AssistantSession; if that
 // window is missing or its pane is dead the session is replaced. Concurrent
@@ -63,69 +56,51 @@ func AssistantPrompt(slug string) string { return "Let's talk about task " + slu
 // runs (see endAssistantProcs). With a live window, a failure to make sure
 // of the container (Docker gone a moment, no token) is a warning: the
 // terminal attaches all the same.
-func (a *App) Assistant(ctx context.Context, taskRef string) (attach *exec.Cmd, hint string, err error) {
-	var prompt []string
-	slug := ""
-	if taskRef != "" {
-		t, err := a.Store.ResolveTask(ctx, taskRef)
-		if err != nil {
-			return nil, "", err
-		}
-		slug = t.Slug
-		prompt = []string{AssistantPrompt(slug)}
-	}
+func (a *App) Assistant(ctx context.Context) (*exec.Cmd, error) {
 	dir := a.Paths.AssistantDir()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, "", fmt.Errorf("assistant: create %s: %w", dir, err)
+		return nil, fmt.Errorf("assistant: create %s: %w", dir, err)
 	}
 	if err := a.Paths.EnsureStateDir(); err != nil {
-		return nil, "", fmt.Errorf("assistant: %w", err)
+		return nil, fmt.Errorf("assistant: %w", err)
 	}
 	unlock, err := lockFile(ctx, a.assistantLock(), syscall.LOCK_EX, assistantLockWait,
 		"another atl is launching the assistant")
 	if err != nil {
-		return nil, "", fmt.Errorf("assistant: %w", err)
+		return nil, fmt.Errorf("assistant: %w", err)
 	}
 	defer unlock()
 	if a.Sandbox == nil {
 		if err := a.leaveAssistantContainer(ctx, dir); err != nil {
-			return nil, "", fmt.Errorf("assistant: %w", err)
+			return nil, fmt.Errorf("assistant: %w", err)
 		}
 	}
 	if err := gen.WriteAssistantFiles(dir, a.hookBin(), a.Sandbox != nil); err != nil {
-		return nil, "", fmt.Errorf("assistant: %w", err)
+		return nil, fmt.Errorf("assistant: %w", err)
 	}
 
 	alive, err := a.Tmux.WindowAlive(ctx, AssistantSession, AssistantWindow)
 	if err != nil {
-		return nil, "", fmt.Errorf("assistant: %w", err)
+		return nil, fmt.Errorf("assistant: %w", err)
 	}
 	container := ""
 	if a.Sandbox != nil {
 		if container, err = a.ensureAssistantSandbox(ctx, alive); err != nil {
 			if !alive {
-				return nil, "", fmt.Errorf("assistant: %w", err)
+				return nil, fmt.Errorf("assistant: %w", err)
 			}
 			a.warnf(ctx, "assistant: %v (attaching to the assistant that runs)", err)
 		}
 	}
 	if alive {
-		if len(prompt) > 0 {
-			if err := a.Tmux.SetBuffer(ctx, prompt[0]); err != nil {
-				a.warnf(ctx, "assistant: %v", err)
-			} else {
-				hint = fmt.Sprintf("assistant already running: press %s ] to paste %q",
-					a.Tmux.PrefixKey(ctx), prompt[0])
-			}
-		}
-		return a.Tmux.AttachCmd(AssistantSession), hint, nil
+		return a.Tmux.AttachCmd(AssistantSession), nil
 	}
 
 	// A session without a live assistant window (claude exited with
 	// remain-on-exit, or the window was closed) is replaced.
 	if a.Tmux.HasSession(ctx, AssistantSession) {
 		if err := a.Tmux.KillSession(ctx, AssistantSession); err != nil {
-			return nil, "", fmt.Errorf("assistant: %w", err)
+			return nil, fmt.Errorf("assistant: %w", err)
 		}
 	}
 	env := map[string]string{sandbox.AssistantEnv: "1"}
@@ -133,14 +108,14 @@ func (a *App) Assistant(ctx context.Context, taskRef string) (attach *exec.Cmd, 
 	if a.Sandbox != nil {
 		claudeDir = a.Paths.AssistantClaudeDir()
 	}
-	argv := assistantArgv(hasClaudeConversation(claudeDir, dir), prompt)
+	argv := assistantArgv(hasClaudeConversation(claudeDir, dir))
 	var auth map[string]string
 	if a.Sandbox != nil {
 		// As for a task session (see launch): the token by name, from the
 		// window's own environment (SecretEnv); docker exec once the
 		// terminal is attached (the caller attaches right away).
 		if auth, err = a.sandboxAuth(ctx); err != nil {
-			return nil, "", fmt.Errorf("assistant: %w", err)
+			return nil, fmt.Errorf("assistant: %w", err)
 		}
 		argv = sandbox.WindowArgv(true, a.sandboxArgv(container, dir, env, auth, argv))
 	}
@@ -152,9 +127,9 @@ func (a *App) Assistant(ctx context.Context, taskRef string) (attach *exec.Cmd, 
 		Argv:      argv,
 		SecretEnv: auth,
 	}); err != nil {
-		return nil, "", fmt.Errorf("assistant: %w", err)
+		return nil, fmt.Errorf("assistant: %w", err)
 	}
-	return a.Tmux.AttachCmd(AssistantSession), "", nil
+	return a.Tmux.AttachCmd(AssistantSession), nil
 }
 
 // assistantID names the assistant's sandbox (sandbox.AssistantID).
@@ -321,13 +296,12 @@ func (a *App) endAssistantProcs(ctx context.Context) error {
 }
 
 // assistantArgv is the assistant's command: claude, continuing the last
-// conversation if there is one, with the optional initial prompt.
-func assistantArgv(continueLast bool, prompt []string) []string {
-	argv := []string{"claude"}
+// conversation if there is one.
+func assistantArgv(continueLast bool) []string {
 	if continueLast {
-		argv = append(argv, "--continue")
+		return []string{"claude", "--continue"}
 	}
-	return append(argv, prompt...)
+	return []string{"claude"}
 }
 
 // claudeProjectKey encodes an absolute directory the way Claude Code names

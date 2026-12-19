@@ -460,12 +460,8 @@ func (b *trackedBackend) AddRepos(ctx context.Context, ref string, repos []app.R
 	return tracked(b, func() (*app.AddResult, error) { return b.Backend.AddRepos(ctx, ref, repos, o) })
 }
 
-func (b *trackedBackend) Assistant(ctx context.Context, slug string) (cmd *exec.Cmd, hint string, err error) {
-	err = b.call(func() (err error) {
-		cmd, hint, err = b.Backend.Assistant(ctx, slug)
-		return err
-	})
-	return cmd, hint, err
+func (b *trackedBackend) Assistant(ctx context.Context) (*exec.Cmd, error) {
+	return tracked(b, func() (*exec.Cmd, error) { return b.Backend.Assistant(ctx) })
 }
 
 func (b *trackedBackend) GetNotes(ctx context.Context, ref string) (string, error) {

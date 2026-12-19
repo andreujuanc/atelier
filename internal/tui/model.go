@@ -234,9 +234,8 @@ type (
 		action harnessAction
 	}
 	assistantMsg struct {
-		cmd  *exec.Cmd
-		hint string
-		err  error
+		cmd *exec.Cmd
+		err error
 	}
 	execDoneMsg struct {
 		op, slug string
@@ -1457,15 +1456,8 @@ func (m *Model) assistantOpened(msg assistantMsg) tea.Cmd {
 	}
 	if !m.canTakeOver() {
 		// As for open: don't attach over another mode.
-		text := "assistant ready — press A again"
-		if msg.hint != "" {
-			text += "; " + msg.hint
-		}
-		m.setStatus(text)
+		m.setStatus("assistant ready — press A again")
 		return nil
-	}
-	if msg.hint != "" {
-		m.setStatus(msg.hint)
 	}
 	return m.exec("assistant", "", msg.cmd)
 }
@@ -2036,22 +2028,17 @@ func (m *Model) startRename(t *app.TaskView) {
 	m.mode = modeRename
 }
 
-// assistant opens the atelier assistant, pointed at the selected task if
-// there is one.
+// assistant opens the atelier assistant, which is tied to no task.
 func (m *Model) assistant() tea.Cmd {
 	if m.assisting {
 		m.setStatus("busy: opening the assistant…")
 		return nil
 	}
-	slug := ""
-	if t := m.selected(); t != nil {
-		slug = t.Task.Slug
-	}
 	m.assisting = true
 	be, ctx := m.be, m.ctx
 	return m.afterOut(func() tea.Msg {
-		c, hint, err := be.Assistant(ctx, slug)
-		return assistantMsg{cmd: c, hint: hint, err: err}
+		c, err := be.Assistant(ctx)
+		return assistantMsg{cmd: c, err: err}
 	})
 }
 
