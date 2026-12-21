@@ -495,7 +495,7 @@ sends the text to the gate, which puts it in a tmux buffer and your terminal's c
   others to `terminal-features`).
 - On macOS the gate also puts it in the clipboard with `pbcopy`, so Terminal.app (no OSC 52) works.
 - Nothing is copied when no terminal is attached to the task's tmux session.
-- At most 1 MiB per copy. `wl-copy --primary` copies nothing.
+- At most 1 MiB per copy. `wl-copy --primary` copies nothing; `--type` takes text types only.
 - Write-only: `wl-paste` is refused; pasting an image into a sandboxed Claude does not work
   (pasting text through your terminal does).
 - Sessions run with `WAYLAND_DISPLAY=atl-copy-relay`, so Claude Code tries `xdg-open` for

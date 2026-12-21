@@ -2,8 +2,10 @@ package sandbox
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"time"
 )
@@ -21,10 +23,11 @@ import (
 // in the run dir's bin (InstallBin), which is first on PATH there (ExecArgv).
 // Claude Code 2.1 uses wl-copy only with $WAYLAND_DISPLAY set, and runs it
 // as `wl-copy` (stdin: the text) and, unless another copy came meanwhile,
-// `wl-copy --primary` with the same text. ExecArgv sets $WAYLAND_DISPLAY to
-// CopyDisplay, the name of no socket (it is relative, and a task container
-// has no $XDG_RUNTIME_DIR): a Wayland client in there fails to connect, as
-// it did without a display. Claude Code also takes a display to mean that it
+// `wl-copy --primary` with the same text; 2.1.354 adds `--type text/plain` to
+// both. ExecArgv sets $WAYLAND_DISPLAY to CopyDisplay, the name of no socket
+// (it is relative, and a task container has no $XDG_RUNTIME_DIR): a Wayland
+// client in there fails to connect, as it did without a display.
+// Claude Code also takes a display to mean that it
 // can open a browser: for a link or an MCP server's sign-in it now runs
 // xdg-open (not in the default image), and says it could not open the
 // browser and shows the URL, where it said it was headless before.
@@ -67,9 +70,10 @@ type wlCopyArgs struct {
 }
 
 // parseWlCopy reads a wl-copy command line: the options Claude Code passes
-// (none, or --primary) and the few others a script is likely to use. Others
-// (--type, --clear, --paste-once, --seat...) are refused rather than
-// ignored: a copy that does not do what was asked is worse than none.
+// (--primary, --type text/plain) and the few others a script is likely to
+// use. Others (--clear, --paste-once, --seat...), and a --type other than
+// text, are refused rather than ignored: a copy that does not do what was
+// asked is worse than none.
 func parseWlCopy(args []string) (wlCopyArgs, error) {
 	var a wlCopyArgs
 	for i := 0; i < len(args); i++ {
@@ -84,10 +88,20 @@ func parseWlCopy(args []string) (wlCopyArgs, error) {
 			a.trim = true
 		case arg == "--help":
 			a.help = true
+		case arg == "--type":
+			i++
+			if err := checkCopyType(args[i:]); err != nil {
+				return a, err
+			}
+		case strings.HasPrefix(arg, "--type="):
+			if err := checkCopyType([]string{arg[len("--type="):]}); err != nil {
+				return a, err
+			}
 		case strings.HasPrefix(arg, "--"):
 			return a, fmt.Errorf("option %s is not supported", arg)
 		case strings.HasPrefix(arg, "-") && len(arg) > 1:
-			for _, f := range arg[1:] {
+		cluster:
+			for j, f := range arg[1:] {
 				switch f {
 				case 'p':
 					a.primary = true
@@ -95,6 +109,16 @@ func parseWlCopy(args []string) (wlCopyArgs, error) {
 					a.trim = true
 				case 'h':
 					a.help = true
+				case 't': // the type is the rest of arg, else the next one
+					typ := []string{arg[j+2:]}
+					if typ[0] == "" {
+						i++
+						typ = args[i:]
+					}
+					if err := checkCopyType(typ); err != nil {
+						return a, err
+					}
+					break cluster
 				default:
 					return a, fmt.Errorf("option -%c is not supported", f)
 				}
@@ -106,12 +130,30 @@ func parseWlCopy(args []string) (wlCopyArgs, error) {
 	return a, nil
 }
 
-const wlCopyUsage = `usage: wl-copy [--primary] [--trim-newline] [text...]
+// checkCopyType checks the value of --type, args[0] if there is one: only
+// text can be copied.
+func checkCopyType(args []string) error {
+	if len(args) == 0 || args[0] == "" {
+		return errors.New("option --type needs a type")
+	}
+	typ := strings.ToLower(args[0])
+	if slices.Contains([]string{"text", "string", "utf8_string"}, typ) {
+		return nil
+	}
+	mime, _, _ := strings.Cut(typ, ";")
+	if sub, ok := strings.CutPrefix(mime, "text/"); ok && strings.TrimSpace(sub) != "" {
+		return nil
+	}
+	return fmt.Errorf("type %q is not supported, only text is", args[0])
+}
+
+const wlCopyUsage = `usage: wl-copy [--primary] [--trim-newline] [--type type] [text...]
 In a task container, wl-copy is atl's copy relay: it puts the text (the
 arguments, else standard input; at most 1 MiB) in the clipboard of the
 terminal attached to the task's tmux session, through the task's gate.
 --primary is accepted and copies nothing (Claude Code copies the same text to
-the clipboard first). Nothing in a task container reads the clipboard.
+the clipboard first). --type must be a text type: text/*, TEXT, STRING or
+UTF8_STRING. Nothing in a task container reads the clipboard.
 `
 
 // CopyMain is atl run as one of the copy relay's tools (name, see CopyTool)
