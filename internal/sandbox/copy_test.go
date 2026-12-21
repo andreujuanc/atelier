@@ -35,6 +35,8 @@ func TestParseWlCopy(t *testing.T) {
 		// What Claude Code passes.
 		{nil, wlCopyArgs{}},
 		{[]string{"--primary"}, wlCopyArgs{primary: true}},
+		{[]string{"--type", "text/plain"}, wlCopyArgs{}},
+		{[]string{"--primary", "--type", "text/plain"}, wlCopyArgs{primary: true}},
 		// What a script may pass.
 		{[]string{"-p"}, wlCopyArgs{primary: true}},
 		{[]string{"-n"}, wlCopyArgs{trim: true}},
@@ -43,6 +45,12 @@ func TestParseWlCopy(t *testing.T) {
 		{[]string{"--", "-n", "--primary"}, wlCopyArgs{text: []string{"-n", "--primary"}}},
 		{[]string{"-"}, wlCopyArgs{text: []string{"-"}}},
 		{[]string{"--help"}, wlCopyArgs{help: true}},
+		{[]string{"--type=text/plain;charset=utf-8", "hi"}, wlCopyArgs{text: []string{"hi"}}},
+		{[]string{"-t", "Text/HTML", "hi"}, wlCopyArgs{text: []string{"hi"}}},
+		{[]string{"-tUTF8_STRING", "-p"}, wlCopyArgs{primary: true}},
+		{[]string{"-pt", "STRING"}, wlCopyArgs{primary: true}},
+		{[]string{"-nt", "text/plain", "hi"}, wlCopyArgs{trim: true, text: []string{"hi"}}},
+		{[]string{"-ntTEXT"}, wlCopyArgs{trim: true}},
 	} {
 		got, err := parseWlCopy(tc.args)
 		if err != nil || !reflect.DeepEqual(got, tc.want) {
@@ -50,7 +58,10 @@ func TestParseWlCopy(t *testing.T) {
 		}
 	}
 	for _, args := range [][]string{
-		{"--type", "image/png"}, {"-t", "text/plain"}, {"--clear"}, {"-c"}, {"--paste-once"},
+		{"--type", "image/png"}, {"--type=image/png"}, {"-t", "image/png"}, {"-timage/png"}, {"-pt", "image/png"},
+		{"--type"}, {"--type", ""}, {"--type="}, {"-t"}, {"-t", ""}, {"-pt"}, {"--type", "--primary"},
+		{"--type", "text/"}, {"--type", "text/;charset=utf-8"}, {"--type", "textual"}, {"--types", "text/plain"},
+		{"--type", "text/plain", "--type", "image/png"}, {"--clear"}, {"-c"}, {"--paste-once"},
 		{"--foreground"}, {"--seat", "x"}, {"-px"}, {"--primary=yes"},
 	} {
 		if got, err := parseWlCopy(args); err == nil {
@@ -153,6 +164,9 @@ func TestCopyMain(t *testing.T) {
 		// not copied again.
 		{"wl-copy", nil, strings.NewReader("echo 'a long\n  script'\n"), 0, []string{"echo 'a long\n  script'\n"}},
 		{"wl-copy", []string{"--primary"}, strings.NewReader("echo 'a long\n  script'\n"), 0, nil},
+		// The same as Claude Code 2.1.354 runs it.
+		{"wl-copy", []string{"--type", "text/plain"}, strings.NewReader("echo 'a long\n  script'\n"), 0, []string{"echo 'a long\n  script'\n"}},
+		{"wl-copy", []string{"--primary", "--type", "text/plain"}, strings.NewReader("echo 'a long\n  script'\n"), 0, nil},
 		{"wl-copy", []string{"-n"}, strings.NewReader("line\n"), 0, []string{"line"}},
 		{"wl-copy", []string{"two", "words"}, noRead{t}, 0, []string{"two words"}},
 		{"wl-copy", nil, strings.NewReader(big), 0, []string{big}},
@@ -165,7 +179,10 @@ func TestCopyMain(t *testing.T) {
 		// newline, never for one cut short at a newline.
 		{"wl-copy", []string{"-n"}, strings.NewReader(big + "\n"), 0, []string{big}},
 		{"wl-copy", []string{"-n"}, strings.NewReader(big + "\nmore"), 1, nil},
-		{"wl-copy", []string{"--type", "text/plain"}, noRead{t}, 2, nil},
+		// Not text, no type, another option: refused.
+		{"wl-copy", []string{"--type", "image/png"}, noRead{t}, 2, nil},
+		{"wl-copy", []string{"--type"}, noRead{t}, 2, nil},
+		{"wl-copy", []string{"--clear"}, noRead{t}, 2, nil},
 		// Reading is refused, whatever it asks for: it reads nothing (and
 		// CopyMain has no standard output to write to).
 		{"wl-paste", nil, noRead{t}, 1, nil},
