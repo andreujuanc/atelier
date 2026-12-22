@@ -191,12 +191,12 @@ func (claude) Argv(s Settings, roPaths []string, resumeID string) []string {
 // ReservedArgs: --resume, --continue (-r, -c), --session-id, --from-pr
 // and --teleport pick the conversation, --fork-session forks it,
 // --no-session-persistence keeps it from being saved, --print (-p) runs a
-// prompt and exits; --settings (its disableAllHooks) and --setting-sources
-// (without project) would turn off atl's hooks in the task's
-// .claude/settings.json (hookArgs); --model is Settings.Model's.
+// prompt and exits; --settings (its disableAllHooks), --setting-sources
+// (without project), --bare and --safe-mode would turn off atl's hooks in
+// the task's .claude/settings.json (hookArgs); --model is Settings.Model's.
 func (claude) ReservedArgs() []string {
 	return []string{"resume", "r", "continue", "c", "session-id", "from-pr", "teleport", "fork-session",
-		"no-session-persistence", "print", "p", "settings", "setting-sources", "model"}
+		"no-session-persistence", "print", "p", "settings", "setting-sources", "bare", "safe-mode", "model"}
 }
 
 // antigravity is Google's Antigravity CLI (agy).

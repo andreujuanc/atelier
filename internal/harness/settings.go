@@ -68,16 +68,26 @@ var (
 
 // hookArgs are the options in a harness's ReservedArgs that would turn
 // off the hooks atl gives its sessions (task state, the ro guard): Claude
-// Code's --settings and --setting-sources. CheckSettings says so, rather
-// than that atl runs the sessions itself.
-var hookArgs = []string{"settings", "setting-sources"}
+// Code's --settings, --setting-sources, --bare and --safe-mode.
+// CheckSettings says so, rather than that atl runs the sessions itself.
+// hookEnv are the variables that do what the last two do.
+var (
+	hookArgs = []string{"settings", "setting-sources", "bare", "safe-mode"}
+	hookEnv  = []string{"CLAUDE_CODE_SIMPLE", "CLAUDE_CODE_SAFE_MODE"}
+)
+
+// errHooksOff is why CheckSettings refuses one of hookArgs or hookEnv.
+func errHooksOff(h Harness) error {
+	return fmt.Errorf("would turn off atl's hooks in %s's sessions (task state, the ro guard)", h.Product())
+}
 
 // CheckSettings refuses settings s of harness h that atl will not apply:
 // a model that is not one line; an empty argument, or one of
 // h.ReservedArgs as an option (one dash or two, as agy takes either; its
 // value joined or not; combined short options are not looked into); a
 // variable whose name is not one, that atl sets itself (reservedEnv,
-// ATL_*, DOCKER_*, a harness's ContainerEnv), that is a secret (any
+// ATL_*, DOCKER_*, a harness's ContainerEnv), that would turn off atl's
+// hooks in Claude Code (hookEnv), that is a secret (any
 // harness's LoginEnv, secretEnv, secretSuffixes: atelier.toml never holds
 // them; atl harness login stores a login, or the environment atl runs in
 // has it), or that is one of h's AuthEnv (atl passes those by name from
@@ -105,8 +115,7 @@ func CheckSettings(h Harness, s Settings) error {
 			return &SettingError{"args", fmt.Errorf("%s: set the model with model, not in args", a)}
 		}
 		if slices.Contains(hookArgs, name) {
-			return &SettingError{"args", fmt.Errorf("%s: would turn off atl's hooks in %s's sessions (task state, the ro guard)",
-				a, h.Product())}
+			return &SettingError{"args", fmt.Errorf("%s: %w", a, errHooksOff(h))}
 		}
 		return &SettingError{"args", fmt.Errorf("%s: atl runs %s's sessions itself: interactive, in a new conversation or the session's own on a resume",
 			a, h.Product())}
@@ -141,6 +150,9 @@ func checkEnv(h Harness, k string) error {
 	}
 	if strings.HasPrefix(k, "ATL_") || strings.HasPrefix(k, "DOCKER_") || slices.Contains(reservedEnv, k) {
 		return errors.New("atl sets it itself")
+	}
+	if h.Name() == Claude && slices.Contains(hookEnv, k) {
+		return errHooksOff(h)
 	}
 	for _, o := range all {
 		if _, ok := o.ContainerEnv()[k]; ok {

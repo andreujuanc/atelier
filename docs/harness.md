@@ -262,11 +262,14 @@ are two tables for one harness by its aliases), naming the setting:
   the task's `.claude/settings.json`, and with them task state and the ro guard (Claude Code's
   `--settings`, whose settings can have `disableAllHooks`, and `--setting-sources`, which can
   leave out the project's: put settings in your user settings or in the task's
-  `.claude/settings.local.json` instead), or the model's `--model` (use `model`); with one dash
+  `.claude/settings.local.json` instead; `--bare` and `--safe-mode`, which run no hooks), or
+  the model's `--model` (use `model`); with one dash
   or two, the value joined or not (combined short options are not looked into);
 - a variable that is not a name, or that atl sets itself (`ATL_*`, `DOCKER_*`, `HOME`, `PATH`,
   `SHELL`, `TERM`, `CLAUDE_CONFIG_DIR`, `COMPOSE_PROJECT_NAME`, `GIT_CONFIG_GLOBAL`,
   `WAYLAND_DISPLAY`, a harness's `ContainerEnv`);
+- `CLAUDE_CODE_SIMPLE` and `CLAUDE_CODE_SAFE_MODE` for Claude Code, whatever the value: they do
+  what `--bare` and `--safe-mode` do;
 - a secret, whichever harness's table it is in: any harness's login variable (`LoginEnv`:
   `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `AGY_ADC_AUTH`), a
   well-known credential (`ANTHROPIC_AUTH_TOKEN`, `AWS_BEARER_TOKEN_BEDROCK`,

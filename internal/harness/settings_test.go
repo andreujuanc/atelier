@@ -8,9 +8,10 @@ import (
 
 // TestCheckSettings: what atl applies passes; a model over lines, an empty
 // argument, the options that pick the conversation, print or the model,
-// or that would turn off atl's hooks (Claude Code's --settings and
-// --setting-sources; agy may still use its --settings) (one dash or two,
-// the value joined or not), a variable atl sets itself,
+// or that would turn off atl's hooks (Claude Code's --settings,
+// --setting-sources, --bare and --safe-mode; agy may still use its
+// --settings) (one dash or two, the value joined or not), a variable that
+// would do so too or that atl sets itself,
 // a secret (any harness's login, a known credential, a name that says
 // so), the harness's own AuthEnv, or no variable name at all is refused,
 // naming the setting. Another harness's AuthEnv that is no secret, and
@@ -53,6 +54,10 @@ func TestCheckSettings(t *testing.T) {
 		{c, Settings{Args: []string{"-settings", "x"}}, "args: -settings: would turn off atl's hooks"},
 		{c, Settings{Args: []string{"--setting-sources=user"}}, "args: --setting-sources=user: would turn off atl's hooks"},
 		{c, Settings{Args: []string{"--setting-sources", "user"}}, "args: --setting-sources: would turn off atl's hooks"},
+		{c, Settings{Args: []string{"--bare"}}, "args: --bare: would turn off atl's hooks"},
+		{c, Settings{Args: []string{"--safe-mode"}}, "args: --safe-mode: would turn off atl's hooks"},
+		{c, Settings{Env: map[string]string{"CLAUDE_CODE_SIMPLE": "1"}}, "env.CLAUDE_CODE_SIMPLE: would turn off atl's hooks"},
+		{c, Settings{Env: map[string]string{"CLAUDE_CODE_SAFE_MODE": "1"}}, "env.CLAUDE_CODE_SAFE_MODE: would turn off atl's hooks"},
 		{a, Settings{Args: []string{"--settings", "{}"}}, ""},
 		{c, Settings{Args: []string{"--append-system-prompt", "settings"}}, ""},
 		// A value that happens to be a reserved name is no option.
