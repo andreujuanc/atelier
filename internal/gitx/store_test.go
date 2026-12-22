@@ -59,7 +59,7 @@ func TestHostGitReadsOnlyTheRepo(t *testing.T) {
 	symlinkHEAD(t, regHEAD, filepath.Join(secret, ".git", "refs", "heads", "main"))
 	leaks("symlinked HEAD, alternates")
 	var out bytes.Buffer
-	if err := Diff(ctx, wt, base, false, &out); err == nil || strings.Contains(out.String(), "hunter2") {
+	if err := Diff(ctx, wt, base, false, &out, ""); err == nil || strings.Contains(out.String(), "hunter2") {
 		t.Errorf("diff with alternates: %v\n%s", err, out.String())
 	}
 	git(t, f.repo, "update-ref", "refs/heads/atl/x", secretMain) // a commit id the task knows
@@ -272,7 +272,7 @@ func TestReftableTransport(t *testing.T) {
 	git(t, f.root, "clone", "-q", "--ref-format=reftable", f.origin, repo)
 	base := git(t, repo, "rev-parse", "origin/main")
 	wt := filepath.Join(f.root, "wt-rt")
-	if err := AddWorktree(ctx, repo, wt, "atl/rt", base, to(f.origin), testLock); err != nil {
+	if err := AddWorktree(ctx, repo, wt, "atl/rt", base, to(f.origin), testLock, ""); err != nil {
 		t.Fatal(err)
 	}
 	commitFile(t, wt, "w.txt", "w\n", "work")

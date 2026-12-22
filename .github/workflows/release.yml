@@ -58,10 +58,12 @@ jobs:
 
   # The base image (the Dockerfile's "base" stage) for both platforms,
   # pushed to GHCR as :key-<content key>, or the one already pushed for the
-  # same key. The binaries embed its digest (internal/image.BaseRef): `atl
-  # image build` builds the task image on exactly this image, and the
-  # signed SHA256SUMS covers that choice. The package must be public for
-  # users to pull it (README: Releases), which the last step checks.
+  # same key, once its attestation shows that this workflow made it on main
+  # (any branch's workflow may push packages). The binaries embed its
+  # digest (internal/image.BaseRef): `atl image build` builds the task
+  # image on exactly this image, and the signed SHA256SUMS covers that
+  # choice. The package must be public for users to pull it (README:
+  # Releases), which the last step checks.
   base-image:
     needs: test
     runs-on: ubuntu-24.04
@@ -89,9 +91,15 @@ jobs:
         id: reuse
         env:
           KEY: ${{ steps.key.outputs.key }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           if manifest=$(docker buildx imagetools inspect "$BASE_IMAGE:key-$KEY" --format '{{json .Manifest}}'); then
             digest=$(jq -r .digest <<< "$manifest")
+            if ! gh attestation verify "oci://$BASE_IMAGE@$digest" --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" --source-ref refs/heads/main; then
+              echo "::error::$BASE_IMAGE@$digest (key-$KEY) could not be verified as made by release.yml on main (gh's error is above). If it has no such attestation, a release that stopped between pushing and attesting it left it, or something else pushed it: check who pushed key-$KEY, delete that package version and re-run (README: Releases)"
+              exit 1
+            fi
             echo "reusing $BASE_IMAGE@$digest (key-$KEY)"
             echo "digest=$digest" >> "$GITHUB_OUTPUT"
           else

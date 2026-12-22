@@ -297,8 +297,12 @@ func (v resView) shared() []resource.Object {
 }
 
 // sampled reports whether every running container of the workspace has
-// stats: else its CPU and memory total is unknown.
+// stats: else its CPU and memory total is unknown, as it is without Docker
+// (which containers run is unknown then).
 func (v resView) sampled() bool {
+	if v.inv.Docker != nil {
+		return false
+	}
 	for _, tr := range v.inv.Tasks {
 		if !sampled(tr.Objects) {
 			return false
@@ -821,7 +825,7 @@ func (v resView) json() jsonRes {
 				Volumes: s.Volumes, VolumeBytes: jsonSize(s.VolumeBytes), Images: s.Images, DiskBytes: jsonSize(s.Disk),
 				FreeableBytes: jsonSize(s.Freeable)},
 			Objects: []any{}}
-		if sampled(tr.Objects) {
+		if inv.Docker == nil && sampled(tr.Objects) {
 			jt.Summary.CPUPercent, jt.Summary.MemBytes = &s.CPU, &s.Mem
 		}
 		for _, o := range tr.Objects {

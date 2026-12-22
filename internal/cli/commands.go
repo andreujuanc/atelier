@@ -371,7 +371,7 @@ func (c *cli) lsCmd() *cobra.Command {
 			for _, v := range views {
 				t := v.Task
 				fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%s\t%s\n", t.ID, t.Slug, t.Status, textutil.OrDash(t.Project),
-					sessionsSummary(v.Sessions), sanitize(t.Title))
+					sessionsSummary(v.Sessions), textutil.Sanitize(t.Title))
 			}
 			return tw.Flush()
 		},
@@ -599,24 +599,31 @@ func askHarness(ctx context.Context, in io.Reader, w io.Writer, ce *harness.Choi
 	}
 }
 
-// readLine is r.ReadString('\n') that gives up when ctx is done: atl
-// catches SIGINT (Execute), so a read blocked on the terminal would
-// otherwise ignore Ctrl-C. An abandoned read ends with the process.
+// readLine is r.ReadString('\n') that gives up when ctx is done
+// (untilDone).
 func readLine(ctx context.Context, r *bufio.Reader) (string, error) {
+	return untilDone(ctx, func() (string, error) { return r.ReadString('\n') })
+}
+
+// untilDone is read() that gives up when ctx is done: atl catches SIGINT
+// and SIGTERM (Execute), so a read blocked on the terminal would otherwise
+// ignore Ctrl-C. An abandoned read ends with the process.
+func untilDone[T any](ctx context.Context, read func() (T, error)) (T, error) {
 	type result struct {
-		line string
-		err  error
+		v   T
+		err error
 	}
 	ch := make(chan result, 1)
 	go func() {
-		line, err := r.ReadString('\n')
-		ch <- result{line, err}
+		v, err := read()
+		ch <- result{v, err}
 	}()
 	select {
 	case res := <-ch:
-		return res.line, res.err
+		return res.v, res.err
 	case <-ctx.Done():
-		return "", ctx.Err()
+		var zero T
+		return zero, ctx.Err()
 	}
 }
 
@@ -886,7 +893,7 @@ func (c *cli) doctorCmd() *cobra.Command {
 			for _, ch := range ap.Doctor(cmd.Context()) {
 				// What a check found may come from a task (a repo's config, the
 				// worktrees git lists for it).
-				fmt.Fprintf(tw, "%s\t%s\t%s\n", ch.Level(), sanitize(ch.Name), sanitize(ch.Detail))
+				fmt.Fprintf(tw, "%s\t%s\t%s\n", ch.Level(), textutil.Sanitize(ch.Name), textutil.Sanitize(ch.Detail))
 				failed = failed || !ch.OK
 			}
 			if err := tw.Flush(); err != nil {

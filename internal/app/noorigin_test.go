@@ -161,7 +161,8 @@ func TestNewTaskNoOriginErrors(t *testing.T) {
 }
 
 // A repo whose origin was pinned and has since gone from its config is not
-// a repo with no origin: it still needs origin's branches.
+// a repo with no origin: it starts from the pinned origin's branches, and
+// without a fetch it still needs the clone's refs of them.
 func TestNewTaskPinnedOriginRemoved(t *testing.T) {
 	e := newTaskEnv(t)
 	ctx := context.Background()
@@ -171,18 +172,24 @@ func TestNewTaskPinnedOriginRemoved(t *testing.T) {
 		t.Fatal(err)
 	}
 	git(t, api, "remote", "remove", "origin")
-	for _, noFetch := range []bool{false, true} {
-		e.app.Out.(*bytes.Buffer).Reset()
-		_, err := e.app.NewTask(ctx, NewTaskOpts{Title: "x", NoFetch: noFetch, Repos: []RepoArg{{"api", model.ModeRW}}})
-		if err == nil || !strings.Contains(err.Error(), "has no origin remote") {
-			t.Fatalf("no-fetch %v: err = %v", noFetch, err)
-		}
-		if o := e.app.Out.(*bytes.Buffer).String(); strings.Contains(o, "branching from local") {
-			t.Fatalf("no-fetch %v: went local:\n%s", noFetch, o)
-		}
+	rw := []RepoArg{{"api", model.ModeRW}}
+	if _, err := e.app.NewTask(ctx, NewTaskOpts{Title: "x", NoFetch: true, Repos: rw}); err == nil ||
+		!strings.Contains(err.Error(), "has no origin remote") {
+		t.Fatalf("no-fetch: err = %v", err)
 	}
 	if n := countRows(t, e); n != 0 {
 		t.Fatalf("%d task rows", n)
+	}
+	tip := e.pushOrigin(t, "api", "new")
+	task, err := e.app.NewTask(ctx, NewTaskOpts{Title: "x", Repos: rw})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := task.Repos[0]; r.BaseLocal || r.BaseBranch != "main" || r.BaseCommit != tip {
+		t.Fatalf("repo %+v, want the pinned origin's main at %s", r, tip)
+	}
+	if o := e.app.Out.(*bytes.Buffer).String(); strings.Contains(o, "branching from local") || !strings.Contains(o, "its config now has origin no origin; using the pinned") {
+		t.Fatalf("output:\n%s", o)
 	}
 }
 

@@ -472,7 +472,10 @@ func TestResJSON(t *testing.T) {
 	}
 
 	b.Reset()
-	down := resource.Inventory{Sandbox: true, Docker: os.ErrPermission, ObjectsAt: invAt}
+	down := resource.Inventory{Sandbox: true, Docker: os.ErrPermission, ObjectsAt: invAt,
+		Tasks: []resource.TaskResources{{Task: resource.Task{ID: 1, Slug: "alpha", Status: model.StatusActive}, Group: resource.GroupTask,
+			Objects: []resource.Object{{Kind: resource.KindWorktree, ID: "/tasks/alpha/api", Name: "api", TaskID: 1, Size: 5}}}},
+		Total: resource.Total{Tasks: 1}}
 	if err := c.printJSON(resView{inv: down, slugs: resSlugs}.json()); err != nil {
 		t.Fatal(err)
 	}
@@ -482,15 +485,29 @@ func TestResJSON(t *testing.T) {
 			Error     string `json:"error"`
 		} `json:"docker"`
 		Measured map[string]*string `json:"measured"`
-		Tasks    []any              `json:"tasks"`
-		Shared   []any              `json:"shared"`
+		Total    map[string]any     `json:"total"`
+		Tasks    []struct {
+			Summary map[string]any `json:"summary"`
+		} `json:"tasks"`
+		Shared []any `json:"shared"`
 	}
 	if err := json.Unmarshal(b.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.Docker.Reachable || got.Docker.Error != os.ErrPermission.Error() || got.Tasks == nil || got.Shared == nil ||
+	if got.Docker.Reachable || got.Docker.Error != os.ErrPermission.Error() || len(got.Tasks) != 1 || got.Shared == nil ||
 		got.Measured["stats"] != nil || got.Measured["disk"] != nil || got.Measured["objects"] == nil {
-		t.Errorf("docker down:\n%s", b.String())
+		t.Fatalf("docker down:\n%s", b.String())
+	}
+	for _, sum := range []map[string]any{got.Total, got.Tasks[0].Summary} {
+		for _, k := range []string{"cpu_percent", "mem_bytes"} {
+			if v, ok := sum[k]; !ok || v != nil {
+				t.Errorf("docker down: %s is %v, want null", k, v)
+			}
+		}
+	}
+	b.Reset()
+	if err := (resView{inv: down, slugs: resSlugs}).writeTable(&b, 0); err != nil || !strings.Contains(b.String(), "CPU ? · MEM ?") {
+		t.Errorf("docker down, table: %v\n%s", err, b.String())
 	}
 
 	b.Reset()

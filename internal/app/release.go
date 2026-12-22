@@ -93,6 +93,7 @@ type ReleasePlan struct {
 	// Busy is, at ReleaseRuntime and ReleaseContainers, what runs in the
 	// task that ending it loses (busyLines), one line each.
 	Busy []string
+	busy []activity // Busy, with the session of each line
 	// Containers are, at ReleaseContainers, the containers removed: the
 	// task container and those the task created, each with its writable
 	// layer's size measured now (-1: unknown). Volumes are, with
@@ -175,7 +176,8 @@ func (a *App) planRelease(ctx context.Context, t *model.Task, level ReleaseLevel
 		}
 	}
 	if len(p.Sessions) > 0 || len(p.Running) > 0 {
-		p.Busy = a.busyLines(ctx, t)
+		p.busy = a.busyActivity(ctx, t)
+		p.Busy = activityLines(p.busy)
 	}
 	if !measure {
 		return p, nil
@@ -199,7 +201,8 @@ func (a *App) planRelease(ctx context.Context, t *model.Task, level ReleaseLevel
 // beyond what p says, the user confirmed: a session, a line of what runs
 // (Busy), a container or a volume p does not have, or a question where p
 // asked none. Empty: now asks nothing p did not. What p has that is gone
-// now is no change.
+// now is no change, nor is what a session p has in the middle of a turn
+// runs now: ending that turn, whatever it does next, is what was confirmed.
 func (p *ReleasePlan) changes(now *ReleasePlan) []string {
 	var out []string
 	add := func(s string) {
@@ -212,9 +215,15 @@ func (p *ReleasePlan) changes(now *ReleasePlan) []string {
 			add("session " + sessionName(s) + " runs")
 		}
 	}
-	for _, b := range now.Busy {
-		if !slices.Contains(p.Busy, b) {
-			add(b)
+	turns := map[int64]bool{} // the sessions p has in the middle of a turn
+	for _, b := range p.busy {
+		if b.turn {
+			turns[b.session] = true
+		}
+	}
+	for _, b := range now.busy {
+		if !turns[b.session] && !slices.Contains(p.Busy, b.line) {
+			add(b.line)
 		}
 	}
 	for _, name := range now.Running {

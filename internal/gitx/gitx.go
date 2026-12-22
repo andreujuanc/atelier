@@ -479,10 +479,15 @@ func defaultBranch(ctx context.Context, repo string) (string, error) {
 	return "", fmt.Errorf("repo %s: cannot determine origin's default branch (no origin/HEAD, origin/main or origin/master; try fetching)", repo)
 }
 
+// IntegrationBranches are the branches feature work starts from, if origin
+// has one: the first that it has.
+var IntegrationBranches = []string{"dev", "develop"}
+
 // IntegrationBranch returns the branch feature work starts from on
-// origin: "dev" if refs/remotes/origin/dev exists, else "develop" if
-// refs/remotes/origin/develop exists, else DefaultBranch. Only local refs
-// are consulted (fetch first for an up-to-date answer).
+// origin: the first of IntegrationBranches that has a ref in
+// refs/remotes/origin/, else DefaultBranch. Only local refs are consulted:
+// as of the last fetch, and a task with the repo rw can move them
+// (FetchBase asks origin).
 func IntegrationBranch(ctx context.Context, repo string) (string, error) {
 	ok, err := hasOrigin(ctx, repo)
 	if err != nil {
@@ -491,7 +496,7 @@ func IntegrationBranch(ctx context.Context, repo string) (string, error) {
 	if !ok {
 		return "", fmt.Errorf("repo %s has no origin remote", repo)
 	}
-	for _, b := range []string{"dev", "develop"} {
+	for _, b := range IntegrationBranches {
 		ok, err := RefExists(ctx, repo, "refs/remotes/origin/"+b)
 		if err != nil {
 			return "", err
@@ -517,9 +522,11 @@ func RevParse(ctx context.Context, repo, rev string) (string, error) {
 // one (see checkHazards; git-lfs's are let through). git-lfs, when it runs,
 // reads the repo's config itself and downloads: its credential helpers,
 // askpass and ssh command are the user's own here (as for a push), and the
-// LFS server must be the pinned origin's (see lfsHazards).
-func AddWorktree(ctx context.Context, repo, path, branch, startPoint string, origin Origin, lock string) error {
-	return addWorktree(ctx, repo, path, branch, origin, lock, func(cfg []string) error {
+// LFS server is the pinned origin's (see hazards) unless the commit's
+// .lfsconfig names another. Its objects go through a new directory in
+// scratch (see lfsStore).
+func AddWorktree(ctx context.Context, repo, path, branch, startPoint string, origin Origin, lock, scratch string) error {
+	return addWorktree(ctx, repo, path, branch, origin, lock, scratch, func(cfg []string) error {
 		// As `git worktree add -b` does it.
 		_, err := run(ctx, repo, append(cfg, "branch", "--quiet", branch, startPoint)...)
 		return err
@@ -530,8 +537,8 @@ func AddWorktree(ctx context.Context, repo, path, branch, startPoint string, ori
 // branch, with the checks of AddWorktree, locked with reason lock. A
 // branch that another worktree has checked out, or is rebasing or
 // bisecting, is refused, as git does.
-func AddBranchWorktree(ctx context.Context, repo, path, branch string, origin Origin, lock string) error {
-	return addWorktree(ctx, repo, path, branch, origin, lock, func([]string) error {
+func AddBranchWorktree(ctx context.Context, repo, path, branch string, origin Origin, lock, scratch string) error {
+	return addWorktree(ctx, repo, path, branch, origin, lock, scratch, func([]string) error {
 		return checkBranchFree(ctx, repo, path, branch)
 	})
 }
@@ -619,7 +626,7 @@ func rebasingOrBisecting(repo, branch string) (bool, error) {
 // Here the registration is made, and a failed add undone, through file
 // descriptors (package nofollow, RemoveWorktree); a worktree dir that was
 // there (empty) is kept, emptied.
-func addWorktree(ctx context.Context, repo, path, branch string, origin Origin, lock string, prepare func(cfg []string) error) error {
+func addWorktree(ctx context.Context, repo, path, branch string, origin Origin, lock, scratch string, prepare func(cfg []string) error) error {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return fmt.Errorf("add worktree %s: %w", path, err)
@@ -662,7 +669,7 @@ func addWorktree(ctx context.Context, repo, path, branch string, origin Origin, 
 	}
 	id, err := register(ctx, gitDir, abs, branch, reftable)
 	if err == nil {
-		err = checkout(ctx, repo, abs, commit, origin, cfg, func(index []byte) error {
+		err = checkout(ctx, repo, gitDir, abs, commit, origin, cfg, scratch, func(index []byte) error {
 			return gitDir.WriteFile("worktrees/"+id+"/index", index, 0o644)
 		})
 	}
@@ -716,13 +723,14 @@ var checkoutKeys = []string{"core.autocrlf", "core.eol", "core.safecrlf", "core.
 // It runs git (read-tree, checkout-index) with a git dir of its own: a temporary one
 // that borrows the objects of repo (alternates), with a config atl writes
 // (checkoutKeys copied from repo's, and git-lfs's filter and pinned origin
-// if repo uses git-lfs) and no info/. The repo's own config and
+// if repo uses git-lfs, whose objects are copied out of and into gitDir,
+// repo's git dir: see lfsStore) and no info/. The repo's own config and
 // info/attributes, which a task writes, are not read: a filter it defines
 // after checkHazards looked (a neighbouring task that sees the new
 // worktree's registration appear) would run where atl runs. Filters still
 // come from the user's own config, as the attributes in the commit name
 // them.
-func checkout(ctx context.Context, repo, wt, commit string, origin Origin, cfg []string, save func(index []byte) error) error {
+func checkout(ctx context.Context, repo string, gitDir *nofollow.Dir, wt, commit string, origin Origin, cfg []string, scratch string, save func(index []byte) error) error {
 	objFormat, err := run(ctx, repo, "rev-parse", "--show-object-format")
 	if err != nil {
 		return err
@@ -735,7 +743,15 @@ func checkout(ctx context.Context, repo, wt, commit string, origin Origin, cfg [
 	if _, err := run(ctx, os.TempDir(), "init", "--bare", "--quiet", "--template=", "--object-format="+objFormat, priv); err != nil {
 		return err
 	}
-	objects := filepath.Join(repo, ".git", "objects")
+	// Named through a link of atl's own: git-lfs also looks for its objects
+	// in lfs/objects beside each alternate, which in the repo is the task's.
+	if err := os.Mkdir(filepath.Join(priv, "repo"), 0o700); err != nil {
+		return err
+	}
+	objects := filepath.Join(priv, "repo", "objects")
+	if err := os.Symlink(filepath.Join(repo, ".git", "objects"), objects); err != nil {
+		return err
+	}
 	if err := os.WriteFile(filepath.Join(priv, "objects", "info", "alternates"), []byte(alternatesLine(objects)+"\n"), 0o644); err != nil {
 		return err
 	}
@@ -746,12 +762,17 @@ func checkout(ctx context.Context, repo, wt, commit string, origin Origin, cfg [
 			kv = append(kv, [2]string{k, v})
 		}
 	}
+	var lfs *lfsStore
 	if vals["filter.lfs.process"] != "" || vals["filter.lfs.smudge"] != "" {
+		if lfs, err = newLFSStore(scratch); err != nil {
+			return err
+		}
+		defer lfs.close()
 		kv = append(kv, [2]string{"filter.lfs.clean", lfsDefaults["filter.lfs.clean"][0]},
 			[2]string{"filter.lfs.smudge", lfsDefaults["filter.lfs.smudge"][0]},
 			[2]string{"filter.lfs.process", lfsDefaults["filter.lfs.process"][0]},
 			[2]string{"filter.lfs.required", "true"},
-			[2]string{"lfs.storage", filepath.Join(repo, ".git", "lfs")})
+			[2]string{"lfs.storage", lfs.dir})
 		if len(origin.URLs) > 0 {
 			kv = append(kv, [2]string{"remote.origin.url", origin.URLs[0]})
 		}
@@ -775,7 +796,14 @@ func checkout(ctx context.Context, repo, wt, commit string, origin Origin, cfg [
 	if err := saveIndex(); err != nil {
 		return err
 	}
-	if _, err := run(ctx, "", append(git, "checkout-index", "--all", "--force", "-u")...); err != nil {
+	if lfs != nil {
+		lfs.take(ctx, gitDir, wt, git)
+	}
+	_, err = run(ctx, "", append(git, "checkout-index", "--all", "--force", "-u")...)
+	if lfs != nil {
+		lfs.giveBack(gitDir) // a failed checkout's downloads too
+	}
+	if err != nil {
 		return err
 	}
 	return saveIndex()
@@ -1254,8 +1282,9 @@ func CommitsAhead(ctx context.Context, worktree, base string) (int, error) {
 // No external diff programs or textconv, and a submodule is one line (its
 // commit), never a look into its worktree. Changed files are read through
 // the filters the repo's config names, so it is refused while that config
-// has one of its own (see checkHazards).
-func Diff(ctx context.Context, worktree, base string, color bool, w io.Writer) error {
+// has one of its own (see checkHazards). git-lfs's clean filter works in a
+// new directory in scratch (see lfsStore), which is then removed.
+func Diff(ctx context.Context, worktree, base string, color bool, w io.Writer, scratch string) error {
 	if err := checkHazards(ctx, worktree, opDiff, nil, nil); err != nil {
 		return err
 	}
@@ -1263,7 +1292,12 @@ func Diff(ctx context.Context, worktree, base string, color bool, w io.Writer) e
 	if color {
 		colorFlag = "--color=always"
 	}
-	args := []string{"diff", "--no-ext-diff", "--no-textconv", "--ignore-submodules=dirty", "--submodule=short",
+	lfs, err := newLFSStore(scratch)
+	if err != nil {
+		return err
+	}
+	defer lfs.close()
+	args := []string{"-c", "lfs.storage=" + lfs.dir, "diff", "--no-ext-diff", "--no-textconv", "--ignore-submodules=dirty", "--submodule=short",
 		colorFlag, base, "--"}
 	var stderr bytes.Buffer
 	cmd := command(ctx, worktree, args...)
@@ -1277,7 +1311,7 @@ func Diff(ctx context.Context, worktree, base string, color bool, w io.Writer) e
 		cmd.Stdout = ew
 	}
 	cmd.Stderr = &stderr
-	err := cmd.Run()
+	err = cmd.Run()
 	if ew != nil && ew.err != nil && ctx.Err() == nil {
 		if errors.Is(ew.err, syscall.EPIPE) {
 			return nil

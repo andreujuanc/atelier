@@ -5,14 +5,26 @@ atl never edits the canonical clones' checkouts. Each rw repo of a task is a wor
 
 ## Base branch
 
-`atl new --base` (TUI form: "auto" or "production patch"), after `git fetch origin` unless
+`atl new --base` (TUI form: "auto" or "production patch"), after a fetch of origin unless
 `--no-fetch`:
 
 | value | branch starts from |
 |---|---|
-| `auto` (default) | `origin/dev`, else `origin/develop`, else origin's default branch |
+| `auto` (default) | origin's `dev`, else its `develop`, else its default branch |
 | `default` or `production` | origin's default branch |
-| any other name | `origin/<name>`; a name git takes for a branch, given as on origin (no `origin/` or `refs/` prefix), that must exist in every rw repo or nothing is created |
+| any other name | origin's `<name>`; a name git takes for a branch, given as on origin (no `origin/` or `refs/` prefix), that must exist in every rw repo or nothing is created |
+
+Which branches origin has, its default one and their commits are what the [pinned](#origin-pin)
+origin says at the time (one more request per rw repo), not the clone's `refs/remotes/origin/*`:
+those keep branches deleted on origin, and a task with the repo rw can move them. An origin that does
+not say its default branch (a detached `HEAD`) gets `main`, else `master`, else an error: use
+`--base <branch>`. `--no-fetch` asks nothing (it works offline) and goes by `refs/remotes/origin/*`,
+the default branch being `origin/HEAD`, else `origin/main`, else `origin/master`.
+
+This keeps a task from choosing where the next one starts, no more: the files come from the clone's
+objects, which every task with the repo rw can write
+([sandbox.md](sandbox.md#what-the-sandbox-does-not-do-yet)), and a reopened task goes on from a branch
+`atl/<slug>` still in the clone, whoever made it (atl prints its commit).
 
 The choice is stored on the task: repos added later resolve the same way. Each repo records
 its base: `atl pr` targets it, `atl diff` compares against the commit it started from,
@@ -36,9 +48,9 @@ The same goes for `atl repo add` and for a reopen.
 Until then an origin in its config is refused by `atl new`, `repo add`, reopen, push, fetch and
 pr alike (a task could have written it), and `atl doctor` warns of it. A repo whose origin
 was pinned and later removed from its config is not one of these: atl keeps going by its pin
-and fails where it needs origin's branches.
+(`--no-fetch`, which needs the clone's `refs/remotes/origin/*`, fails).
 
-Local branches are not vouched for the way origin's are: every task with the repo rw can
+No origin says what these branches should be: every task with the repo rw can
 write the clone's git dir, and so move its branches and its `HEAD` (see
 [sandbox.md](sandbox.md#what-the-sandbox-does-not-do-yet)). Check the commit the warning names
 before you trust the new task's starting point.
@@ -141,6 +153,13 @@ git-lfs is on when any config, yours included, has a `filter.lfs.clean`, `smudge
 program, as `git lfs install` writes to your global config. Without it, git-lfs settings are not
 refused, and `http.*` and URL rewrites only as the first rows say.
 
+git-lfs, run by atl, never works in the clone's `.git/lfs`, which tasks can write (it would follow a
+symlink there): it gets a storage directory of its own, new each time, in `<workspace>/run`. For a
+checkout atl puts there the objects `.git/lfs` has (hard links; copies when `run/` and the repos are
+on different file systems), and git-lfs downloads the others, which atl then adds to `.git/lfs`. A
+symlink in `.git/lfs`, or `.git/lfs` itself one (a store you share between clones, say), is not
+followed: those objects are downloaded for every new worktree.
+
 A refusal names the repo, setting and value, and is logged to `<workspace>/state/refused.log`.
 `atl doctor` lists, per repo, what it would refuse now. Fix: remove the setting and rerun.
 
@@ -161,8 +180,8 @@ updated; run `atl fetch` again); `atl push`, whose push is done, prints a warnin
 also leaves `packed-refs`, so an older packed value does not come back.
 
 The repo's own config is not read there, except its `remote.origin.fetch` refspecs and
-`remote.origin.followRemoteHEAD=never`, and origin is a stand-in remote of another name. So
-`fetch.prune` / `fetch.pruneTags` apply only from your system or global config, and
+`remote.origin.followRemoteHEAD=never` and, for a fetch, the filter of a partial clone; and origin
+is a stand-in remote of another name. So `fetch.prune` / `fetch.pruneTags` apply only from your system or global config, and
 `remote.origin.prune`, `pruneTags` and `tagOpt` from no config at all: set `fetch.prune`
 globally, or run `git fetch --prune` in the repo yourself.
 
@@ -175,4 +194,7 @@ Limits:
 
 - A task rewriting its config (or git dir) in a tight loop could slip a setting in between the
   check and git's read.
+- With git-lfs on, a `.lfsconfig` in the commit checked out can set `lfs.url`: git-lfs then asks
+  that server, not origin's, for the objects `.git/lfs` does not have, from the host (so `localhost`
+  is the host's). atl does not refuse it, as repos with a separate LFS server need it.
 - A partial clone (`clone --filter`) cannot be an rw repo: the checkout fails.

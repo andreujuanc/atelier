@@ -729,7 +729,13 @@ func TestAddRepoLockedRefusesUnderLiveSessions(t *testing.T) {
 	e.app.Docker = fd.run
 	addLocked := func(r RepoArg) (err error) {
 		t.Helper()
-		withTaskLocks(t, e.app, task.ID, func() { _, err = e.app.addRepoLocked(ctx, task.ID, r.Name, r.Mode, true) })
+		tr := model.TaskRepo{Name: r.Name, Mode: r.Mode}
+		if r.Mode == model.ModeRW {
+			if err := e.app.taskBase(ctx, &tr, task.Base, false, false); err != nil {
+				t.Fatal(err)
+			}
+		}
+		withTaskLocks(t, e.app, task.ID, func() { _, err = e.app.addRepoLocked(ctx, task.ID, tr) })
 		return err
 	}
 

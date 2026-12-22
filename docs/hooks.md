@@ -6,7 +6,12 @@ Before every Claude launch, atl writes `<task dir>/.claude/settings.json`, merge
 already there (yours are kept). It adds:
 
 - hooks running `atl hook <event>` for SessionStart, UserPromptSubmit, Notification,
-  PermissionRequest, PostToolUse, PostToolUseFailure, Stop, SessionEnd and PreToolUse;
+  PermissionRequest, PostToolUse, PostToolUseFailure, Stop, StopFailure, Interrupt,
+  SessionEnd and PreToolUse. Interrupt only when the Claude Code of the session is known to
+  have it (2.1.335 or later): an older one would stop at a settings warning at every start.
+  atl reads the version from the name of the file `claude` links to, as Anthropic's
+  installer lays it out (`~/.local/share/claude/versions/2.1.335`, also in the task image);
+  installed another way it is unknown, and there is no Interrupt hook;
 - a `statusLine` running `atl statusline` (see below).
 
 Your global `~/.claude/settings.json` is only read, never written.
@@ -26,9 +31,15 @@ What the hooks do:
   prompt shows as usual) until the agent that asked (the main agent or one of its
   subagents) runs a tool again, and stays so while other agents run theirs; with prompts of
   several agents open, until each has. A prompt denied without a later tool call of that
-  agent is forgotten at the end of the turn (Stop) or the next prompt. Tools one agent runs
+  agent is forgotten at the end of the turn or the next prompt. Tools one agent runs
   in parallel (reads, searches, fetches) cannot be told apart: one of them finishing ends
   that agent's prompt;
+- a turn ends, and the session is `idle`, at Stop, at StopFailure (an API error) or at
+  Interrupt (Esc, also at a permission prompt). Without the Interrupt hook an interrupted
+  session keeps its state until the next prompt: `atl image build --update` gets a sandboxed
+  one a newer Claude Code. The last two do not say what still runs in the background, so a
+  restart does not know of the subagents an interrupted turn left (in a sandbox it still
+  sees their shell commands);
 - record each session's transcript path;
 - PreToolUse blocks Edit/Write/MultiEdit/NotebookEdit inside ro repos and inside the
   canonical clone of the task's rw repos (edits belong in the worktree).

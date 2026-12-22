@@ -263,6 +263,10 @@ func TestTransitions(t *testing.T) {
 		{"posttool failure clears waiting", model.StateWaiting, EventPostToolUseFailure, Input{ToolName: "Bash"}, model.StateRunning, true},
 		{"posttool failure leaves idle", model.StateIdle, EventPostToolUseFailure, Input{ToolName: "Bash"}, model.StateIdle, true},
 		{"stop", model.StateRunning, EventStop, Input{}, model.StateIdle, true},
+		{"stop failure", model.StateRunning, EventStopFailure, Input{}, model.StateIdle, true},
+		{"stop failure from waiting", model.StateWaiting, EventStopFailure, Input{}, model.StateIdle, true},
+		{"interrupt", model.StateRunning, EventInterrupt, Input{}, model.StateIdle, true},
+		{"interrupt at a permission prompt", model.StateWaiting, EventInterrupt, Input{}, model.StateIdle, true},
 		{"session end", model.StateIdle, EventSessionEnd, Input{Source: "exit"}, model.StateEnded, true},
 		{"session end from running", model.StateRunning, EventSessionEnd, Input{}, model.StateEnded, true},
 		// A SessionEnd that comes after atl stopped the session itself (a
@@ -274,6 +278,8 @@ func TestTransitions(t *testing.T) {
 		// resume) makes it live again.
 		{"late stop leaves stopped", model.StateStopped, EventStop, Input{}, model.StateStopped, true},
 		{"late stop leaves ended", model.StateEnded, EventStop, Input{}, model.StateEnded, true},
+		{"late stop failure leaves stopped", model.StateStopped, EventStopFailure, Input{}, model.StateStopped, true},
+		{"late interrupt leaves stopped", model.StateStopped, EventInterrupt, Input{}, model.StateStopped, true},
 		{"late prompt leaves stopped", model.StateStopped, EventUserPromptSubmit, Input{}, model.StateStopped, true},
 		{"late prompt leaves ended", model.StateEnded, EventUserPromptSubmit, Input{}, model.StateEnded, true},
 		{"late permission notification leaves stopped", model.StateStopped, EventNotification, Input{NotificationType: "permission_prompt"}, model.StateStopped, true},
@@ -364,13 +370,16 @@ func TestPermissionPromptsPerAgent(t *testing.T) {
 	send(EventPostToolUse, "a2", "Read", "")
 	want("after a compaction", model.StateWaiting)
 
-	// The end of the turn forgets them (a prompt denied: no tool call).
-	send(EventStop, "", "", "")
-	want("stop", model.StateIdle)
-	send(EventUserPromptSubmit, "", "", "")
-	send(EventNotification, "", "", `,"notification_type":"permission_prompt"`)
-	send(EventPostToolUse, "a2", "Read", "")
-	want("a prompt from before the stop", model.StateRunning)
+	// The end of the turn forgets them (a prompt denied: no tool call),
+	// however it ends.
+	for _, end := range []string{EventStop, EventStopFailure, EventInterrupt} {
+		send(EventPermissionRequest, "a1", "Bash", "")
+		send(end, "", "", "")
+		want(end, model.StateIdle)
+		send(EventNotification, "", "", `,"notification_type":"permission_prompt"`)
+		send(EventPostToolUse, "a2", "Read", "")
+		want("a prompt from before the "+end, model.StateRunning)
+	}
 
 	// So does a new prompt.
 	send(EventPermissionRequest, "a1", "Bash", "")
@@ -379,6 +388,36 @@ func TestPermissionPromptsPerAgent(t *testing.T) {
 	send(EventNotification, "", "", `,"notification_type":"permission_prompt"`)
 	send(EventPostToolUse, "a2", "Read", "")
 	want("a prompt from before the user's prompt", model.StateRunning)
+}
+
+// TestPermissionPromptLongAgentID: an agent id of any size is kept short,
+// and its prompt is still answered by that agent only.
+func TestPermissionPromptLongAgentID(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	s := f.session(t, model.StateRunning, "cid")
+	env := envOf(map[string]string{"ATL_SESSION": itoa(s.ID), "ATL_TASK": "fix"})
+	long := strings.Repeat("a", 1<<20)
+	for _, step := range []struct {
+		event, agent string
+		want         model.SessionState
+	}{
+		{EventPermissionRequest, long, model.StateWaiting},
+		{EventPostToolUse, "", model.StateWaiting},
+		{EventPostToolUse, long, model.StateRunning},
+		{EventPermissionRequest, long, model.StateWaiting},
+	} {
+		if _, _, err := Handle(ctx, step.event, Input{SessionID: "cid", AgentID: step.agent}, env, f.st, f.p, now); err != nil {
+			t.Fatal(err)
+		}
+		if g := f.get(t, s.ID).State; g != step.want {
+			t.Fatalf("%s: state = %s, want %s", step.event, g, step.want)
+		}
+	}
+	// The open prompt is recorded under the cut id.
+	if ok, err := f.st.ClosePrompt(ctx, s.ID, -1, long[:maxID], now); err != nil || !ok {
+		t.Errorf("no prompt under the first %d bytes of the id: %v, %v", maxID, ok, err)
+	}
 }
 
 func itoa(i int64) string { b, _ := json.Marshal(i); return string(b) }

@@ -729,3 +729,91 @@ func TestPbtxtTitle(t *testing.T) {
 		}
 	}
 }
+
+// A task can make its transcripts and input histories endless (a sparse
+// file): atl learn and atl transcript stop reading them once their context
+// is done, and at maxTranscriptRead, with what atl learn read before kept.
+func TestTranscriptReadBounds(t *testing.T) {
+	const conv = "11111111-1111-4111-8111-111111111111"
+	old := maxTranscriptRead
+	t.Cleanup(func() { maxTranscriptRead = old })
+	e := newTaskEnv(t)
+	t.Setenv("HOME", filepath.Join(e.root, "home"))
+	ctx := context.Background()
+	for _, slug := range []string{"claude", "claude-history", "agy", "agy-history"} {
+		task := &model.Task{Slug: slug, Title: slug, Status: model.StatusActive, Branch: "atl/" + slug}
+		if err := e.app.Store.CreateTask(ctx, task); err != nil {
+			t.Fatal(err)
+		}
+		root := e.app.Paths.ClaudeDir(slug)
+		s := &model.Session{TaskID: task.ID, State: model.StateEnded, TranscriptPath: filepath.Join(root, "projects", "p", "c.jsonl")}
+		transcript, history := s.TranscriptPath, filepath.Join(root, "history.jsonl")
+		line := `{"type":"user","origin":{"kind":"human"},"message":{"role":"user","content":"typed"}}`
+		if strings.HasPrefix(slug, "agy") {
+			root = e.app.Paths.AgyDir(slug)
+			s = &model.Session{TaskID: task.ID, State: model.StateEnded, Harness: "antigravity", ClaudeSessionID: conv}
+			transcript, history = filepath.Join(root, filepath.FromSlash(learn.AgyTranscriptRel(conv))), filepath.Join(root, filepath.FromSlash(learn.AgyHistoryRel))
+			line = `{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","content":"typed"}`
+		}
+		if err := e.app.Store.CreateSession(ctx, s); err != nil {
+			t.Fatal(err)
+		}
+		writeTestFile(t, transcript, line+"\n")
+		writeTestFile(t, history, "{}\n")
+		endless := transcript
+		if strings.HasSuffix(slug, "-history") {
+			endless = history
+		}
+		if err := os.Truncate(endless, 1<<40); err != nil {
+			t.Skip("no sparse files here:", err)
+		}
+
+		t.Run(slug, func(t *testing.T) {
+			reads := map[string]func(ctx context.Context) error{
+				"learn": func(ctx context.Context) error { _, err := e.app.LearnExtracts(ctx, slug); return err },
+			}
+			if endless == transcript {
+				reads["transcript"] = func(ctx context.Context) error { _, err := e.app.Transcript(ctx, slug, 0, 0); return err }
+			}
+			maxTranscriptRead = 1 << 50
+			for what, read := range reads {
+				ctx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+				done := make(chan error, 1)
+				go func() { done <- read(ctx) }()
+				select {
+				case err := <-done:
+					if !errors.Is(err, context.DeadlineExceeded) {
+						t.Errorf("%s with its context done: %v", what, err)
+					}
+				case <-time.After(10 * time.Second):
+					t.Fatalf("%s reads on with its context done", what)
+				}
+				cancel()
+			}
+
+			maxTranscriptRead = 1 << 20
+			exs, err := e.app.LearnExtracts(ctx, slug)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if ex := exs[0]; len(ex.Prompts) != 1 || ex.Prompts[0].Text != "typed" || len(ex.Warnings) != 1 ||
+				!strings.HasSuffix(ex.Warnings[0], ": larger than 4 GiB; the rest is not read") {
+				t.Errorf("past the cap: prompts %+v, warnings %q", ex.Prompts, ex.Warnings)
+			}
+			if read := reads["transcript"]; read != nil {
+				if err := read(ctx); !errors.Is(err, errTranscriptTooLarge) {
+					t.Errorf("transcript past the cap: %v", err)
+				}
+			}
+		})
+	}
+
+	// A file of exactly the cap is read whole.
+	maxTranscriptRead = 4
+	if b, err := io.ReadAll(readBounded(ctx, strings.NewReader("1234"))); string(b) != "1234" || err != nil {
+		t.Errorf("a file of the cap's size: %q, %v", b, err)
+	}
+	if b, err := io.ReadAll(readBounded(ctx, strings.NewReader("12345"))); string(b) != "1234" || !errors.Is(err, errTranscriptTooLarge) {
+		t.Errorf("a byte over the cap: %q, %v", b, err)
+	}
+}

@@ -76,7 +76,7 @@ func TestWorktreeOddPaths(t *testing.T) {
 			t.Fatal(err)
 		}
 		wt := filepath.Join(f.root, "wt "+name)
-		if err := AddWorktree(ctx, repo, wt, "atl/x", base, to(f.origin), testLock); err != nil {
+		if err := AddWorktree(ctx, repo, wt, "atl/x", base, to(f.origin), testLock, ""); err != nil {
 			t.Fatalf("%q: %v", name, err)
 		}
 		if !IsRepo(t.Context(), repo) || !IsRepo(t.Context(), wt) {
@@ -133,7 +133,7 @@ func TestReplaceRefsAreNotRead(t *testing.T) {
 		must(t, os.Symlink(filepath.Join(secret, ".git", "refs", "heads", "main"), replace))
 	}
 	var out bytes.Buffer
-	if err := Diff(ctx, wt, base, false, &out); err != nil {
+	if err := Diff(ctx, wt, base, false, &out, ""); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(out.String(), "hunter2") {
@@ -157,11 +157,11 @@ func TestAddBranchWorktreeRefusesABranchInUse(t *testing.T) {
 	writeFile(t, filepath.Join(f.repo, ".git", "rebase-merge", "head-name"), "refs/heads/atl/r\n")
 	writeFile(t, filepath.Join(otherGit, "BISECT_START"), "atl/b\n")
 	for _, b := range []string{"atl/r", "atl/b", "atl/other", "main"} {
-		if err := AddBranchWorktree(ctx, f.repo, filepath.Join(f.root, "wt-"+filepath.Base(b)), b, to(f.origin), testLock); err == nil {
+		if err := AddBranchWorktree(ctx, f.repo, filepath.Join(f.root, "wt-"+filepath.Base(b)), b, to(f.origin), testLock, ""); err == nil {
 			t.Errorf("%s, in use: added", b)
 		}
 	}
-	if err := AddBranchWorktree(ctx, f.repo, filepath.Join(f.root, "wt-free"), "atl/free", to(f.origin), testLock); err != nil {
+	if err := AddBranchWorktree(ctx, f.repo, filepath.Join(f.root, "wt-free"), "atl/free", to(f.origin), testLock, ""); err != nil {
 		t.Errorf("a free branch: %v", err)
 	}
 }
@@ -181,7 +181,7 @@ func TestWorktreesInAReftableRepo(t *testing.T) {
 		t.Fatal(err)
 	}
 	wt := filepath.Join(f.root, "wt-rt")
-	if err := AddWorktree(ctx, repo, wt, "atl/rt", base, to(f.origin), testLock); err != nil {
+	if err := AddWorktree(ctx, repo, wt, "atl/rt", base, to(f.origin), testLock, ""); err != nil {
 		t.Fatal(err)
 	}
 	if b, err := os.ReadFile(filepath.Join(wt, "README.md")); err != nil || string(b) != "hello\n" {
@@ -203,7 +203,7 @@ func TestWorktreesInAReftableRepo(t *testing.T) {
 	if err := RemoveWorktree(ctx, repo, wt, false); err != nil {
 		t.Fatal(err)
 	}
-	if err := AddBranchWorktree(ctx, repo, wt, "atl/rt", to(f.origin), testLock); err != nil {
+	if err := AddBranchWorktree(ctx, repo, wt, "atl/rt", to(f.origin), testLock, ""); err != nil {
 		t.Fatal(err)
 	}
 	if st := git(t, wt, "status", "--porcelain"); st != "" {

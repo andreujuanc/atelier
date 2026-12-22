@@ -626,18 +626,20 @@ func TestSignalGuard(t *testing.T) {
 		t.Fatal("parent cancelled outside an exec did not stop")
 	}
 
-	ctx, cancel, e = signalGuard(context.Background(), sigs)
-	defer cancel()
-	e.start()
-	sigs <- syscall.SIGTERM
-	if !stopped(ctx) {
-		t.Fatal("SIGTERM during an exec did not stop")
+	for _, s := range []os.Signal{syscall.SIGTERM, syscall.SIGHUP} {
+		ctx, cancel, e = signalGuard(context.Background(), sigs)
+		defer cancel()
+		e.start()
+		sigs <- s
+		if !stopped(ctx) {
+			t.Fatalf("%v during an exec did not stop", s)
+		}
 	}
 }
 
 // TestExecStateEndDrains: the signals waiting when a child ends are its
-// own, whenever they are read: end takes them (a SIGTERM among them still
-// stops the TUI), with no reader of its own.
+// own, whenever they are read: end takes them (a SIGTERM or SIGHUP among them
+// still stops the TUI), with no reader of its own.
 func TestExecStateEndDrains(t *testing.T) {
 	for _, c := range []struct {
 		sigs []os.Signal
@@ -645,6 +647,7 @@ func TestExecStateEndDrains(t *testing.T) {
 	}{
 		{[]os.Signal{os.Interrupt, os.Interrupt}, false},
 		{[]os.Signal{os.Interrupt, syscall.SIGTERM}, true},
+		{[]os.Signal{syscall.SIGHUP, os.Interrupt}, true},
 	} {
 		sigs := make(chan os.Signal, 4)
 		ctx, cancel := context.WithCancel(context.Background())
@@ -718,6 +721,30 @@ func TestExecsAreGuarded(t *testing.T) {
 		cmd()
 		if !execing.active {
 			t.Errorf("%s: execing not set before the terminal is released", name)
+		}
+	}
+}
+
+// TestHangupReachesChild: a SIGHUP while a child has the terminal is passed
+// on to it, so that the TUI does not wait for one that never ends.
+func TestHangupReachesChild(t *testing.T) {
+	sigs := make(chan os.Signal, 4)
+	_, cancel, e := signalGuard(context.Background(), sigs)
+	defer cancel()
+	for name, c := range map[string]tea.ExecCommand{
+		"cmdExec":   cmdExec{Cmd: exec.Command("sleep", "60"), execing: e},
+		"learnExec": &learnExec{cmd: exec.Command("sleep", "60"), execing: e},
+	} {
+		done := make(chan error, 1)
+		go func() { done <- c.Run() }()
+		sigs <- syscall.SIGHUP
+		select {
+		case err := <-done:
+			if err == nil {
+				t.Errorf("%s: ended by itself", name)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s: the child still runs after a SIGHUP", name)
 		}
 	}
 }

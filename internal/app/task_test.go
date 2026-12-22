@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -374,6 +375,147 @@ func TestNewTaskRollbackHookFailure(t *testing.T) {
 	}
 }
 
+// While NewTask makes the worktrees, a close and a new session of the task
+// wait for it: the close then deletes a whole task, and after a rollback
+// both find none.
+func TestNewTaskHoldsLocks(t *testing.T) {
+	for _, cancelled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("cancelled=%v", cancelled), func(t *testing.T) {
+			e := newTaskEnv(t)
+			ctx := context.Background()
+			repos := []string{"api", "web"}
+			for _, r := range repos {
+				e.addRepo(t, r, "main")
+			}
+			newCtx, cancel := context.WithCancel(ctx)
+			defer cancel()
+			closed, opened := make(chan error, 1), make(chan error, 1)
+			var once sync.Once
+			afterWorktreeAdd = func(string) {
+				once.Do(func() {
+					go func() {
+						closed <- e.app.ChangeStatus(ctx, &StatusPlan{Task: model.Task{ID: 1, Slug: "big", Status: model.StatusActive}, To: model.StatusDone}, true)
+					}()
+					if cancelled {
+						go func() {
+							_, err := e.app.NewSession(ctx, "big", "")
+							opened <- err
+						}()
+					}
+					time.Sleep(150 * time.Millisecond)
+					if len(closed) > 0 || len(opened) > 0 {
+						t.Errorf("did not wait: %d closes, %d new sessions", len(closed), len(opened))
+					}
+					if cancelled {
+						cancel()
+					}
+				})
+			}
+			t.Cleanup(func() { afterWorktreeAdd = nil })
+			task, err := e.app.NewTask(newCtx, NewTaskOpts{Title: "big", NoFetch: true, Repos: []RepoArg{{"api", model.ModeRW}, {"web", model.ModeRW}}})
+			if cancelled {
+				if err == nil {
+					t.Error("cancelled NewTask: no error")
+				}
+				for what, c := range map[string]chan error{"close": closed, "new session": opened} {
+					if err := <-c; !errors.Is(err, store.ErrNotFound) {
+						t.Errorf("%s after the rollback: %v, want not found", what, err)
+					}
+				}
+				if n := countRows(t, e); n != 0 {
+					t.Errorf("%d task rows left", n)
+				}
+			} else {
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := <-closed; err != nil {
+					t.Errorf("close: %v", err)
+				}
+				if got, _ := e.app.Store.GetTask(ctx, task.ID); got.Status != model.StatusDone {
+					t.Errorf("status %s", got.Status)
+				}
+			}
+			if exists(e.app.Paths.TaskDir("big")) {
+				t.Error("task dir left")
+			}
+			for _, r := range repos {
+				if n := worktreeCount(t, e.canonical(r)); n != 1 {
+					t.Errorf("%s: %d worktrees", r, n)
+				}
+				assertNoBranch(t, e.canonical(r), "atl/big")
+			}
+		})
+	}
+}
+
+// What happens to a new task between its insert and its locks: a rename is
+// kept, a close is an error with nothing made, and without the locks the
+// row goes.
+func TestNewTaskBeforeLocks(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name string
+		do   func(e *taskEnv, cancel func()) error
+		err  string
+		rows int
+	}{
+		{"renamed", func(e *taskEnv, _ func()) error { return e.app.Store.UpdateTaskTitle(ctx, 1, "other title") }, "", 1},
+		{"closed", func(e *taskEnv, _ func()) error { return e.app.Store.SetTaskStatus(ctx, 1, model.StatusDone) },
+			"task big was closed while it was being created", 1},
+		{"no lock", func(_ *taskEnv, cancel func()) error { cancel(); return nil }, "another operation on this task is in progress", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newTaskEnv(t)
+			e.addRepo(t, "api", "main")
+			newCtx, cancel := context.WithCancel(ctx)
+			defer cancel()
+			unlock, err := e.app.lockTask(ctx, 1) // the first task's id
+			if err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
+			go func() {
+				_, err := e.app.NewTask(newCtx, NewTaskOpts{Title: "big", NoFetch: true, Repos: []RepoArg{{"api", model.ModeRW}}})
+				done <- err
+			}()
+			for deadline := time.Now().Add(10 * time.Second); countRows(t, e) == 0; time.Sleep(5 * time.Millisecond) {
+				if time.Now().After(deadline) {
+					t.Fatal("no task row")
+				}
+			}
+			if err := tc.do(e, cancel); err != nil {
+				t.Fatal(err)
+			}
+			if tc.rows > 0 {
+				unlock()
+			} else {
+				defer unlock()
+			}
+			err = <-done
+			if n := countRows(t, e); n != tc.rows {
+				t.Errorf("%d task rows, want %d", n, tc.rows)
+			}
+			if tc.err == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				if md := readFile(t, filepath.Join(e.app.Paths.TaskDir("big"), "CLAUDE.md")); !strings.Contains(md, "other title") {
+					t.Errorf("CLAUDE.md lacks the new title:\n%s", md)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.err) {
+				t.Errorf("err = %v, want %q", err, tc.err)
+			}
+			if exists(e.app.Paths.TaskDir("big")) || worktreeCount(t, e.canonical("api")) != 1 {
+				t.Error("something was made")
+			}
+			assertNoBranch(t, e.canonical("api"), "atl/big")
+		})
+	}
+}
+
 // TestNewTaskDirExists: a slug whose task dir path is taken on disk (by a
 // directory or anything else) gets the next suffix; what is there is left
 // alone.
@@ -716,7 +858,7 @@ func TestPrepareTaskDir(t *testing.T) {
 	task := &model.Task{Slug: "prep", Title: "Prep", Status: model.StatusActive, Branch: "atl/prep",
 		Repos: []model.TaskRepo{{Name: "docs", Mode: model.ModeRO}}}
 	dir := e.app.Paths.TaskDir("prep")
-	if err := e.app.prepareTaskDir(context.Background(), task, claudeHarness(t)); err != nil {
+	if err := e.app.prepareTaskDir(context.Background(), task, claudeHarness(t), ""); err != nil {
 		t.Fatal(err)
 	}
 	md, err := os.ReadFile(filepath.Join(dir, "CLAUDE.md"))
@@ -727,7 +869,7 @@ func TestPrepareTaskDir(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.app.AtlBin = "/opt/atl"
-	if err := e.app.prepareTaskDir(context.Background(), task, claudeHarness(t)); err != nil {
+	if err := e.app.prepareTaskDir(context.Background(), task, claudeHarness(t), ""); err != nil {
 		t.Fatal(err)
 	}
 	if md, _ := os.ReadFile(filepath.Join(dir, "CLAUDE.md")); string(md) != "mine" {
@@ -766,7 +908,7 @@ func TestPrepareTaskDirSymlinks(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := e.app.prepareTaskDir(context.Background(), task, claudeHarness(t)); err != nil {
+	if err := e.app.prepareTaskDir(context.Background(), task, claudeHarness(t), ""); err != nil {
 		t.Fatal(err)
 	}
 	if b, _ := os.ReadFile(victim); string(b) != "# the user's\n" {
@@ -780,7 +922,7 @@ func TestPrepareTaskDirSymlinks(t *testing.T) {
 	if err := os.Symlink(outside, filepath.Join(dir, ".claude")); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.app.prepareTaskDir(context.Background(), task, claudeHarness(t)); err == nil {
+	if err := e.app.prepareTaskDir(context.Background(), task, claudeHarness(t), ""); err == nil {
 		t.Error("prepareTaskDir through a symlinked .claude succeeded")
 	}
 	if b, _ := os.ReadFile(secret); !strings.Contains(string(b), "SECRET-OF-THE-USER") || strings.Contains(string(b), "hook") {
@@ -1018,4 +1160,15 @@ func (e *taskEnv) commitIn(t *testing.T, slug, repo, file string) string {
 	git(t, wt, "add", file)
 	git(t, wt, "commit", "-q", "-m", "add "+file)
 	return git(t, wt, "rev-parse", "HEAD")
+}
+
+// TestWarnfSanitized: a warning whose error names a file a container made
+// prints no control characters; its lines stay.
+func TestWarnfSanitized(t *testing.T) {
+	var out bytes.Buffer
+	a := &App{Out: &out}
+	a.warnf(context.Background(), "task x: %v", errors.Join(errors.New("remove \x1b]0;PWNED\x07\x1b[2J"), errors.New("b")))
+	if got, want := out.String(), "warning: task x: remove ]0;PWNED[2J\nb\n"; got != want {
+		t.Errorf("warnf: %q, want %q", got, want)
+	}
 }

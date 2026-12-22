@@ -48,7 +48,7 @@ func TestWriteSettingsBackupThroughSymlink(t *testing.T) {
 	if err := os.Symlink(victim, filepath.Join(cdir, "settings.json.bak")); err != nil {
 		t.Fatal(err)
 	}
-	if err := WriteSettings(taskDir, "/run/atl/bin/atl"); err != nil {
+	if err := WriteSettings(taskDir, "/run/atl/bin/atl", allEvents); err != nil {
 		t.Fatal(err)
 	}
 	checkUntouched(t, victim, orig)
@@ -72,7 +72,7 @@ func TestWriteSettingsClaudeDirSymlink(t *testing.T) {
 	if err := os.Symlink(userDir, filepath.Join(taskDir, ".claude")); err != nil {
 		t.Fatal(err)
 	}
-	if err := WriteSettings(taskDir, "/run/atl/bin/atl"); err == nil {
+	if err := WriteSettings(taskDir, "/run/atl/bin/atl", allEvents); err == nil {
 		t.Error("WriteSettings through a symlinked .claude succeeded")
 	}
 	checkUntouched(t, settings, orig)
@@ -96,7 +96,7 @@ func TestWriteSettingsSettingsSymlink(t *testing.T) {
 	if err := os.Symlink(victim, path); err != nil {
 		t.Fatal(err)
 	}
-	if err := WriteSettings(taskDir, "/run/atl/bin/atl"); err != nil {
+	if err := WriteSettings(taskDir, "/run/atl/bin/atl", allEvents); err != nil {
 		t.Fatal(err)
 	}
 	checkUntouched(t, victim, secret)
@@ -142,7 +142,7 @@ func TestWriteSettingsSettingsSocket(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer l.Close()
-	if err := WriteSettings(taskDir, "/run/atl/bin/atl"); err != nil {
+	if err := WriteSettings(taskDir, "/run/atl/bin/atl", allEvents); err != nil {
 		t.Fatal(err)
 	}
 	if fi, err := os.Lstat(path); err != nil || !fi.Mode().IsRegular() {

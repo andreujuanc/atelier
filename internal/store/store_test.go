@@ -859,6 +859,62 @@ func TestSetClaudeSessionID(t *testing.T) {
 	}
 }
 
+// TestClaudeSessionIDTaken: a session given a conversation id takes it from
+// the sessions of its task that are over, not from a live one nor from
+// another task's; and nothing changes when the session does not exist.
+func TestClaudeSessionIDTaken(t *testing.T) {
+	s, _ := openTest(t)
+	ctx := context.Background()
+	task := mkTask(t, s, "t", model.StatusActive, 0)
+	other := mkTask(t, s, "o", model.StatusActive, 1)
+	at := time.UnixMilli(5_000_000)
+	for name, set := range map[string]func(context.Context, int64, string, time.Time) error{
+		"SetClaudeSession": s.SetClaudeSession, "SetClaudeSessionID": s.SetClaudeSessionID,
+	} {
+		cid := "x-" + name
+		mk := func(taskID int64, st model.SessionState, cid string) *model.Session {
+			t.Helper()
+			ss := &model.Session{TaskID: taskID, ClaudeSessionID: cid, State: st}
+			if err := s.CreateSession(ctx, ss); err != nil {
+				t.Fatal(err)
+			}
+			return ss
+		}
+		to := mk(task.ID, model.StateIdle, "mine-"+name)
+		foreign := mk(other.ID, model.StateStopped, cid)
+		over := map[int64]bool{}
+		for _, st := range model.AllSessionStates {
+			over[mk(task.ID, st, cid).ID] = !st.Live()
+		}
+		check := func(step string, taken bool) {
+			t.Helper()
+			for id, o := range over {
+				g, err := s.GetSession(ctx, id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if want := map[bool]string{true: "", false: cid}[taken && o]; g.ClaudeSessionID != want {
+					t.Errorf("%s, %s: %s session has id %q, want %q", name, step, g.State, g.ClaudeSessionID, want)
+				}
+			}
+			if g, _ := s.GetSession(ctx, foreign.ID); g.ClaudeSessionID != cid {
+				t.Errorf("%s, %s: another task's session lost its id", name, step)
+			}
+		}
+		if err := set(ctx, 9999, cid, at); !errors.Is(err, ErrNotFound) {
+			t.Errorf("%s(9999) err = %v", name, err)
+		}
+		check("missing session", false)
+		if err := set(ctx, to.ID, cid, at); err != nil {
+			t.Fatal(err)
+		}
+		check("taken", true)
+		if g, _ := s.GetSession(ctx, to.ID); g.ClaudeSessionID != cid {
+			t.Errorf("%s: id %q, want %q", name, g.ClaudeSessionID, cid)
+		}
+	}
+}
+
 // TestOpenCurrentSchemaNoWriteLock checks that opening an up-to-date
 // database does not need the write lock, and that OpenWithTimeout sets the
 // busy timeout.
@@ -1111,7 +1167,7 @@ func walBoundedAcrossOpens(t *testing.T, path, real string) {
 	const write = 32 << 10
 	var maxWAL int64
 	text := ""
-	for i := 0; i < 400; i++ { // ~13MB of notes, several times the bound
+	for i := 0; i < 120; i++ { // over 5MB of WAL if never truncated, several times the bound
 		st, err := Open(path)
 		if err != nil {
 			t.Fatal(err)

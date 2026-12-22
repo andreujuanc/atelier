@@ -35,7 +35,8 @@ TUI `enter`:
 A past session is offered only if its transcript still exists in Claude's project dir for
 the task dir (so a `claude` you ran in a subdirectory is not offered). Closed tasks offer no
 past sessions. A live session is attached to, never resumed over; a past one is resumed with
-`claude --resume <id>`.
+`claude --resume <id>`. A conversation you `/resume` inside a session's Claude is that
+session's from then on: the past session it was of is no longer offered.
 
 If the open finishes after you moved on (editor, form, filter), atl does not steal your
 keys: the status line says "ready — press enter again".
@@ -43,6 +44,9 @@ keys: the status line says "ready — press enter again".
 `atl open <task>` with no flags: attach if a window is live, else resume stopped sessions,
 else start a new one. `--session ID` opens that session (as the picker would); `--new`
 starts a new one. They are mutually exclusive.
+
+A task is listed while `atl new` still checks out its worktrees. Opening or closing it then waits
+until they are there, up to 30 s, and after that fails: try again.
 
 ## Crash recovery
 
@@ -102,7 +106,8 @@ atl first shows what the change stops or deletes, and asks to confirm when it st
 deletes anything: a close always, a move to backlog when sessions or containers run. The CLI
 prints it on stderr and asks there; with stdin not a terminal it needs `--yes`. Declined,
 nothing changes and `atl status` exits 1. The TUI asks in a dialog (`enter` confirms, `esc`
-declines); the change then runs in the background, its steps and warnings, then how it
+declines; if you pressed other keys before it opened, the first `enter` only says so and the
+next confirms); the change then runs in the background, its steps and warnings, then how it
 ended, shown in the task's details pane, and the task takes no other change meanwhile.
 
 ## Suspending and freeing disk
@@ -154,7 +159,9 @@ free again; the status is set last, and then the sessions are ended.
 A worktree git cannot check (not a directory, no `.git`, its registration lost, another
 repo's) stops the close, even with `--force`, naming the repo and its path; an empty
 directory with no `.git` (what a close killed while it deleted the worktree leaves)
-counts as gone, and the close removes it. Any failure
+counts as gone, and the close removes it. A repo whose clone is gone from the repos directory
+stops the close too while its worktree is there; with both gone it has nothing to lose, and is
+skipped. Any failure
 (Docker not answering, say) leaves the task with the status it had; run the same command
 again and it goes on from where it stopped.
 

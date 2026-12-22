@@ -669,6 +669,36 @@ func TestGateMountSourceSymlinks(t *testing.T) {
 			}
 		}
 	}
+
+	// A resolved path the daemon would read as another one.
+	refused := func(binds, mounts, why string) {
+		t.Helper()
+		status, out, sent := create(binds, mounts)
+		if status != http.StatusForbidden || !strings.Contains(out, why) || sent != "" {
+			t.Errorf("%s %s: status %d %s, daemon got %s; want a refusal", binds, mounts, status, out, sent)
+		}
+	}
+	colon := filepath.Join(c.root, "a:", "b")
+	if err := os.MkdirAll(colon, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("a:/b", filepath.Join(c.root, "tocolon")); err != nil {
+		t.Fatal(err)
+	}
+	refused(`"`+c.root+`/tocolon:/x"`, ``, "a path with a colon")
+	refused(`"`+c.root+`/tocolon:rw"`, ``, "a path with a colon")
+	status, out, sent := create(``, `{"Type":"bind","Source":"`+c.root+`/tocolon","Target":"/x"}`)
+	if status != http.StatusCreated || !strings.Contains(sent, `"Source":"`+colon+`"`) {
+		t.Errorf("mount of a path with a colon: status %d %s, daemon got %s; want %s", status, out, sent, colon)
+	}
+	if err := os.Mkdir(filepath.Join(c.root, "a\xff"), 0o755); err != nil {
+		t.Skipf("no file names that are not UTF-8 here: %v", err)
+	}
+	if err := os.Symlink("a\xff", filepath.Join(c.root, "tobytes")); err != nil {
+		t.Fatal(err)
+	}
+	refused(`"`+c.root+`/tobytes:/x"`, ``, "not UTF-8")
+	refused(``, `{"Type":"bind","Source":"`+c.root+`/tobytes","Target":"/x"}`, "not UTF-8")
 }
 
 func TestGateForwardsTaskContainers(t *testing.T) { eachLedger(t, gateForwardsTaskContainers) }

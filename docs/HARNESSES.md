@@ -161,7 +161,7 @@ env = { KEY = "value" }
 - Options atl's sessions own are refused in `args` (`Harness.ReservedArgs`): `--model` (use
   `model`), those that pick, fork or don't save the conversation, those that run a
   prompt and exit (Claude's `print`, `p`; agy's `print`, `prompt`, `p`), and those that
-  would turn off atl's hooks (Claude's `settings`, `setting-sources`).
+  would turn off atl's hooks (Claude's `settings`, `setting-sources`, `bare`, `safe-mode`).
 - `ReadConfig` is strict: a refused setting written by hand stops every command that reads
   `atelier.toml`, and the error names `atl harness config <name> --unset <setting>` to repair
   it.

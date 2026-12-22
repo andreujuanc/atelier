@@ -121,6 +121,11 @@ const (
 	// prompt); EventPostToolUseFailure after a tool call that failed.
 	EventPermissionRequest  = "PermissionRequest"
 	EventPostToolUseFailure = "PostToolUseFailure"
+	// EventStopFailure and EventInterrupt come in place of Stop when a
+	// turn ends on an API error, or by the user (Esc, also at a permission
+	// prompt). Neither has background_tasks.
+	EventStopFailure = "StopFailure"
+	EventInterrupt   = "Interrupt"
 	// EventAssistantGuard is the atelier assistant's PreToolUse guard (see
 	// assistant.go); it never opens the database.
 	EventAssistantGuard = "AssistantGuard"
@@ -135,7 +140,7 @@ func knownEvent(e string) bool {
 	switch e {
 	case EventSessionStart, EventUserPromptSubmit, EventNotification, EventStop,
 		EventSessionEnd, EventPreToolUse, EventPostToolUse,
-		EventPermissionRequest, EventPostToolUseFailure:
+		EventPermissionRequest, EventPostToolUseFailure, EventStopFailure, EventInterrupt:
 		return true
 	}
 	return false
@@ -591,8 +596,12 @@ func logError(p config.Paths, stderr io.Writer, event, sid string, err error) {
 // terminal controls in a log a person reads with cat or tail: newline,
 // carriage return and tab become \n, \r and \t; any other control
 // character (C0, DEL, C1) \xNN; the bidi controls and the line and
-// paragraph separators \uNNNN.
+// paragraph separators \uNNNN. Nor may one be huge: s is cut to
+// maxLogField bytes.
 func logField(s string) string {
+	if len(s) > maxLogField {
+		s = s[:maxLogField] + "…"
+	}
 	var b strings.Builder
 	for _, r := range s { // invalid UTF-8 reads as U+FFFD
 		switch {
@@ -613,6 +622,15 @@ func logField(s string) string {
 	return b.String()
 }
 
+// Limits of what the hooks keep of the ids and paths in their input: a
+// sandboxed task's container sends it, so it must not grow the database or
+// the hook log without bound. Real ids are UUIDs, or shorter.
+const (
+	maxID         = 256
+	maxTranscript = 4096     // PATH_MAX
+	maxLogField   = 8 * 1024 // a panic's stack fits
+)
+
 // Handle is the testable core of `atl hook`. It returns the exit code (2
 // only for an ro-guard block), the stderr message for exit 2, and an error
 // to log (which never changes the exit code from 0).
@@ -631,7 +649,8 @@ func (d db) handle(ctx context.Context, event string, in Input, env func(string)
 		exit, msg, err = d.guard(ctx, in, env)
 		return exit, msg, 0, err
 	case EventSessionStart, EventUserPromptSubmit, EventNotification, EventStop,
-		EventSessionEnd, EventPostToolUse, EventPermissionRequest, EventPostToolUseFailure:
+		EventSessionEnd, EventPostToolUse, EventPermissionRequest, EventPostToolUseFailure,
+		EventStopFailure, EventInterrupt:
 		taskID, err = d.transition(ctx, event, in, env, now)
 		return 0, "", taskID, err
 	default:
@@ -648,8 +667,11 @@ func (d db) transition(ctx context.Context, event string, in Input, env func(str
 	st := d.st
 	if !claudeIDOK(in.SessionID) {
 		logError(d.p, io.Discard, event, in.SessionID,
-			fmt.Errorf("claude session id ignored: %q has a control character or starts with \"-\"", in.SessionID))
+			fmt.Errorf("claude session id ignored: it has a control character, starts with \"-\" or is over %d bytes", maxID))
 		in.SessionID = ""
+	}
+	if len(in.AgentID) > maxID {
+		in.AgentID = in.AgentID[:maxID] // not "", the main agent; the same for a prompt's opening and closing
 	}
 	if event == EventSessionStart && d.scope != 0 {
 		// A Claude session id is how the hooks and the status line of every
@@ -707,10 +729,11 @@ func (d db) transition(ctx context.Context, event string, in Input, env func(str
 }
 
 // claudeIDOK reports whether id can be stored as a Claude session id: it
-// has no control character (atl shows it) and does not start with "-"
-// (resuming runs `claude --resume <id>`, where it would be an option).
+// has no control character (atl shows it), does not start with "-"
+// (resuming runs `claude --resume <id>`, where it would be an option) and
+// is at most maxID bytes.
 func claudeIDOK(id string) bool {
-	return !strings.HasPrefix(id, "-") && strings.IndexFunc(id, unicode.IsControl) < 0
+	return len(id) <= maxID && !strings.HasPrefix(id, "-") && strings.IndexFunc(id, unicode.IsControl) < 0
 }
 
 // recordTranscript stores the event's transcript path: SessionStart (any
@@ -741,6 +764,9 @@ func recordTranscript(ctx context.Context, event string, in Input, sess *model.S
 func transcriptIn(dir, path string) error {
 	if dir == "" {
 		return errors.New("the task has no Claude config dir")
+	}
+	if len(path) > maxTranscript {
+		return fmt.Errorf("longer than %d bytes", maxTranscript)
 	}
 	if path != filepath.Clean(path) {
 		// Its ".." are resolved below after the symlinks before them, and
@@ -821,7 +847,7 @@ func transitionState(ctx context.Context, event string, in Input, id, launch int
 		return touchUnless(st.OpenPrompt(ctx, id, launch, in.AgentID, now))
 	case EventPostToolUse, EventPostToolUseFailure:
 		return touchUnless(st.ClosePrompt(ctx, id, launch, in.AgentID, now))
-	case EventStop:
+	case EventStop, EventStopFailure, EventInterrupt:
 		bg := strings.Join(backgroundLines(in.BackgroundTasks), "\n")
 		return touchUnless(st.SetLiveState(ctx, id, launch, model.StateIdle, bg, now))
 	case EventSessionEnd:
@@ -840,7 +866,7 @@ func endsTurn(event string, in Input) bool {
 		return false
 	}
 	switch event {
-	case EventUserPromptSubmit, EventStop, EventSessionEnd:
+	case EventUserPromptSubmit, EventStop, EventStopFailure, EventInterrupt, EventSessionEnd:
 		return true
 	case EventSessionStart:
 		return in.Source != "compact"

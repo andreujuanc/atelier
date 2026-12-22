@@ -242,6 +242,42 @@ func TestCreateExclAndRename(t *testing.T) {
 	}
 }
 
+// TestLinks: a regular file is linked out of and into the directory, never
+// one behind a symlink.
+func TestLinks(t *testing.T) {
+	d, root, victim, victimDir := setup(t)
+	out := t.TempDir()
+	dst := filepath.Join(out, "f")
+	must(t, d.LinkOut("sub/f", dst))
+	a, err := os.Stat(filepath.Join(root, "sub", "f"))
+	must(t, err)
+	if b, err := os.Stat(dst); err != nil || !os.SameFile(a, b) {
+		t.Errorf("LinkOut: not the same file: %v", err)
+	}
+	for _, rel := range []string{"link", "dirlink/f", "sub"} {
+		if err := d.LinkOut(rel, filepath.Join(out, "x")); err == nil {
+			t.Errorf("LinkOut(%s): no error", rel)
+		}
+		if _, err := os.Lstat(filepath.Join(out, "x")); !os.IsNotExist(err) {
+			t.Errorf("LinkOut(%s) left something: %v", rel, err)
+		}
+	}
+	must(t, d.LinkIn(dst, "sub/g"))
+	if b, err := os.Stat(filepath.Join(root, "sub", "g")); err != nil || !os.SameFile(a, b) {
+		t.Errorf("LinkIn: not the same file: %v", err)
+	}
+	if err := d.LinkIn(dst, "link"); !errors.Is(err, fs.ErrExist) {
+		t.Errorf("LinkIn on a symlink: %v, want ErrExist", err)
+	}
+	if err := d.LinkIn(dst, "dirlink/new"); !errors.Is(err, ErrSymlink) {
+		t.Errorf("LinkIn under a symlink: %v, want ErrSymlink", err)
+	}
+	if _, err := os.Stat(filepath.Join(victimDir, "new")); !os.IsNotExist(err) {
+		t.Errorf("a file was made in the symlinked dir: %v", err)
+	}
+	unchanged(t, victim, "the user's file\n")
+}
+
 // TestWriteFileLongName: a name of NAME_MAX bytes is written although the
 // temporary file's name adds to it, and no temporary file is left behind.
 func TestWriteFileLongName(t *testing.T) {

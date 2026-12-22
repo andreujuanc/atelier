@@ -8,7 +8,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/charmbracelet/x/ansi"
 	"github.com/spf13/cobra"
@@ -186,16 +185,16 @@ func writeShow(w io.Writer, d *app.TaskDetail) {
 	fmt.Fprintln(w, "Task")
 	kv("id", strconv.FormatInt(t.ID, 10))
 	kv("slug", t.Slug)
-	kv("title", sanitize(t.Title))
+	kv("title", textutil.Sanitize(t.Title))
 	kv("status", string(t.Status))
 	kv("project", textutil.OrDash(t.Project))
 	kv("branch", t.Branch)
-	kv("base", sanitize(app.BaseLabel(t.Base)))
+	kv("base", textutil.Sanitize(app.BaseLabel(t.Base)))
 	kv("port offset", strconv.Itoa(t.PortOffset))
 	kv("dir", d.TaskDir)
 	kv("created", localTime(t.CreatedAt))
 	kv("updated", localTime(t.UpdatedAt))
-	if desc := strings.TrimSpace(sanitize(t.Description)); desc != "" {
+	if desc := strings.TrimSpace(textutil.Sanitize(t.Description)); desc != "" {
 		fmt.Fprintln(w, "  description")
 		writeWrapped(w, "    ", desc)
 	}
@@ -208,9 +207,9 @@ func writeShow(w io.Writer, d *app.TaskDetail) {
 		fmt.Fprintf(w, "  %s (%s)  %s\n", r.Name, r.Mode, r.Path)
 		switch {
 		case r.BaseBranch != "" && r.BaseLocal:
-			fmt.Fprintf(w, "    base %s (local branch; the repo has no origin remote)\n", sanitize(r.BaseBranch))
+			fmt.Fprintf(w, "    base %s (local branch; the repo has no origin remote)\n", textutil.Sanitize(r.BaseBranch))
 		case r.BaseBranch != "":
-			fmt.Fprintf(w, "    base origin/%s\n", sanitize(r.BaseBranch))
+			fmt.Fprintf(w, "    base origin/%s\n", textutil.Sanitize(r.BaseBranch))
 		}
 		if r.Err == "missing" {
 			fmt.Fprintln(w, "    missing (worktree removed)")
@@ -228,10 +227,10 @@ func writeShow(w io.Writer, d *app.TaskDetail) {
 		}
 		fmt.Fprintf(w, "    %s\n", state)
 		if lc := r.LastCommit; lc != nil {
-			fmt.Fprintf(w, "    last commit %s %s (%s)\n", textutil.ShortSHA(lc.SHA), sanitize(lc.Subject), localTime(lc.Date))
+			fmt.Fprintf(w, "    last commit %s %s (%s)\n", textutil.ShortSHA(lc.SHA), textutil.Sanitize(lc.Subject), localTime(lc.Date))
 		}
 		if r.Err != "" {
-			fmt.Fprintf(w, "    error: %s\n", sanitize(r.Err))
+			fmt.Fprintf(w, "    error: %s\n", textutil.Sanitize(r.Err))
 		}
 	}
 
@@ -247,20 +246,20 @@ func writeShow(w io.Writer, d *app.TaskDetail) {
 		}
 		fmt.Fprintf(w, "  %d %s  %s  last event %s\n", s.ID, name, s.State, localTime(s.LastEventAt))
 		if h != model.DefaultHarness {
-			fmt.Fprintf(w, "    harness     %s\n", sanitize(h))
+			fmt.Fprintf(w, "    harness     %s\n", textutil.Sanitize(h))
 		}
 		if title := d.SessionTitles[s.ID]; title != "" {
-			fmt.Fprintf(w, "    title       %s\n", sanitize(title))
+			fmt.Fprintf(w, "    title       %s\n", textutil.Sanitize(title))
 		}
 		if s.ClaudeSessionID != "" {
 			label := "claude id"
 			if h != model.DefaultHarness {
 				label = "conv id" // the harness's conversation id
 			}
-			fmt.Fprintf(w, "    %-11s %s\n", label, sanitize(s.ClaudeSessionID))
+			fmt.Fprintf(w, "    %-11s %s\n", label, textutil.Sanitize(s.ClaudeSessionID))
 		}
 		if s.TranscriptPath != "" {
-			fmt.Fprintf(w, "    transcript  %s\n", sanitize(s.TranscriptPath))
+			fmt.Fprintf(w, "    transcript  %s\n", textutil.Sanitize(s.TranscriptPath))
 		}
 	}
 
@@ -276,7 +275,7 @@ func writeShow(w io.Writer, d *app.TaskDetail) {
 // by indent; a wrapped line's continuation keeps the line's own leading
 // indentation plus two spaces (so list items stay readable).
 func writeNotes(w io.Writer, indent, text string) {
-	for _, l := range strings.Split(sanitize(text), "\n") {
+	for _, l := range strings.Split(textutil.Sanitize(text), "\n") {
 		lead := l[:len(l)-len(strings.TrimLeft(l, " "))]
 		first := indent + lead
 		for i, wl := range wrapLine(l, wrapWidth-len([]rune(first))-2) {
@@ -482,7 +481,7 @@ func (c *cli) readNotesStdin(cmd *cobra.Command, clearNotes bool) (string, error
 	if isTerminal(in) {
 		fmt.Fprintln(c.stderr, "atl: reading the new notes from stdin; end with ctrl-d")
 	}
-	data, err := io.ReadAll(io.LimitReader(in, readMax+1))
+	data, err := untilDone(cmd.Context(), func() ([]byte, error) { return io.ReadAll(io.LimitReader(in, readMax+1)) })
 	if err != nil {
 		return "", fmt.Errorf("read stdin: %w", err)
 	}
@@ -499,7 +498,7 @@ func (c *cli) readNotesStdin(cmd *cobra.Command, clearNotes bool) (string, error
 // writeBlock prints "<head> <text>" wrapped at wrapWidth, each line
 // prefixed by indent and continuation lines indented by two more spaces.
 func writeBlock(w io.Writer, indent, head, text string) {
-	text = sanitize(text)
+	text = textutil.Sanitize(text)
 	lines := strings.Split(text, "\n")
 	lines[0] = head + " " + lines[0]
 	width := wrapWidth - len([]rune(indent)) - 2 // room for the continuation indent
@@ -563,22 +562,6 @@ func wrapLine(s string, width int) []string {
 		flush()
 	}
 	return out
-}
-
-// sanitize makes text safe to print on a terminal: tabs become spaces and
-// other control characters (ESC, CR, ...) except newlines are dropped.
-func sanitize(s string) string {
-	return strings.Map(func(r rune) rune {
-		switch {
-		case r == '\n':
-			return r
-		case r == '\t':
-			return ' '
-		case unicode.IsControl(r):
-			return -1
-		}
-		return r
-	}, s)
 }
 
 // sessionHarness is the name of the agent harness s runs in

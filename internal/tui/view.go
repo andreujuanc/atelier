@@ -681,8 +681,32 @@ func (m *Model) repoLines(task model.Task, w int) []string {
 	return out
 }
 
-// sessionLines lists sessions at width w for the details pane.
+// maxEndedShown is how many ended sessions the details pane lists.
+const maxEndedShown = 3
+
+// sessionLines lists sessions (oldest first) at width w for the details
+// pane, what matters first as the pane may cut the end: the waiting ones,
+// the other live ones, the stopped ones, then the last ended ones, newest
+// first, and how many more ended.
 func (m *Model) sessionLines(sessions []model.Session, w int) []string {
+	var byRank [4][]model.Session
+	for _, s := range sessions {
+		r := 1
+		switch s.State {
+		case model.StateWaiting:
+			r = 0
+		case model.StateStopped:
+			r = 2
+		case model.StateEnded:
+			r = 3
+		}
+		byRank[r] = append(byRank[r], s)
+	}
+	ended := byRank[3]
+	slices.Reverse(ended)
+	more := max(len(ended)-maxEndedShown, 0)
+	byRank[3] = ended[:len(ended)-more]
+	sessions = slices.Concat(byRank[:]...)
 	var out []string
 	add := func(s string) { out = append(out, trunc(s, w)) }
 	if len(sessions) == 0 {
@@ -715,6 +739,9 @@ func (m *Model) sessionLines(sessions []model.Session, w int) []string {
 			line = " " + st.Render(glyph) + " " + name + "  " + st.Render(state) + "  " + dimStyle.Render(age)
 		}
 		add(line)
+	}
+	if more > 0 {
+		add(dimStyle.Render(fmt.Sprintf("   … %d more ended", more)))
 	}
 	return out
 }
@@ -897,6 +924,9 @@ func (c *confirmState) lines(w, h int) []string {
 			tick = append(tick, wrap(clean(c.optErr), errStyle)...)
 		}
 		keys = slices.Insert(keys, 0, helpItem{"space", "tick/untick"})
+	}
+	if c.held {
+		tick = append(tick, wrap("This opened after you moved on: press enter again to confirm.", markStyle)...)
 	}
 	parts := make([]string, len(keys))
 	for i, k := range keys {

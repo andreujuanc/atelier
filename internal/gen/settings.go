@@ -14,22 +14,41 @@ import (
 	"github.com/andreujuanc/atelier/internal/config"
 	"github.com/andreujuanc/atelier/internal/nofollow"
 	"github.com/andreujuanc/atelier/internal/textutil"
+	"github.com/andreujuanc/atelier/internal/version"
 )
 
 // hookEvents lists the Claude Code hook events atelier installs, in order.
+// Since, if set, is the first Claude Code version that has the event:
+// atelier installs it only for a version known to have it, as an older one
+// stops at a settings warning at every start.
 var hookEvents = []struct {
 	Name    string
 	Matcher string
+	Since   string
 }{
-	{"SessionStart", ""},
-	{"UserPromptSubmit", ""},
-	{"Notification", ""},
-	{"Stop", ""},
-	{"SessionEnd", ""},
-	{"PreToolUse", "Edit|Write|MultiEdit|NotebookEdit"},
-	{"PostToolUse", ""},
-	{"PostToolUseFailure", ""},
-	{"PermissionRequest", ""},
+	{Name: "SessionStart"},
+	{Name: "UserPromptSubmit"},
+	{Name: "Notification"},
+	{Name: "Stop"},
+	{Name: "StopFailure"},
+	{Name: "Interrupt", Since: "2.1.335"},
+	{Name: "SessionEnd"},
+	{Name: "PreToolUse", Matcher: "Edit|Write|MultiEdit|NotebookEdit"},
+	{Name: "PostToolUse"},
+	{Name: "PostToolUseFailure"},
+	{Name: "PermissionRequest"},
+}
+
+// hasEvent reports whether Claude Code claudeVersion ("" unknown) is known
+// to have a hook event that came with version since ("" for one every
+// supported version has).
+func hasEvent(claudeVersion, since string) bool {
+	if since == "" {
+		return true
+	}
+	v, ok := version.Parse("v" + claudeVersion)
+	first, _ := version.Parse("v" + since)
+	return ok && !v.Less(first)
 }
 
 // HookCommand returns the hook command for event: the shell-quoted atlBin
@@ -58,12 +77,16 @@ func StatusLineCommand(atlBin string) string {
 // is not a valid settings object is backed up to settings.json.bak and
 // replaced. The write is atomic.
 //
+// claudeVersion is the version of the Claude Code that will read the file
+// ("2.1.335"; "" unknown): an event it is not known to have (hookEvents) is
+// left out, an entry of atelier's for it removed.
+//
 // The task dir is the task's to write (a sandboxed task's container has it
 // mounted), so it is accessed through package nofollow: a symlink in place
 // of .claude, settings.json or settings.json.bak is never followed. A
 // settings.json that is a symlink or not a regular file is not read: it is
 // replaced as if it were missing.
-func WriteSettings(taskDir, atlBin string) error {
+func WriteSettings(taskDir, atlBin, claudeVersion string) error {
 	if err := os.MkdirAll(taskDir, 0o755); err != nil {
 		return fmt.Errorf("gen: create task dir: %w", err)
 	}
@@ -81,7 +104,16 @@ func WriteSettings(taskDir, atlBin string) error {
 		hooks = map[string]any{}
 	}
 	for _, ev := range hookEvents {
-		setAtelierHook(hooks, ev.Name, ev.Matcher, ev.Name, atlBin)
+		if hasEvent(claudeVersion, ev.Since) {
+			setAtelierHook(hooks, ev.Name, ev.Matcher, ev.Name, atlBin)
+			continue
+		}
+		groups, _ := hooks[ev.Name].([]any)
+		if groups = removeAtelierHooks(groups, ev.Name, atlBin); len(groups) > 0 {
+			hooks[ev.Name] = groups
+		} else {
+			delete(hooks, ev.Name)
+		}
 	}
 	root["hooks"] = hooks
 	setStatusLine(root, atlBin, globalStatusLine(config.ClaudeUserSettings()))

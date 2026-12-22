@@ -2454,9 +2454,6 @@ func TestCloseDialogQueued(t *testing.T) {
 	if m.mode != modeForm || m.form == nil || m.form.inputs[fieldTitle].Value() != "half typed" {
 		t.Fatalf("plan switched mode: %d", m.mode)
 	}
-	if m.lastForm != m.form {
-		t.Fatal("typed form not kept in lastForm")
-	}
 	key(m, "esc")
 	if m.mode != modeConfirm || m.confirm == nil || m.confirm.plan.To != model.StatusDone {
 		t.Fatalf("queued dialog not shown: mode %d\n%s", m.mode, plainView(m))
@@ -2466,8 +2463,8 @@ func TestCloseDialogQueued(t *testing.T) {
 		t.Fatal("abort")
 	}
 	key(m, "n")
-	if m.form.inputs[fieldTitle].Value() != "half typed" {
-		t.Fatal("form not restored")
+	if m.form.inputs[fieldTitle].Value() != "" {
+		t.Fatal("the cancelled form came back")
 	}
 	key(m, "esc")
 
@@ -2481,6 +2478,10 @@ func TestCloseDialogQueued(t *testing.T) {
 	key(m, "esc")
 	if m.mode != modeConfirm || m.confirm.plan.To != model.StatusCancelled {
 		t.Fatalf("queued dialog not shown: %d", m.mode)
+	}
+	key(m, "enter") // perhaps meant for the list: only the next one confirms
+	if fb.count("ChangeStatus") != 0 || m.mode != modeConfirm {
+		t.Fatal("the first enter confirmed a queued dialog")
 	}
 	key(m, "enter")
 	if c := fb.last("ChangeStatus"); c == nil || c.args[1] != model.StatusCancelled || c.args[2] != false {
@@ -4557,5 +4558,91 @@ func TestLockPassAtStart(t *testing.T) {
 	m, _ := newTest(t, fb)
 	if m.status != fb.lockErr.Error() || !m.statusErr {
 		t.Fatalf("status %q, err %v", m.status, m.statusErr)
+	}
+}
+
+// TestLateConfirm: a dialog that opens after another key was pressed takes
+// two enters, the first may be meant for the list; one that opens as the
+// answer to its key takes one, an enter pressed too early changes nothing.
+func TestLateConfirm(t *testing.T) {
+	for _, tc := range []struct {
+		between string
+		enters  int
+	}{{"", 1}, {"enter", 1}, {"j", 2}} {
+		fb := &fakeBackend{tasks: sampleTasks()}
+		m, _ := newTest(t, fb)
+		selectTask(t, m, "alpha")
+		plan := press(m, "d")
+		if tc.between != "" {
+			key(m, tc.between)
+		}
+		m.Update(plan())
+		for i := 1; i <= tc.enters; i++ {
+			if m.mode != modeConfirm || fb.count("ChangeStatus") != 0 {
+				t.Fatalf("%q: confirmed before enter %d", tc.between, i)
+			}
+			key(m, "enter")
+			if i < tc.enters && !strings.Contains(plainView(m), "press enter again to confirm") {
+				t.Fatalf("%q: no hint:\n%s", tc.between, plainView(m))
+			}
+		}
+		if fb.count("ChangeStatus") != 1 || m.mode != modeNormal {
+			t.Fatalf("%q: not confirmed: mode %v", tc.between, m.mode)
+		}
+	}
+	// A late dialog with a box to tick: the first enter asks for the tick, which
+	// confirms nothing, so ticked it takes one more.
+	fb := &fakeBackend{tasks: sampleTasks(), losses: []app.RepoLoss{{Repo: "api", Uncommitted: 1}}}
+	m, _ := newTest(t, fb)
+	selectTask(t, m, "alpha")
+	plan := press(m, "d")
+	key(m, "j")
+	m.Update(plan())
+	key(m, "enter")
+	if v := plainView(m); !strings.Contains(v, "Tick the box with space") || strings.Contains(v, "press enter again") {
+		t.Fatalf("late, unticked:\n%s", v)
+	}
+	key(m, "space")
+	key(m, "enter")
+	if fb.count("ChangeStatus") != 1 {
+		t.Fatal("late, ticked: not confirmed")
+	}
+}
+
+// TestSessionLinesOrder: the waiting session comes first, then the live
+// and stopped ones, then the last ended ones and how many more ended.
+func TestSessionLinesOrder(t *testing.T) {
+	m, _ := newTest(t, &fakeBackend{tasks: sampleTasks()})
+	var ss []model.Session
+	for i, st := range []model.SessionState{model.StateEnded, model.StateEnded, model.StateStopped, model.StateEnded,
+		model.StateEnded, model.StateEnded, model.StateIdle, model.StateWaiting} {
+		ss = append(ss, model.Session{ID: int64(i + 1), Name: fmt.Sprintf("claude-%d", i+1), State: st})
+	}
+	var got []string
+	for _, l := range m.sessionLines(ss, 80) {
+		got = append(got, strings.Fields(ansi.Strip(l))[1])
+	}
+	if want := []string{"claude-8", "claude-7", "claude-3", "claude-6", "claude-5", "claude-4", "2"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("order %q, want %q", got, want)
+	}
+	if ss[0].Name != "claude-1" {
+		t.Fatal("the task's sessions were reordered")
+	}
+}
+
+// TestFailedFormRetry: a failed create keeps its form for the next n; esc
+// there discards it.
+func TestFailedFormRetry(t *testing.T) {
+	m, _ := newTest(t, &fakeBackend{tasks: sampleTasks()})
+	key(m, "n")
+	typeText(m, "old")
+	m.creating, m.lastForm, m.form, m.mode = true, m.form, nil, modeNormal // submitted
+	m.Update(newTaskMsg{err: errors.New("boom")})
+	for _, want := range []string{"old", ""} {
+		key(m, "n")
+		if got := m.form.inputs[fieldTitle].Value(); got != want {
+			t.Fatalf("n: title %q, want %q", got, want)
+		}
+		key(m, "esc")
 	}
 }

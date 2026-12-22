@@ -152,7 +152,7 @@ func (f fixture) addWorktree(t *testing.T, ctx context.Context, name string) (wt
 		t.Fatal(err)
 	}
 	wt = filepath.Join(f.root, "wt-"+name)
-	if err := AddWorktree(ctx, f.repo, wt, "atl/"+name, base, to(f.origin), testLock); err != nil {
+	if err := AddWorktree(ctx, f.repo, wt, "atl/"+name, base, to(f.origin), testLock, ""); err != nil {
 		t.Fatal(err)
 	}
 	return wt, base
@@ -343,7 +343,7 @@ func TestAddWorktree(t *testing.T) {
 		t.Fatalf("atl/x = %s, want %s", got, base)
 	}
 
-	err = AddWorktree(ctx, f.repo, filepath.Join(f.root, "wt-dup"), "atl/x", base, to(f.origin), testLock)
+	err = AddWorktree(ctx, f.repo, filepath.Join(f.root, "wt-dup"), "atl/x", base, to(f.origin), testLock, "")
 	if err == nil || !strings.Contains(err.Error(), "already exists") {
 		t.Fatalf("duplicate branch err = %v", err)
 	}
@@ -357,7 +357,7 @@ func TestAddBranchWorktree(t *testing.T) {
 		t.Fatal(err)
 	}
 	again := filepath.Join(f.root, "wt-again")
-	if err := AddBranchWorktree(ctx, f.repo, again, "atl/y", to(f.origin), testLock); err != nil {
+	if err := AddBranchWorktree(ctx, f.repo, again, "atl/y", to(f.origin), testLock, ""); err != nil {
 		t.Fatal(err)
 	}
 	if br, err := CurrentBranch(ctx, again); err != nil || br != "atl/y" {
@@ -367,7 +367,7 @@ func TestAddBranchWorktree(t *testing.T) {
 		t.Fatalf("head = %q, %v; want %s", head, err, base)
 	}
 	// A branch checked out in another worktree is refused.
-	if err := AddBranchWorktree(ctx, f.repo, filepath.Join(f.root, "wt-twice"), "atl/y", to(f.origin), testLock); err == nil {
+	if err := AddBranchWorktree(ctx, f.repo, filepath.Join(f.root, "wt-twice"), "atl/y", to(f.origin), testLock, ""); err == nil {
 		t.Fatal("checked out atl/y in a second worktree")
 	}
 }
@@ -405,7 +405,7 @@ func TestWorktreePathWithSpaces(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(wt), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := AddWorktree(ctx, f.repo, wt, "atl/sp", base, to(f.origin), testLock); err != nil {
+	if err := AddWorktree(ctx, f.repo, wt, "atl/sp", base, to(f.origin), testLock, ""); err != nil {
 		t.Fatal(err)
 	}
 	if !IsRepo(t.Context(), wt) {
@@ -430,7 +430,7 @@ func TestWorktreeRelativePath(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Chdir(f.root)
-	if err := AddWorktree(ctx, f.repo, "rel-wt", "atl/rel", base, to(f.origin), testLock); err != nil {
+	if err := AddWorktree(ctx, f.repo, "rel-wt", "atl/rel", base, to(f.origin), testLock, ""); err != nil {
 		t.Fatal(err)
 	}
 	abs := filepath.Join(f.root, "rel-wt")
@@ -628,7 +628,7 @@ func TestDiff(t *testing.T) {
 	writeFile(t, filepath.Join(wt, "README.md"), "hello\nuncommitted-line\n")
 
 	var buf bytes.Buffer
-	if err := Diff(ctx, wt, base, false, &buf); err != nil {
+	if err := Diff(ctx, wt, base, false, &buf, ""); err != nil {
 		t.Fatal(err)
 	}
 	out := buf.String()
@@ -642,14 +642,14 @@ func TestDiff(t *testing.T) {
 	}
 
 	buf.Reset()
-	if err := Diff(ctx, wt, base, true, &buf); err != nil {
+	if err := Diff(ctx, wt, base, true, &buf, ""); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(buf.String(), "\x1b[") {
 		t.Errorf("color diff lacks ANSI escapes")
 	}
 
-	if err := Diff(ctx, wt, "nonexistent-rev", false, &bytes.Buffer{}); err == nil {
+	if err := Diff(ctx, wt, "nonexistent-rev", false, &bytes.Buffer{}, ""); err == nil {
 		t.Error("expected error for bad base")
 	}
 }
@@ -685,7 +685,7 @@ func TestDiffReaderGoesAway(t *testing.T) {
 	commitFile(t, wt, "big.txt", big.String(), "big")
 
 	t.Run("EPIPE writer", func(t *testing.T) {
-		if err := Diff(ctx, wt, base, false, &limitWriter{n: 1000, err: syscall.EPIPE}); err != nil {
+		if err := Diff(ctx, wt, base, false, &limitWriter{n: 1000, err: syscall.EPIPE}, ""); err != nil {
 			t.Fatalf("err = %v", err)
 		}
 	})
@@ -700,14 +700,14 @@ func TestDiffReaderGoesAway(t *testing.T) {
 			io.CopyN(io.Discard, r, 1000)
 			r.Close()
 		}()
-		if err := Diff(ctx, wt, base, false, w); err != nil {
+		if err := Diff(ctx, wt, base, false, w, ""); err != nil {
 			t.Fatalf("err = %v", err)
 		}
 	})
 
 	t.Run("other writer error", func(t *testing.T) {
 		boom := errors.New("boom")
-		err := Diff(ctx, wt, base, false, &limitWriter{n: 1000, err: boom})
+		err := Diff(ctx, wt, base, false, &limitWriter{n: 1000, err: boom}, "")
 		if !errors.Is(err, boom) {
 			t.Fatalf("err = %v, want boom", err)
 		}
@@ -969,7 +969,7 @@ func TestContextCancelled(t *testing.T) {
 	if !errors.As(err, &ge) {
 		t.Fatalf("err %T is not *Error", err)
 	}
-	if err := Diff(ctx, f.repo, "HEAD", false, io.Discard); !errors.Is(err, context.Canceled) {
+	if err := Diff(ctx, f.repo, "HEAD", false, io.Discard, ""); !errors.Is(err, context.Canceled) {
 		t.Fatalf("Diff err = %v, want context.Canceled", err)
 	}
 }
@@ -1334,7 +1334,7 @@ func TestRemoveLockedWorktree(t *testing.T) {
 	}
 	for _, gone := range []bool{false, true} {
 		wt := filepath.Join(f.root, "locked")
-		if err := AddWorktree(ctx, f.repo, wt, "atl/locked", base, to(f.origin), testLock); err != nil {
+		if err := AddWorktree(ctx, f.repo, wt, "atl/locked", base, to(f.origin), testLock, ""); err != nil {
 			t.Fatal(err)
 		}
 		if !gone {

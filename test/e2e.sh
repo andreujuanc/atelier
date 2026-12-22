@@ -2,7 +2,7 @@
 # End-to-end test for atelier: builds atl, creates fake repos and a project in
 # a temp dir, and exercises doctor → new → session → hooks → ro guard → status
 # line → copy relay → crash recovery → resume → open --session → diff → pr →
-# close (done) → notes → close (cancelled) → reopen → close from the task's own session →
+# close (done) → notes → close (cancelled) → reopen → close and repo add from the task's own session →
 # resources (atl res, suspend, free, prune --dry-run, rm) → antigravity against
 # an isolated tmux server (the copy relay is the real `atl gate`, with a second
 # tmux server as the terminal). `claude`, `gh`, `agy` and `docker` are stub
@@ -631,6 +631,51 @@ self_closed() { [[ "$(task_field self-close status)" == done ]]; }
 wait_for "a close run from the task's own tmux session" self_closed
 [[ ! -e "$ATL_TASKS/self-close" ]] || fail "self-close dir still exists: $(cat "$E2E_OUT/self-close.log")"
 expect_eq "worktrees of api after a close from inside" "$(git -C "$ATL_REPOS/api" worktree list --porcelain | grep -c '^worktree ')" "1"
+
+# The same from the TUI, run in a pane of the task's session: it stops with
+# its terminal, once the close has ended.
+step "close from the TUI in the task's own tmux session"
+out="$(atl new "Self tui" --repo api --no-fetch)" || fail "atl new (self tui) failed: $out"
+out="$(atl session self-tui)" || fail "atl session self-tui failed: $out"
+pane="$(tm split-window -d -P -F '#{pane_id}' -t "=atl-self-tui:" "exec env TERM=screen-256color atl")" || fail "split a pane in atl-self-tui"
+tui_shows() { [[ "$(tm capture-pane -p -t "$pane")" == *"$1"* ]]; }
+wait_for "the TUI" tui_shows "all keys"
+tm send-keys -t "$pane" /
+wait_for "the TUI's filter" tui_shows "type to filter"
+tm send-keys -t "$pane" -l self-tui
+tm send-keys -t "$pane" Enter
+wait_for "the TUI's list, filtered" tui_shows "esc clears"
+tm send-keys -t "$pane" d
+wait_for "the TUI's close dialog" tui_shows 'Close "Self tui" as done?'
+tm send-keys -t "$pane" Enter
+tui_closed() { [[ "$(task_field self-tui status)" == done ]]; }
+wait_for "a close run from the TUI in the task's own tmux session" tui_closed
+[[ ! -e "$ATL_TASKS/self-tui" ]] || fail "self-tui dir still exists"
+
+# ---- repo add from a pane of the task's own session ------------------------
+
+# A shell split into the session's window adds a repo: that restarts the
+# session, which hangs up on the shell and atl; atl still adds the repo and
+# resumes the session. The hangup may also hit a git atl runs just then: the
+# add then fails cleanly, the session resumed, and works when run again.
+step "repo add from a pane of the task's own session"
+out="$(atl new "Self add" --repo api --no-fetch)" || fail "atl new (self add) failed: $out"
+out="$(atl session self-add)" || fail "atl session self-add failed: $out"
+self_idle() { [[ "$(sess_field self-add state)" == idle ]]; }
+resumes() { grep -c "task=self-add .*--resume" "$E2E_LOG" || true; }
+self_resumed() { (($(resumes) > before)); }
+self_added() { [[ "$(atl show self-add)" == *$'\n  docs (ro)'* ]]; }
+for _ in 1 2 3; do
+	wait_for "self-add's session idle" self_idle
+	before="$(resumes)"
+	tm split-window -d -t "=atl-self-add:" "atl repo add self-add docs:ro --no-fetch >>'$E2E_OUT/self-add.log' 2>&1; sleep 60" ||
+		fail "split a pane in atl-self-add: $(cat "$E2E_OUT/self-add.log")"
+	wait_for "self-add's session resumed after a repo add from its own pane" self_resumed
+	if self_added; then break; fi
+done
+self_added || fail "docs not added to self-add: $(cat "$E2E_OUT/self-add.log")"
+expect_eq "sessions of self-add" "$(sess_count self-add)" "1"
+out="$(atl status self-add cancelled --yes 2>&1)" || fail "atl status self-add cancelled failed: $out"
 
 # ---- resources -------------------------------------------------------------
 

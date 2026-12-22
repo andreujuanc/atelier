@@ -1,6 +1,8 @@
 # Vets, builds and tests atl on macOS (Apple Silicon), where it also ships
 # (release.yml's atl-darwin-arm64). Not part of ci.yml, which release.yml
 # runs before each release: a failure here does not hold a release up.
+# The job is not named "test": main requires the check of that name, which
+# is ci.yml's, and a wait for a macOS runner would block merges.
 # The tests are those of the packages with code or file-system behaviour
 # of their own on macOS, and install.sh's CryptoKit signature check; none
 # needs Docker or tmux (the runner has neither).
@@ -15,7 +17,7 @@ permissions:
   contents: read
 
 jobs:
-  test:
+  test-macos:
     runs-on: macos-26
     timeout-minutes: 30
     steps:

@@ -764,6 +764,8 @@ type learnExec struct {
 	in     io.Reader
 	out    io.Writer
 	prompt func(err error) string
+	// execing passes a SIGHUP on to cmd (guardedExec sets it).
+	execing *execState
 }
 
 func (c *learnExec) SetStdin(r io.Reader) {
@@ -798,7 +800,7 @@ func (c *learnExec) SetStderr(w io.Writer) {
 
 // Run runs atl learn, then waits for a line on the terminal.
 func (c *learnExec) Run() error {
-	err := c.cmd.Run()
+	err := c.execing.run(c.cmd)
 	if c.out != nil && c.in != nil {
 		name := c.what
 		if name == "" {

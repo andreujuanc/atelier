@@ -38,7 +38,7 @@ func pruneHidden(t *testing.T, repo, wt string) {
 func (f fixture) unlocked(t *testing.T, ctx context.Context, name string) string {
 	t.Helper()
 	wt := filepath.Join(f.root, name, "api")
-	must(t, AddWorktree(ctx, f.repo, wt, "atl/"+name, "origin/main", to(f.origin), testLock))
+	must(t, AddWorktree(ctx, f.repo, wt, "atl/"+name, "origin/main", to(f.origin), testLock, ""))
 	git(t, f.repo, "worktree", "unlock", wt)
 	return wt
 }

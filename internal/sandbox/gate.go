@@ -24,6 +24,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/sys/unix"
 )
@@ -1458,6 +1459,9 @@ func (g *Gate) binds(v any) (kept, moved []any, err error) {
 		if err != nil {
 			return nil, nil, err
 		}
+		if strings.Contains(src, ":") { // the daemon would split it there
+			return nil, nil, fmt.Errorf("mount source %s resolves to %q: a bind cannot name a path with a colon", parts[0], src)
+		}
 		parts[0] = src
 		if ro {
 			parts = append(parts[:2], strings.Join(g.readOnlyBind(src, opts), ","))
@@ -1650,6 +1654,9 @@ func (g *Gate) source(src string) (path string, ro bool, err error) {
 	}
 	if dangling != "" {
 		return "", false, fmt.Errorf("mount source %s: %s is a symlink to nothing, which the Docker daemon could resolve to anything", src, dangling)
+	}
+	if !utf8.ValidString(real) { // JSON would give the daemon another path
+		return "", false, fmt.Errorf("mount source %s resolves to %q, which is not UTF-8", src, real)
 	}
 	if real == g.Root || strings.HasPrefix(real, g.Root+"/") {
 		return real, false, nil

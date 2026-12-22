@@ -79,7 +79,7 @@ verified against agy 1.5.22:
   no `/`, `.` or leading `-`): the file is named from it. The dir itself is resolved, then
   everything below it is opened through `internal/nofollow`: a symlinked transcript or
   conversation dir is refused (a warning), and only a regular file is read. Lines over
-  32 MiB are skipped, as for Claude.
+  32 MiB are skipped and nothing past 4 GiB of a file is read (a warning), as for Claude.
 - **Format.** One JSON step per line: `step_index`, `source` (`USER_EXPLICIT`, `MODEL`,
   `SYSTEM`), `type` (`USER_INPUT`, `PLANNER_RESPONSE`, `GENERIC` for a tool's run,
   `SYSTEM_MESSAGE`, `ERROR_MESSAGE`, ...), `status` (`DONE`, `ERROR`, `CANCELED`),

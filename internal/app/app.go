@@ -195,15 +195,16 @@ func (a *App) now() time.Time {
 
 // prepareTaskDir refreshes generated files in the task dir before a window
 // of harness h is launched. For Claude: .claude/settings.json is always
-// rewritten (keeping the atl path current) and CLAUDE.md is written only if
-// missing. For Antigravity: .agents/hooks.json likewise (gen.WriteAgyHooks),
-// its config dir seeded (seedAgyDir), and AGENTS.md, with CLAUDE.md's
-// contents, only if missing.
-func (a *App) prepareTaskDir(ctx context.Context, t *model.Task, h harness.Harness) error {
+// rewritten (keeping the atl path current, with the hooks claudeVersion
+// has: gen.WriteSettings) and CLAUDE.md is written only if missing. For
+// Antigravity: .agents/hooks.json likewise (gen.WriteAgyHooks), its config
+// dir seeded (seedAgyDir), and AGENTS.md, with CLAUDE.md's contents, only
+// if missing.
+func (a *App) prepareTaskDir(ctx context.Context, t *model.Task, h harness.Harness, claudeVersion string) error {
 	dir := a.Paths.TaskDir(t.Slug)
 	switch h.Name() {
 	case harness.Claude:
-		if err := gen.WriteSettings(dir, a.hookBin()); err != nil {
+		if err := gen.WriteSettings(dir, a.hookBin(), claudeVersion); err != nil {
 			return err
 		}
 	case harness.Antigravity:

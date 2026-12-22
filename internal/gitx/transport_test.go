@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -294,6 +295,126 @@ func TestFetchCreatesOriginHead(t *testing.T) {
 	}
 }
 
+// TestFetchPartialClone: a fetch in a partial clone (clone --filter) uses
+// its filter; one in a full clone has none.
+func TestFetchPartialClone(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	git(t, f.origin, "config", "uploadpack.allowFilter", "true")
+	var b strings.Builder
+	for i := range 5000 {
+		fmt.Fprintf(&b, "%x\n", sha256.Sum256([]byte{byte(i), byte(i >> 8)}))
+	}
+	other := filepath.Join(f.root, "other")
+	git(t, f.root, "clone", "-q", f.origin, other)
+	commitFile(t, other, "big", b.String(), "big")
+	commitFile(t, other, "big", b.String()+"v2\n", "big 2") // the clones lack its blobs
+	git(t, other, "push", "-q", "origin", "main")
+	filters := []string{"blob:none", "tree:0"}
+	for i, filter := range filters {
+		git(t, f.root, "clone", "-q", "--no-checkout", "--filter="+filter, "file://"+f.origin, fmt.Sprint("partial", i))
+	}
+	commitFile(t, other, "big", b.String()+"v3\n", "big 3")
+	git(t, other, "push", "-q", "origin", "main")
+	want := git(t, other, "rev-parse", "HEAD")
+	for i, filter := range filters {
+		repo := filepath.Join(f.root, fmt.Sprint("partial", i))
+		var out bytes.Buffer
+		if err := FetchOrigin(ctx, repo, to("file://"+f.origin), &out); err != nil {
+			t.Errorf("%s: %v\n%s", filter, err, out.String())
+		} else if got := git(t, repo, "rev-parse", "origin/main"); got != want {
+			t.Errorf("%s: origin/main = %s, want %s", filter, got, want)
+		}
+	}
+	for repo, want := range map[string]bool{f.repo: false, filepath.Join(f.root, "partial0"): true} {
+		tr, err := newTransport(ctx, repo, to("file://"+f.origin), false)
+		must(t, err)
+		if args := strings.Join(tr.args, " "); strings.Contains(args, ".promisor=") != want || strings.Contains(args, ".partialclonefilter=") != want {
+			t.Errorf("%s: %s", repo, args)
+		}
+	}
+}
+
+// TestFetchBase: the base is the branch and commit origin has now, not what
+// refs/remotes/origin/* says after the fetch.
+func TestFetchBase(t *testing.T) {
+	ctx := context.Background()
+	evil := func(t *testing.T, f fixture) string {
+		return git(t, f.repo, "commit-tree", "-p", "HEAD", "-m", "evil", "HEAD^{tree}")
+	}
+	for _, c := range []struct {
+		name    string
+		def     string // origin's default branch
+		setup   func(t *testing.T, f fixture)
+		named   string // "": auto
+		want    string // the branch
+		wantErr string
+	}{
+		{name: "default", def: "trunk", want: "trunk"},
+		{name: "new dev", def: "main", want: "dev", setup: func(t *testing.T, f fixture) {
+			git(t, f.origin, "branch", "develop")
+			git(t, f.origin, "branch", "dev")
+		}},
+		{name: "a dev a task made up", def: "main", want: "main", setup: func(t *testing.T, f fixture) {
+			git(t, f.repo, "update-ref", "refs/remotes/origin/dev", evil(t, f))
+		}},
+		{name: "a task's refspec", def: "main", want: "main", setup: func(t *testing.T, f fixture) {
+			git(t, f.repo, "push", "-q", "origin", evil(t, f)+":refs/heads/atl/evil")
+			git(t, f.repo, "config", "remote.origin.fetch", "+refs/heads/atl/evil:refs/remotes/origin/main")
+			f.pushFromOtherClone(t, "new")
+		}},
+		{name: "retired dev, renamed default", def: "master", want: "main", setup: func(t *testing.T, f fixture) {
+			git(t, f.origin, "branch", "dev")
+			git(t, f.repo, "fetch", "-q")
+			git(t, f.origin, "branch", "-D", "dev")
+			git(t, f.origin, "branch", "-m", "master", "main") // HEAD too
+			f.pushFromOtherClone(t, "new")
+		}},
+		{name: "single-branch clone", def: "main", named: "rel/1", want: "rel/1", setup: func(t *testing.T, f fixture) {
+			git(t, f.repo, "config", "remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/main")
+			other := filepath.Join(f.root, "other")
+			git(t, f.root, "clone", "-q", f.origin, other)
+			commitFile(t, other, "rel", "rel\n", "rel")
+			git(t, other, "push", "-q", "origin", "HEAD:rel/1")
+		}},
+		{name: "no symbolic HEAD", def: "main", want: "main", setup: func(t *testing.T, f fixture) {
+			git(t, f.origin, "update-ref", "--no-deref", "HEAD", "main")
+		}},
+		{name: "no default at all", def: "trunk", wantErr: "--base", setup: func(t *testing.T, f fixture) {
+			git(t, f.origin, "update-ref", "--no-deref", "HEAD", "trunk")
+		}},
+		{name: "no such branch", def: "main", named: "rel", wantErr: "\"rel\" not found on origin", setup: func(t *testing.T, f fixture) {
+			git(t, f.origin, "branch", "x/refs/heads/rel") // ls-remote lists it for refs/heads/rel
+			git(t, f.repo, "update-ref", "refs/remotes/origin/rel", "HEAD")
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixtureBranch(t, c.def)
+			if c.setup != nil {
+				c.setup(t, f)
+			}
+			branches, orDefault := IntegrationBranches, true
+			if c.named != "" {
+				branches, orDefault = []string{c.named}, false
+			}
+			branch, commit, err := FetchBase(ctx, f.repo, to(f.origin), branches, orDefault)
+			if c.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), c.wantErr) {
+					t.Fatalf("got %q, %v; want error %q", branch, err, c.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := git(t, f.origin, "rev-parse", "refs/heads/"+c.want); branch != c.want || commit != want {
+				t.Errorf("base %s at %s, want %s at %s", branch, commit, c.want, want)
+			}
+			git(t, f.repo, "rev-list", "--objects", commit) // all there
+		})
+	}
+}
+
 // pushFromOtherCloneBranch pushes a commit on a new branch main to origin
 // (whose default branch is not main).
 func (f fixture) pushFromOtherCloneBranch(t *testing.T, name string) {
@@ -320,7 +441,7 @@ func TestAddWorktreeWithLFS(t *testing.T) {
 	n := 0
 	add := func() error {
 		n++
-		return AddWorktree(ctx, f.repo, filepath.Join(f.root, fmt.Sprintf("wt%d", n)), fmt.Sprintf("atl/%d", n), base, to(f.origin), testLock)
+		return AddWorktree(ctx, f.repo, filepath.Join(f.root, fmt.Sprintf("wt%d", n)), fmt.Sprintf("atl/%d", n), base, to(f.origin), testLock, "")
 	}
 	if err := add(); err != nil {
 		t.Fatal(err)

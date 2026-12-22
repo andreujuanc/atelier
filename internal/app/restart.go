@@ -232,9 +232,14 @@ func (a *App) restartTask(ctx context.Context, t *model.Task, force bool, verb s
 // busyLines is taskActivity for a restart's refusal: not knowing what
 // runs is a line too (only a forced restart goes on).
 func (a *App) busyLines(ctx context.Context, t *model.Task) []string {
-	running, err := a.taskActivity(ctx, t)
+	return activityLines(a.busyActivity(ctx, t))
+}
+
+// busyActivity is busyLines, each line with its session.
+func (a *App) busyActivity(ctx context.Context, t *model.Task) []activity {
+	running, err := a.activity(ctx, t)
 	if err != nil {
-		return []string{"cannot tell what runs in it: " + cleanLine(err.Error())}
+		return []activity{{line: "cannot tell what runs in it: " + cleanLine(err.Error())}}
 	}
 	return running
 }
@@ -285,17 +290,13 @@ func (a *App) AddRepos(ctx context.Context, ref string, repos []RepoArg, o AddOp
 	if len(repos) == 0 {
 		return nil, errors.New("no repo to add")
 	}
-	type want struct {
-		name string
-		mode model.Mode
-	}
-	var wants []want
+	var wants []model.TaskRepo
 	for _, r := range repos {
 		name, mode, err := validRepoArg(r.Name, r.Mode)
 		if err != nil {
 			return nil, err
 		}
-		wants = append(wants, want{name, mode})
+		wants = append(wants, model.TaskRepo{Name: name, Mode: mode})
 	}
 	// A launch under way has read the task's repos: it ends first, and
 	// none starts until the repo is in (see lockLaunches).
@@ -306,37 +307,36 @@ func (a *App) AddRepos(ctx context.Context, ref string, repos []RepoArg, o AddOp
 	defer unlock()
 
 	// Check every repo before restarting anything. addRepoLocked checks
-	// each again (cheap git calls, no fetch): the restart may take a while,
-	// and its checks yield what the add records.
+	// each again (cheap git calls, no fetch): the restart may take a while.
 	res := &AddResult{Task: t}
-	var ok []want
+	var ok []model.TaskRepo
 	seen := map[string]bool{}
 	for _, w := range wants {
 		err := func() error {
-			if seen[w.name] {
+			if seen[w.Name] {
 				return errors.New("given twice")
 			}
-			seen[w.name] = true
-			if err := a.undoKilledAdd(ctx, t, w.name, w.mode); err != nil {
+			seen[w.Name] = true
+			if err := a.undoKilledAdd(ctx, t, w.Name, w.Mode); err != nil {
 				return err
 			}
-			if _, err := a.checkAdd(ctx, t, w.name, w.mode); err != nil {
+			if _, err := a.checkAdd(ctx, t, w.Name, w.Mode); err != nil {
 				return err
 			}
-			if w.mode == model.ModeRW {
-				// The add (addRepoLocked) resolves the base again, and
+			if w.Mode == model.ModeRW {
+				// The add (addRepoLocked) starts from this base, and
 				// warns of a local one.
-				if err := a.taskBase(ctx, &model.TaskRepo{Name: w.name, Mode: w.mode}, t.Base, !o.NoFetch, false); err != nil {
+				if err := a.taskBase(ctx, &w, t.Base, !o.NoFetch, false); err != nil {
 					return err
 				}
-				if err := checkBranchFree(ctx, w.name, a.Paths.RepoPath(w.name), t.Branch); err != nil {
+				if err := checkBranchFree(ctx, w.Name, a.Paths.RepoPath(w.Name), t.Branch); err != nil {
 					return err
 				}
 			}
 			return nil
 		}()
 		if err != nil {
-			res.Failed = append(res.Failed, fmt.Errorf("%s: %w", w.name, err))
+			res.Failed = append(res.Failed, fmt.Errorf("%s: %w", w.Name, err))
 			continue
 		}
 		ok = append(ok, w)
@@ -346,7 +346,7 @@ func (a *App) AddRepos(ctx context.Context, ref string, repos []RepoArg, o AddOp
 	}
 	var args []RepoArg
 	for _, w := range ok {
-		args = append(args, RepoArg{Name: w.name, Mode: w.mode})
+		args = append(args, RepoArg{Name: w.Name, Mode: w.Mode})
 	}
 	need, err := a.addNeedsRestart(ctx, t, args)
 	if err != nil {
@@ -354,13 +354,13 @@ func (a *App) AddRepos(ctx context.Context, ref string, repos []RepoArg, o AddOp
 	}
 	add := func(ctx context.Context) {
 		for _, w := range ok {
-			nt, err := a.addRepoLocked(ctx, t.ID, w.name, w.mode, true) // fetched above
+			nt, err := a.addRepoLocked(ctx, t.ID, w)
 			if err != nil {
-				res.Failed = append(res.Failed, fmt.Errorf("%s: %w", w.name, err))
+				res.Failed = append(res.Failed, fmt.Errorf("%s: %w", w.Name, err))
 				continue
 			}
 			res.Task = nt
-			res.Added = append(res.Added, RepoArg{Name: w.name, Mode: w.mode})
+			res.Added = append(res.Added, RepoArg{Name: w.Name, Mode: w.Mode})
 		}
 	}
 	if !need {
@@ -465,31 +465,58 @@ func (a *App) liveSessions(ctx context.Context, t *model.Task) ([]model.Session,
 // this machine (its background shells are, from its Stop hook); and the
 // background work of a Claude Code too old to report it.
 func (a *App) taskActivity(ctx context.Context, t *model.Task) ([]string, error) {
+	acts, err := a.activity(ctx, t)
+	if err != nil {
+		return nil, err
+	}
+	return activityLines(acts), nil
+}
+
+// activity is a line of taskActivity, with the id of the session it is
+// about (0: none). turn: the line says that session is in the middle of a
+// turn.
+type activity struct {
+	session int64
+	turn    bool
+	line    string
+}
+
+// activityLines is the lines of acts.
+func activityLines(acts []activity) []string {
+	var out []string
+	for _, x := range acts {
+		out = append(out, x.line)
+	}
+	return out
+}
+
+// activity is taskActivity, each line with its session.
+func (a *App) activity(ctx context.Context, t *model.Task) ([]activity, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	live, err := a.liveSessions(ctx, t)
 	if err != nil {
 		return nil, err
 	}
-	var out []string
+	var out []activity
 	names := map[int64]string{}
 	for _, s := range live {
 		name := sessionName(s)
 		names[s.ID] = name
 		switch {
 		case s.State == model.StateRunning:
-			out = append(out, "session "+name+": the agent is working")
+			out = append(out, activity{s.ID, true, "session " + name + ": the agent is working"})
 		case s.State == model.StateWaiting:
-			out = append(out, "session "+name+": the agent waits for a permission answer")
+			out = append(out, activity{s.ID, true, "session " + name + ": the agent waits for a permission answer"})
 		case s.ClaudeSessionID == "":
-			out = append(out, "session "+name+": has not reported its conversation yet, so it could not be resumed")
+			out = append(out, activity{s.ID, false, "session " + name + ": has not reported its conversation yet, so it could not be resumed"})
 		}
 		if s.State == model.StateIdle {
 			for _, b := range strings.Split(s.Background, "\n") {
 				if b == "" {
 					continue
 				}
-				out = append(out, "session "+name+" works in the background: "+firstChars(cleanLine(b), 80))
+				out = append(out, activity{s.ID, false, "session " + name + " works in the background: " + firstChars(cleanLine(b), 80)})
 			}
 		}
 	}
@@ -511,7 +538,7 @@ func (a *App) taskActivity(ctx context.Context, t *model.Task) ([]string, error)
 	if a.Sandbox != nil {
 		for _, s := range live {
 			if !roots[s.ID] {
-				out = append(out, "session "+names[s.ID]+": its agent is not found in the container, so what it runs cannot be told")
+				out = append(out, activity{s.ID, false, "session " + names[s.ID] + ": its agent is not found in the container, so what it runs cannot be told"})
 			}
 		}
 	}
@@ -519,11 +546,11 @@ func (a *App) taskActivity(ctx context.Context, t *model.Task) ([]string, error)
 		cmd := firstChars(cleanLine(p.Command), 80)
 		switch name, ok := names[p.Session]; {
 		case ok:
-			out = append(out, "session "+name+" runs "+cmd)
+			out = append(out, activity{p.Session, false, "session " + name + " runs " + cmd})
 		case p.Session != 0:
-			out = append(out, fmt.Sprintf("session %d (closed) left %s", p.Session, cmd))
+			out = append(out, activity{p.Session, false, fmt.Sprintf("session %d (closed) left %s", p.Session, cmd)})
 		default:
-			out = append(out, fmt.Sprintf("process %d: %s", p.PID, cmd))
+			out = append(out, activity{0, false, fmt.Sprintf("process %d: %s", p.PID, cmd)})
 		}
 	}
 	return out, nil

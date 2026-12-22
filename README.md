@@ -403,8 +403,9 @@ To give resources back without changing a task's status:
 `atl resume` (`r`) brings either back: the same container after a suspend, a new one from the
 image after a free. **Prune** (`atl res prune`, `P`) removes what finished tasks (closed, or in
 the backlog with no live session) still have on Docker, as their status change would have,
-then the workspace's images no container uses. Nothing is forced but what a status change
-forces; each asks first. The panel of a task shows a Resources line from the last scan.
+then the images the workspace's tasks pulled or built that no container uses (one a task only
+ran stays). Nothing is forced but what a status change forces; each asks first. The panel of a
+task shows a Resources line from the last scan.
 
 Monitor (`M`): every task collapsed to its totals, `enter` expands one; `s` suspend, `f` free
 disk, `o` start/stop a container a task created, `x` remove (asks), `P` prune (asks), `l` logs,
@@ -652,7 +653,8 @@ pages, image and macOS workflows) is released automatically by
    (`.github/base-key.sh`, comments aside): while the stage does not change, releases reuse
    the image already pushed for its key, so users neither pull a new base nor rebuild their
    task image. What the stage downloads (Debian packages, Node.js) is refreshed only by a
-   change to the stage. The job fails unless the image can be pulled without credentials.
+   change to the stage. The job fails unless the image can be pulled without credentials, and
+   unless a reused image has the attestation of `release.yml` on `main`.
 3. `release` (the only job with the signing key; it runs no third-party action): builds static
    `atl-linux-amd64` and `atl-linux-arm64`, and `atl-darwin-arm64` for Macs (whose task
    containers run `atl-linux-arm64`), with the version and that image's digest built in
@@ -671,6 +673,15 @@ and BuildKit images they start by digest: update them deliberately.
 on GitHub, your profile → **Packages** → `atelier-base` → **Package settings** → **Change
 visibility** → **Public**. (Check that it is linked to this repository there, so the workflow
 keeps write access.)
+
+**If `base-image` stops at "Reuse the base of the same key"**, the image tagged `key-<key>` was not
+attested by `release.yml` on `main`. A run that died between pushing and attesting it leaves such an
+image, but so does anything else that can push packages (a workflow on any branch can). Look in the
+package's versions at who pushed it and when, delete that version, then re-run the workflow: it
+builds the image again.
+
+**Protect `main`** (Settings → Rules): the checks here trust what runs on `main`, and a workflow on
+another branch with `contents: write` could otherwise push to it.
 
 ### The release key
 

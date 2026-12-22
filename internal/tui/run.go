@@ -43,13 +43,21 @@ func Run(a *app.App) error { return RunContext(context.Background(), a) }
 func RunContext(parent context.Context, a *app.App) error {
 	// A child on the terminal (D, l, attach) gets the SIGINT of its ctrl+c,
 	// and so does atl: the TUI must not stop then (signalGuard).
+	// SIGHUP is its terminal closing, which a restart does to the TUI run in a
+	// pane of the task's own tmux session: it stops the TUI like SIGTERM, but
+	// the operations get forceGrace to end before they are cancelled.
 	sigs := make(chan os.Signal, 4)
-	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM)
+	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer signal.Stop(sigs)
 	ctx, cancelRun, execing := signalGuard(parent, sigs)
 	defer cancelRun()
-	opsCtx, cancelOps := context.WithCancel(ctx)
+	opsCtx, cancelOps := context.WithCancel(context.WithoutCancel(ctx))
 	defer cancelOps()
+	context.AfterFunc(ctx, func() {
+		if execing.hup.Err() == nil {
+			cancelOps()
+		}
+	})
 	tr := &tracker{}
 	// The picker asks for the harness of every new session when several
 	// are ready, the default preselected (App.AskHarness).
@@ -127,6 +135,9 @@ func RunContext(parent context.Context, a *app.App) error {
 	_, err = p.Run()
 	stop()
 	force := m.Forced() || errors.Is(err, tea.ErrInterrupted) || errors.Is(err, tea.ErrProgramKilled)
+	if execing.hup.Err() != nil {
+		tr.wait(forceGrace)
+	}
 	if shutdown(ctx, cancelOps, tr, force, forceGrace) {
 		a.Out = old
 	}
@@ -308,6 +319,20 @@ func (t *tracker) begin() bool {
 }
 
 func (t *tracker) end() { t.wg.Done() }
+
+// wait closes t and waits for its calls, up to limit.
+func (t *tracker) wait(limit time.Duration) {
+	t.close()
+	done := make(chan struct{})
+	go func() {
+		t.wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(limit):
+	}
+}
 
 // stopped reports whether the tracker was closed.
 func (t *tracker) stopped() bool {
@@ -597,6 +622,29 @@ type execState struct {
 	parent context.Context
 	cancel context.CancelFunc
 	now    func() time.Time
+	hup    context.Context // cancelled (hangup) by a SIGHUP; nil: not watched
+	hangup context.CancelFunc
+}
+
+// stop stops the TUI for signal s.
+func (e *execState) stop(s os.Signal) {
+	if s == syscall.SIGHUP && e.hangup != nil {
+		e.hangup()
+	}
+	e.cancel()
+}
+
+// run is c.Run(), a SIGHUP passed on to c: where atl leads the terminal's
+// session only atl gets it, and the TUI would wait for a child that never
+// reads the terminal (docker logs --follow) for ever.
+func (e *execState) run(c *exec.Cmd) error {
+	if err := c.Start(); err != nil {
+		return err
+	}
+	if e != nil && e.hup != nil {
+		defer context.AfterFunc(e.hup, func() { _ = c.Process.Signal(syscall.SIGHUP) })()
+	}
+	return c.Wait()
 }
 
 // start marks a child on the terminal (before the terminal is released).
@@ -610,7 +658,7 @@ func (e *execState) start() {
 }
 
 // end marks the child gone (once the terminal is back). The signals
-// already waiting are its own (a SIGTERM still stops the TUI), as is the
+// already waiting are its own (a SIGTERM or SIGHUP still stops the TUI), as is the
 // parent's cancellation if it happened; those read within execQuiet from
 // now too.
 func (e *execState) end() {
@@ -622,8 +670,8 @@ func (e *execState) end() {
 	for drained := false; !drained; {
 		select {
 		case s := <-e.sigs:
-			if s == syscall.SIGTERM {
-				e.cancel()
+			if s != os.Interrupt {
+				e.stop(s)
 			}
 		default:
 			drained = true
@@ -645,12 +693,13 @@ func (e *execState) fromChild(at time.Time) bool {
 }
 
 // signalGuard returns the context the TUI runs in, cancelled when parent
-// is or on a SIGINT or SIGTERM read from sigs, except for a child's ctrl+c
-// (execState), and the execState that tells it the children. Outside a
-// child, nothing changes: in the TUI ctrl+c is a key, not a signal.
+// is or on a SIGINT, SIGTERM or SIGHUP read from sigs, except for a child's
+// ctrl+c (execState), and the execState that tells it the children. Outside
+// a child, nothing changes: in the TUI ctrl+c is a key, not a signal.
 func signalGuard(parent context.Context, sigs <-chan os.Signal) (context.Context, context.CancelFunc, *execState) {
 	ctx, cancel := context.WithCancel(context.WithoutCancel(parent))
 	e := &execState{sigs: sigs, parent: parent, cancel: cancel, now: time.Now}
+	e.hup, e.hangup = context.WithCancel(context.Background())
 	go func() {
 		done := parent.Done()
 		for {
@@ -658,8 +707,8 @@ func signalGuard(parent context.Context, sigs <-chan os.Signal) (context.Context
 			case <-ctx.Done():
 				return
 			case s := <-sigs:
-				if s == syscall.SIGTERM || !e.fromChild(e.now()) {
-					cancel()
+				if s != os.Interrupt || !e.fromChild(e.now()) {
+					e.stop(s)
 					return
 				}
 			case <-done:
@@ -681,6 +730,13 @@ func signalGuard(parent context.Context, sigs <-chan os.Signal) (context.Context
 // guardedExec is tea.Exec(c, fn) with the child marked in execing
 // (signalGuard) for all the time the terminal is handed over (execGuard).
 func guardedExec(execing *execState, c tea.ExecCommand, fn tea.ExecCallback) tea.Cmd {
+	switch x := c.(type) {
+	case cmdExec:
+		x.execing = execing
+		c = x
+	case *learnExec:
+		x.execing = execing
+	}
 	start, done := execGuard(execing, fn)
 	execCmd := tea.Exec(c, done)
 	return func() tea.Msg {
@@ -705,7 +761,12 @@ func execGuard(execing *execState, fn tea.ExecCallback) (start func(), done tea.
 
 // cmdExec is an *exec.Cmd as a tea.ExecCommand (as tea.ExecProcess wraps
 // it): the terminal's streams for those the command does not set.
-type cmdExec struct{ *exec.Cmd }
+type cmdExec struct {
+	*exec.Cmd
+	execing *execState
+}
+
+func (c cmdExec) Run() error { return c.execing.run(c.Cmd) }
 
 func (c cmdExec) SetStdin(r io.Reader) {
 	if c.Stdin == nil {

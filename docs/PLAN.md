@@ -198,7 +198,7 @@ func (s *Store) MarkStoppedIfLaunch(ctx, id, target, launchSeq, at) (bool, error
 func (s *Store) ClaimStopped(ctx, id int64, at time.Time) (bool, error)      // stopped → idle, clears tmux_target (Resume claim) = ClaimFrom(stopped)
 func (s *Store) ClaimFrom(ctx, id int64, from SessionState, at time.Time) (bool, error) // from ∈ {stopped, ended}: CAS on the state the caller saw → idle, clears target, launch_seq+1 (OpenSession claim)
 func (s *Store) SetSessionLaunch(ctx, id int64, tmuxTarget, name string) error // only those two columns
-func (s *Store) SetClaudeSession(ctx, id int64, cid string, at time.Time) error   // claude id + state idle (hook SessionStart)
+func (s *Store) SetClaudeSession(ctx, id int64, cid string, at time.Time) error   // claude id + state idle (hook SessionStart); both clear cid from the task's other sessions that are over
 func (s *Store) SetClaudeSessionID(ctx, id int64, cid string, at time.Time) error // claude id only (SessionStart source=compact)
 func (s *Store) SetStateIf(ctx, id int64, from, to model.SessionState, at time.Time) (bool, error)
 func (s *Store) TouchSession(ctx, id int64, at time.Time) error
@@ -254,7 +254,7 @@ apart; a bare `<sessions.id>` from an older atl counts only on the workspace's o
 ```go
 type RepoInfo struct { Name string; Mode model.Mode; Path string } // Path = worktree (rw) or canonical (ro)
 func WriteClaudeMD(taskDir string, t model.Task, repos []RepoInfo) error // <taskDir>/CLAUDE.md
-func WriteSettings(taskDir, atlBin string) error                        // <taskDir>/.claude/settings.json
+func WriteSettings(taskDir, atlBin, claudeVersion string) error         // <taskDir>/.claude/settings.json
 func StatusLineCommand(atlBin string) string                           // "<atl quoted> statusline"
 ```
 
@@ -271,6 +271,8 @@ settings.json (atlBin quoted for shell):
   "UserPromptSubmit": [{"hooks":[{"type":"command","command":"<atl> hook UserPromptSubmit"}]}],
   "Notification":     [{"hooks":[{"type":"command","command":"<atl> hook Notification"}]}],
   "Stop":             [{"hooks":[{"type":"command","command":"<atl> hook Stop"}]}],
+  "StopFailure":      [{"hooks":[{"type":"command","command":"<atl> hook StopFailure"}]}],
+  "Interrupt":        [{"hooks":[{"type":"command","command":"<atl> hook Interrupt"}]}], // claudeVersion known to be >= 2.1.335 only
   "SessionEnd":       [{"hooks":[{"type":"command","command":"<atl> hook SessionEnd"}]}],
   "PreToolUse":  [{"matcher":"Edit|Write|MultiEdit|NotebookEdit","hooks":[{"type":"command","command":"<atl> hook PreToolUse"}]}],
   "PostToolUse": [{"hooks":[{"type":"command","command":"<atl> hook PostToolUse"}]}],
@@ -319,16 +321,16 @@ State machine:
 
 | event | effect |
 |---|---|
-| SessionStart | attach/create row, set `claude_session_id` (overwrite: `/clear` and resume may change it), state=idle |
+| SessionStart | attach/create row, set `claude_session_id` (overwrite: `/clear` and resume may change it; another session of the task that is over loses that id, so it is not resumed twice), state=idle |
 | UserPromptSubmit | running |
 | Notification | waiting **only for permission prompts**: `notification_type == "permission_prompt"`, or (type empty) message contains "permission" (case-insensitive). Idle notifications (`idle_prompt`, "waiting for your input") and others leave state unchanged (still bump `last_event_at`) |
 | PermissionRequest | records a prompt open for the asking agent (`agent_id`, "" for the main agent; table `session_prompts`) and sets waiting; prints nothing, so the prompt shows as usual |
 | PostToolUse, PostToolUseFailure | the agent's prompt, if any, is answered; running **only if** current state is waiting and no agent has a prompt open (subagents run in parallel: another agent's tool leaves waiting). A waiting set by a Notification alone (no prompt recorded) clears on any tool |
-| Stop | idle |
+| Stop, StopFailure (the turn ended on an API error), Interrupt (the user ended it) | idle |
 | SessionEnd | ended |
 | PreToolUse | ro guard only; no state change |
 
-UserPromptSubmit, Stop, SessionEnd and a SessionStart other than compact also forget the session's open prompts (one
+UserPromptSubmit, Stop, StopFailure, Interrupt, SessionEnd and a SessionStart other than compact also forget the session's open prompts (one
 denied with no later tool call of its agent).
 
 Only SessionStart makes a stopped or ended session live again. Every other event changes the state only of a
@@ -464,8 +466,7 @@ instructions file (`CLAUDE.md`, `AGENTS.md`) is written only if missing.
 
 NewTask flow: validate title (collapse whitespace; non-empty; ≤ model.MaxTitleLen runes, same cap as rename); load project (if given) and merge repos (`--repo` overrides mode of a project repo or adds
 one); ≥1 repo required; every repo must be `gitx.IsRepo(Paths.RepoPath(name))`; slug = `Slugify(title)`, else `-2`, `-3` ... until free
-(also must not exist on disk); port = `NextPortOffset`; mkdir task dir; for each rw repo: `gitx.Fetch` (skipped with
-`--no-fetch`), `base_branch` from the task's base ("" auto = gitx.IntegrationBranch: origin/dev → develop → default; ":default" = DefaultBranch; else explicit branch), `base_commit = RevParse("refs/remotes/origin/"+base_branch)`,
+(also must not exist on disk); port = `NextPortOffset`; mkdir task dir; for each rw repo: `gitx.FetchBase`: `base_branch` from the task's base ("" auto = origin's dev → develop → default; ":default" = its default; else explicit branch) and `base_commit`, both as the pinned origin has them (with `--no-fetch`: from `refs/remotes/origin/*`),
 `AddWorktree(repo, wt, "atl/<slug>", base_commit)` → on any failure roll back created worktrees + dir; write CLAUDE.md + settings.json; `CreateTask`
 (status active, or backlog with `--backlog`). Worktrees are created even for backlog tasks.
 

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -73,7 +74,10 @@ func (c *cli) tokenCmd() *cobra.Command {
 func (c *cli) login(cmd *cobra.Command, ap *app.App, agent string, paste bool) error {
 	var err error
 	in := cmd.InOrStdin()
-	ask := func(prompt string) (string, error) { return readSecret(in, c.stderr, prompt) }
+	// ask reads a token until ctx is done: the one of the branch that asks.
+	ask := func(ctx context.Context) func(string) (string, error) {
+		return func(prompt string) (string, error) { return readSecret(ctx, in, c.stderr, prompt) }
+	}
 	name := harness.Claude
 	if paste {
 		if agent != "" {
@@ -85,7 +89,7 @@ func (c *cli) login(cmd *cobra.Command, ap *app.App, agent string, paste bool) e
 				return errors.New("--paste stores a Claude Code token; Antigravity logs in with atl harness login antigravity")
 			}
 		}
-		err = ap.PasteToken(ask, "Paste the token from `claude setup-token` (it is not shown) and press Enter: ")
+		err = ap.PasteToken(ask(cmd.Context()), "Paste the token from `claude setup-token` (it is not shown) and press Enter: ")
 	} else {
 		// The terminal closing (SIGHUP) cancels the login like ctrl-c:
 		// the tmux session and its container are removed, and so is
@@ -129,7 +133,7 @@ func (c *cli) login(cmd *cobra.Command, ap *app.App, agent string, paste bool) e
 			return nil
 		}
 		var auto bool
-		auto, err = ap.SetupToken(ctx, c.runOnTerminal, ask)
+		auto, err = ap.SetupToken(ctx, c.runOnTerminal, ask(ctx))
 		if err == nil && auto {
 			fmt.Fprintln(c.stdout, "Read the token from claude setup-token's screen.")
 		}
@@ -143,15 +147,20 @@ func (c *cli) login(cmd *cobra.Command, ap *app.App, agent string, paste bool) e
 }
 
 // readSecret prints prompt to w and reads one line from in: from a terminal
-// without echo, else as it comes (at most 64 KiB).
-func readSecret(in io.Reader, w io.Writer, prompt string) (string, error) {
+// without echo, else as it comes (at most 64 KiB). It gives up when ctx is
+// done (untilDone), the terminal's echo back on.
+func readSecret(ctx context.Context, in io.Reader, w io.Writer, prompt string) (string, error) {
 	fmt.Fprint(w, prompt)
 	if f, ok := in.(*os.File); ok && isTerminal(f) {
-		b, err := term.ReadPassword(f.Fd())
+		old, stateErr := term.GetState(f.Fd())
+		b, err := untilDone(ctx, func() ([]byte, error) { return term.ReadPassword(f.Fd()) })
+		if ctx.Err() != nil && stateErr == nil {
+			_ = term.Restore(f.Fd(), old)
+		}
 		fmt.Fprintln(w)
 		return string(b), err
 	}
-	line, err := bufio.NewReader(io.LimitReader(in, 64<<10)).ReadString('\n')
+	line, err := readLine(ctx, bufio.NewReader(io.LimitReader(in, 64<<10)))
 	fmt.Fprintln(w)
 	if err != nil && !(errors.Is(err, io.EOF) && line != "") {
 		if errors.Is(err, io.EOF) {

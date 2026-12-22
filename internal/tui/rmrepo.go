@@ -28,6 +28,7 @@ type rmReq struct {
 	add   []app.RepoArg // to add (or upgrade) before removing; done once added is set
 	repos []app.RepoArg // to remove, with their mode in the task
 	plan  *app.RemovePlan
+	keys  int  // Model.keys as it was asked
 	force bool // confirmed with what work it deletes (RemoveOpts.Force)
 	// added, removed and restarted: what this enter did so far.
 	added, removed []app.RepoArg
@@ -81,7 +82,7 @@ func (m *Model) applyPicker(t *app.TaskView, p *picker) tea.Cmd {
 	if len(rm) == 0 {
 		return m.addRun(t.Task.ID, slug, add, false, nil)
 	}
-	return m.planRemove(rmReq{id: t.Task.ID, slug: slug, add: add, repos: rm})
+	return m.planRemove(rmReq{keys: m.keys, id: t.Task.ID, slug: slug, add: add, repos: rm})
 }
 
 // planRemove plans q's removal in the background, its adds counted as
@@ -122,7 +123,7 @@ func (m *Model) rmPlanned(msg rmPlanMsg) tea.Cmd {
 	}
 	q.plan = msg.plan
 	if q.plan.Confirm() {
-		m.showConfirm(&confirmState{id: q.id, slug: q.slug, rm: &q})
+		m.showConfirm(&confirmState{id: q.id, slug: q.slug, rm: &q}, q.keys)
 		return nil
 	}
 	return m.rmStart(q)

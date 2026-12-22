@@ -163,7 +163,7 @@ func (c *cli) learningsCmd() *cobra.Command {
 			if isTerminal(in) {
 				fmt.Fprintln(c.stderr, "atl: reading the new text from stdin; end with ctrl-d")
 			}
-			data, err := io.ReadAll(io.LimitReader(in, 8*learn.MaxLearningText+1))
+			data, err := untilDone(cmd.Context(), func() ([]byte, error) { return io.ReadAll(io.LimitReader(in, 8*learn.MaxLearningText+1)) })
 			if err != nil {
 				return fmt.Errorf("read stdin: %w", err)
 			}

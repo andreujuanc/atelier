@@ -38,7 +38,8 @@ type TaskExtract struct {
 // openTranscript does, with Claude Code's input history (history.jsonl
 // in the same Claude dir) for prompts with pasted content; an Antigravity
 // session's, from every agy conversation it has had (collectAgy). A file
-// that cannot be opened or read is a warning, not an error.
+// that cannot be opened or read (to its end: readBounded) is a warning,
+// not an error.
 func (a *App) LearnExtracts(ctx context.Context, ref string) ([]TaskExtract, error) {
 	var tasks []model.Task
 	if ref != "" {
@@ -134,7 +135,7 @@ func (a *App) taskExtract(ctx context.Context, t *model.Task, sessions []model.S
 			warn("input history: %v", err)
 			continue
 		}
-		err = learn.ReadHistory(f, claudeIDs, pastes)
+		err = learn.ReadHistory(readBounded(ctx, f), claudeIDs, pastes)
 		f.Close()
 		if err != nil {
 			warn("input history: %v", err)
@@ -147,13 +148,13 @@ func (a *App) taskExtract(ctx context.Context, t *model.Task, sessions []model.S
 			warn("session %d: transcript: %v", tf.session, err)
 			continue
 		}
-		err = c.Parse(f, tf.session)
+		err = c.Parse(readBounded(ctx, f), tf.session)
 		f.Close()
 		if err != nil {
 			warn("session %d: transcript %s: %v", tf.session, tf.path, err)
 		}
 	}
-	a.collectAgy(t, agySessions, paths, c, warn)
+	a.collectAgy(ctx, t, agySessions, paths, c, warn)
 	blame, err := a.Store.NotesBlame(ctx, t.ID)
 	if err != nil {
 		return te, err
@@ -179,7 +180,7 @@ type agyConversation struct {
 // sandbox off keep theirs), opened as openAgyTranscript does, with agy's
 // input history in the same dir. A conversation whose transcript cannot be
 // opened or read is a warning.
-func (a *App) collectAgy(t *model.Task, sessions []model.Session, paths map[int64][]string, c *learn.Collector, warn func(string, ...any)) {
+func (a *App) collectAgy(ctx context.Context, t *model.Task, sessions []model.Session, paths map[int64][]string, c *learn.Collector, warn func(string, ...any)) {
 	var convs []agyConversation
 	seen := map[string]bool{}
 	ids := map[string]bool{}
@@ -216,7 +217,7 @@ func (a *App) collectAgy(t *model.Task, sessions []model.Session, paths map[int6
 			warn("agy input history: %v", err)
 			continue
 		}
-		err = learn.ReadAgyHistory(f, ids, a.Paths.TaskDir(t.Slug), h)
+		err = learn.ReadAgyHistory(readBounded(ctx, f), ids, a.Paths.TaskDir(t.Slug), h)
 		f.Close()
 		if err != nil {
 			warn("agy input history: %v", err)
@@ -228,7 +229,7 @@ func (a *App) collectAgy(t *model.Task, sessions []model.Session, paths map[int6
 			warn("session %d: conversation %s: %v", cv.session, cv.id, err)
 			continue
 		}
-		err = c.ParseAgy(f, cv.session, cv.id, hists[cv.root])
+		err = c.ParseAgy(readBounded(ctx, f), cv.session, cv.id, hists[cv.root])
 		f.Close()
 		if err != nil {
 			warn("session %d: conversation %s: %v", cv.session, cv.id, err)

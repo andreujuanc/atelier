@@ -36,8 +36,8 @@ func (a *App) AvailableRepos(ctx context.Context) ([]string, error) {
 }
 
 // taskLockWait is how long lockTask waits for another operation on the
-// same task (atl repo add or rm, a status change, a CLAUDE.md rewrite) to finish, and
-// lockLaunches for the task's launches.
+// same task (its creation, atl repo add or rm, a status change, a CLAUDE.md
+// rewrite) to finish, and lockLaunches for the task's launches.
 const taskLockWait = 30 * time.Second
 
 // lockTask takes an exclusive flock on <StateDir>/locks/task-<id>.lock,
@@ -55,10 +55,11 @@ func (a *App) lockTask(ctx context.Context, id int64) (func(), error) {
 // launches under way, up to taskLockWait (or until ctx ends), and keeps new
 // ones out until the returned func releases it. The launch lock
 // (<StateDir>/locks/task-<id>.launch.lock) is apart from the task's lock
-// (lockTask): each launch holds it shared (lockLaunch); closing the task
-// and adding repos to it hold it exclusive (after lockTask). So no session
-// is launched into a task being closed or with repos it would not see,
-// and a slow launch (a docker run, an image pull) holds up only those.
+// (lockTask): each launch holds it shared (lockLaunch); creating the task,
+// closing it and adding repos to it hold it exclusive (after lockTask). So
+// no session is launched into a task half made, being closed or with repos
+// it would not see, and a slow launch (a docker run, an image pull) holds
+// up only those.
 func (a *App) lockLaunches(ctx context.Context, id int64) (func(), error) {
 	return a.launchLock(ctx, id, syscall.LOCK_EX)
 }
@@ -74,11 +75,16 @@ func (a *App) lockTaskLaunches(ctx context.Context, ref string) (*model.Task, fu
 	if err != nil {
 		return nil, nil, err
 	}
-	unlockTask, err := a.lockTask(ctx, t.ID)
+	return a.lockTaskLaunchesID(ctx, t.ID)
+}
+
+// lockTaskLaunchesID is lockTaskLaunches for the task with id.
+func (a *App) lockTaskLaunchesID(ctx context.Context, id int64) (*model.Task, func(), error) {
+	unlockTask, err := a.lockTask(ctx, id)
 	if err != nil {
 		return nil, nil, err
 	}
-	unlockLaunches, err := a.lockLaunches(ctx, t.ID)
+	unlockLaunches, err := a.lockLaunches(ctx, id)
 	if err != nil {
 		unlockTask()
 		return nil, nil, err
@@ -87,7 +93,8 @@ func (a *App) lockTaskLaunches(ctx context.Context, ref string) (*model.Task, fu
 		unlockLaunches()
 		unlockTask()
 	}
-	if t, err = a.Store.GetTask(ctx, t.ID); err != nil {
+	t, err := a.Store.GetTask(ctx, id)
+	if err != nil {
 		unlock()
 		return nil, nil, err
 	}
@@ -123,7 +130,7 @@ func (a *App) launchLock(ctx context.Context, id int64, how int) (func(), error)
 	if err != nil {
 		return nil, err
 	}
-	return lockFile(ctx, path, how, taskLockWait, "the task is being closed, or a session is being started in it")
+	return lockFile(ctx, path, how, taskLockWait, "the task is being created or closed, or a session is being started in it")
 }
 
 // lockPath is the path of lock file name in <StateDir>/locks, made if missing.
@@ -172,13 +179,11 @@ func lockFile(ctx context.Context, path string, how int, wait time.Duration, bus
 	}
 }
 
-// addRepoLocked adds repo name to the open task with id, its caller
+// addRepoLocked adds repo tr to the open task with id, its caller
 // (AddRepos) holding the task's lock and its launch lock (lockTask,
-// lockLaunches), with name and mode checked (validRepoArg). For rw it
-// fetches origin (unless noFetch) and creates a worktree on the task's
-// branch at the base branch chosen by the task's Base (see taskBase: a
-// repo with no origin starts from a local branch); ro needs nothing on
-// disk. The repo is then recorded (a failed insert, e.g. because the task
+// lockLaunches), with its name and mode checked (validRepoArg) and, for
+// rw, its base set (taskBase). For rw it creates a worktree on the task's
+// branch at that base; ro needs nothing on disk. The repo is then recorded (a failed insert, e.g. because the task
 // was closed meanwhile, undoes the worktree and, if this call created it,
 // the branch) and CLAUDE.md is regenerated. It returns the updated task.
 //
@@ -191,7 +196,8 @@ func lockFile(ctx context.Context, path string, how int, wait time.Duration, bus
 // (killed) add of it left (undoKilledAdd) and before anything else
 // changes: AddRepos restarts them first, so this only keeps a repo from
 // being added under them should that ever fail to hold.
-func (a *App) addRepoLocked(ctx context.Context, id int64, name string, mode model.Mode, noFetch bool) (*model.Task, error) {
+func (a *App) addRepoLocked(ctx context.Context, id int64, tr model.TaskRepo) (*model.Task, error) {
+	name, mode := tr.Name, tr.Mode
 	// Re-read under the lock: another add may have just finished.
 	t, err := a.Store.GetTask(ctx, id)
 	if err != nil {
@@ -215,12 +221,11 @@ func (a *App) addRepoLocked(ctx context.Context, id int64, name string, mode mod
 		return nil, fmt.Errorf("task %s has running sessions that would not see repo %s: %w", t.Slug, name, errRestartNeeded)
 	}
 	repo := a.Paths.RepoPath(name)
-	tr := model.TaskRepo{Name: name, Mode: mode}
 	wt := a.Paths.WorktreePath(t.Slug, name)
 	createdBranch := false
 	if mode == model.ModeRW {
-		if err := a.taskBase(ctx, &tr, t.Base, !noFetch, true); err != nil {
-			return nil, err
+		if tr.BaseLocal {
+			a.warnLocalBase(ctx, tr)
 		}
 		if err := checkBranchFree(ctx, name, repo, t.Branch); err != nil {
 			return nil, err
@@ -233,9 +238,6 @@ func (a *App) addRepoLocked(ctx context.Context, id int64, name string, mode mod
 		}
 		if createdBranch, err = a.addTaskWorktree(ctx, t, name, wt, tr.BaseCommit, false); err != nil {
 			return nil, fmt.Errorf("repo %s: %w", name, err)
-		}
-		if afterWorktreeAdd != nil {
-			afterWorktreeAdd(wt)
 		}
 	}
 	record := a.Store.AddTaskRepo
@@ -283,8 +285,8 @@ func (a *App) addRepoLocked(ctx context.Context, id int64, name string, mode mod
 	return t, nil
 }
 
-// afterWorktreeAdd, if set (tests only), runs in addRepoLocked between the
-// worktree's creation and the repo's insert.
+// afterWorktreeAdd, if set (tests only), runs in addTaskWorktree once the
+// worktree is made: in addRepoLocked, before the repo's insert.
 var afterWorktreeAdd func(wt string)
 
 // addTaskWorktree adds worktree wt of rw repo name of task t on the task
@@ -308,6 +310,9 @@ func (a *App) addTaskWorktree(ctx context.Context, t *model.Task, name, wt, star
 		err = a.addWorktree(ctx, name, repo, wt, branch, start, worktreeLock(t))
 	}
 	if err == nil {
+		if afterWorktreeAdd != nil {
+			afterWorktreeAdd(wt)
+		}
 		return !branchExisted, nil
 	}
 	if !strings.Contains(err.Error(), "already exists") {

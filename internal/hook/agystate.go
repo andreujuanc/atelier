@@ -46,7 +46,7 @@ import (
 func (d db) agyTransition(ctx context.Context, event string, in Input, env func(string) string, now time.Time) (int64, error) {
 	if !claudeIDOK(in.SessionID) {
 		logError(d.p, io.Discard, event, in.SessionID,
-			fmt.Errorf("conversation id ignored: %q has a control character or starts with \"-\"", in.SessionID))
+			fmt.Errorf("conversation id ignored: it has a control character, starts with \"-\" or is over %d bytes", maxID))
 		in.SessionID = ""
 	}
 	sess, err := d.envSession(ctx, env)

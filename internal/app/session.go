@@ -155,27 +155,11 @@ func (a *App) launch(ctx context.Context, t *model.Task, s *model.Session, dir, 
 	if err != nil {
 		return "", err
 	}
-	if err := a.prepareTaskDir(ctx, t, h); err != nil {
-		return "", fmt.Errorf("prepare task dir: %w", err)
-	}
 	// Its settings as atelier.toml has them now: an edit (atl harness
 	// config) applies to the next launch, a resume included.
 	settings, err := a.HarnessSettings(h.Name())
 	if err != nil {
 		return "", err
-	}
-	env := a.launchEnv(ctx, t, s, settings.Env)
-	ro := a.roPaths(t)
-	if h.Name() == harness.Antigravity {
-		// agy runs its commands in the first of its workspace dirs in
-		// sorted order: the ro repos go by their links in the task dir
-		// (syncROLinks), which sort after it.
-		ro = a.agyROPaths(t)
-	}
-	argv := h.Argv(settings, ro, resumeID)
-	if h.Name() == harness.Antigravity {
-		// agy reports no end of its own: the window does once it exits 0.
-		argv = agyEndArgv(a.hookBin(), argv)
 	}
 	if a.Sandbox != nil && selected == nil {
 		// A resume: without a Docker daemon, that is what to say first.
@@ -190,25 +174,45 @@ func (a *App) launch(ctx context.Context, t *model.Task, s *model.Session, dir, 
 			return "", fmt.Errorf("sandbox: %w", err)
 		}
 	}
-	if a.Sandbox != nil {
-		// The window runs a docker client attached to the agent in the task's
-		// container. Should the window die first, what it started there is
-		// ended when that is noticed (Recover, resumeClaimed).
-		// It names the container by the ID ensureContainer checked to be atl's
-		// own: the token goes there.
-		var container string
-		var img *launchImage
-		if selected != nil {
-			container, img = selected.container, selected.image
-		} else {
-			img = a.newLaunchImage(t)
-			if container, err = a.ensureContainer(ctx, t, img); err != nil {
-				return "", fmt.Errorf("sandbox: %w", err)
-			}
-			if err := a.checkHarnessAvailable(ctx, t, h, container, img); err != nil {
-				return "", err
-			}
+	// The window runs a docker client attached to the agent in the task's
+	// container. Should the window die first, what it started there is
+	// ended when that is noticed (Recover, resumeClaimed).
+	// It names the container by the ID ensureContainer checked to be atl's
+	// own: the token goes there.
+	var container, version string
+	var img *launchImage
+	switch {
+	case selected != nil:
+		container, img, version = selected.container, selected.image, selected.claudeVersion
+	case a.Sandbox != nil:
+		img = a.newLaunchImage(t)
+		if container, err = a.ensureContainer(ctx, t, img); err != nil {
+			return "", fmt.Errorf("sandbox: %w", err)
 		}
+		if version, err = a.checkHarnessAvailable(ctx, t, h, container, img); err != nil {
+			return "", err
+		}
+	default:
+		_, version, _ = a.availableHarnesses(ctx, t, "") // no error with the sandbox off
+	}
+	// After the container: the hooks depend on the Claude Code in it.
+	if err := a.prepareTaskDir(ctx, t, h, version); err != nil {
+		return "", fmt.Errorf("prepare task dir: %w", err)
+	}
+	env := a.launchEnv(ctx, t, s, settings.Env)
+	ro := a.roPaths(t)
+	if h.Name() == harness.Antigravity {
+		// agy runs its commands in the first of its workspace dirs in
+		// sorted order: the ro repos go by their links in the task dir
+		// (syncROLinks), which sort after it.
+		ro = a.agyROPaths(t)
+	}
+	argv := h.Argv(settings, ro, resumeID)
+	if h.Name() == harness.Antigravity {
+		// agy reports no end of its own: the window does once it exits 0.
+		argv = agyEndArgv(a.hookBin(), argv)
+	}
+	if a.Sandbox != nil {
 		if h.Name() == harness.Antigravity {
 			if err := a.agyMountMissing(ctx, t, container, img); err != nil {
 				return "", err
@@ -475,7 +479,7 @@ func (a *App) Open(ctx context.Context, ref, harnessName string) (*exec.Cmd, err
 	for _, s := range sessions {
 		if s.State == model.StateStopped && s.ClaudeSessionID != "" {
 			if _, err := a.resumeStopped(ctx, t); err != nil {
-				fmt.Fprintf(a.out(ctx), "warning: %v\n", err)
+				a.warnf(ctx, "%v", err)
 			}
 			break
 		}

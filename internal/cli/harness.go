@@ -90,7 +90,7 @@ func (c *cli) printHarnessReport(ap *app.App, r app.HarnessReport) {
 	}
 	tw := tabwriter.NewWriter(c.stdout, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, "HARNESS\tSTATUS\tVERSION\tLOGIN\tDEFAULT")
-	dash := func(s string) string { return textutil.OrDash(sanitize(s)) }
+	dash := func(s string) string { return textutil.OrDash(textutil.Sanitize(s)) }
 	for _, h := range r.Harnesses {
 		def := ""
 		if h.Default {
@@ -105,7 +105,7 @@ func (c *cli) printHarnessReport(ap *app.App, r app.HarnessReport) {
 	tw.Flush()
 	for _, h := range r.Harnesses {
 		if h.Warning != "" {
-			fmt.Fprintf(c.stdout, "warning: %s: %s\n", h.Name, sanitize(h.Warning))
+			fmt.Fprintf(c.stdout, "warning: %s: %s\n", h.Name, textutil.Sanitize(h.Warning))
 		}
 	}
 	if r.Default == "" {
@@ -117,7 +117,7 @@ func (c *cli) printHarnessReport(ap *app.App, r app.HarnessReport) {
 		fmt.Fprintf(c.stdout, "tasks still on an older image: %s (%s restart --stale)\n", strings.Join(r.Stale, ", "), atl)
 	}
 	if r.Err != "" {
-		fmt.Fprintf(c.stdout, "error: %s\n", sanitize(r.Err))
+		fmt.Fprintf(c.stdout, "error: %s\n", textutil.Sanitize(r.Err))
 	}
 }
 
@@ -421,7 +421,7 @@ func (c *cli) rebuild(ctx context.Context, ap *app.App, build func(context.Conte
 func (c *cli) offerRestart(ctx context.Context, ap *app.App, in *bufio.Reader, ask bool) error {
 	stale, err := ap.StaleTasks(ctx)
 	if err != nil {
-		fmt.Fprintf(c.stderr, "atl: warning: %v\n", err)
+		fmt.Fprintf(c.stderr, "atl: warning: %s\n", textutil.Sanitize(err.Error()))
 	}
 	if len(stale) == 0 {
 		return nil

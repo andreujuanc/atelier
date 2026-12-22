@@ -616,6 +616,67 @@ func TestReleaseBusy(t *testing.T) {
 	}
 }
 
+// TestReleaseBusyChanged: what a session runs that was in the middle of a
+// turn at the plan is no change; anything else busy since then is.
+func TestReleaseBusyChanged(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		planned    model.SessionState // the first session's at the plan; it works at the release
+		otherWorks bool               // the second session, idle at the plan, works at the release
+		ps         string             // more processes at the release
+		want       string             // the refusal's reason; "": it goes on
+	}{
+		{"another command of the turn", model.StateRunning, false, "", ""},
+		{"after a permission answer", model.StateWaiting, false, "", ""},
+		{"idle at the plan", model.StateIdle, false, "", "session NAME: the agent is working; session NAME runs go test ./..."},
+		{"a new shell", model.StateRunning, false, "99\t0\t\tbash\n", "process 99: bash"},
+		{"another session works", model.StateRunning, true, "", "session OTHER: the agent is working"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, fd := sandboxEnv(t)
+			ctx := context.Background()
+			task := e.task(t, "busy", model.StatusActive, true)
+			s, other := e.reportedSession(t, "busy", "cid-1"), e.reportedSession(t, "busy", "cid-2")
+			state := func(id int64, st model.SessionState) {
+				t.Helper()
+				if err := e.app.Store.SetSessionState(ctx, id, st, e.app.now()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			state(s.ID, tc.planned)
+			state(other.ID, model.StateIdle)
+			agents := fmt.Sprintf("1\t0\t\t/sbin/docker-init -- sleep infinity\n7\t1\t\tsleep infinity\n8\t0\t%d\tclaude --resume x\n9\t0\t%d\tclaude --resume y\n", s.ID, other.ID)
+			fd.ps = agents
+			p, err := e.app.PlanRelease(ctx, task, ReleaseRuntime, ReleaseOpts{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			state(s.ID, model.StateRunning)
+			if tc.otherWorks {
+				state(other.ID, model.StateRunning)
+			}
+			fd.ps = agents + fmt.Sprintf("20\t8\t%[1]d\t/bin/bash -c source snap.sh && eval 'go test ./...'\n21\t20\t%[1]d\tgo test ./...\n", s.ID) + tc.ps
+			err = e.app.Release(ctx, p)
+			if tc.want == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := e.session(t, s.ID); got.State != model.StateStopped {
+					t.Errorf("session %s", got.State)
+				}
+				return
+			}
+			want := strings.NewReplacer("NAME", sessionName(*e.session(t, s.ID)), "OTHER", sessionName(*e.session(t, other.ID))).Replace(tc.want)
+			if want = "task busy changed since the plan (" + want + "): nothing was done; run it again"; err == nil || err.Error() != want {
+				t.Errorf("Release = %v, want %q", err, want)
+			}
+			if got := e.session(t, s.ID); got.State != model.StateRunning || len(fd.find("stop")) != 0 {
+				t.Errorf("a refused release: session %s, docker stop %q", got.State, fd.find("stop"))
+			}
+		})
+	}
+}
+
 // TestReleaseLevelRefusals: levels 1 and 2 refuse a closed task, by
 // PlanRelease and by Release; the volumes option is level 2's only; the
 // assistant is refused. Nothing changes.

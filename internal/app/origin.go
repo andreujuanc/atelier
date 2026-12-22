@@ -220,16 +220,26 @@ func (a *App) pinOrigins(ctx context.Context, t *model.Task) error {
 	return nil
 }
 
-// fetchOrigin is atl's own fetch of repo name's canonical clone at dir
-// before it branches from it: the pinned, guarded fetch of `atl fetch`,
-// with the sandbox on or off (a task may have written the clone's config
+// fetchBase is atl's own fetch of repo name's canonical clone at dir
+// before it branches from it, and the branch and commit to start from under
+// the task base choice base, as the pinned origin has them now
+// (gitx.FetchBase; BaseAuto, BaseDefault and a named branch as in
+// resolveBase): the pinned, guarded fetch of `atl fetch`, with the
+// sandbox on or off (a task may have written the clone's config
 // either way, and the plan is for the sandbox to be the only mode).
-func (a *App) fetchOrigin(ctx context.Context, name, dir string) error {
+func (a *App) fetchBase(ctx context.Context, name, dir, base string) (branch, commit string, err error) {
 	o, err := a.remoteOrigin(ctx, name, dir, "fetch", a.out(ctx))
 	if err == nil {
-		err = gitx.FetchOrigin(ctx, dir, o, nil)
+		switch base {
+		case model.BaseAuto:
+			branch, commit, err = gitx.FetchBase(ctx, dir, o, gitx.IntegrationBranches, true)
+		case model.BaseDefault:
+			branch, commit, err = gitx.FetchBase(ctx, dir, o, nil, true)
+		default:
+			branch, commit, err = gitx.FetchBase(ctx, dir, o, []string{base}, false)
+		}
 	}
-	return a.noteRefusal(ctx, name, "git fetch", err)
+	return branch, commit, a.noteRefusal(ctx, name, "git fetch", err)
 }
 
 // addWorktree is gitx.AddWorktree for repo name (canonical clone at repo),
@@ -237,7 +247,7 @@ func (a *App) fetchOrigin(ctx context.Context, name, dir string) error {
 func (a *App) addWorktree(ctx context.Context, name, repo, wt, branch, start, lock string) error {
 	o, _, err := a.pinOrigin(ctx, name, repo, true)
 	if err == nil {
-		err = gitx.AddWorktree(ctx, repo, wt, branch, start, o, lock)
+		err = gitx.AddWorktree(ctx, repo, wt, branch, start, o, lock, a.Paths.RunRoot())
 	}
 	return a.noteRefusal(ctx, name, "git worktree add", err)
 }
@@ -247,7 +257,7 @@ func (a *App) addWorktree(ctx context.Context, name, repo, wt, branch, start, lo
 func (a *App) addBranchWorktree(ctx context.Context, name, repo, wt, branch, lock string) error {
 	o, _, err := a.pinOrigin(ctx, name, repo, true)
 	if err == nil {
-		err = gitx.AddBranchWorktree(ctx, repo, wt, branch, o, lock)
+		err = gitx.AddBranchWorktree(ctx, repo, wt, branch, o, lock, a.Paths.RunRoot())
 	}
 	return a.noteRefusal(ctx, name, "git worktree add", err)
 }
@@ -279,8 +289,8 @@ func (a *App) noteRefusal(ctx context.Context, repo, what string, err error) err
 // none). Such a repo's tasks branch from its local branches (see
 // resolveLocalBase). A repo pinned with an origin is never originless,
 // whatever its config says now: its origin was taken away after atl pinned
-// it (by a task, perhaps), and atl keeps going by origin there (and fails
-// where origin's refs are needed). One pinned as having none whose config
+// it (by a task, perhaps), and atl keeps going by the pin there (and fails
+// where the clone's refs of origin are needed: resolveBase). One pinned as having none whose config
 // has an origin now is an error (originAppearedError), as are a damaged pin
 // and git's errors; each error names the repo.
 func (a *App) originless(ctx context.Context, name, dir string) (bool, error) {

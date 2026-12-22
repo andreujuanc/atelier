@@ -134,9 +134,46 @@ func checkAtelierHooks(t *testing.T, sf settingsFile, atlBin string) {
 	}
 }
 
+// allEvents is a Claude Code version that has every event of hookEvents.
+const allEvents = "2.1.335"
+
+// TestWriteSettingsClaudeVersion: Interrupt is installed only for a Claude
+// Code known to have it (an older one stops at a settings warning), and
+// atelier's entry goes, the user's kept, when it no longer is; StopFailure
+// always is.
+func TestWriteSettingsClaudeVersion(t *testing.T) {
+	const bin = "/bin/atl"
+	dir := t.TempDir()
+	for _, c := range []struct {
+		version string
+		want    int
+	}{{"", 0}, {"2.1.335", 1}, {"2.1.334", 0}, {"2.2.0", 1}, {"", 0}, {"10.0.0", 1}, {"latest", 0}} {
+		if err := WriteSettings(dir, bin, c.version); err != nil {
+			t.Fatal(err)
+		}
+		sf, _, text := readSettings(t, dir)
+		if _, ok := sf.Hooks["Interrupt"]; ok != (c.want > 0) || atelierCount(sf, "Interrupt", HookCommand(bin, "Interrupt")) != c.want {
+			t.Errorf("version %q: want %d Interrupt entries:\n%s", c.version, c.want, text)
+		}
+		if atelierCount(sf, "StopFailure", HookCommand(bin, "StopFailure")) != 1 {
+			t.Errorf("version %q: no StopFailure:\n%s", c.version, text)
+		}
+	}
+	own := `{"hooks":{"Interrupt":[{"hooks":[{"type":"command","command":"mine"},{"type":"command","command":"atl hook Interrupt"}]}]}}`
+	if err := os.WriteFile(filepath.Join(dir, ".claude", "settings.json"), []byte(own), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteSettings(dir, bin, ""); err != nil {
+		t.Fatal(err)
+	}
+	if sf, _, text := readSettings(t, dir); atelierCount(sf, "Interrupt", "mine") != 1 || strings.Contains(text, "hook Interrupt") {
+		t.Errorf("the user's Interrupt hook not kept alone:\n%s", text)
+	}
+}
+
 func TestWriteSettingsFresh(t *testing.T) {
 	dir := t.TempDir()
-	if err := WriteSettings(dir, "/usr/local/bin/atl"); err != nil {
+	if err := WriteSettings(dir, "/usr/local/bin/atl", allEvents); err != nil {
 		t.Fatal(err)
 	}
 	sf, raw, text := readSettings(t, dir)
@@ -193,7 +230,7 @@ func TestWriteSettingsMerge(t *testing.T) {
 	}
 	const bin = "/opt/atl/bin/atl"
 	for i := 0; i < 3; i++ { // idempotent
-		if err := WriteSettings(dir, bin); err != nil {
+		if err := WriteSettings(dir, bin, allEvents); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -235,7 +272,7 @@ func TestWriteSettingsInvalidJSON(t *testing.T) {
 		if err := os.WriteFile(path, []byte(bad), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if err := WriteSettings(dir, "/bin/atl"); err != nil {
+		if err := WriteSettings(dir, "/bin/atl", allEvents); err != nil {
 			t.Fatalf("%s: %v", bad, err)
 		}
 		sf, _, _ := readSettings(t, dir)
@@ -261,7 +298,7 @@ func TestWriteSettingsNullHooks(t *testing.T) {
 		if err := os.WriteFile(path, []byte(settings), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if err := WriteSettings(dir, "/bin/atl"); err != nil {
+		if err := WriteSettings(dir, "/bin/atl", allEvents); err != nil {
 			t.Fatal(err)
 		}
 		sf, raw, text := readSettings(t, dir)
@@ -282,7 +319,7 @@ func TestWriteSettingsQuotedBin(t *testing.T) {
 	dir := t.TempDir()
 	bin := "/home/my user/it's bin/atl"
 	for i := 0; i < 2; i++ {
-		if err := WriteSettings(dir, bin); err != nil {
+		if err := WriteSettings(dir, bin, allEvents); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -296,7 +333,7 @@ func TestWriteSettingsQuotedBin(t *testing.T) {
 		t.Errorf("statusLine = %#v, want the quoted binary:\n%s", raw["statusLine"], text)
 	}
 	// Switching binaries replaces the entries rather than adding new ones.
-	if err := WriteSettings(dir, "/usr/bin/atl"); err != nil {
+	if err := WriteSettings(dir, "/usr/bin/atl", allEvents); err != nil {
 		t.Fatal(err)
 	}
 	sf, _, text = readSettings(t, dir)
@@ -340,10 +377,10 @@ func TestIsAtelierCommand(t *testing.T) {
 
 func TestWriteSettingsRenamedBinary(t *testing.T) {
 	dir := t.TempDir()
-	if err := WriteSettings(dir, "/home/u/go/bin/atl-dev"); err != nil {
+	if err := WriteSettings(dir, "/home/u/go/bin/atl-dev", allEvents); err != nil {
 		t.Fatal(err)
 	}
-	if err := WriteSettings(dir, "/usr/local/bin/atl"); err != nil {
+	if err := WriteSettings(dir, "/usr/local/bin/atl", allEvents); err != nil {
 		t.Fatal(err)
 	}
 	sf, _, text := readSettings(t, dir)
@@ -399,7 +436,7 @@ func TestWriteSettingsStatusLine(t *testing.T) {
 			}
 		}
 		for i := 0; i < 2; i++ { // idempotent
-			if err := WriteSettings(dir, bin); err != nil {
+			if err := WriteSettings(dir, bin, allEvents); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -495,7 +532,7 @@ func TestWriteSettingsGlobalStatusLine(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if err := WriteSettings(dir, bin); err != nil {
+		if err := WriteSettings(dir, bin, allEvents); err != nil {
 			t.Fatal(err)
 		}
 		return readSettings(t, dir)

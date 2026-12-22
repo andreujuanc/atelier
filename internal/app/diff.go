@@ -54,7 +54,7 @@ func (a *App) Diff(ctx context.Context, ref string, w io.Writer, color bool) err
 			errs = append(errs, fmt.Errorf("repo %s: %w", r.Name, err))
 			continue
 		}
-		if err := gitx.Diff(ctx, wt, r.BaseCommit, color, w); err != nil {
+		if err := gitx.Diff(ctx, wt, r.BaseCommit, color, w, a.Paths.RunRoot()); err != nil {
 			errs = append(errs, fmt.Errorf("repo %s: %w", r.Name, a.noteRefusal(ctx, r.Name, "git diff", err)))
 			continue
 		}

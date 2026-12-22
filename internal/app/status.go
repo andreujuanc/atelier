@@ -105,7 +105,9 @@ func count(n int, noun string) string {
 // uncommitted; one that git cannot check (gitx.CheckWorktree:
 // not a directory, no .git, its registration lost,
 // another repo's) is an error that names the repo and its path, and says
-// how to go on (atl repair, or deleting it by hand). Nothing is removed.
+// how to go on (atl repair, or deleting it by hand). If the clone is gone
+// (cloneGone), a worktree gone too loses nothing, and one still there is an
+// error. Nothing is removed.
 func (a *App) repoLoss(ctx context.Context, t *model.Task, r model.TaskRepo) (RepoLoss, error) {
 	l := RepoLoss{Repo: r.Name}
 	clone := a.Paths.RepoPath(r.Name)
@@ -115,6 +117,11 @@ func (a *App) repoLoss(ctx context.Context, t *model.Task, r model.TaskRepo) (Re
 	}
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
+		if a.cloneGone(r.Name) {
+			return l, nil
+		}
+	case err != nil && a.cloneGone(r.Name):
+		return l, fmt.Errorf("repo %s: its clone %s is gone, so its worktree %s cannot be checked: put the clone back, or move what you need out of the worktree and delete it, then try again", r.Name, clone, wt)
 	case err != nil:
 		return l, fmt.Errorf("repo %s: its worktree %s cannot be checked: %w; if git lost its registration, %s repair %s registers it again; else move what you need out of it and delete it, then try again", r.Name, wt, err, a.AtlCommand(), t.Slug)
 	default:
@@ -135,6 +142,17 @@ func (a *App) repoLoss(ctx context.Context, t *model.Task, r model.TaskRepo) (Re
 	}
 	l.Unpushed += n
 	return l, nil
+}
+
+// cloneGone reports whether nothing is at the path of repo name's clone,
+// while the repos dir is there (one that is not, say not mounted, tells
+// nothing about the clone).
+func (a *App) cloneGone(name string) bool {
+	if _, err := os.Lstat(a.Paths.RepoPath(name)); !errors.Is(err, fs.ErrNotExist) {
+		return false
+	}
+	fi, err := os.Stat(a.Paths.Repos)
+	return err == nil && fi.IsDir()
 }
 
 // branchTip returns the commit of local branch branch in clone, "" if it
@@ -496,7 +514,8 @@ func emptyLeftover(wt string) bool {
 
 // deleteWorktree deletes the worktree of rw repo name of task t, with what
 // is in it, and the task branch in the repo's clone. What is gone already
-// is skipped; an emptyLeftover is removed first, as gone.
+// is skipped, the clone included (cloneGone); an emptyLeftover is removed
+// first, as gone.
 func (a *App) deleteWorktree(ctx context.Context, t *model.Task, name string) error {
 	clone, wt := a.Paths.RepoPath(name), a.Paths.WorktreePath(t.Slug, name)
 	// rmdir: only an empty directory goes, and no symlink is followed.
@@ -504,6 +523,10 @@ func (a *App) deleteWorktree(ctx context.Context, t *model.Task, name string) er
 		if err := unix.Rmdir(wt); err != nil {
 			return fmt.Errorf("repo %s: %w", name, err)
 		}
+	}
+	if _, err := os.Lstat(wt); errors.Is(err, fs.ErrNotExist) && a.cloneGone(name) {
+		a.progress(ctx, t, "repo "+name+": its clone "+clone+" is gone: no branch deleted")
+		return nil
 	}
 	if err := gitx.RemoveWorktree(ctx, clone, wt, true); err != nil {
 		return fmt.Errorf("repo %s: %w%s", name, err, notOursHint(err))

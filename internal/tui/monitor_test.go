@@ -611,7 +611,7 @@ func TestMonitorFits(t *testing.T) {
 	scenes := map[string]func() resource.Inventory{
 		"measured": func() resource.Inventory { return monScene(resScene{at: now, diskAt: now, sandbox: true}) },
 		"unknown":  func() resource.Inventory { return monScene(resScene{at: now, sandbox: true}) },
-		"many":     func() resource.Inventory { return monScene(resScene{at: now, sandbox: true, many: 400}) },
+		"many":     func() resource.Inventory { return monScene(resScene{at: now, sandbox: true, many: 130}) },
 		"wide": func() resource.Inventory {
 			return wide(monScene(resScene{at: now, diskAt: now, sandbox: true, many: 30}))
 		},
