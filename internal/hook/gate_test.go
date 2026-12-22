@@ -584,6 +584,12 @@ func TestLogErrorOneLine(t *testing.T) {
 			t.Errorf("hook log = %q; has %q", log, c)
 		}
 	}
+	// Each field is cut.
+	huge := strings.Repeat("x", 1<<20)
+	logError(f.p, &bytes.Buffer{}, huge, huge, errors.New(huge))
+	if n := len(readLog(t, f.p)) - len(log); n > 4*maxLogField {
+		t.Errorf("huge fields logged in %d bytes", n)
+	}
 }
 
 // TestGuardLogEscaped: a tool name from the task, which the ro guard puts in
@@ -659,6 +665,7 @@ func TestGateTranscriptPath(t *testing.T) {
 		{"relative", "projects/k/e.jsonl", false},
 		{"dot-dot after a symlink, out of it as written", dotdot, false},
 		{"own, not clean", project + "/./f.jsonl", false},
+		{"own, too long", filepath.Join(project, strings.Repeat("a/", maxTranscript/2), "g.jsonl"), false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			s := f.session(t, model.StateIdle, "")
@@ -671,7 +678,11 @@ func TestGateTranscriptPath(t *testing.T) {
 			if want := map[bool]string{true: c.path, false: ""}[c.ok]; got.TranscriptPath != want {
 				t.Errorf("transcript path recorded %q, want %q", got.TranscriptPath, want)
 			}
-			if logged := strings.Contains(readLog(t, f.p), "transcript path ignored: "+strconv.Quote(c.path)); logged == c.ok {
+			why := strconv.Quote(c.path)
+			if len(c.path) > maxTranscript {
+				why = "longer than" // not the path itself
+			}
+			if logged := strings.Contains(readLog(t, f.p), "transcript path ignored: "+why); logged == c.ok {
 				t.Errorf("logged = %v:\n%s", logged, readLog(t, f.p))
 			}
 		})
@@ -679,9 +690,9 @@ func TestGateTranscriptPath(t *testing.T) {
 }
 
 // TestGateClaudeID: a Claude session id that cannot be one (control
-// characters, or a leading "-": resuming runs `claude --resume <id>`,
-// where it would be an option) is not recorded; the event still counts,
-// and the id is logged as ignored.
+// characters, a leading "-": resuming runs `claude --resume <id>`, where
+// it would be an option; or far too long) is not recorded; the event still
+// counts, and the id is logged as ignored.
 func TestGateClaudeID(t *testing.T) {
 	f := setup(t)
 	sock := gated(t, f)
@@ -698,7 +709,7 @@ func TestGateClaudeID(t *testing.T) {
 		}
 		return got
 	}
-	for _, cid := range []string{"--dangerously-skip-permissions", "-x", "a\x1b]0;pwned\x07b", "a\nb", "a\u009bb"} {
+	for _, cid := range []string{"--dangerously-skip-permissions", "-x", "a\x1b]0;pwned\x07b", "a\nb", "a\u009bb", strings.Repeat("a", maxID+1)} {
 		t.Run(strconv.Quote(cid), func(t *testing.T) {
 			if got := start(cid); got.ClaudeSessionID != "old" {
 				t.Errorf("claude id recorded: %q", got.ClaudeSessionID)

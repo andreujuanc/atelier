@@ -388,7 +388,7 @@ of it starts (which inherits the window's `ATL_SESSION`). So:
   row is mid-turn or its last Stop reported background work.) Otherwise it is the window's agy
   in another conversation of the user's (`/clear`, a conversation resumed inside agy): the row
   takes the id, with protections like those of Claude's `clear`/`resume`: an id with a control
-  character or a leading `-` is not recorded, another task's id is refused, and another row
+  character, a leading `-` or over 256 bytes is not recorded, another task's id is refused, and another row
   of the task's id is moved from it if that row is over (stopped, ended) and refused while it
   is live, so two rows never share an id.
 

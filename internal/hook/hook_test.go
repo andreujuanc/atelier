@@ -390,6 +390,36 @@ func TestPermissionPromptsPerAgent(t *testing.T) {
 	want("a prompt from before the user's prompt", model.StateRunning)
 }
 
+// TestPermissionPromptLongAgentID: an agent id of any size is kept short,
+// and its prompt is still answered by that agent only.
+func TestPermissionPromptLongAgentID(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	s := f.session(t, model.StateRunning, "cid")
+	env := envOf(map[string]string{"ATL_SESSION": itoa(s.ID), "ATL_TASK": "fix"})
+	long := strings.Repeat("a", 1<<20)
+	for _, step := range []struct {
+		event, agent string
+		want         model.SessionState
+	}{
+		{EventPermissionRequest, long, model.StateWaiting},
+		{EventPostToolUse, "", model.StateWaiting},
+		{EventPostToolUse, long, model.StateRunning},
+		{EventPermissionRequest, long, model.StateWaiting},
+	} {
+		if _, _, err := Handle(ctx, step.event, Input{SessionID: "cid", AgentID: step.agent}, env, f.st, f.p, now); err != nil {
+			t.Fatal(err)
+		}
+		if g := f.get(t, s.ID).State; g != step.want {
+			t.Fatalf("%s: state = %s, want %s", step.event, g, step.want)
+		}
+	}
+	// The open prompt is recorded under the cut id.
+	if ok, err := f.st.ClosePrompt(ctx, s.ID, -1, long[:maxID], now); err != nil || !ok {
+		t.Errorf("no prompt under the first %d bytes of the id: %v, %v", maxID, ok, err)
+	}
+}
+
 func itoa(i int64) string { b, _ := json.Marshal(i); return string(b) }
 
 func countSessions(t *testing.T, f *fixture) int {
