@@ -394,7 +394,8 @@ RFC 3339:
 
 `total` is always the whole workspace, also with `<task>`. `cpu_percent` and `mem_bytes` of
 `total` and of a `summary` are `null` when a running container they add up has no stats
-sample. A use names its task by slug and `task_id`, any task of the workspace.
+sample or Docker cannot be reached. A use names its task by slug and `task_id`, any task of the
+workspace.
 
 `prune --json` and `free --json`: `{"dry_run": bool, "removed": [object], "kept": [{"object":
 object, "reason": "…"}], "skipped": [{"task": "…", "reason": "…"}], "failed": [{"task": "…",
