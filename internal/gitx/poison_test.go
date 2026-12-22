@@ -273,6 +273,7 @@ var refuses = map[string]string{
 	"Diff":               "filter.evil",
 	"PushBranch":         "url." + "DECOY",
 	"FetchOrigin":        "url." + "DECOY",
+	"FetchBase":          "url." + "DECOY",
 	"RemoteBranchExists": "url." + "DECOY",
 }
 
@@ -385,6 +386,10 @@ var gitxCalls = []struct {
 			return errors.New("fetch looked at a bundle URI: " + out.String())
 		}
 		return err
+	}},
+	{"FetchBase", func(ctx context.Context, p *poisoned) error {
+		_, commit, err := FetchBase(ctx, p.repo, p.origin, IntegrationBranches, true)
+		return strErr(commit, err)
 	}},
 	{"PushBranch", func(ctx context.Context, p *poisoned) error {
 		return PushBranch(ctx, p.wt, p.origin, "atl/task", false, io.Discard)

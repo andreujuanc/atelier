@@ -466,8 +466,7 @@ instructions file (`CLAUDE.md`, `AGENTS.md`) is written only if missing.
 
 NewTask flow: validate title (collapse whitespace; non-empty; ≤ model.MaxTitleLen runes, same cap as rename); load project (if given) and merge repos (`--repo` overrides mode of a project repo or adds
 one); ≥1 repo required; every repo must be `gitx.IsRepo(Paths.RepoPath(name))`; slug = `Slugify(title)`, else `-2`, `-3` ... until free
-(also must not exist on disk); port = `NextPortOffset`; mkdir task dir; for each rw repo: `gitx.Fetch` (skipped with
-`--no-fetch`), `base_branch` from the task's base ("" auto = gitx.IntegrationBranch: origin/dev → develop → default; ":default" = DefaultBranch; else explicit branch), `base_commit = RevParse("refs/remotes/origin/"+base_branch)`,
+(also must not exist on disk); port = `NextPortOffset`; mkdir task dir; for each rw repo: `gitx.FetchBase`: `base_branch` from the task's base ("" auto = origin's dev → develop → default; ":default" = its default; else explicit branch) and `base_commit`, both as the pinned origin has them (with `--no-fetch`: from `refs/remotes/origin/*`),
 `AddWorktree(repo, wt, "atl/<slug>", base_commit)` → on any failure roll back created worktrees + dir; write CLAUDE.md + settings.json; `CreateTask`
 (status active, or backlog with `--backlog`). Worktrees are created even for backlog tasks.
 

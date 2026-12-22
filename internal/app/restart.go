@@ -285,17 +285,13 @@ func (a *App) AddRepos(ctx context.Context, ref string, repos []RepoArg, o AddOp
 	if len(repos) == 0 {
 		return nil, errors.New("no repo to add")
 	}
-	type want struct {
-		name string
-		mode model.Mode
-	}
-	var wants []want
+	var wants []model.TaskRepo
 	for _, r := range repos {
 		name, mode, err := validRepoArg(r.Name, r.Mode)
 		if err != nil {
 			return nil, err
 		}
-		wants = append(wants, want{name, mode})
+		wants = append(wants, model.TaskRepo{Name: name, Mode: mode})
 	}
 	// A launch under way has read the task's repos: it ends first, and
 	// none starts until the repo is in (see lockLaunches).
@@ -306,37 +302,36 @@ func (a *App) AddRepos(ctx context.Context, ref string, repos []RepoArg, o AddOp
 	defer unlock()
 
 	// Check every repo before restarting anything. addRepoLocked checks
-	// each again (cheap git calls, no fetch): the restart may take a while,
-	// and its checks yield what the add records.
+	// each again (cheap git calls, no fetch): the restart may take a while.
 	res := &AddResult{Task: t}
-	var ok []want
+	var ok []model.TaskRepo
 	seen := map[string]bool{}
 	for _, w := range wants {
 		err := func() error {
-			if seen[w.name] {
+			if seen[w.Name] {
 				return errors.New("given twice")
 			}
-			seen[w.name] = true
-			if err := a.undoKilledAdd(ctx, t, w.name, w.mode); err != nil {
+			seen[w.Name] = true
+			if err := a.undoKilledAdd(ctx, t, w.Name, w.Mode); err != nil {
 				return err
 			}
-			if _, err := a.checkAdd(ctx, t, w.name, w.mode); err != nil {
+			if _, err := a.checkAdd(ctx, t, w.Name, w.Mode); err != nil {
 				return err
 			}
-			if w.mode == model.ModeRW {
-				// The add (addRepoLocked) resolves the base again, and
+			if w.Mode == model.ModeRW {
+				// The add (addRepoLocked) starts from this base, and
 				// warns of a local one.
-				if err := a.taskBase(ctx, &model.TaskRepo{Name: w.name, Mode: w.mode}, t.Base, !o.NoFetch, false); err != nil {
+				if err := a.taskBase(ctx, &w, t.Base, !o.NoFetch, false); err != nil {
 					return err
 				}
-				if err := checkBranchFree(ctx, w.name, a.Paths.RepoPath(w.name), t.Branch); err != nil {
+				if err := checkBranchFree(ctx, w.Name, a.Paths.RepoPath(w.Name), t.Branch); err != nil {
 					return err
 				}
 			}
 			return nil
 		}()
 		if err != nil {
-			res.Failed = append(res.Failed, fmt.Errorf("%s: %w", w.name, err))
+			res.Failed = append(res.Failed, fmt.Errorf("%s: %w", w.Name, err))
 			continue
 		}
 		ok = append(ok, w)
@@ -346,7 +341,7 @@ func (a *App) AddRepos(ctx context.Context, ref string, repos []RepoArg, o AddOp
 	}
 	var args []RepoArg
 	for _, w := range ok {
-		args = append(args, RepoArg{Name: w.name, Mode: w.mode})
+		args = append(args, RepoArg{Name: w.Name, Mode: w.Mode})
 	}
 	need, err := a.addNeedsRestart(ctx, t, args)
 	if err != nil {
@@ -354,13 +349,13 @@ func (a *App) AddRepos(ctx context.Context, ref string, repos []RepoArg, o AddOp
 	}
 	add := func(ctx context.Context) {
 		for _, w := range ok {
-			nt, err := a.addRepoLocked(ctx, t.ID, w.name, w.mode, true) // fetched above
+			nt, err := a.addRepoLocked(ctx, t.ID, w)
 			if err != nil {
-				res.Failed = append(res.Failed, fmt.Errorf("%s: %w", w.name, err))
+				res.Failed = append(res.Failed, fmt.Errorf("%s: %w", w.Name, err))
 				continue
 			}
 			res.Task = nt
-			res.Added = append(res.Added, RepoArg{Name: w.name, Mode: w.mode})
+			res.Added = append(res.Added, RepoArg{Name: w.Name, Mode: w.Mode})
 		}
 	}
 	if !need {

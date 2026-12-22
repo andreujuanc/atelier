@@ -179,7 +179,7 @@ func checkRepo(ctx context.Context, name, path string) error {
 }
 
 // NewTask creates a task: validates the inputs, fetches every rw repo and
-// records its base branch (see NewTaskOpts.Base and resolveBase) and that
+// records its base branch (see NewTaskOpts.Base and taskBase) and that
 // branch's commit on origin (a repo with no origin: a local branch, not
 // fetched, with a warning; see taskBase), inserts the task row (allocating slug and port
 // offset atomically: the slug also free of task dirs and atl/<slug>
@@ -282,11 +282,13 @@ func BaseLabel(base string) string {
 	return base
 }
 
-// resolveBase returns the branch rw repo name (canonical clone at path)
-// starts from under the task base choice base, and that branch's commit on
-// origin (refs/remotes/origin/<branch>, as of the last fetch): BaseAuto →
+// resolveBase is fetchBase without the fetch (--no-fetch): it returns the
+// branch rw repo name (canonical clone at path) starts from under the task
+// base choice base, and that branch's commit on origin
+// (refs/remotes/origin/<branch>, as of the last fetch): BaseAuto →
 // gitx.IntegrationBranch, BaseDefault → gitx.DefaultBranch, else the named
-// branch, which must exist on origin.
+// branch, which must exist there. A task with the repo rw can move these
+// refs.
 func resolveBase(ctx context.Context, name, path, base string) (branch, commit string, err error) {
 	switch base {
 	case model.BaseAuto:
@@ -316,9 +318,8 @@ func resolveBase(ctx context.Context, name, path, base string) (branch, commit s
 // detached or not on a refs/heads/ branch); a named base must exist as refs/heads/<base>.
 //
 // Local branches, and the clone's HEAD, are in the git dir that the
-// containers of the tasks with the repo rw can write: unlike origin's
-// branches, which atl's fetch sets from the pinned origin, nothing here
-// vouches for them.
+// containers of the tasks with the repo rw can write: unlike the commit
+// that the pinned origin names (fetchBase), nothing here vouches for them.
 func resolveLocalBase(ctx context.Context, name, path, base string) (branch, commit string, err error) {
 	switch base {
 	case model.BaseAuto, model.BaseDefault:
@@ -348,10 +349,11 @@ func resolveLocalBase(ctx context.Context, name, path, base string) (branch, com
 }
 
 // taskBase sets the base of rw repo r (BaseBranch, BaseCommit, BaseLocal)
-// under the task base choice base: after a fetch of origin if fetch
-// (fetchOrigin), from origin's branches (resolveBase). A repo with no
-// origin (originless) is not fetched and branches from a local branch
-// (resolveLocalBase); if warn, a warning says which, and at what commit.
+// under the task base choice base: from origin's branches, as origin has
+// them now if fetch (fetchBase), else as last fetched (resolveBase). A
+// repo with no origin (originless) is not fetched and branches from a local
+// branch (resolveLocalBase); if warn, a warning says which, and at what
+// commit.
 func (a *App) taskBase(ctx context.Context, r *model.TaskRepo, base string, fetch, warn bool) error {
 	path := a.Paths.RepoPath(r.Name)
 	local, err := a.originless(ctx, r.Name, path)
@@ -363,24 +365,29 @@ func (a *App) taskBase(ctx context.Context, r *model.TaskRepo, base string, fetc
 		if err != nil {
 			return err
 		}
-		if warn {
-			a.warnf(ctx, "repo %s has no origin remote; branching from local %s (%s)", r.Name, branch, textutil.ShortSHA(commit))
-		}
 		r.BaseBranch, r.BaseCommit, r.BaseLocal = branch, commit, true
+		if warn {
+			a.warnLocalBase(ctx, *r)
+		}
 		return nil
 	}
+	var branch, commit string
 	if fetch {
 		fmt.Fprintf(a.out(ctx), "fetching %s...\n", r.Name)
-		if err := a.fetchOrigin(ctx, r.Name, path); err != nil {
+		if branch, commit, err = a.fetchBase(ctx, r.Name, path, base); err != nil {
 			return fmt.Errorf("repo %s: %w", r.Name, err)
 		}
-	}
-	branch, commit, err := resolveBase(ctx, r.Name, path, base)
-	if err != nil {
+	} else if branch, commit, err = resolveBase(ctx, r.Name, path, base); err != nil {
 		return err
 	}
 	r.BaseBranch, r.BaseCommit, r.BaseLocal = branch, commit, false
 	return nil
+}
+
+// warnLocalBase says which local branch r, a repo with no origin, starts
+// from.
+func (a *App) warnLocalBase(ctx context.Context, r model.TaskRepo) {
+	a.warnf(ctx, "repo %s has no origin remote; branching from local %s (%s)", r.Name, r.BaseBranch, textutil.ShortSHA(r.BaseCommit))
 }
 
 // populateTaskDir creates the task dir, worktrees and generated files for a

@@ -255,6 +255,107 @@ func fetchOnce(ctx context.Context, dir string, out io.Writer, args []string) (s
 	return store.sync(ctx, dir)
 }
 
+// FetchBase is FetchOrigin, then the branch and commit of origin that work
+// on dir starts from: the first of branches that origin has, else, with
+// orDefault, its default branch.
+//
+// Both are what origin says (ls-remote), not refs/remotes/origin/*: a task
+// can move those, and point the repo's refspecs elsewhere; and a branch
+// deleted on origin stays there until a prune. (The objects are still the
+// ones in the repo, which its tasks write too.) A commit the repo's refspecs
+// do not bring (a single-branch clone, say) is fetched on its own.
+func FetchBase(ctx context.Context, dir string, origin Origin, branches []string, orDefault bool) (branch, commit string, err error) {
+	// Twice: origin's branch may be rewritten between the two requests.
+	for range 2 {
+		if branch, commit, err = originBase(ctx, dir, origin, branches, orDefault); err != nil {
+			return "", "", err
+		}
+		if err := FetchOrigin(ctx, dir, origin, nil); err != nil {
+			return "", "", err
+		}
+		if hasCommit(ctx, dir, commit) {
+			return branch, commit, nil
+		}
+		t, err := newTransport(ctx, dir, origin, false)
+		if err != nil {
+			return "", "", err
+		}
+		args := append(t.args, "fetch", "--no-recurse-submodules", "--no-auto-gc", "--no-tags",
+			"--upload-pack="+packProgram(false, t.local), t.name, "refs/heads/"+branch)
+		// A ref that changed meanwhile (stale) is not what this is for.
+		if _, err := fetchOnce(ctx, dir, nil, args); err != nil {
+			return "", "", err
+		}
+		if hasCommit(ctx, dir, commit) {
+			return branch, commit, nil
+		}
+	}
+	return "", "", fmt.Errorf("origin's branch %s (%s) did not come with the fetch; try again", branch, commit)
+}
+
+func hasCommit(ctx context.Context, dir, commit string) bool {
+	_, err := run(ctx, dir, "cat-file", "-e", commit+"^{commit}")
+	return err == nil
+}
+
+// originBase is FetchBase's choice, from what origin advertises.
+func originBase(ctx context.Context, dir string, origin Origin, branches []string, orDefault bool) (branch, commit string, err error) {
+	t, err := newTransport(ctx, dir, origin, false)
+	if err != nil {
+		return "", "", err
+	}
+	want := slices.Clone(branches)
+	var patterns []string
+	if orDefault {
+		want = append(want, "main", "master") // for an origin that does not say
+		patterns = append(patterns, "HEAD")
+	}
+	for _, b := range want {
+		patterns = append(patterns, "refs/heads/"+b)
+	}
+	head, refs, err := t.advertised(ctx, dir, patterns...)
+	if err != nil {
+		return "", "", err
+	}
+	if id := refs["HEAD"]; id != "" && head != "" {
+		refs["refs/heads/"+head] = id
+		want = slices.Insert(want, len(branches), head)
+	}
+	for _, b := range want {
+		if id := refs["refs/heads/"+b]; id != "" {
+			return b, id, nil
+		}
+	}
+	if !orDefault {
+		return "", "", fmt.Errorf("base branch %q not found on origin", strings.Join(branches, ", "))
+	}
+	return "", "", errors.New("origin does not say its default branch and has no main or master; give --base <branch>")
+}
+
+// advertised is what origin says it has of the refs named (in full: HEAD,
+// refs/heads/...), by name, and the branch its HEAD is, if asked for HEAD
+// and it says so.
+func (t *transport) advertised(ctx context.Context, dir string, names ...string) (head string, refs map[string]string, err error) {
+	out, err := runTransportOutput(ctx, dir, append(t.lsRemote("--symref"), names...))
+	if err != nil {
+		return "", nil, err
+	}
+	refs = map[string]string{}
+	for _, line := range strings.Split(out, "\n") {
+		// ls-remote matches the end of a name: refs/heads/x/HEAD too.
+		value, name, _ := strings.Cut(line, "\t")
+		if !slices.Contains(names, name) {
+			continue
+		}
+		if b, ok := strings.CutPrefix(value, "ref: refs/heads/"); ok && name == "HEAD" && ValidBranchName(b) {
+			head = b
+		} else if objectID.MatchString(value) {
+			refs[name] = value
+		}
+	}
+	return head, refs, nil
+}
+
 // lsRemoteArgs are the arguments of `git ls-remote <flags> <origin>` with
 // the guards of FetchOrigin; the caller appends patterns.
 func lsRemoteArgs(ctx context.Context, dir string, origin Origin, flags ...string) ([]string, error) {
@@ -356,25 +457,13 @@ func (t *transport) setOriginHead(ctx context.Context, dir string) {
 	if strings.EqualFold(ConfigValue(ctx, dir, "remote.origin.followRemoteHEAD"), "never") {
 		return
 	}
-	out, err := runTransportOutput(ctx, dir, append(t.lsRemote("--symref"), "HEAD"))
-	if err != nil {
+	branch, _, err := t.advertised(ctx, dir, "HEAD")
+	if err != nil || branch == "" {
 		return
 	}
-	for _, line := range strings.Split(out, "\n") {
-		target, ok := strings.CutPrefix(line, "ref: refs/heads/")
-		if !ok {
-			continue
-		}
-		branch, ok := strings.CutSuffix(target, "\tHEAD")
-		if !ok || branch == "" {
-			continue
-		}
-		if target := "refs/remotes/origin/" + branch; plainRefName(target) {
-			if ok, err := RefExists(ctx, dir, target); err == nil && ok {
-				writeSymref(ctx, dir, head, target)
-			}
-		}
-		return
+	target := "refs/remotes/origin/" + branch
+	if ok, err := RefExists(ctx, dir, target); err == nil && ok {
+		writeSymref(ctx, dir, head, target)
 	}
 }
 

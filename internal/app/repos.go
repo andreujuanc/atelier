@@ -172,13 +172,11 @@ func lockFile(ctx context.Context, path string, how int, wait time.Duration, bus
 	}
 }
 
-// addRepoLocked adds repo name to the open task with id, its caller
+// addRepoLocked adds repo tr to the open task with id, its caller
 // (AddRepos) holding the task's lock and its launch lock (lockTask,
-// lockLaunches), with name and mode checked (validRepoArg). For rw it
-// fetches origin (unless noFetch) and creates a worktree on the task's
-// branch at the base branch chosen by the task's Base (see taskBase: a
-// repo with no origin starts from a local branch); ro needs nothing on
-// disk. The repo is then recorded (a failed insert, e.g. because the task
+// lockLaunches), with its name and mode checked (validRepoArg) and, for
+// rw, its base set (taskBase). For rw it creates a worktree on the task's
+// branch at that base; ro needs nothing on disk. The repo is then recorded (a failed insert, e.g. because the task
 // was closed meanwhile, undoes the worktree and, if this call created it,
 // the branch) and CLAUDE.md is regenerated. It returns the updated task.
 //
@@ -191,7 +189,8 @@ func lockFile(ctx context.Context, path string, how int, wait time.Duration, bus
 // (killed) add of it left (undoKilledAdd) and before anything else
 // changes: AddRepos restarts them first, so this only keeps a repo from
 // being added under them should that ever fail to hold.
-func (a *App) addRepoLocked(ctx context.Context, id int64, name string, mode model.Mode, noFetch bool) (*model.Task, error) {
+func (a *App) addRepoLocked(ctx context.Context, id int64, tr model.TaskRepo) (*model.Task, error) {
+	name, mode := tr.Name, tr.Mode
 	// Re-read under the lock: another add may have just finished.
 	t, err := a.Store.GetTask(ctx, id)
 	if err != nil {
@@ -215,12 +214,11 @@ func (a *App) addRepoLocked(ctx context.Context, id int64, name string, mode mod
 		return nil, fmt.Errorf("task %s has running sessions that would not see repo %s: %w", t.Slug, name, errRestartNeeded)
 	}
 	repo := a.Paths.RepoPath(name)
-	tr := model.TaskRepo{Name: name, Mode: mode}
 	wt := a.Paths.WorktreePath(t.Slug, name)
 	createdBranch := false
 	if mode == model.ModeRW {
-		if err := a.taskBase(ctx, &tr, t.Base, !noFetch, true); err != nil {
-			return nil, err
+		if tr.BaseLocal {
+			a.warnLocalBase(ctx, tr)
 		}
 		if err := checkBranchFree(ctx, name, repo, t.Branch); err != nil {
 			return nil, err

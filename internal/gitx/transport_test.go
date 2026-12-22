@@ -294,6 +294,86 @@ func TestFetchCreatesOriginHead(t *testing.T) {
 	}
 }
 
+// TestFetchBase: the base is the branch and commit origin has now, not what
+// refs/remotes/origin/* says after the fetch.
+func TestFetchBase(t *testing.T) {
+	ctx := context.Background()
+	evil := func(t *testing.T, f fixture) string {
+		return git(t, f.repo, "commit-tree", "-p", "HEAD", "-m", "evil", "HEAD^{tree}")
+	}
+	for _, c := range []struct {
+		name    string
+		def     string // origin's default branch
+		setup   func(t *testing.T, f fixture)
+		named   string // "": auto
+		want    string // the branch
+		wantErr string
+	}{
+		{name: "default", def: "trunk", want: "trunk"},
+		{name: "new dev", def: "main", want: "dev", setup: func(t *testing.T, f fixture) {
+			git(t, f.origin, "branch", "develop")
+			git(t, f.origin, "branch", "dev")
+		}},
+		{name: "a dev a task made up", def: "main", want: "main", setup: func(t *testing.T, f fixture) {
+			git(t, f.repo, "update-ref", "refs/remotes/origin/dev", evil(t, f))
+		}},
+		{name: "a task's refspec", def: "main", want: "main", setup: func(t *testing.T, f fixture) {
+			git(t, f.repo, "push", "-q", "origin", evil(t, f)+":refs/heads/atl/evil")
+			git(t, f.repo, "config", "remote.origin.fetch", "+refs/heads/atl/evil:refs/remotes/origin/main")
+			f.pushFromOtherClone(t, "new")
+		}},
+		{name: "retired dev, renamed default", def: "master", want: "main", setup: func(t *testing.T, f fixture) {
+			git(t, f.origin, "branch", "dev")
+			git(t, f.repo, "fetch", "-q")
+			git(t, f.origin, "branch", "-D", "dev")
+			git(t, f.origin, "branch", "-m", "master", "main") // HEAD too
+			f.pushFromOtherClone(t, "new")
+		}},
+		{name: "single-branch clone", def: "main", named: "rel/1", want: "rel/1", setup: func(t *testing.T, f fixture) {
+			git(t, f.repo, "config", "remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/main")
+			other := filepath.Join(f.root, "other")
+			git(t, f.root, "clone", "-q", f.origin, other)
+			commitFile(t, other, "rel", "rel\n", "rel")
+			git(t, other, "push", "-q", "origin", "HEAD:rel/1")
+		}},
+		{name: "no symbolic HEAD", def: "main", want: "main", setup: func(t *testing.T, f fixture) {
+			git(t, f.origin, "update-ref", "--no-deref", "HEAD", "main")
+		}},
+		{name: "no default at all", def: "trunk", wantErr: "--base", setup: func(t *testing.T, f fixture) {
+			git(t, f.origin, "update-ref", "--no-deref", "HEAD", "trunk")
+		}},
+		{name: "no such branch", def: "main", named: "rel", wantErr: "\"rel\" not found on origin", setup: func(t *testing.T, f fixture) {
+			git(t, f.origin, "branch", "x/refs/heads/rel") // ls-remote lists it for refs/heads/rel
+			git(t, f.repo, "update-ref", "refs/remotes/origin/rel", "HEAD")
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixtureBranch(t, c.def)
+			if c.setup != nil {
+				c.setup(t, f)
+			}
+			branches, orDefault := IntegrationBranches, true
+			if c.named != "" {
+				branches, orDefault = []string{c.named}, false
+			}
+			branch, commit, err := FetchBase(ctx, f.repo, to(f.origin), branches, orDefault)
+			if c.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), c.wantErr) {
+					t.Fatalf("got %q, %v; want error %q", branch, err, c.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := git(t, f.origin, "rev-parse", "refs/heads/"+c.want); branch != c.want || commit != want {
+				t.Errorf("base %s at %s, want %s at %s", branch, commit, c.want, want)
+			}
+			git(t, f.repo, "rev-list", "--objects", commit) // all there
+		})
+	}
+}
+
 // pushFromOtherCloneBranch pushes a commit on a new branch main to origin
 // (whose default branch is not main).
 func (f fixture) pushFromOtherCloneBranch(t *testing.T, name string) {

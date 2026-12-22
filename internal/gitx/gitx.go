@@ -479,10 +479,15 @@ func defaultBranch(ctx context.Context, repo string) (string, error) {
 	return "", fmt.Errorf("repo %s: cannot determine origin's default branch (no origin/HEAD, origin/main or origin/master; try fetching)", repo)
 }
 
+// IntegrationBranches are the branches feature work starts from, if origin
+// has one: the first that it has.
+var IntegrationBranches = []string{"dev", "develop"}
+
 // IntegrationBranch returns the branch feature work starts from on
-// origin: "dev" if refs/remotes/origin/dev exists, else "develop" if
-// refs/remotes/origin/develop exists, else DefaultBranch. Only local refs
-// are consulted (fetch first for an up-to-date answer).
+// origin: the first of IntegrationBranches that has a ref in
+// refs/remotes/origin/, else DefaultBranch. Only local refs are consulted:
+// as of the last fetch, and a task with the repo rw can move them
+// (FetchBase asks origin).
 func IntegrationBranch(ctx context.Context, repo string) (string, error) {
 	ok, err := hasOrigin(ctx, repo)
 	if err != nil {
@@ -491,7 +496,7 @@ func IntegrationBranch(ctx context.Context, repo string) (string, error) {
 	if !ok {
 		return "", fmt.Errorf("repo %s has no origin remote", repo)
 	}
-	for _, b := range []string{"dev", "develop"} {
+	for _, b := range IntegrationBranches {
 		ok, err := RefExists(ctx, repo, "refs/remotes/origin/"+b)
 		if err != nil {
 			return "", err

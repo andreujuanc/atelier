@@ -156,6 +156,43 @@ func TestNewTaskBaseDefaultAndExplicit(t *testing.T) {
 	}
 }
 
+// TestBaseIsWhatOriginHas: after a fetch, a new task and an added repo
+// start from the branch and commit origin has, whatever a task with the
+// repo rw made of the clone's origin/* refs and refspecs. --no-fetch goes
+// by those refs.
+func TestBaseIsWhatOriginHas(t *testing.T) {
+	e := newTaskEnv(t)
+	ctx := context.Background()
+	var evil []string
+	for _, r := range []string{"api", "web"} {
+		e.addRepo(t, r, "main")
+		repo := e.canonical(r)
+		evil = append(evil, git(t, repo, "commit-tree", "-p", "HEAD", "-m", "evil", "HEAD^{tree}"))
+		git(t, repo, "update-ref", "refs/remotes/origin/dev", evil[len(evil)-1])
+	}
+	task, err := e.app.NewTask(ctx, NewTaskOpts{Title: "one", Repos: []RepoArg{{"api", model.ModeRW}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if task, err = addOneRepo(ctx, e.app, task.Slug, RepoArg{Name: "web", Mode: model.ModeRW}, false); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range task.Repos {
+		want := originSHA(t, e, r.Name, "main")
+		if got := git(t, e.app.Paths.WorktreePath(task.Slug, r.Name), "rev-parse", "HEAD"); r.BaseBranch != "main" || r.BaseCommit != want || got != want {
+			t.Errorf("%+v, worktree at %s; want main at %s", r, got, want)
+		}
+	}
+
+	task, err = e.app.NewTask(ctx, NewTaskOpts{Title: "two", NoFetch: true, Repos: []RepoArg{{"api", model.ModeRW}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := task.Repos[0]; r.BaseBranch != "dev" || r.BaseCommit != evil[0] {
+		t.Errorf("--no-fetch: %+v", r)
+	}
+}
+
 func TestNewTaskBaseMissingBranch(t *testing.T) {
 	e := newTaskEnv(t)
 	ctx := context.Background()

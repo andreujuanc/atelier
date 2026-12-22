@@ -519,7 +519,8 @@ complete list of atl commands the session may run (`atl note`, `atl notes`, `atl
   Only atl's own git on the host is guarded ([git.md](git.md#how-atl-runs-git-safely)).
   A repo with no origin is the sharper case: new tasks branch from its local branches and
   `HEAD` ([git.md](git.md#repos-with-no-origin)), which such a task can move, where other repos
-  start from origin's branches as atl's fetch from the pinned origin sets them.
+  start from the commit the pinned origin names (not with `--no-fetch`). Its content is read from
+  the clone's objects, which such a task can replace ([git.md](git.md#base-branch)).
 - A task can swap a checked mount path, or a missing part of it the daemon would create, for
   a symlink between the gate's check and the daemon's mount (the gate passes the path it
   resolved). The daemon, as root, then mounts what the symlink names: on Linux any host path;
