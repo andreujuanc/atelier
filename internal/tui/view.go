@@ -898,6 +898,9 @@ func (c *confirmState) lines(w, h int) []string {
 		}
 		keys = slices.Insert(keys, 0, helpItem{"space", "tick/untick"})
 	}
+	if c.held {
+		tick = append(tick, wrap("This opened after you moved on: press enter again to confirm.", markStyle)...)
+	}
 	parts := make([]string, len(keys))
 	for i, k := range keys {
 		parts[i] = k.styled()

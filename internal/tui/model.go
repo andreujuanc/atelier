@@ -95,6 +95,10 @@ type confirmState struct {
 	// box went back as it was).
 	replanning, waiting bool
 	optErr              string
+	// late: another key was pressed between asking for the dialog and its
+	// opening (Model.keys), so an enter may be meant for something else: the
+	// first one only says so (held), the next confirms.
+	late, held bool
 	// scroll is the first line of the text shown when it does not fit
 	// (lines).
 	scroll int
@@ -209,6 +213,7 @@ type (
 		id   int64
 		slug string
 		to   model.Status
+		keys int // Model.keys as it was asked
 		plan *app.StatusPlan
 		err  error
 	}
@@ -410,6 +415,9 @@ type Model struct {
 	// uncommitted changes) that arrived outside normal mode; they are shown
 	// once back in normal mode.
 	pending []*confirmState
+	// keys counts the keys pressed but enter: a dialog that opens once its
+	// plan is made compares it with what it was when asked (showConfirm).
+	keys int
 	// changes holds each task's last status change or release
 	// (statusChange), by id.
 	changes map[int64]*statusChange
@@ -1359,10 +1367,10 @@ func (m *Model) opDone(msg opMsg) tea.Cmd {
 // (planned takes it from there).
 func (m *Model) planStatus(id int64, slug string, to model.Status) tea.Cmd {
 	m.busy[id] = "check " + slug
-	be, ctx := m.be, m.ctx
+	be, ctx, keys := m.be, m.ctx, m.keys
 	return func() tea.Msg {
 		p, err := be.PlanStatus(ctx, slug, to)
-		return planMsg{id: id, slug: slug, to: to, plan: p, err: err}
+		return planMsg{id: id, slug: slug, to: to, keys: keys, plan: p, err: err}
 	}
 }
 
@@ -1377,7 +1385,7 @@ func (m *Model) planned(msg planMsg) tea.Cmd {
 		return nil
 	}
 	if msg.plan.Confirm() {
-		m.showConfirm(&confirmState{id: msg.id, slug: msg.slug, plan: msg.plan})
+		m.showConfirm(&confirmState{id: msg.id, slug: msg.slug, plan: msg.plan}, msg.keys)
 		return nil
 	}
 	return m.changeStatus(msg.plan, false)
@@ -1490,13 +1498,16 @@ func (m *Model) execDone(msg execDoneMsg) tea.Cmd {
 
 // showConfirm opens the confirm dialog c, over the task list or the
 // monitor view, or queues it while another mode has the keyboard (Update
-// shows it once back in one of those).
-func (m *Model) showConfirm(c *confirmState) {
+// shows it once back in one of those). keys is Model.keys as it was asked
+// for: a key pressed since, or a wait in the queue, makes it late.
+func (m *Model) showConfirm(c *confirmState, keys int) {
+	c.late = m.keys != keys
 	if m.quitRequested || m.mode != modeNormal && m.mode != modeResources {
 		// Don't yank the user out of the form/filter/another prompt.
 		if m.form != nil {
 			m.lastForm = m.form
 		}
+		c.late = true
 		m.pending = append(m.pending, c)
 		return
 	}
@@ -1517,6 +1528,9 @@ func (m *Model) exec(op, slug string, c *exec.Cmd) tea.Cmd {
 
 func (m *Model) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 	key := msg.String()
+	if key != "enter" {
+		m.keys++
+	}
 	if key == "ctrl+c" {
 		m.switching = false
 		if m.mode == modeNotes && m.notes != nil {
@@ -1819,8 +1833,14 @@ func (m *Model) confirmKey(key string) tea.Cmd {
 		}
 		return nil
 	case "enter":
+		late := c.late
+		c.late, c.held = false, false
 		if c.tick() != "" && !c.ticked {
-			c.unticked = true
+			c.unticked = true // confirms nothing, late or not
+			return nil
+		}
+		if late {
+			c.held = true
 			return nil
 		}
 		if c.replanning {

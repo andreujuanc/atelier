@@ -73,6 +73,7 @@ type (
 	// (app.PrunePlan).
 	resPlanMsg struct {
 		what  string
+		keys  int // Model.keys as it was asked
 		rplan *app.ResourcePlan
 		pplan *app.PrunePlan
 		err   error
@@ -87,6 +88,7 @@ type (
 	// it made one.
 	releasePlanMsg struct {
 		what string
+		keys int // Model.keys as it was asked
 		plan *app.ReleasePlan
 		err  error
 		disk *diskMsg
@@ -334,10 +336,10 @@ func (m *Model) objectKey(key string, r *resRow) tea.Cmd {
 	}
 	label := verb + " " + string(o.Kind) + " " + name
 	m.resBusy = "check " + label
-	be, ctx := m.be, m.ctx
+	be, ctx, keys := m.be, m.ctx, m.keys
 	return func() tea.Msg {
 		p, err := be.PlanResource(ctx, op, []resource.Object{o})
-		return resPlanMsg{what: label, rplan: p, err: err}
+		return resPlanMsg{what: label, keys: keys, rplan: p, err: err}
 	}
 }
 
@@ -361,10 +363,10 @@ func (m *Model) planPrune() tea.Cmd {
 		return nil
 	}
 	m.resBusy = "check prune"
-	be, ctx := m.be, m.ctx
+	be, ctx, keys := m.be, m.ctx, m.keys
 	return func() tea.Msg {
 		p, err := be.PlanPrune(ctx)
-		return resPlanMsg{what: "prune", pplan: p, err: err}
+		return resPlanMsg{what: "prune", keys: keys, pplan: p, err: err}
 	}
 }
 
@@ -396,9 +398,9 @@ func (m *Model) releaseKey(key string, r *resRow) tea.Cmd {
 	if measure {
 		m.measuring, m.measureAt = true, m.now()
 	}
-	be, ctx, slug := m.be, m.ctx, r.slug
+	be, ctx, slug, keys := m.be, m.ctx, r.slug, m.keys
 	return func() tea.Msg {
-		msg := releasePlanMsg{what: label}
+		msg := releasePlanMsg{what: label, keys: keys}
 		if measure {
 			inv, err := be.Resources(ctx, resource.PartDisk)
 			msg.disk = &diskMsg{inv: inv, err: err}
@@ -434,7 +436,7 @@ func (m *Model) releasePlanned(msg releasePlanMsg) tea.Cmd {
 		ask.title = "Free disk"
 		ask.replan = m.replan
 	}
-	m.showConfirm(&confirmState{id: p.Task.ID, slug: p.Task.Slug, res: ask})
+	m.showConfirm(&confirmState{id: p.Task.ID, slug: p.Task.Slug, res: ask}, msg.keys)
 	return measured
 }
 
@@ -516,7 +518,7 @@ func (m *Model) resPlanned(msg resPlanMsg) tea.Cmd {
 		}
 		ask = &resAsk{plan: p, title: "Remove", cancel: msg.what + " cancelled", run: func() tea.Cmd { return m.resAction(msg.what, p) }}
 	}
-	m.showConfirm(&confirmState{res: ask})
+	m.showConfirm(&confirmState{res: ask}, msg.keys)
 	return nil
 }
 

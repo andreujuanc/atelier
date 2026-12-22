@@ -106,7 +106,8 @@ atl first shows what the change stops or deletes, and asks to confirm when it st
 deletes anything: a close always, a move to backlog when sessions or containers run. The CLI
 prints it on stderr and asks there; with stdin not a terminal it needs `--yes`. Declined,
 nothing changes and `atl status` exits 1. The TUI asks in a dialog (`enter` confirms, `esc`
-declines); the change then runs in the background, its steps and warnings, then how it
+declines; if you pressed other keys before it opened, the first `enter` only says so and the
+next confirms); the change then runs in the background, its steps and warnings, then how it
 ended, shown in the task's details pane, and the task takes no other change meanwhile.
 
 ## Suspending and freeing disk
