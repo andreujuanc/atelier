@@ -1188,6 +1188,30 @@ func TestPruneLedgerVolumes(t *testing.T) {
 	})
 }
 
+// TestPrunePartialView: a prune is neither planned nor run on a scan that
+// could not list everything.
+func TestPrunePartialView(t *testing.T) {
+	ctx := context.Background()
+	f, d, _ := newPruneFixture(t)
+	p, err := f.app.PlanPrune(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.set(func(d *resDocker) {
+		d.fail = map[string]error{"network ls": errors.New("docker network ls: unexpected EOF")}
+	})
+	mark := d.ncalls()
+	if p, err := f.app.PlanPrune(ctx); p != nil || err == nil || !strings.Contains(err.Error(), "partial view") {
+		t.Errorf("plan: %v", err)
+	}
+	if res, err := f.app.Prune(ctx, p); res != nil || err == nil || !strings.Contains(err.Error(), "partial view") {
+		t.Errorf("prune: %v", err)
+	}
+	if got := changingSince(d, mark); len(got) != 0 {
+		t.Errorf("ran %q", got)
+	}
+}
+
 // TestPruneStaleImage: a prune whose plan has an image that is no longer
 // the workspace's as the plan had it is refused with nothing done.
 func TestPruneStaleImage(t *testing.T) {

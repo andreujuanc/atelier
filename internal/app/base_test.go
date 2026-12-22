@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -190,6 +191,37 @@ func TestBaseIsWhatOriginHas(t *testing.T) {
 	}
 	if r := task.Repos[0]; r.BaseBranch != "dev" || r.BaseCommit != evil[0] {
 		t.Errorf("--no-fetch: %+v", r)
+	}
+}
+
+// TestBaseNoFetch: --no-fetch follows the task's base choice on the
+// clone's origin/* refs, as a fetch does on origin's branches: a hotfix
+// (BaseDefault) never starts from dev, and a branch not there is refused.
+func TestBaseNoFetch(t *testing.T) {
+	e := newTaskEnv(t)
+	ctx := context.Background()
+	e.addRepo(t, "api", "main")
+	dev := e.pushBranch(t, "api", "main", "dev", "dev-only")
+	rel := e.pushBranch(t, "api", "main", "release/1.2", "rel")
+	git(t, e.canonical("api"), "fetch", "-q", "origin")
+	mainSHA := originSHA(t, e, "api", "main")
+	for i, c := range []struct{ base, branch, commit string }{
+		{model.BaseAuto, "dev", dev},
+		{model.BaseDefault, "main", mainSHA},
+		{"release/1.2", "release/1.2", rel},
+	} {
+		task, err := e.app.NewTask(ctx, NewTaskOpts{Title: fmt.Sprintf("task %d", i), Base: c.base, NoFetch: true,
+			Repos: []RepoArg{{"api", model.ModeRW}}})
+		if err != nil {
+			t.Fatalf("base %q: %v", c.base, err)
+		}
+		if r := task.Repos[0]; r.BaseBranch != c.branch || r.BaseCommit != c.commit {
+			t.Errorf("base %q: %+v; want %s at %s", c.base, r, c.branch, c.commit)
+		}
+	}
+	if _, err := e.app.NewTask(ctx, NewTaskOpts{Title: "x", Base: "nope", NoFetch: true,
+		Repos: []RepoArg{{"api", model.ModeRW}}}); err == nil || !strings.Contains(err.Error(), `repo api: base branch "nope" not found on origin`) {
+		t.Errorf("missing branch: %v", err)
 	}
 }
 
