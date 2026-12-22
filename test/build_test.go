@@ -616,6 +616,73 @@ func TestReleaseSignStep(t *testing.T) {
 	}
 }
 
+// TestReleaseReusesOnlyAttestedBase: release.yml's step that reuses a
+// pushed base image, run as Actions runs it, gives its digest on only once
+// gh has verified, by that digest, that release.yml made it on main.
+func TestReleaseReusesOnlyAttestedBase(t *testing.T) {
+	for _, p := range []string{"bash", "jq"} {
+		if _, err := exec.LookPath(p); err != nil {
+			t.Skip(p + " not installed")
+		}
+	}
+	workflow, err := os.ReadFile(filepath.Join("..", ".github", "workflows", "release.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := stepRun(string(workflow), "Reuse the base of the same key")
+	if body == "" {
+		t.Fatal("release.yml has no such step with a run block")
+	}
+	digest := "sha256:" + strings.Repeat("ab", 32)
+	for _, c := range []struct {
+		name           string
+		pushed, vouch  bool
+		output, stdout string
+		fails          bool
+	}{
+		{name: "attested", pushed: true, vouch: true, output: "digest=" + digest + "\n", stdout: "reusing"},
+		{name: "not attested", pushed: true, stdout: "::error::", fails: true},
+		{name: "none yet", stdout: "building it"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			stub := func(name, script string) {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"+script), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			docker, gh := "exit 1\n", "printf '%s\\n' \"$*\" > '"+filepath.Join(dir, "gh.log")+"'\nexit 1\n"
+			if c.pushed {
+				docker = "echo '{\"digest\":\"" + digest + "\"}'\n"
+			}
+			if c.vouch {
+				gh = strings.Replace(gh, "exit 1", "exit 0", 1)
+			}
+			stub("docker", docker)
+			stub("gh", gh)
+			output := filepath.Join(dir, "output")
+			cmd := exec.Command("bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", body)
+			cmd.Env = append(os.Environ(), "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"), "KEY=k",
+				"BASE_IMAGE=ghcr.io/o/base", "GITHUB_REPOSITORY=o/r", "GITHUB_OUTPUT="+output)
+			out, err := cmd.CombinedOutput()
+			if (err != nil) != c.fails || !strings.Contains(string(out), c.stdout) {
+				t.Errorf("%v\n%s", err, out)
+			}
+			if got, _ := os.ReadFile(output); string(got) != c.output {
+				t.Errorf("output %q, want %q", got, c.output)
+			}
+			if !c.pushed {
+				return
+			}
+			want := "attestation verify oci://ghcr.io/o/base@" + digest +
+				" --repo o/r --signer-workflow o/r/.github/workflows/release.yml --source-ref refs/heads/main\n"
+			if got, _ := os.ReadFile(filepath.Join(dir, "gh.log")); string(got) != want {
+				t.Errorf("gh %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 // stepRun returns the run block of the step of workflow named name, with
 // its indentation removed, or "" if there is none.
 func stepRun(workflow, name string) string {
