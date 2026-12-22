@@ -46,6 +46,8 @@ func (c *cli) repoAddCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			// As atl repo rm: the restart may kill the window this runs in.
+			defer catchHangup()()
 			res, err := ap.AddRepos(cmd.Context(), a[0], repos, app.AddOpts{NoFetch: noFetch, Force: forceRestart})
 			var busy *app.BusyError
 			if errors.As(err, &busy) {

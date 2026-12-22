@@ -43,8 +43,11 @@ func Run(a *app.App) error { return RunContext(context.Background(), a) }
 func RunContext(parent context.Context, a *app.App) error {
 	// A child on the terminal (D, l, attach) gets the SIGINT of its ctrl+c,
 	// and so does atl: the TUI must not stop then (signalGuard).
+	// SIGHUP is its terminal closing, which a restart does to the TUI run in a
+	// pane of the task's own tmux session: like SIGTERM, it lets the operations
+	// end first.
 	sigs := make(chan os.Signal, 4)
-	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM)
+	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer signal.Stop(sigs)
 	ctx, cancelRun, execing := signalGuard(parent, sigs)
 	defer cancelRun()
@@ -610,7 +613,7 @@ func (e *execState) start() {
 }
 
 // end marks the child gone (once the terminal is back). The signals
-// already waiting are its own (a SIGTERM still stops the TUI), as is the
+// already waiting are its own (a SIGTERM or SIGHUP still stops the TUI), as is the
 // parent's cancellation if it happened; those read within execQuiet from
 // now too.
 func (e *execState) end() {
@@ -622,7 +625,7 @@ func (e *execState) end() {
 	for drained := false; !drained; {
 		select {
 		case s := <-e.sigs:
-			if s == syscall.SIGTERM {
+			if s != os.Interrupt {
 				e.cancel()
 			}
 		default:
@@ -645,9 +648,9 @@ func (e *execState) fromChild(at time.Time) bool {
 }
 
 // signalGuard returns the context the TUI runs in, cancelled when parent
-// is or on a SIGINT or SIGTERM read from sigs, except for a child's ctrl+c
-// (execState), and the execState that tells it the children. Outside a
-// child, nothing changes: in the TUI ctrl+c is a key, not a signal.
+// is or on a SIGINT, SIGTERM or SIGHUP read from sigs, except for a child's
+// ctrl+c (execState), and the execState that tells it the children. Outside
+// a child, nothing changes: in the TUI ctrl+c is a key, not a signal.
 func signalGuard(parent context.Context, sigs <-chan os.Signal) (context.Context, context.CancelFunc, *execState) {
 	ctx, cancel := context.WithCancel(context.WithoutCancel(parent))
 	e := &execState{sigs: sigs, parent: parent, cancel: cancel, now: time.Now}
@@ -658,7 +661,7 @@ func signalGuard(parent context.Context, sigs <-chan os.Signal) (context.Context
 			case <-ctx.Done():
 				return
 			case s := <-sigs:
-				if s == syscall.SIGTERM || !e.fromChild(e.now()) {
+				if s != os.Interrupt || !e.fromChild(e.now()) {
 					cancel()
 					return
 				}
