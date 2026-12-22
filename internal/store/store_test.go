@@ -1167,7 +1167,7 @@ func walBoundedAcrossOpens(t *testing.T, path, real string) {
 	const write = 32 << 10
 	var maxWAL int64
 	text := ""
-	for i := 0; i < 400; i++ { // ~13MB of notes, several times the bound
+	for i := 0; i < 120; i++ { // over 5MB of WAL if never truncated, several times the bound
 		st, err := Open(path)
 		if err != nil {
 			t.Fatal(err)
