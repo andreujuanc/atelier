@@ -21,6 +21,7 @@ import (
 	"github.com/andreujuanc/atelier/internal/config"
 	"github.com/andreujuanc/atelier/internal/model"
 	"github.com/andreujuanc/atelier/internal/sandbox"
+	"github.com/andreujuanc/atelier/internal/textutil"
 	"github.com/andreujuanc/atelier/internal/workspace"
 )
 
@@ -87,7 +88,7 @@ func (c *cli) workApp(ctx context.Context) (*app.App, error) {
 		return nil, err
 	}
 	if err := a.LockWorktrees(ctx); err != nil {
-		fmt.Fprintf(c.stderr, "atl: warning: %s\n", strings.ReplaceAll(err.Error(), "\n", "\natl: warning: "))
+		fmt.Fprintf(c.stderr, "atl: warning: %s\n", strings.ReplaceAll(textutil.Sanitize(err.Error()), "\n", "\natl: warning: "))
 	}
 	return a, nil
 }
@@ -129,7 +130,7 @@ func (c *cli) recoverOnce(a *app.App) {
 		ctx = context.Background()
 	}
 	if _, err := a.Recover(ctx); err != nil && !errors.Is(err, exec.ErrNotFound) {
-		fmt.Fprintf(c.stderr, "atl: warning: %v\n", err)
+		fmt.Fprintf(c.stderr, "atl: warning: %s\n", textutil.Sanitize(err.Error()))
 	}
 }
 
@@ -193,7 +194,7 @@ func runIn(ctx context.Context, args []string, stdin io.Reader, stdout, stderr i
 	if errors.As(err, &ec) {
 		return ec.code
 	}
-	fmt.Fprintf(stderr, "atl: %v\n", err)
+	fmt.Fprintf(stderr, "atl: %s\n", textutil.Sanitize(err.Error()))
 	if isUsage(err) {
 		if cmd == nil {
 			cmd = root

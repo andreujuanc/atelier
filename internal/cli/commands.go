@@ -371,7 +371,7 @@ func (c *cli) lsCmd() *cobra.Command {
 			for _, v := range views {
 				t := v.Task
 				fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%s\t%s\n", t.ID, t.Slug, t.Status, textutil.OrDash(t.Project),
-					sessionsSummary(v.Sessions), sanitize(t.Title))
+					sessionsSummary(v.Sessions), textutil.Sanitize(t.Title))
 			}
 			return tw.Flush()
 		},
@@ -893,7 +893,7 @@ func (c *cli) doctorCmd() *cobra.Command {
 			for _, ch := range ap.Doctor(cmd.Context()) {
 				// What a check found may come from a task (a repo's config, the
 				// worktrees git lists for it).
-				fmt.Fprintf(tw, "%s\t%s\t%s\n", ch.Level(), sanitize(ch.Name), sanitize(ch.Detail))
+				fmt.Fprintf(tw, "%s\t%s\t%s\n", ch.Level(), textutil.Sanitize(ch.Name), textutil.Sanitize(ch.Detail))
 				failed = failed || !ch.OK
 			}
 			if err := tw.Flush(); err != nil {

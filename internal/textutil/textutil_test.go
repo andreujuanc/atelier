@@ -82,3 +82,9 @@ func TestReadLine(t *testing.T) {
 		}
 	}
 }
+
+func TestSanitize(t *testing.T) {
+	if got, want := Sanitize("a\tb\r\n\x1b]0;x\x07\u009b2Jé"), "a b\n]0;x2Jé"; got != want {
+		t.Errorf("Sanitize = %q, want %q", got, want)
+	}
+}

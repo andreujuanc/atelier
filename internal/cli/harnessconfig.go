@@ -15,6 +15,7 @@ import (
 	"github.com/andreujuanc/atelier/internal/app"
 	"github.com/andreujuanc/atelier/internal/harness"
 	"github.com/andreujuanc/atelier/internal/image"
+	"github.com/andreujuanc/atelier/internal/textutil"
 	"github.com/andreujuanc/atelier/internal/workspace"
 )
 
@@ -228,7 +229,7 @@ func (c *cli) printSettings(dir string, n harness.Name, s harness.Settings) {
 		if v == "" {
 			return "- (none)"
 		}
-		return sanitize(v)
+		return textutil.Sanitize(v)
 	}
 	var env []string
 	for _, k := range slices.Sorted(maps.Keys(s.Env)) {
@@ -274,7 +275,7 @@ func (c *cli) harnessUpdateCmd() *cobra.Command {
 						if v == "" {
 							v = "version unknown"
 						}
-						fmt.Fprintf(c.stdout, "%s: %s\n", harness.Label(h.Name), sanitize(v))
+						fmt.Fprintf(c.stdout, "%s: %s\n", harness.Label(h.Name), textutil.Sanitize(v))
 					}
 				}
 			}

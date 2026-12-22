@@ -713,3 +713,29 @@ func TestStdinCancel(t *testing.T) {
 		t.Errorf("token stored: %v", err)
 	}
 }
+
+// TestErrorSanitized: an error that names a path a hook reported prints no
+// control characters.
+func TestErrorSanitized(t *testing.T) {
+	root := setup(t)
+	if code, _, errs := atl(t, "new", "Fix", "--repo", "api", "--no-fetch"); code != 0 {
+		t.Fatalf("new: %d %s", code, errs)
+	}
+	st, err := store.Open(testDB())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	task, err := st.GetTaskBySlug(context.Background(), "fix")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess := &model.Session{TaskID: task.ID, State: model.StateIdle, ClaudeSessionID: "cid",
+		TranscriptPath: filepath.Join(root, "x", "\x1b]0;PWNED\x07\x1b[2Jx.jsonl")}
+	if err := st.CreateSession(context.Background(), sess); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, errs := atl(t, "transcript", "fix"); code != 1 || !strings.Contains(errs, "]0;PWNED[2Jx.jsonl") || strings.ContainsAny(errs, "\x1b\x07") {
+		t.Errorf("transcript: %d %q", code, errs)
+	}
+}

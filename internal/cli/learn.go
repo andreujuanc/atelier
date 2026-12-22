@@ -11,6 +11,7 @@ import (
 	"github.com/andreujuanc/atelier/internal/app"
 	"github.com/andreujuanc/atelier/internal/learn"
 	"github.com/andreujuanc/atelier/internal/model"
+	"github.com/andreujuanc/atelier/internal/textutil"
 )
 
 // noteAuthors is the order notes lines are counted in, by author.
@@ -90,7 +91,7 @@ func (c *cli) learnCmd() *cobra.Command {
 func (c *cli) extractWarnings(exs []app.TaskExtract) {
 	for _, ex := range exs {
 		for _, w := range ex.Warnings {
-			fmt.Fprintf(c.stderr, "atl: warning: %s\n", sanitize(w))
+			fmt.Fprintf(c.stderr, "atl: warning: %s\n", textutil.Sanitize(w))
 		}
 	}
 }
@@ -226,7 +227,7 @@ func droppedBy(n map[string]int) string {
 }
 
 // oneLine is s sanitized on one line.
-func oneLine(s string) string { return strings.Join(strings.Fields(sanitize(s)), " ") }
+func oneLine(s string) string { return strings.Join(strings.Fields(textutil.Sanitize(s)), " ") }
 
 // byAuthor is notes line counts by author and the lines dropped: "3 user,
 // 1 agent, 2 dropped"; "-" if none.

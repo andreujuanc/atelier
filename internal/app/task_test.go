@@ -1161,3 +1161,14 @@ func (e *taskEnv) commitIn(t *testing.T, slug, repo, file string) string {
 	git(t, wt, "commit", "-q", "-m", "add "+file)
 	return git(t, wt, "rev-parse", "HEAD")
 }
+
+// TestWarnfSanitized: a warning whose error names a file a container made
+// prints no control characters; its lines stay.
+func TestWarnfSanitized(t *testing.T) {
+	var out bytes.Buffer
+	a := &App{Out: &out}
+	a.warnf(context.Background(), "task x: %v", errors.Join(errors.New("remove \x1b]0;PWNED\x07\x1b[2J"), errors.New("b")))
+	if got, want := out.String(), "warning: task x: remove ]0;PWNED[2J\nb\n"; got != want {
+		t.Errorf("warnf: %q, want %q", got, want)
+	}
+}

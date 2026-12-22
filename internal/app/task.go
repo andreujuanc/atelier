@@ -96,9 +96,9 @@ func (a *App) repoInfos(t *model.Task) []gen.RepoInfo {
 }
 
 // warnf tells a warning where a call made with ctx tells its progress
-// (out).
+// (out), safe for a terminal: an error may name files a container made.
 func (a *App) warnf(ctx context.Context, format string, args ...any) {
-	fmt.Fprintf(a.out(ctx), "warning: "+format+"\n", args...)
+	fmt.Fprintf(a.out(ctx), "warning: %s\n", textutil.Sanitize(fmt.Sprintf(format, args...)))
 }
 
 // mergeRepos combines the project's repos with opts.Repos: a --repo with the

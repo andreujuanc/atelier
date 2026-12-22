@@ -15,6 +15,7 @@ import (
 	"github.com/andreujuanc/atelier/internal/harness"
 	"github.com/andreujuanc/atelier/internal/image"
 	"github.com/andreujuanc/atelier/internal/sandbox"
+	"github.com/andreujuanc/atelier/internal/textutil"
 	"github.com/andreujuanc/atelier/internal/workspace"
 )
 
@@ -257,7 +258,7 @@ func printImageStatus(c *cli, st app.ImageStatus) {
 	}
 	fmt.Fprintf(c.stdout, "base:      %s\n", base)
 	if st.Err != "" {
-		fmt.Fprintf(c.stdout, "error:     %s\n", sanitize(st.Err))
+		fmt.Fprintf(c.stdout, "error:     %s\n", textutil.Sanitize(st.Err))
 	}
 }
 

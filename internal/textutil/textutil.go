@@ -5,6 +5,7 @@ package textutil
 import (
 	"bufio"
 	"strings"
+	"unicode"
 )
 
 // OrDash returns s, or "-" if s is empty.
@@ -41,6 +42,22 @@ func LastLine(s string) string {
 // leaves safe words bare.)
 func ShellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// Sanitize makes text safe to print on a terminal: tabs become spaces and
+// other control characters (ESC, CR, ...) except newlines are dropped.
+func Sanitize(s string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r == '\n':
+			return r
+		case r == '\t':
+			return ' '
+		case unicode.IsControl(r):
+			return -1
+		}
+		return r
+	}, s)
 }
 
 // ReadLine reads the next line from br into buf, its newline included (the

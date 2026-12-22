@@ -479,7 +479,7 @@ func (a *App) Open(ctx context.Context, ref, harnessName string) (*exec.Cmd, err
 	for _, s := range sessions {
 		if s.State == model.StateStopped && s.ClaudeSessionID != "" {
 			if _, err := a.resumeStopped(ctx, t); err != nil {
-				fmt.Fprintf(a.out(ctx), "warning: %v\n", err)
+				a.warnf(ctx, "%v", err)
 			}
 			break
 		}
