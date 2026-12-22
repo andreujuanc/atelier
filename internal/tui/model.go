@@ -1518,7 +1518,7 @@ func (m *Model) exec(op, slug string, c *exec.Cmd) tea.Cmd {
 	if c.Stderr == nil {
 		c.Stderr = buf
 	}
-	return guardedExec(m.execing, cmdExec{c}, func(err error) tea.Msg {
+	return guardedExec(m.execing, cmdExec{Cmd: c}, func(err error) tea.Msg {
 		return execDoneMsg{op: op, slug: slug, stderr: buf, err: err}
 	})
 }

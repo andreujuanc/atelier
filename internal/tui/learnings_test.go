@@ -724,3 +724,27 @@ func TestExecsAreGuarded(t *testing.T) {
 		}
 	}
 }
+
+// TestHangupReachesChild: a SIGHUP while a child has the terminal is passed
+// on to it, so that the TUI does not wait for one that never ends.
+func TestHangupReachesChild(t *testing.T) {
+	sigs := make(chan os.Signal, 4)
+	_, cancel, e := signalGuard(context.Background(), sigs)
+	defer cancel()
+	for name, c := range map[string]tea.ExecCommand{
+		"cmdExec":   cmdExec{Cmd: exec.Command("sleep", "60"), execing: e},
+		"learnExec": &learnExec{cmd: exec.Command("sleep", "60"), execing: e},
+	} {
+		done := make(chan error, 1)
+		go func() { done <- c.Run() }()
+		sigs <- syscall.SIGHUP
+		select {
+		case err := <-done:
+			if err == nil {
+				t.Errorf("%s: ended by itself", name)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s: the child still runs after a SIGHUP", name)
+		}
+	}
+}

@@ -632,6 +632,26 @@ wait_for "a close run from the task's own tmux session" self_closed
 [[ ! -e "$ATL_TASKS/self-close" ]] || fail "self-close dir still exists: $(cat "$E2E_OUT/self-close.log")"
 expect_eq "worktrees of api after a close from inside" "$(git -C "$ATL_REPOS/api" worktree list --porcelain | grep -c '^worktree ')" "1"
 
+# The same from the TUI, run in a pane of the task's session: it stops with
+# its terminal, once the close has ended.
+step "close from the TUI in the task's own tmux session"
+out="$(atl new "Self tui" --repo api --no-fetch)" || fail "atl new (self tui) failed: $out"
+out="$(atl session self-tui)" || fail "atl session self-tui failed: $out"
+pane="$(tm split-window -d -P -F '#{pane_id}' -t "=atl-self-tui:" "exec env TERM=screen-256color atl")" || fail "split a pane in atl-self-tui"
+tui_shows() { [[ "$(tm capture-pane -p -t "$pane")" == *"$1"* ]]; }
+wait_for "the TUI" tui_shows "all keys"
+tm send-keys -t "$pane" /
+wait_for "the TUI's filter" tui_shows "type to filter"
+tm send-keys -t "$pane" -l self-tui
+tm send-keys -t "$pane" Enter
+wait_for "the TUI's list, filtered" tui_shows "esc clears"
+tm send-keys -t "$pane" d
+wait_for "the TUI's close dialog" tui_shows 'Close "Self tui" as done?'
+tm send-keys -t "$pane" Enter
+tui_closed() { [[ "$(task_field self-tui status)" == done ]]; }
+wait_for "a close run from the TUI in the task's own tmux session" tui_closed
+[[ ! -e "$ATL_TASKS/self-tui" ]] || fail "self-tui dir still exists"
+
 # ---- repo add from a pane of the task's own session ------------------------
 
 # A shell split into the session's window adds a repo: that restarts the
