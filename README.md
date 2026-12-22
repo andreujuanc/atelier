@@ -403,8 +403,9 @@ To give resources back without changing a task's status:
 `atl resume` (`r`) brings either back: the same container after a suspend, a new one from the
 image after a free. **Prune** (`atl res prune`, `P`) removes what finished tasks (closed, or in
 the backlog with no live session) still have on Docker, as their status change would have,
-then the workspace's images no container uses. Nothing is forced but what a status change
-forces; each asks first. The panel of a task shows a Resources line from the last scan.
+then the images the workspace's tasks pulled or built that no container uses (one a task only
+ran stays). Nothing is forced but what a status change forces; each asks first. The panel of a
+task shows a Resources line from the last scan.
 
 Monitor (`M`): every task collapsed to its totals, `enter` expands one; `s` suspend, `f` free
 disk, `o` start/stop a container a task created, `x` remove (asks), `P` prune (asks), `l` logs,

@@ -347,8 +347,8 @@ atl suspend <task> [--yes]
   the task's gate started first when the sandbox is on. A task container is refused: `use atl
   suspend <task>, atl res free <task> or atl restart <task>`.
 - `rm`: always asks. A running container is stopped first, then `rm -v`; a network has the task
-  container disconnected first; an image loses only the tags the task pulled it by or built in
-  its namespace (Docker deletes it with its last tag). Docker's in-use refusal is reported as
+  container disconnected first; an image loses only the tags the task pulled or ran it by, or built
+  in its namespace (Docker deletes it with its last tag). Docker's in-use refusal is reported as
   `in use, kept`. The task container, shared images and worktrees are refused.
 - `prune`: see [Prune](#prune). Asks when there is anything to do; `--dry-run` only lists.
 - `free`: level 2, suspending first if anything runs. `--volumes` adds the volumes, after a
@@ -418,11 +418,14 @@ One action, whose only choice is `--dry-run` (it lists, nothing more). In order:
    stop or remove it first`), and so is one with a live session, a running gate, or, with
    `ATL_SANDBOX=off`, no run dir. Open tasks are never touched. Running containers are checked
    again under the locks.
-2. **Images.** Each image of the workspace, Shared excluded: the refs the ledger recorded, and
-   each built image's tags in its task's namespace (its ID when untagged). Each gets a plain
-   `docker image rm`: a pulled image loses only the refs the ledger recorded and goes with its
-   last tag. Docker refuses an image a container uses: kept, not an error. An image an active
-   task pulled that no container uses right now is removed, and pulled again when needed.
+2. **Images.** Each image a task of the workspace pulled or built, Shared excluded: the refs the
+   ledger recorded as `pulled`, and each built image's tags in its task's namespace (its ID when
+   untagged). Each gets a plain `docker image rm`: a pulled image loses only the refs a task
+   pulled it by and goes with its last tag. Docker refuses an image a container uses: kept, not
+   an error. An image an active task pulled that no container uses right now is removed, and
+   pulled again when needed. An image a task only ran (`used`) is left: it was on the daemon
+   before, maybe as your own build, which nothing could pull again. `atl res rm <image>`
+   removes it.
 
 The plan names, per finished task, each container (with its state), network, volume and built
 image, its run dir and gate log, and its tmux session; then the tasks skipped and why, and the

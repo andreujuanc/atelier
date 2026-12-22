@@ -128,12 +128,12 @@ const (
 // workspace's objects made now, which must have read everything (a prune
 // is not planned on a partial view), the finished tasks
 // (resource.GroupFinished) whose release would remove something
-// (pruneCandidate), and the images of the workspace's tasks with a tag of
-// theirs. A finished task with a running container, a live session or a
-// gate that runs is skipped, as is one with the sandbox off and no run
-// dir (its release would not touch Docker). The containers' writable
-// layers are measured now, the volumes' sizes are the last disk pass's.
-// It changes nothing.
+// (pruneCandidate), and the images the workspace's tasks pulled or built,
+// with a tag of theirs (imageTargets). A finished task with a running
+// container, a live session or a gate that runs is skipped, as is one with
+// the sandbox off and no run dir (its release would not touch Docker). The
+// containers' writable layers are measured now, the volumes' sizes are the
+// last disk pass's. It changes nothing.
 func (a *App) PlanPrune(ctx context.Context) (*PrunePlan, error) {
 	if err := outsideSandbox("prune the tasks' resources"); err != nil {
 		return nil, err
@@ -235,7 +235,7 @@ func (a *App) planPrune(ctx context.Context, measure bool) (*PrunePlan, resource
 				continue
 			}
 			seen[o.ID] = true
-			if refs := imageTargets(inv, o.ID); len(refs) > 0 {
+			if refs := imageTargets(inv, o.ID, true); len(refs) > 0 {
 				p.Images = append(p.Images, PruneImage{Image: o, Refs: refs})
 			}
 		}
@@ -476,7 +476,7 @@ func (a *App) pruneChanges(ctx context.Context, p, now *PrunePlan, inv resource.
 		}
 	}
 	for _, pi := range p.Images {
-		stale, err := a.staleImage(ctx, inv, pi.Image, pi.Refs)
+		stale, err := a.staleImage(ctx, inv, pi.Image, pi.Refs, true)
 		if err != nil {
 			return nil, err
 		}

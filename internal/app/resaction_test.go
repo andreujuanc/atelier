@@ -757,9 +757,9 @@ func TestResourceRmStaleImage(t *testing.T) {
 // container, a volume and a network; eps (done) with a live session, and
 // zeta (backlog) whose gate runs, each with a container; eta (done) with
 // only an image built on one of its own on the host. beta's task container
-// mounts an anonymous volume. alpha also used postgres:16 (in the ledger),
-// which its running container runs, and pulled node:20, which no
-// container runs. beta, delta and alpha have a run dir and a gate log.
+// mounts an anonymous volume. alpha also pulled postgres:16, which its
+// running container runs, and node:20, which no container runs. beta,
+// delta and alpha have a run dir and a gate log.
 func newPruneFixture(t *testing.T) (*resFixture, *actDocker, map[string]*model.Task) {
 	t.Helper()
 	f, d := newActFixture(t)
@@ -810,7 +810,7 @@ func newPruneFixture(t *testing.T) (*resFixture, *actDocker, map[string]*model.T
 		d.images = append(d.images, resImage(resINode, nil, "node:20"))
 	})
 	for _, u := range []store.ImageUse{
-		{TaskID: f.alpha.ID, ImageID: resIPG, Ref: "docker.io/library/postgres:16", Kind: store.LedgerUsed},
+		{TaskID: f.alpha.ID, ImageID: resIPG, Ref: "docker.io/library/postgres:16", Kind: store.LedgerPulled},
 		{TaskID: f.alpha.ID, ImageID: resINode, Ref: "docker.io/library/node:20", Kind: store.LedgerPulled},
 	} {
 		if err := f.app.Store.RecordImage(ctx, u); err != nil {
@@ -1206,6 +1206,73 @@ func TestPruneStaleImage(t *testing.T) {
 		if got := changingSince(d, mark); len(got) != 0 {
 			t.Errorf("%s: ran %q", c.name, got)
 		}
+	}
+}
+
+// TestPruneUsedImages: a prune leaves an image a task only ran, tagged
+// (myapp:dev, the user's build) or not (an older one), and of an image a
+// task pulled takes only the tag it pulled it by, not one it ran it by.
+// atl res rm still takes an image a task only ran.
+func TestPruneUsedImages(t *testing.T) {
+	ctx := context.Background()
+	f, d, _ := newPruneFixture(t)
+	dev, old, both := "sha256:"+resID("aa"), "sha256:"+resID("a7"), "sha256:"+resID("a9")
+	d.set(func(d *resDocker) {
+		d.images = append(d.images, resImage(dev, nil, "myapp:dev"), resImage(old, nil), resImage(both, nil, "nginx:1", "mynginx:dev"))
+	})
+	for _, u := range []store.ImageUse{
+		{TaskID: f.alpha.ID, ImageID: dev, Ref: "docker.io/library/myapp:dev", Kind: store.LedgerUsed},
+		{TaskID: f.alpha.ID, ImageID: old, Ref: "docker.io/library/myapp:dev", Kind: store.LedgerUsed},
+		{TaskID: f.alpha.ID, ImageID: both, Ref: "docker.io/library/nginx:1", Kind: store.LedgerPulled},
+		{TaskID: f.alpha.ID, ImageID: both, Ref: "docker.io/library/mynginx:dev", Kind: store.LedgerUsed},
+	} {
+		if err := f.app.Store.RecordImage(ctx, u); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p, err := f.app.PlanPrune(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	planned := map[string][]string{}
+	for _, i := range p.Images {
+		planned[i.Image.ID] = i.Refs
+	}
+	if planned[dev] != nil || planned[old] != nil || !slices.Equal(planned[both], []string{"nginx:1"}) {
+		t.Errorf("planned: used %q, used and untagged %q, pulled %q", planned[dev], planned[old], planned[both])
+	}
+	mark := d.ncalls()
+	if _, err := f.app.Prune(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	var tried []string
+	for _, c := range changingSince(d, mark) {
+		if resCmd(c) == "image rm" {
+			tried = append(tried, c[2])
+		}
+	}
+	if !slices.Contains(tried, "nginx:1") || slices.ContainsFunc([]string{"myapp:dev", old, "mynginx:dev"}, func(r string) bool { return slices.Contains(tried, r) }) {
+		t.Errorf("image rm %q", tried)
+	}
+
+	var objs []resource.Object
+	for _, ref := range []string{"myapp:dev", old} {
+		o, err := f.app.ResolveResource(ctx, ref, resource.KindImage)
+		if err != nil {
+			t.Fatal(err)
+		}
+		objs = append(objs, o)
+	}
+	rp, err := f.app.PlanResource(ctx, ResourceRm, objs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mark = d.ncalls()
+	if _, err := f.app.ResourceAction(ctx, rp); err != nil {
+		t.Fatal(err)
+	}
+	if got := changingSince(d, mark); !slices.EqualFunc(got, [][]string{argv("image", "rm", "myapp:dev"), argv("image", "rm", old)}, slices.Equal) {
+		t.Errorf("rm ran %q", got)
 	}
 }
 

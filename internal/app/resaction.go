@@ -92,7 +92,7 @@ func (a *App) PlanResource(ctx context.Context, op ResourceOp, objs []resource.O
 			return nil, err
 		}
 		if op == ResourceRm && o.Kind == resource.KindImage {
-			targets := imageTargets(inv, o.ID)
+			targets := imageTargets(inv, o.ID, false)
 			if len(targets) == 0 {
 				return nil, fmt.Errorf("image %s: none of its tags (%s) is one this workspace's tasks pulled or built: it is not removed here",
 					l.obj.Name, strings.Join(l.obj.Refs, ", "))
@@ -196,16 +196,23 @@ func (a *App) scanNow(ctx context.Context) (inv resource.Inventory, incomplete, 
 // other tag is left: a host image built on a task's image carries the
 // task's label too, and a tag the user gave is the user's. Nil when inv
 // has no task's image id (a shared image is no task's).
-func imageTargets(inv resource.Inventory, id string) []string {
+//
+// For a prune, a ledger row counts only if a task pulled the image: one a
+// task only ran was on the daemon before (the gate has no other way to get
+// one than a pull or a build), so it may be the user's own build, which
+// nothing brings back. Nil then for an image no task pulled or built.
+func imageTargets(inv resource.Inventory, id string, prune bool) []string {
 	var refs []string
 	ours := map[string]bool{}
 	found := false
+	counts := func(u resource.ImageRow) bool { return !prune || u.Kind == store.LedgerPulled }
 	for _, tr := range inv.Tasks {
 		for _, o := range tr.Objects {
 			if o.Kind != resource.KindImage || o.ID != id {
 				continue
 			}
-			found, refs = true, o.Refs
+			refs = o.Refs
+			found = found || o.Built || slices.ContainsFunc(o.Uses, counts)
 			if o.Built {
 				for _, r := range builtTargets(o, tr.Task.SandboxID) {
 					ours[r] = true
@@ -213,7 +220,7 @@ func imageTargets(inv resource.Inventory, id string) []string {
 			}
 			for _, r := range o.Refs {
 				for _, u := range o.Uses {
-					if u.Ref != "" && sandbox.SameImage(r, u.Ref) {
+					if counts(u) && u.Ref != "" && sandbox.SameImage(r, u.Ref) {
 						ours[r] = true
 					}
 				}
@@ -359,7 +366,7 @@ func (a *App) resourceChanges(ctx context.Context, p *ResourcePlan, inv resource
 	for _, o := range p.Objects {
 		name := string(o.Kind) + " " + displayName(o)
 		if p.Op == ResourceRm && o.Kind == resource.KindImage {
-			stale, err := a.staleImage(ctx, inv, o, p.Untag[o.ID])
+			stale, err := a.staleImage(ctx, inv, o, p.Untag[o.ID], false)
 			if err != nil {
 				return nil, err
 			}
@@ -391,8 +398,8 @@ func (a *App) resourceChanges(ctx context.Context, p *ResourcePlan, inv resource
 // on the daemon; one of refs is no longer the workspace's to remove (its
 // ledger row gone, or not on the image); the workspace has a tag on it
 // refs does not have. An image gone from the daemon is no change: its
-// removal tells it as already gone.
-func (a *App) staleImage(ctx context.Context, inv resource.Inventory, o resource.Object, refs []string) ([]string, error) {
+// removal tells it as already gone. prune: as in imageTargets.
+func (a *App) staleImage(ctx context.Context, inv resource.Inventory, o resource.Object, refs []string, prune bool) ([]string, error) {
 	name := "image " + displayName(o)
 	l, ok := locate(inv, resource.KindImage, o.ID)
 	switch {
@@ -408,7 +415,7 @@ func (a *App) staleImage(ctx context.Context, inv resource.Inventory, o resource
 		}
 		return []string{name + " is no longer the workspace's"}, nil
 	}
-	now := imageTargets(inv, o.ID)
+	now := imageTargets(inv, o.ID, prune)
 	var out []string
 	for _, r := range refs {
 		if !slices.Contains(now, r) {
