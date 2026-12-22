@@ -113,9 +113,9 @@ never collide.
 
 **Port offset.** A new task gets the lowest multiple of 100 that no open task (backlog,
 active, review) in any workspace has. Other workspaces' databases are only read; one that
-cannot be read is skipped with a warning. Reopened tasks get their old offset back, even if
-taken meanwhile. Two simultaneous `atl new` in different workspaces can collide: `atl doctor`
-warns about duplicate offsets (`personal/fix-login and work/api-docs (+300)`); close one.
+cannot be read is skipped with a warning. A reopened task gets a free offset the same way, not
+necessarily the one it had. Two simultaneous `atl new` in different workspaces can collide:
+`atl doctor` warns about duplicate offsets (`personal/fix-login and work/api-docs (+300)`); close one.
 
 ## Commands
 
