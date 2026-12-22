@@ -100,7 +100,9 @@ task container, a task whose status changed since the plan, and a closed task be
 
 Below level 3 a release acts on no more than was confirmed: under the locks it plans again and
 refuses, with nothing done, a task that now has a session, a busy line, a running container, a
-container or a volume the plan did not have, or now asks where the plan did not. It then acts
+container or a volume the plan did not have, or now asks where the plan did not. A busy line of
+a session that was mid-turn in the plan (working, or waiting for a permission answer) is no
+change: ending that turn, whichever command it is at, is what was confirmed. It then acts
 only on the plan's objects; what the plan had that is gone since is skipped, and what came
 after it is kept (`not in the plan`). Cancelling stops a release at the step it is at, and
 running it again goes on; a close's `checkLosses` runs once the sessions are closed, and once

@@ -192,5 +192,5 @@ Decisions:
 Decisions:
 - (user) Only the workspace's refs of an image are untagged; no "in use" pre-check (Docker's refusal is "in use, kept"); one prune, no `--images`; one stats sample per `atl res`; `s`/`f` in the view; level 3 keeps `rm -f`; prune removes the run dir and gate log; `atl doctor` unchanged; volumes and busy work are asked about, never forced.
 - Suspend and free keep the status; `suspended` and `freed` are derived at every scan, never stored.
-- Below level 3 a release plans again under the locks and acts only on what the confirmed plan had; anything new refuses it with nothing done.
+- Below level 3 a release plans again under the locks and acts only on what the confirmed plan had; anything new refuses it with nothing done (but for what a session that was mid-turn in the plan runs by then).
 - Known limits (docs/resources.md): a host container or image built `FROM` a task's image inherits `atelier.task`, and a backlog/close (`sandbox.Cleanup`) removes such containers by label; pulled images no container uses and anonymous volumes whose container was gone before the upgrade cannot be seeded; `docker image rm <tag>` can untag another image if the tag moves between the inspect and the call.
