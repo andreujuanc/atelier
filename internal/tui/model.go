@@ -1504,9 +1504,6 @@ func (m *Model) showConfirm(c *confirmState, keys int) {
 	c.late = m.keys != keys
 	if m.quitRequested || m.mode != modeNormal && m.mode != modeResources {
 		// Don't yank the user out of the form/filter/another prompt.
-		if m.form != nil {
-			m.lastForm = m.form
-		}
 		c.late = true
 		m.pending = append(m.pending, c)
 		return
@@ -1765,7 +1762,7 @@ func (m *Model) formKey(msg tea.KeyPressMsg) tea.Cmd {
 		f.err = ""
 		return m.openPicker(nil, "Repos for the new task", f.repos, nil)
 	case formCancel:
-		m.form, m.mode = nil, modeNormal
+		m.form, m.lastForm, m.mode = nil, nil, modeNormal
 		m.setStatus("new task cancelled")
 		return nil
 	case formSubmit:

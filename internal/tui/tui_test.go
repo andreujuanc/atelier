@@ -2454,9 +2454,6 @@ func TestCloseDialogQueued(t *testing.T) {
 	if m.mode != modeForm || m.form == nil || m.form.inputs[fieldTitle].Value() != "half typed" {
 		t.Fatalf("plan switched mode: %d", m.mode)
 	}
-	if m.lastForm != m.form {
-		t.Fatal("typed form not kept in lastForm")
-	}
 	key(m, "esc")
 	if m.mode != modeConfirm || m.confirm == nil || m.confirm.plan.To != model.StatusDone {
 		t.Fatalf("queued dialog not shown: mode %d\n%s", m.mode, plainView(m))
@@ -2466,8 +2463,8 @@ func TestCloseDialogQueued(t *testing.T) {
 		t.Fatal("abort")
 	}
 	key(m, "n")
-	if m.form.inputs[fieldTitle].Value() != "half typed" {
-		t.Fatal("form not restored")
+	if m.form.inputs[fieldTitle].Value() != "" {
+		t.Fatal("the cancelled form came back")
 	}
 	key(m, "esc")
 
@@ -4630,5 +4627,22 @@ func TestSessionLinesOrder(t *testing.T) {
 	}
 	if ss[0].Name != "claude-1" {
 		t.Fatal("the task's sessions were reordered")
+	}
+}
+
+// TestFailedFormRetry: a failed create keeps its form for the next n; esc
+// there discards it.
+func TestFailedFormRetry(t *testing.T) {
+	m, _ := newTest(t, &fakeBackend{tasks: sampleTasks()})
+	key(m, "n")
+	typeText(m, "old")
+	m.creating, m.lastForm, m.form, m.mode = true, m.form, nil, modeNormal // submitted
+	m.Update(newTaskMsg{err: errors.New("boom")})
+	for _, want := range []string{"old", ""} {
+		key(m, "n")
+		if got := m.form.inputs[fieldTitle].Value(); got != want {
+			t.Fatalf("n: title %q, want %q", got, want)
+		}
+		key(m, "esc")
 	}
 }
