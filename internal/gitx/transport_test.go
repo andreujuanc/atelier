@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -291,6 +292,46 @@ func TestFetchCreatesOriginHead(t *testing.T) {
 	}
 	if got := head(); got != "" {
 		t.Errorf("origin/HEAD = %q with followRemoteHEAD=never", got)
+	}
+}
+
+// TestFetchPartialClone: a fetch in a partial clone (clone --filter) uses
+// its filter; one in a full clone has none.
+func TestFetchPartialClone(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	git(t, f.origin, "config", "uploadpack.allowFilter", "true")
+	var b strings.Builder
+	for i := range 5000 {
+		fmt.Fprintf(&b, "%x\n", sha256.Sum256([]byte{byte(i), byte(i >> 8)}))
+	}
+	other := filepath.Join(f.root, "other")
+	git(t, f.root, "clone", "-q", f.origin, other)
+	commitFile(t, other, "big", b.String(), "big")
+	commitFile(t, other, "big", b.String()+"v2\n", "big 2") // the clones lack its blobs
+	git(t, other, "push", "-q", "origin", "main")
+	filters := []string{"blob:none", "tree:0"}
+	for i, filter := range filters {
+		git(t, f.root, "clone", "-q", "--no-checkout", "--filter="+filter, "file://"+f.origin, fmt.Sprint("partial", i))
+	}
+	commitFile(t, other, "big", b.String()+"v3\n", "big 3")
+	git(t, other, "push", "-q", "origin", "main")
+	want := git(t, other, "rev-parse", "HEAD")
+	for i, filter := range filters {
+		repo := filepath.Join(f.root, fmt.Sprint("partial", i))
+		var out bytes.Buffer
+		if err := FetchOrigin(ctx, repo, to("file://"+f.origin), &out); err != nil {
+			t.Errorf("%s: %v\n%s", filter, err, out.String())
+		} else if got := git(t, repo, "rev-parse", "origin/main"); got != want {
+			t.Errorf("%s: origin/main = %s, want %s", filter, got, want)
+		}
+	}
+	for repo, want := range map[string]bool{f.repo: false, filepath.Join(f.root, "partial0"): true} {
+		tr, err := newTransport(ctx, repo, to("file://"+f.origin), false)
+		must(t, err)
+		if args := strings.Join(tr.args, " "); strings.Contains(args, ".promisor=") != want || strings.Contains(args, ".partialclonefilter=") != want {
+			t.Errorf("%s: %s", repo, args)
+		}
 	}
 }
 

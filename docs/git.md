@@ -180,8 +180,8 @@ updated; run `atl fetch` again); `atl push`, whose push is done, prints a warnin
 also leaves `packed-refs`, so an older packed value does not come back.
 
 The repo's own config is not read there, except its `remote.origin.fetch` refspecs and
-`remote.origin.followRemoteHEAD=never`, and origin is a stand-in remote of another name. So
-`fetch.prune` / `fetch.pruneTags` apply only from your system or global config, and
+`remote.origin.followRemoteHEAD=never` and, for a fetch, the filter of a partial clone; and origin
+is a stand-in remote of another name. So `fetch.prune` / `fetch.pruneTags` apply only from your system or global config, and
 `remote.origin.prune`, `pruneTags` and `tagOpt` from no config at all: set `fetch.prune`
 globally, or run `git fetch --prune` in the repo yourself.
 

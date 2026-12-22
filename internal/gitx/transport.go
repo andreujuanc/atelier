@@ -383,8 +383,9 @@ func (t *transport) lsRemote(flags ...string) []string {
 // origin. Its URLs are origin's (not the repo's remote.origin.*), and its
 // fetch refspecs are the repo's own remote.origin.fetch, so that a push
 // still updates refs/remotes/origin/<b> and --force-with-lease leases
-// against it, and a single-branch clone fetches what it did. A refspec the
-// task wrote can only touch local refs, which the task can write anyway.
+// against it, and a single-branch clone fetches what it did; so is the
+// filter of a partial clone, for a fetch. A refspec the task wrote can
+// only touch local refs, which the task can write anyway.
 //
 // The name is random: remote.<name>.url and pushurl are lists, so a remote
 // the repo's config could name in advance would get its URLs too.
@@ -429,6 +430,14 @@ func newTransport(ctx context.Context, dir string, origin Origin, push bool) (*t
 	}
 	for _, r := range refspecs {
 		kv = append(kv, "fetch="+r)
+	}
+	if !push {
+		// A partial clone: without its filter the server sends deltas
+		// against objects the clone does not have. (Nothing is fetched
+		// lazily for it: see gitEnv.)
+		if f := ConfigValue(ctx, dir, "remote.origin.partialclonefilter"); f != "" {
+			kv = append(kv, "promisor=true", "partialclonefilter="+f)
+		}
 	}
 	t.args = transportArgs(push, t.local, user)
 	for _, s := range kv {
