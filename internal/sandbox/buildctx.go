@@ -124,14 +124,15 @@ func contextPath(name string) (string, bool) {
 // file at one of those paths than the last entry of that name is refused:
 // an entry that is not a regular file at the path, one that is not a
 // directory at a directory on the way, and any entry under a symlink
-// (unpacked, it would go where the link points).
+// (unpacked, it would go where the link points) or a hard link (which may
+// be one to a symlink).
 func readContext(body io.Reader, wants []string) (map[string][]byte, error) {
 	rd, err := openContext(body)
 	if err != nil {
 		return nil, err
 	}
 	files := map[string][]byte{}
-	links := map[string]bool{} // entries that are symlinks
+	links := map[string]bool{} // entries that are symlinks or hard links
 	tr := tar.NewReader(rd)
 	for {
 		h, err := tr.Next()
@@ -153,10 +154,10 @@ func readContext(body io.Reader, wants []string) (map[string][]byte, error) {
 		}
 		for dir := path.Dir(name); dir != "."; dir = path.Dir(dir) {
 			if links[dir] {
-				return nil, refuseBuild("build context entry %q is under a symlink", h.Name)
+				return nil, refuseBuild("build context entry %q is under a symlink or hard link", h.Name)
 			}
 		}
-		if h.Typeflag == tar.TypeSymlink {
+		if h.Typeflag == tar.TypeSymlink || h.Typeflag == tar.TypeLink {
 			links[name] = true
 		} else {
 			delete(links, name)
