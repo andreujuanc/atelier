@@ -158,7 +158,9 @@ free again; the status is set last, and then the sessions are ended.
 A worktree git cannot check (not a directory, no `.git`, its registration lost, another
 repo's) stops the close, even with `--force`, naming the repo and its path; an empty
 directory with no `.git` (what a close killed while it deleted the worktree leaves)
-counts as gone, and the close removes it. Any failure
+counts as gone, and the close removes it. A repo whose clone is gone from the repos directory
+stops the close too while its worktree is there; with both gone it has nothing to lose, and is
+skipped. Any failure
 (Docker not answering, say) leaves the task with the status it had; run the same command
 again and it goes on from where it stopped.
 

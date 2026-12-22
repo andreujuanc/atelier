@@ -259,6 +259,73 @@ func TestCloseRefusals(t *testing.T) {
 	}
 }
 
+// A repo whose clone is gone is no obstacle to a close, or to removing the
+// repo, once its worktree is gone too; both are refused while the worktree
+// is there, or when the whole repos dir is gone.
+func TestCloneGone(t *testing.T) {
+	ctx := context.Background()
+	for what, do := range map[string]func(a *App) error{
+		"close": func(a *App) error { return a.setStatus(ctx, "x", model.StatusDone, false) },
+		"repo rm": func(a *App) error {
+			_, err := removeRepos(ctx, a, "x", []string{"api"}, false)
+			return err
+		},
+	} {
+		t.Run(what, func(t *testing.T) {
+			e := newTaskEnv(t)
+			e.addRepo(t, "api", "main")
+			e.addRepo(t, "web", "main")
+			task, err := e.app.NewTask(ctx, NewTaskOpts{Title: "x", NoFetch: true, Repos: []RepoArg{{"api", model.ModeRW}, {"web", model.ModeRW}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			api, web := e.app.Paths.WorktreePath("x", "api"), e.app.Paths.WorktreePath("x", "web")
+			if err := os.RemoveAll(e.canonical("api")); err != nil {
+				t.Fatal(err)
+			}
+			want := "repo api: its clone " + e.canonical("api") + " is gone, so its worktree " + api + " cannot be checked"
+			if err := do(e.app); err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "repair") {
+				t.Fatalf("with the worktree there: %v", err)
+			}
+			if !exists(filepath.Join(api, "README")) || !exists(web) {
+				t.Fatal("a refused call deleted something")
+			}
+
+			if err := os.RemoveAll(api); err != nil {
+				t.Fatal(err)
+			}
+			away := e.app.Paths.Repos + ".away"
+			if err := os.Rename(e.app.Paths.Repos, away); err != nil {
+				t.Fatal(err)
+			}
+			if err := do(e.app); err == nil {
+				t.Fatal("with the repos dir gone: no error")
+			}
+			if err := os.Rename(away, e.app.Paths.Repos); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := do(e.app); err != nil {
+				t.Fatalf("with the worktree gone: %v", err)
+			}
+			got, err := e.app.Store.GetTask(ctx, task.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if what == "repo rm" {
+				if len(got.Repos) != 1 || got.Repos[0].Name != "web" || !exists(web) {
+					t.Errorf("repos %+v", got.Repos)
+				}
+				return
+			}
+			if got.Status != model.StatusDone || exists(e.app.Paths.TaskDir("x")) || worktreeCount(t, e.canonical("web")) != 1 {
+				t.Errorf("status %s, or something left", got.Status)
+			}
+			assertNoBranch(t, e.canonical("web"), task.Branch)
+		})
+	}
+}
+
 // sandboxTaskEnv turns the sandbox on for e, with fd as its Docker daemon
 // and no gate.
 func sandboxTaskEnv(t *testing.T, e *taskEnv) *fakeDocker {
