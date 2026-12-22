@@ -62,7 +62,7 @@ func (a *App) Transcript(ctx context.Context, ref string, sessionID int64, tail 
 	case sess == nil:
 		return nil, fmt.Errorf("task %s has no session with a recorded transcript", t.Slug)
 	case sess.Harness == string(harness.Antigravity):
-		return a.agyTurns(t, *sess, tail)
+		return a.agyTurns(ctx, t, *sess, tail)
 	case sess.TranscriptPath == "":
 		return nil, fmt.Errorf("session %d of task %s has no recorded transcript", sess.ID, t.Slug)
 	}
@@ -71,7 +71,7 @@ func (a *App) Transcript(ctx context.Context, ref string, sessionID int64, tail 
 		return nil, fmt.Errorf("session %d transcript: %w", sess.ID, err)
 	}
 	defer f.Close()
-	turns, err := parseTranscript(f, tail)
+	turns, err := parseTranscript(readBounded(ctx, f), tail)
 	if err != nil {
 		return nil, fmt.Errorf("session %d transcript %s: %w", sess.ID, sess.TranscriptPath, err)
 	}
@@ -91,7 +91,7 @@ func hasTranscript(s model.Session) bool {
 // agyTurns is Transcript of Antigravity session s of t: the last tail
 // turns of the transcript of its conversation (openAgyTranscript), read
 // with parseAgyEntry.
-func (a *App) agyTurns(t *model.Task, s model.Session, tail int) ([]Turn, error) {
+func (a *App) agyTurns(ctx context.Context, t *model.Task, s model.Session, tail int) ([]Turn, error) {
 	if s.ClaudeSessionID == "" {
 		return nil, fmt.Errorf("session %d of task %s has no recorded conversation", s.ID, t.Slug)
 	}
@@ -100,7 +100,7 @@ func (a *App) agyTurns(t *model.Task, s model.Session, tail int) ([]Turn, error)
 		return nil, fmt.Errorf("session %d transcript: %w", s.ID, err)
 	}
 	defer f.Close()
-	turns, err := parseTurns(f, tail, parseAgyEntry)
+	turns, err := parseTurns(readBounded(ctx, f), tail, parseAgyEntry)
 	if err != nil {
 		return nil, fmt.Errorf("session %d transcript of conversation %s: %w", s.ID, s.ClaudeSessionID, err)
 	}
@@ -170,6 +170,40 @@ func openUnder(root, rel string) (*os.File, error) {
 	}
 	defer d.Close()
 	return d.OpenFile(rel)
+}
+
+// maxTranscriptRead bounds what is read of one transcript or input
+// history: far above a real one's size, but the task writes the file and
+// can make it, sparse, as large as it likes. A var so tests can change it.
+var maxTranscriptRead int64 = 4 << 30
+
+// errTranscriptTooLarge ends a read at maxTranscriptRead.
+var errTranscriptTooLarge = errors.New("larger than 4 GiB; the rest is not read")
+
+// boundedReader is what readBounded returns.
+type boundedReader struct {
+	ctx  context.Context
+	r    io.Reader
+	left int64
+}
+
+// readBounded is r, a whole transcript or input history to read, ending in
+// ctx's error once ctx is done, and in errTranscriptTooLarge past
+// maxTranscriptRead bytes.
+func readBounded(ctx context.Context, r io.Reader) io.Reader {
+	return &boundedReader{ctx: ctx, r: r, left: maxTranscriptRead}
+}
+
+func (b *boundedReader) Read(p []byte) (int, error) {
+	if err := b.ctx.Err(); err != nil {
+		return 0, err
+	}
+	n, err := b.r.Read(p)
+	if int64(n) > b.left {
+		n, err = int(b.left), errTranscriptTooLarge
+	}
+	b.left -= int64(n)
+	return n, err
 }
 
 // transcriptInfo is readTranscriptInfo of a session's transcript, opened
