@@ -4611,3 +4611,24 @@ func TestLateConfirm(t *testing.T) {
 		t.Fatal("late, ticked: not confirmed")
 	}
 }
+
+// TestSessionLinesOrder: the waiting session comes first, then the live
+// and stopped ones, then the last ended ones and how many more ended.
+func TestSessionLinesOrder(t *testing.T) {
+	m, _ := newTest(t, &fakeBackend{tasks: sampleTasks()})
+	var ss []model.Session
+	for i, st := range []model.SessionState{model.StateEnded, model.StateEnded, model.StateStopped, model.StateEnded,
+		model.StateEnded, model.StateEnded, model.StateIdle, model.StateWaiting} {
+		ss = append(ss, model.Session{ID: int64(i + 1), Name: fmt.Sprintf("claude-%d", i+1), State: st})
+	}
+	var got []string
+	for _, l := range m.sessionLines(ss, 80) {
+		got = append(got, strings.Fields(ansi.Strip(l))[1])
+	}
+	if want := []string{"claude-8", "claude-7", "claude-3", "claude-6", "claude-5", "claude-4", "2"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("order %q, want %q", got, want)
+	}
+	if ss[0].Name != "claude-1" {
+		t.Fatal("the task's sessions were reordered")
+	}
+}
