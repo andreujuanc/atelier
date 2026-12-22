@@ -18,6 +18,7 @@
 package nofollow
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -310,6 +311,12 @@ func (d *Dir) Mkdir(rel string, perm os.FileMode) error {
 // CreateExcl creates rel, a new regular file (fs.ErrExist if anything is
 // there, a symlink included), holding data, mode perm, synced: a lock file.
 func (d *Dir) CreateExcl(rel string, data []byte, perm os.FileMode) error {
+	return d.CreateFrom(rel, bytes.NewReader(data), perm)
+}
+
+// CreateFrom is CreateExcl with what r reads as the data, for a file too
+// large to hold in memory.
+func (d *Dir) CreateFrom(rel string, r io.Reader, perm os.FileMode) error {
 	fd, base, err := d.parent("create", rel)
 	if err != nil {
 		return err
@@ -320,7 +327,7 @@ func (d *Dir) CreateExcl(rel string, data []byte, perm os.FileMode) error {
 		return pathErr("create", d.join(rel), err)
 	}
 	file := os.NewFile(uintptr(f), d.join(rel))
-	_, werr := file.Write(data)
+	_, werr := io.Copy(file, r)
 	if werr == nil {
 		werr = file.Sync()
 	}
@@ -330,6 +337,45 @@ func (d *Dir) CreateExcl(rel string, data []byte, perm os.FileMode) error {
 	if werr != nil {
 		unix.Unlinkat(fd, base, 0)
 		return pathErr("create", d.join(rel), werr)
+	}
+	return nil
+}
+
+// LinkOut makes dst, a new path outside the Dir that no task can write, a
+// hard link to the regular file rel, without following a symlink: dst is
+// the same file, whatever rel becomes. It fails where the two cannot share
+// one (another file system or mount).
+func (d *Dir) LinkOut(rel, dst string) error {
+	fd, base, err := d.parent("link", rel)
+	if err != nil {
+		return err
+	}
+	defer d.closeParent(fd)
+	// Without AT_SYMLINK_FOLLOW a symlink is linked itself: what dst is,
+	// which no one can swap, is looked at after.
+	if err := unix.Linkat(fd, base, unix.AT_FDCWD, dst, 0); err != nil {
+		return pathErr("link", d.join(rel), err)
+	}
+	var st unix.Stat_t
+	if err = unix.Lstat(dst, &st); err == nil {
+		err = checkRegular(&st, d.join(rel))
+	}
+	if err != nil {
+		os.Remove(dst)
+	}
+	return err
+}
+
+// LinkIn makes rel, which must not exist (fs.ErrExist), a hard link to the
+// file src, a path outside the Dir that no task can write. See LinkOut.
+func (d *Dir) LinkIn(src, rel string) error {
+	fd, base, err := d.parent("link", rel)
+	if err != nil {
+		return err
+	}
+	defer d.closeParent(fd)
+	if err := unix.Linkat(unix.AT_FDCWD, src, fd, base, 0); err != nil {
+		return pathErr("link", d.join(rel), err)
 	}
 	return nil
 }

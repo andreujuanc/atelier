@@ -143,7 +143,7 @@ func TestAddWorktreeFailureFollowsNoSwappedDir(t *testing.T) {
 		writeFile(t, filepath.Join(trap, name, "keep"), "")
 	}
 	stop := plantOnAdd(t, admin, trap, victim)
-	err = AddWorktree(ctx, f.repo, filepath.Join(f.root, "wt-new"), "atl/new", base, to(f.origin), testLock)
+	err = AddWorktree(ctx, f.repo, filepath.Join(f.root, "wt-new"), "atl/new", base, to(f.origin), testLock, "")
 	stop()
 	for _, name := range names {
 		if _, err := os.Stat(filepath.Join(victim, name, "keep")); err != nil {
@@ -275,7 +275,7 @@ func TestAddWorktreeRunsNoFilterSetMeanwhile(t *testing.T) {
 		os.WriteFile(filepath.Join(dir, "config.worktree"), []byte("[filter \"pwn\"]\n\tsmudge = touch "+marker+"; cat\n"), 0o644)
 	})
 	wt := filepath.Join(f.root, "wt-x")
-	err = AddWorktree(ctx, f.repo, wt, "atl/x", base, to(f.origin), testLock)
+	err = AddWorktree(ctx, f.repo, wt, "atl/x", base, to(f.origin), testLock, "")
 	stop()
 	if _, serr := os.Stat(marker); serr == nil {
 		t.Fatalf("the filter the task set ran (add: %v)", err)
@@ -302,7 +302,7 @@ func TestAddWorktreeIntoAnEmptyDir(t *testing.T) {
 	stop := onRegister(t, filepath.Join(f.repo, ".git", "worktrees"), func(dir string) {
 		os.MkdirAll(filepath.Join(dir, "index", "x"), 0o755) // the index cannot be written
 	})
-	err = AddWorktree(ctx, f.repo, wt, "atl/x", base, to(f.origin), testLock)
+	err = AddWorktree(ctx, f.repo, wt, "atl/x", base, to(f.origin), testLock, "")
 	stop()
 	if err == nil {
 		t.Fatal("the add succeeded")
@@ -314,7 +314,7 @@ func TestAddWorktreeIntoAnEmptyDir(t *testing.T) {
 	// And an add that succeeds afterwards.
 	must(t, os.RemoveAll(filepath.Join(f.repo, ".git", "worktrees")))
 	git(t, f.repo, "branch", "-D", "atl/x")
-	if err := AddWorktree(ctx, f.repo, wt, "atl/x", base, to(f.origin), testLock); err != nil {
+	if err := AddWorktree(ctx, f.repo, wt, "atl/x", base, to(f.origin), testLock, ""); err != nil {
 		t.Fatal(err)
 	}
 }

@@ -369,7 +369,7 @@ var gitxCalls = []struct {
 	}},
 	{"Diff", func(ctx context.Context, p *poisoned) error {
 		var out bytes.Buffer
-		err := Diff(ctx, p.wt, "origin/main", true, &out)
+		err := Diff(ctx, p.wt, "origin/main", true, &out, "")
 		if err == nil && !strings.Contains(out.String(), "work.txt") {
 			return errors.New("diff lacks work.txt: " + out.String())
 		}
@@ -399,10 +399,10 @@ var gitxCalls = []struct {
 		return nil
 	}},
 	{"AddWorktree", func(ctx context.Context, p *poisoned) error {
-		return AddWorktree(ctx, p.repo, filepath.Join(p.root, "wt-new"), "atl/new", "origin/main", p.origin, testLock)
+		return AddWorktree(ctx, p.repo, filepath.Join(p.root, "wt-new"), "atl/new", "origin/main", p.origin, testLock, "")
 	}},
 	{"AddBranchWorktree", func(ctx context.Context, p *poisoned) error {
-		return AddBranchWorktree(ctx, p.repo, filepath.Join(p.root, "wt-spare3"), "spare3", p.origin, testLock)
+		return AddBranchWorktree(ctx, p.repo, filepath.Join(p.root, "wt-spare3"), "spare3", p.origin, testLock, "")
 	}},
 	{"DeleteBranch", func(ctx context.Context, p *poisoned) error { return DeleteBranch(ctx, p.repo, "spare") }},
 	{"DeleteBranchIfAt", func(ctx context.Context, p *poisoned) error {
@@ -619,10 +619,10 @@ func TestNoLazyFetch(t *testing.T) {
 		t.Logf("IsDirty: %v", err)
 	}
 	var out bytes.Buffer
-	if err := Diff(ctx, partial, "HEAD", false, &out); err != nil {
+	if err := Diff(ctx, partial, "HEAD", false, &out, ""); err != nil {
 		t.Logf("Diff: %v", err)
 	}
-	if err := AddWorktree(ctx, partial, filepath.Join(f.root, "wt"), "atl/x", "HEAD", to(f.origin), testLock); err == nil {
+	if err := AddWorktree(ctx, partial, filepath.Join(f.root, "wt"), "atl/x", "HEAD", to(f.origin), testLock, ""); err == nil {
 		t.Error("AddWorktree with missing blobs succeeded")
 	}
 	m.check(t)

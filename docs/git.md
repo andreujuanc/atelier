@@ -141,6 +141,13 @@ git-lfs is on when any config, yours included, has a `filter.lfs.clean`, `smudge
 program, as `git lfs install` writes to your global config. Without it, git-lfs settings are not
 refused, and `http.*` and URL rewrites only as the first rows say.
 
+git-lfs, run by atl, never works in the clone's `.git/lfs`, which tasks can write (it would follow a
+symlink there): it gets a storage directory of its own, new each time, in `<workspace>/run`. For a
+checkout atl puts there the objects `.git/lfs` has (hard links; copies when `run/` and the repos are
+on different file systems), and git-lfs downloads the others, which atl then adds to `.git/lfs`. A
+symlink in `.git/lfs`, or `.git/lfs` itself one (a store you share between clones, say), is not
+followed: those objects are downloaded for every new worktree.
+
 A refusal names the repo, setting and value, and is logged to `<workspace>/state/refused.log`.
 `atl doctor` lists, per repo, what it would refuse now. Fix: remove the setting and rerun.
 
@@ -175,4 +182,7 @@ Limits:
 
 - A task rewriting its config (or git dir) in a tight loop could slip a setting in between the
   check and git's read.
+- With git-lfs on, a `.lfsconfig` in the commit checked out can set `lfs.url`: git-lfs then asks
+  that server, not origin's, for the objects `.git/lfs` does not have, from the host (so `localhost`
+  is the host's). atl does not refuse it, as repos with a separate LFS server need it.
 - A partial clone (`clone --filter`) cannot be an rw repo: the checkout fails.

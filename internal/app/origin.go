@@ -237,7 +237,7 @@ func (a *App) fetchOrigin(ctx context.Context, name, dir string) error {
 func (a *App) addWorktree(ctx context.Context, name, repo, wt, branch, start, lock string) error {
 	o, _, err := a.pinOrigin(ctx, name, repo, true)
 	if err == nil {
-		err = gitx.AddWorktree(ctx, repo, wt, branch, start, o, lock)
+		err = gitx.AddWorktree(ctx, repo, wt, branch, start, o, lock, a.Paths.RunRoot())
 	}
 	return a.noteRefusal(ctx, name, "git worktree add", err)
 }
@@ -247,7 +247,7 @@ func (a *App) addWorktree(ctx context.Context, name, repo, wt, branch, start, lo
 func (a *App) addBranchWorktree(ctx context.Context, name, repo, wt, branch, lock string) error {
 	o, _, err := a.pinOrigin(ctx, name, repo, true)
 	if err == nil {
-		err = gitx.AddBranchWorktree(ctx, repo, wt, branch, o, lock)
+		err = gitx.AddBranchWorktree(ctx, repo, wt, branch, o, lock, a.Paths.RunRoot())
 	}
 	return a.noteRefusal(ctx, name, "git worktree add", err)
 }
