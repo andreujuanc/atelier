@@ -187,7 +187,9 @@ func checkRepo(ctx context.Context, name, path string) error {
 // workspaces, see otherWorkspaceTasks), creates the task dir with a
 // worktree per rw repo on branch atl/<slug> starting at that commit, and
 // writes CLAUDE.md and .claude/settings.json. Any failure up to this point
-// after the insert rolls everything back.
+// after the insert rolls everything back. From the insert on it holds the
+// task's locks (lockNewTask), so opening or closing the task waits until
+// it is made.
 func (a *App) NewTask(ctx context.Context, o NewTaskOpts) (*model.Task, error) {
 	if err := outsideSandbox("create a task"); err != nil {
 		return nil, err
@@ -246,10 +248,36 @@ func (a *App) NewTask(ctx context.Context, o NewTaskOpts) (*model.Task, error) {
 	if err := a.Store.CreateTaskAutoPort(ctx, t, avoid); err != nil {
 		return nil, err
 	}
+	unlock, err := a.lockNewTask(ctx, t)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	if err := a.populateTaskDir(ctx, t); err != nil {
 		return nil, err
 	}
 	return t, nil
+}
+
+// lockNewTask takes the lock and the launch lock of the task t just
+// inserted, nothing of which is on disk yet, and updates t from its row:
+// others see the row before the locks are taken and may have changed it.
+// If they closed it, that is an error and the row stays; without the locks
+// the row is deleted.
+func (a *App) lockNewTask(ctx context.Context, t *model.Task) (func(), error) {
+	cur, unlock, err := a.lockTaskLaunchesID(ctx, t.ID)
+	if err != nil {
+		if derr := a.Store.DeleteTask(context.WithoutCancel(ctx), t.ID); derr != nil && !errors.Is(derr, store.ErrNotFound) {
+			a.warnf(ctx, "rollback: delete task row %s: %v", t.Slug, derr)
+		}
+		return nil, err
+	}
+	if !cur.Status.Open() {
+		unlock()
+		return nil, fmt.Errorf("task %s was closed while it was being created", t.Slug)
+	}
+	*t = *cur
+	return unlock, nil
 }
 
 // NormalizeBase validates a task base choice and returns it trimmed:

@@ -45,6 +45,9 @@ keys: the status line says "ready — press enter again".
 else start a new one. `--session ID` opens that session (as the picker would); `--new`
 starts a new one. They are mutually exclusive.
 
+A task is listed while `atl new` still checks out its worktrees. Opening or closing it then waits
+until they are there, up to 30 s, and after that fails: try again.
+
 ## Crash recovery
 
 Every `atl` command (except `hook`, `statusline`, `doctor`) marks sessions whose tmux window
