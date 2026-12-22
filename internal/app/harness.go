@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -22,10 +23,28 @@ import (
 const harnessProbe = "atl-harnesses"
 
 // harnessProbeScript prints, one per line, which of its arguments (the
-// harness binaries) are on PATH, with the run dir's bin first; it always
-// succeeds. harnessProbeArgs runs it in a task container,
-// imageHarnessProbeArgs in a throwaway container of an image.
-var harnessProbeScript = `PATH=` + filepath.Dir(sandbox.InBin) + `:$PATH; for b; do command -v "$b" >/dev/null 2>&1 && printf '%s\n' "$b"; done; exit 0`
+// harness binaries) are on PATH, with the run dir's bin first, each
+// followed by a line with the file it is (its symlinks resolved, where
+// readlink can: see claudeVersion); it always succeeds. harnessProbeArgs
+// runs it in a task container, imageHarnessProbeArgs in a throwaway
+// container of an image.
+var harnessProbeScript = `PATH=` + filepath.Dir(sandbox.InBin) + `:$PATH; for b; do p=$(command -v "$b" 2>/dev/null) && printf '%s\n' "$b" && readlink -f "$p" 2>/dev/null; done; exit 0`
+
+// claudeFile matches the file Anthropic's installer puts a Claude Code
+// version in (~/.local/share/claude/versions/2.1.335), which ~/.local/bin/claude
+// links to.
+var claudeFile = regexp.MustCompile(`(?m)^/.*/claude/versions/([0-9]+\.[0-9]+\.[0-9]+)\r?$`)
+
+// claudeVersion is the version of the Claude Code among files, lines with
+// the file each harness binary is (symlinks resolved), by its name: nothing
+// runs, so a launch can afford it. "" when no name tells (another way to
+// install it).
+func claudeVersion(files string) string {
+	if m := claudeFile.FindStringSubmatch(files); m != nil {
+		return m[1]
+	}
+	return ""
+}
 
 // harnessProbeArgs is the docker command (for App.Docker) that prints, one
 // per line, which harness binaries are on PATH in container. The PATH is
@@ -111,41 +130,50 @@ const harnessProbeTimeout = 20 * time.Second
 // sessions if it sets one (the window looks only there: launchEnv), else
 // atl's own (a window atl creates gets the PATH of the tmux client that
 // creates it, atl's, not the tmux server's). What the container printed
-// reaches an error only on one line, without control characters.
-func (a *App) availableHarnesses(ctx context.Context, t *model.Task, container string) ([]harness.Name, error) {
+// reaches an error only on one line, without control characters. version is
+// Claude Code's there, if it can be told (claudeVersion).
+func (a *App) availableHarnesses(ctx context.Context, t *model.Task, container string) (names []harness.Name, version string, err error) {
 	path, set := a.projectPathSet(t)
 	if a.Sandbox == nil {
-		var names []harness.Name
 		for _, h := range harness.All() {
+			var file string
 			var err error
 			if set {
-				_, err = lookPathIn(h.Binary(), path)
+				file, err = lookPathIn(h.Binary(), path)
 			} else {
-				_, err = a.lookPath(h.Binary())
+				file, err = a.lookPath(h.Binary())
 			}
-			if err == nil {
-				names = append(names, h.Name())
+			if err != nil {
+				continue
+			}
+			names = append(names, h.Name())
+			if h.Name() == harness.Claude {
+				if file, err = filepath.EvalSymlinks(file); err == nil {
+					version = claudeVersion(file)
+				}
 			}
 		}
-		return names, nil
+		return names, version, nil
 	}
 	pctx, cancel := context.WithTimeout(ctx, harnessProbeTimeout)
 	defer cancel()
 	out, err := a.docker()(pctx, harnessProbeArgs(container, path)...)
 	if err != nil {
-		return nil, fmt.Errorf("look for agent harnesses in the task's container: %s", cleanLine(err.Error()))
+		return nil, "", fmt.Errorf("look for agent harnesses in the task's container: %s", cleanLine(err.Error()))
 	}
-	return parseHarnessProbe(out), nil
+	return parseHarnessProbe(out), claudeVersion(out), nil
 }
 
 // selection is what selectHarness found for a new session: its harness
 // and, with the sandbox on, the full ID of the task's container, which it
-// ensured (launch then uses it as it is), and the task image it asked
-// about (launch asks no more of docker about it).
+// ensured (launch then uses it as it is), the task image it asked about
+// (launch asks no more of docker about it), and Claude Code's version there
+// ("" unknown: claudeVersion).
 type selection struct {
-	harness   harness.Harness
-	container string
-	image     *launchImage
+	harness       harness.Harness
+	container     string
+	image         *launchImage
+	claudeVersion string
 }
 
 // preferredHarness returns the workspace's preference ($ATL_HARNESS) and
@@ -234,10 +262,11 @@ func (a *App) selectHarness(ctx context.Context, t *model.Task, explicit string)
 		}
 		sel.container, sel.image = c, img
 	}
-	avail, err := a.availableHarnesses(ctx, t, sel.container)
+	avail, version, err := a.availableHarnesses(ctx, t, sel.container)
 	if err != nil {
 		return nil, err
 	}
+	sel.claudeVersion = version
 	notLoggedIn := map[harness.Name]error{}
 	for _, n := range avail {
 		if err := a.harnessLoginErr(n); err != nil {
@@ -333,29 +362,30 @@ func sessionHarness(s *model.Session) (harness.Harness, error) {
 // to restart the task for; the workspace's own image without it (atl
 // harness rm since) is the case to re-add it. With the sandbox off a
 // resume does not ask: atl's PATH need not be the window's (launch).
-func (a *App) checkHarnessAvailable(ctx context.Context, t *model.Task, h harness.Harness, container string, img *launchImage) error {
-	avail, err := a.availableHarnesses(ctx, t, container)
+// version is availableHarnesses'.
+func (a *App) checkHarnessAvailable(ctx context.Context, t *model.Task, h harness.Harness, container string, img *launchImage) (version string, err error) {
+	avail, version, err := a.availableHarnesses(ctx, t, container)
 	if err != nil {
-		return nil
+		return "", nil
 	}
 	for _, n := range avail {
 		if n == h.Name() {
-			return nil
+			return version, nil
 		}
 	}
 	msg := fmt.Sprintf("the session ran in agent harness %s, whose binary %s is no longer found in the task's container", h.Name(), h.Binary())
 	image, from, err := img.image(ctx)
 	if err != nil {
-		return nil // docker cannot tell: the resume goes ahead, as on a failed probe
+		return version, nil // docker cannot tell: the resume goes ahead, as on a failed probe
 	}
 	if a.predatesImage(ctx, t, container, image, h.Name()) {
-		return fmt.Errorf("%s, which predates the current %s that has it: restart the task onto it with %s, then resume the session", msg, image, a.restartHint(t))
+		return "", fmt.Errorf("%s, which predates the current %s that has it: restart the task onto it with %s, then resume the session", msg, image, a.restartHint(t))
 	}
 	if !strings.HasPrefix(from, "project ") && a.ManagedImage() {
 		// Removed from the workspace (atl harness rm) since.
-		return fmt.Errorf("%s (image %s): re-add %s to resume the session: `%s harness add %s`", msg, image, h.Name(), a.AtlCommand(), h.Name())
+		return "", fmt.Errorf("%s (image %s): re-add %s to resume the session: `%s harness add %s`", msg, image, h.Name(), a.AtlCommand(), h.Name())
 	}
-	return fmt.Errorf("%s (its image); install it to resume the session", msg)
+	return "", fmt.Errorf("%s (its image); install it to resume the session", msg)
 }
 
 // agyMountMissing returns an error when t's container (its full ID; img:

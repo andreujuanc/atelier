@@ -472,7 +472,7 @@ func (a *App) buildTaskDir(ctx context.Context, t *model.Task, plan []rwCheckout
 	if err := gen.WriteClaudeMD(dir, *t, a.repoInfos(t)); err != nil {
 		return nil, err
 	}
-	if err := gen.WriteSettings(dir, a.hookBin()); err != nil {
+	if err := gen.WriteSettings(dir, a.hookBin(), ""); err != nil { // each launch writes it for its Claude Code
 		return nil, err
 	}
 	return rollback, nil

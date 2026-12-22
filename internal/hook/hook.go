@@ -121,6 +121,11 @@ const (
 	// prompt); EventPostToolUseFailure after a tool call that failed.
 	EventPermissionRequest  = "PermissionRequest"
 	EventPostToolUseFailure = "PostToolUseFailure"
+	// EventStopFailure and EventInterrupt come in place of Stop when a
+	// turn ends on an API error, or by the user (Esc, also at a permission
+	// prompt). Neither has background_tasks.
+	EventStopFailure = "StopFailure"
+	EventInterrupt   = "Interrupt"
 	// EventAssistantGuard is the atelier assistant's PreToolUse guard (see
 	// assistant.go); it never opens the database.
 	EventAssistantGuard = "AssistantGuard"
@@ -135,7 +140,7 @@ func knownEvent(e string) bool {
 	switch e {
 	case EventSessionStart, EventUserPromptSubmit, EventNotification, EventStop,
 		EventSessionEnd, EventPreToolUse, EventPostToolUse,
-		EventPermissionRequest, EventPostToolUseFailure:
+		EventPermissionRequest, EventPostToolUseFailure, EventStopFailure, EventInterrupt:
 		return true
 	}
 	return false
@@ -631,7 +636,8 @@ func (d db) handle(ctx context.Context, event string, in Input, env func(string)
 		exit, msg, err = d.guard(ctx, in, env)
 		return exit, msg, 0, err
 	case EventSessionStart, EventUserPromptSubmit, EventNotification, EventStop,
-		EventSessionEnd, EventPostToolUse, EventPermissionRequest, EventPostToolUseFailure:
+		EventSessionEnd, EventPostToolUse, EventPermissionRequest, EventPostToolUseFailure,
+		EventStopFailure, EventInterrupt:
 		taskID, err = d.transition(ctx, event, in, env, now)
 		return 0, "", taskID, err
 	default:
@@ -821,7 +827,7 @@ func transitionState(ctx context.Context, event string, in Input, id, launch int
 		return touchUnless(st.OpenPrompt(ctx, id, launch, in.AgentID, now))
 	case EventPostToolUse, EventPostToolUseFailure:
 		return touchUnless(st.ClosePrompt(ctx, id, launch, in.AgentID, now))
-	case EventStop:
+	case EventStop, EventStopFailure, EventInterrupt:
 		bg := strings.Join(backgroundLines(in.BackgroundTasks), "\n")
 		return touchUnless(st.SetLiveState(ctx, id, launch, model.StateIdle, bg, now))
 	case EventSessionEnd:
@@ -840,7 +846,7 @@ func endsTurn(event string, in Input) bool {
 		return false
 	}
 	switch event {
-	case EventUserPromptSubmit, EventStop, EventSessionEnd:
+	case EventUserPromptSubmit, EventStop, EventStopFailure, EventInterrupt, EventSessionEnd:
 		return true
 	case EventSessionStart:
 		return in.Source != "compact"

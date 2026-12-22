@@ -80,6 +80,92 @@ func TestHarnessProbeScript(t *testing.T) {
 	}
 }
 
+// TestClaudeVersion: Claude Code's version is the name of the file its
+// binary links to, as Anthropic's installer lays it out: on the host, and
+// in the probe's output, run by a real sh.
+func TestClaudeVersion(t *testing.T) {
+	for files, want := range map[string]string{
+		"": "",
+		"claude\n/home/u/.local/share/claude/versions/2.1.335\nagy\n/usr/bin/agy\n": "2.1.335",
+		"claude\nagy\n/usr/bin/agy":                                      "",
+		"claude\n/usr/lib/node_modules/@anthropic-ai/claude-code/cli.js": "",
+		"/home/u/claude/versions/2.1.335-beta":                           "",
+		"/home/u/claude/versions/2.1.335/bin":                            "",
+	} {
+		if got := claudeVersion(files); got != want {
+			t.Errorf("claudeVersion(%q) = %q, want %q", files, got, want)
+		}
+	}
+
+	root := t.TempDir()
+	file := filepath.Join(root, "claude", "versions", "2.1.335")
+	link := filepath.Join(root, "claude", "bin", "claude")
+	for _, d := range []string{filepath.Dir(file), filepath.Dir(link)} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(file, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(file, link); err != nil {
+		t.Fatal(err)
+	}
+	a := &App{LookPath: func(name string) (string, error) {
+		if name == "claude" {
+			return link, nil
+		}
+		return "", exec.ErrNotFound
+	}}
+	if _, got, err := a.availableHarnesses(context.Background(), &model.Task{Slug: "t"}, ""); err != nil || got != "2.1.335" {
+		t.Errorf("on the host: %q, %v", got, err)
+	}
+	cmd := exec.Command("sh", harnessProbeArgs("c1", "")[3:]...)
+	cmd.Env = []string{"PATH=" + filepath.Dir(link) + ":" + os.Getenv("PATH")}
+	if out, err := cmd.Output(); err != nil || claudeVersion(string(out)) != "2.1.335" || !slices.Contains(parseHarnessProbe(string(out)), harness.Claude) {
+		t.Errorf("probe = %q, %v", out, err)
+	}
+}
+
+// TestSandboxInterruptHook: a session, new or resumed, gets the Interrupt
+// hook when the Claude Code in its container is known to have it.
+func TestSandboxInterruptHook(t *testing.T) {
+	e, fd := sandboxEnv(t)
+	ctx := context.Background()
+	e.task(t, "boxed", model.StatusActive, true)
+	check := func(step string, want bool) {
+		t.Helper()
+		b, err := os.ReadFile(filepath.Join(e.app.Paths.TaskDir("boxed"), ".claude", "settings.json"))
+		if err != nil || strings.Contains(string(b), "hook Interrupt") != want {
+			t.Errorf("%s: Interrupt hook installed = %v, want %v (%v)", step, !want, want, err)
+		}
+	}
+	const at = "claude\n/home/u/.local/share/claude/versions/"
+	fd.harnesses = at + "2.1.335\n"
+	s, err := e.app.NewSession(ctx, "boxed", "claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("new session", true)
+	for _, c := range []struct {
+		probe string
+		want  bool
+	}{{at + "2.1.334\n", false}, {at + "2.1.354\n", true}, {"claude\n", false}} {
+		if err := e.app.Store.SetClaudeSessionID(ctx, s.ID, "cid-1", e.app.now()); err != nil {
+			t.Fatal(err)
+		}
+		if s, err = e.app.Store.GetSession(ctx, s.ID); err != nil {
+			t.Fatal(err)
+		}
+		e.tmux(t, "kill-window", "-t", s.TmuxTarget)
+		fd.harnesses = c.probe
+		if n, err := e.app.Resume(ctx, "boxed"); err != nil || n != 1 {
+			t.Fatalf("Resume = %d, %v", n, err)
+		}
+		check(fmt.Sprintf("resume with %q", c.probe), c.want)
+	}
+}
+
 func TestAvailableHarnessesHost(t *testing.T) {
 	for _, tc := range []struct {
 		bins []string
@@ -98,7 +184,7 @@ func TestAvailableHarnessesHost(t *testing.T) {
 			}
 			return "", exec.ErrNotFound
 		}}
-		got, err := a.availableHarnesses(context.Background(), &model.Task{Slug: "t"}, "")
+		got, _, err := a.availableHarnesses(context.Background(), &model.Task{Slug: "t"}, "")
 		if err != nil || !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("%v: %v, %v; want %v", tc.bins, got, err, tc.want)
 		}
@@ -345,7 +431,7 @@ func TestHarnessOnProjectPath(t *testing.T) {
 	t.Setenv(harness.EnvVar, "")
 	projBin := t.TempDir()
 	task := projectPathTask(t, e, projBin, projBin+":"+os.Getenv("PATH"))
-	got, err := e.app.availableHarnesses(ctx, task, "")
+	got, _, err := e.app.availableHarnesses(ctx, task, "")
 	if err != nil || !reflect.DeepEqual(got, []harness.Name{harness.Claude, harness.Antigravity}) {
 		t.Fatalf("available %v, %v", got, err)
 	}
@@ -394,7 +480,7 @@ func TestHarnessNotOnProjectPath(t *testing.T) {
 	t.Setenv(harness.EnvVar, "")
 	projBin := t.TempDir()
 	task := projectPathTask(t, e, projBin, projBin) // claude is on atl's PATH only
-	got, err := e.app.availableHarnesses(ctx, task, "")
+	got, _, err := e.app.availableHarnesses(ctx, task, "")
 	if err != nil || !reflect.DeepEqual(got, []harness.Name{harness.Antigravity}) {
 		t.Fatalf("available %v, %v; want only antigravity", got, err)
 	}
