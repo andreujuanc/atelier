@@ -90,6 +90,37 @@ func TestStatusLineResolution(t *testing.T) {
 	})
 }
 
+// TestStatusLineAfterResume: /resume in a session's window, to the
+// conversation of a past session of the task: the status line shows the
+// window's session, not the past one, which no longer has the
+// conversation.
+func TestStatusLineAfterResume(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	live := f.session(t, model.StateIdle, "y")
+	past := f.session(t, model.StateStopped, "x")
+	env := envOf(map[string]string{"ATL_SESSION": itoa(live.ID), "ATL_TASK": "fix"})
+	for _, e := range []struct {
+		event string
+		in    Input
+	}{
+		{EventSessionEnd, Input{SessionID: "y"}},
+		{EventSessionStart, Input{SessionID: "x", Source: "resume"}},
+		{EventUserPromptSubmit, Input{SessionID: "x"}},
+	} {
+		if _, _, err := Handle(ctx, e.event, e.in, env, f.st, f.p, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if g := f.get(t, past.ID); g.ClaudeSessionID != "" || g.State != model.StateStopped {
+		t.Errorf("past session %+v", g)
+	}
+	_, state, err := db{st: f.st, p: f.p}.statusTask(ctx, statusInput{SessionID: "x"}, env)
+	if err != nil || state != model.StateRunning {
+		t.Errorf("status line state %q, %v; want running", state, err)
+	}
+}
+
 func TestStatusLineNothing(t *testing.T) {
 	f := setup(t)
 	f.session(t, model.StateIdle, "c-fix")

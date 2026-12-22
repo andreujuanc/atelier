@@ -35,7 +35,8 @@ TUI `enter`:
 A past session is offered only if its transcript still exists in Claude's project dir for
 the task dir (so a `claude` you ran in a subdirectory is not offered). Closed tasks offer no
 past sessions. A live session is attached to, never resumed over; a past one is resumed with
-`claude --resume <id>`.
+`claude --resume <id>`. A conversation you `/resume` inside a session's Claude is that
+session's from then on: the past session it was of is no longer offered.
 
 If the open finishes after you moved on (editor, form, filter), atl does not steal your
 keys: the status line says "ready — press enter again".

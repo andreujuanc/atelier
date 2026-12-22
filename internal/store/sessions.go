@@ -380,8 +380,8 @@ func (s *Store) ClaimStopped(ctx context.Context, id int64, at time.Time) (bool,
 // which must be stopped or ended (a past session): like ClaimStopped, it
 // atomically moves the session to idle, clears its tmux_target and bumps its
 // launch sequence, but only if the session is still in state from (the
-// caller checks it has a Claude session id; only an Antigravity hook clears
-// one, of a session that is over: MoveClaudeSessionID). It reports whether this caller won; only the
+// caller checks it has a Claude session id; only a hook clears one, of a
+// session that is over: SetClaudeSession, MoveClaudeSessionID). It reports whether this caller won; only the
 // winner may launch `claude --resume` for it.
 func (s *Store) ClaimFrom(ctx context.Context, id int64, from model.SessionState, at time.Time) (bool, error) {
 	if from != model.StateStopped && from != model.StateEnded {
@@ -431,18 +431,48 @@ func (s *Store) changed(ctx context.Context, query string, args ...any) (bool, e
 // SetClaudeSession records the Claude session id reported by a SessionStart
 // hook and sets state to idle and last_event_at (now if at is zero), leaving
 // every other column untouched. It works from any state (resume of a stopped
-// or ended session).
+// or ended session). Another session of the task that is over (stopped or
+// ended) loses that id, in the same transaction: the conversation was
+// resumed in this one (/resume), and must not be offered for a second
+// resume. A live one keeps it.
 func (s *Store) SetClaudeSession(ctx context.Context, id int64, claudeSessionID string, at time.Time) error {
-	return s.execOne(ctx, "session", id, `UPDATE sessions SET claude_session_id = ?, state = 'idle',
+	return s.takeClaudeID(ctx, id, claudeSessionID, `UPDATE sessions SET claude_session_id = ?, state = 'idle',
 		last_event_at = ?, background = '' WHERE id = ?`, claudeSessionID, toMS(normTime(at)), id)
 }
 
 // SetClaudeSessionID records a new Claude session id (e.g. after
 // auto-compaction) and sets last_event_at (now if at is zero), leaving state
-// and every other column untouched.
+// and every other column untouched. Other sessions lose the id as with
+// SetClaudeSession.
 func (s *Store) SetClaudeSessionID(ctx context.Context, id int64, claudeSessionID string, at time.Time) error {
-	return s.execOne(ctx, "session", id, `UPDATE sessions SET claude_session_id = ?, last_event_at = ? WHERE id = ?`,
+	return s.takeClaudeID(ctx, id, claudeSessionID, `UPDATE sessions SET claude_session_id = ?, last_event_at = ? WHERE id = ?`,
 		claudeSessionID, toMS(normTime(at)), id)
+}
+
+// takeClaudeID runs update, which gives session id the Claude session id
+// cid, after clearing cid from the other sessions of its task that are
+// over, in one transaction.
+func (s *Store) takeClaudeID(ctx context.Context, id int64, cid, update string, args ...any) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `UPDATE sessions SET claude_session_id = ''
+		WHERE claude_session_id = ? AND claude_session_id != '' AND id != ?
+		AND task_id = (SELECT task_id FROM sessions WHERE id = ?) AND `+overState, cid, id, id); err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, update, args...)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		return fmt.Errorf("session %d: %w", id, ErrNotFound)
+	}
+	return tx.Commit()
 }
 
 // MoveClaudeSessionID moves the Claude session id (an Antigravity

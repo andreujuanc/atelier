@@ -198,7 +198,7 @@ func (s *Store) MarkStoppedIfLaunch(ctx, id, target, launchSeq, at) (bool, error
 func (s *Store) ClaimStopped(ctx, id int64, at time.Time) (bool, error)      // stopped → idle, clears tmux_target (Resume claim) = ClaimFrom(stopped)
 func (s *Store) ClaimFrom(ctx, id int64, from SessionState, at time.Time) (bool, error) // from ∈ {stopped, ended}: CAS on the state the caller saw → idle, clears target, launch_seq+1 (OpenSession claim)
 func (s *Store) SetSessionLaunch(ctx, id int64, tmuxTarget, name string) error // only those two columns
-func (s *Store) SetClaudeSession(ctx, id int64, cid string, at time.Time) error   // claude id + state idle (hook SessionStart)
+func (s *Store) SetClaudeSession(ctx, id int64, cid string, at time.Time) error   // claude id + state idle (hook SessionStart); both clear cid from the task's other sessions that are over
 func (s *Store) SetClaudeSessionID(ctx, id int64, cid string, at time.Time) error // claude id only (SessionStart source=compact)
 func (s *Store) SetStateIf(ctx, id int64, from, to model.SessionState, at time.Time) (bool, error)
 func (s *Store) TouchSession(ctx, id int64, at time.Time) error
@@ -321,7 +321,7 @@ State machine:
 
 | event | effect |
 |---|---|
-| SessionStart | attach/create row, set `claude_session_id` (overwrite: `/clear` and resume may change it), state=idle |
+| SessionStart | attach/create row, set `claude_session_id` (overwrite: `/clear` and resume may change it; another session of the task that is over loses that id, so it is not resumed twice), state=idle |
 | UserPromptSubmit | running |
 | Notification | waiting **only for permission prompts**: `notification_type == "permission_prompt"`, or (type empty) message contains "permission" (case-insensitive). Idle notifications (`idle_prompt`, "waiting for your input") and others leave state unchanged (still bump `last_event_at`) |
 | PermissionRequest | records a prompt open for the asking agent (`agent_id`, "" for the main agent; table `session_prompts`) and sets waiting; prints nothing, so the prompt shows as usual |
