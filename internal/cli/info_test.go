@@ -642,3 +642,74 @@ func TestNoteHostWriter(t *testing.T) {
 		t.Errorf("found %d of %d lines in %+v", seen, len(want), lines)
 	}
 }
+
+// TestStdinCancel: Ctrl-C (the context done) ends a command that reads the
+// terminal or a pipe at once, though the read is still blocked, and nothing
+// is stored.
+func TestStdinCancel(t *testing.T) {
+	root := setup(t)
+	if code, _, errs := atl(t, "new", "Fix", "--repo", "api", "--no-fetch"); code != 0 {
+		t.Fatalf("new: %d %s", code, errs)
+	}
+	if code, _, errs := atl(t, "note", "fix", "kept"); code != 0 {
+		t.Fatalf("note: %d %s", code, errs)
+	}
+	st, err := store.Open(testDB())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	task, err := st.GetTaskBySlug(context.Background(), "fix")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.AssignOccurrences(context.Background(), []string{"Keep answers short"}, []store.Assignment{
+		{Occ: store.LearningOccurrence{Key: "k", TaskID: task.ID, Session: 1, At: time.Now(), Strength: "strong",
+			Polarity: "reinforce", Quote: "shorter please", Text: "Be brief"}, NewIndex: 0},
+	}, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	for name, run := range map[string]func(ctx context.Context, in io.Reader, w io.Writer) int{
+		"notes": func(ctx context.Context, in io.Reader, w io.Writer) int {
+			return runIn(ctx, []string{"notes", "fix", "--set"}, in, w, w)
+		},
+		"learnings": func(ctx context.Context, in io.Reader, w io.Writer) int {
+			return runIn(ctx, []string{"learnings", "edit", "1"}, in, w, w)
+		},
+		"token": func(ctx context.Context, in io.Reader, w io.Writer) int {
+			return runIn(ctx, []string{"token", "--paste"}, in, w, w)
+		},
+		"assistant": func(ctx context.Context, in io.Reader, w io.Writer) int {
+			return (&cli{stdout: w, stderr: w, ctx: ctx}).assistantViaGate([]string{"notes", "fix", "--set"}, in)
+		},
+	} {
+		pr, pw := io.Pipe()
+		defer pw.Close()
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		var w bytes.Buffer
+		done := make(chan int, 1)
+		go func() { done <- run(ctx, pr, &w) }()
+		if _, err := pw.Write([]byte("x")); err != nil { // returns once it is read
+			t.Fatal(err)
+		}
+		cancel()
+		select {
+		case code := <-done:
+			if code != 1 || !strings.Contains(w.String(), context.Canceled.Error()) {
+				t.Errorf("%s: %d %q", name, code, w.String())
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s: the cancel was ignored", name)
+		}
+	}
+	if _, out, _ := atl(t, "notes", "fix"); !strings.HasSuffix(out, "[user] kept\n") {
+		t.Errorf("notes: %q", out)
+	}
+	if l, err := st.GetLearning(context.Background(), 1); err != nil || l.Text != "Keep answers short" {
+		t.Errorf("learning: %+v %v", l, err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "ws", "run", "claude-token.json")); !os.IsNotExist(err) {
+		t.Errorf("token stored: %v", err)
+	}
+}

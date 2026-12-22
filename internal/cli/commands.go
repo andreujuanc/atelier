@@ -599,24 +599,31 @@ func askHarness(ctx context.Context, in io.Reader, w io.Writer, ce *harness.Choi
 	}
 }
 
-// readLine is r.ReadString('\n') that gives up when ctx is done: atl
-// catches SIGINT (Execute), so a read blocked on the terminal would
-// otherwise ignore Ctrl-C. An abandoned read ends with the process.
+// readLine is r.ReadString('\n') that gives up when ctx is done
+// (untilDone).
 func readLine(ctx context.Context, r *bufio.Reader) (string, error) {
+	return untilDone(ctx, func() (string, error) { return r.ReadString('\n') })
+}
+
+// untilDone is read() that gives up when ctx is done: atl catches SIGINT
+// and SIGTERM (Execute), so a read blocked on the terminal would otherwise
+// ignore Ctrl-C. An abandoned read ends with the process.
+func untilDone[T any](ctx context.Context, read func() (T, error)) (T, error) {
 	type result struct {
-		line string
-		err  error
+		v   T
+		err error
 	}
 	ch := make(chan result, 1)
 	go func() {
-		line, err := r.ReadString('\n')
-		ch <- result{line, err}
+		v, err := read()
+		ch <- result{v, err}
 	}()
 	select {
 	case res := <-ch:
-		return res.line, res.err
+		return res.v, res.err
 	case <-ctx.Done():
-		return "", ctx.Err()
+		var zero T
+		return zero, ctx.Err()
 	}
 }
 

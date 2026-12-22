@@ -482,7 +482,7 @@ func (c *cli) readNotesStdin(cmd *cobra.Command, clearNotes bool) (string, error
 	if isTerminal(in) {
 		fmt.Fprintln(c.stderr, "atl: reading the new notes from stdin; end with ctrl-d")
 	}
-	data, err := io.ReadAll(io.LimitReader(in, readMax+1))
+	data, err := untilDone(cmd.Context(), func() ([]byte, error) { return io.ReadAll(io.LimitReader(in, readMax+1)) })
 	if err != nil {
 		return "", fmt.Errorf("read stdin: %w", err)
 	}

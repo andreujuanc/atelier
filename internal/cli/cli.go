@@ -221,7 +221,7 @@ func (c *cli) assistantViaGate(args []string, stdin io.Reader) int {
 		if isTerminal(stdin) {
 			fmt.Fprintln(c.stderr, "atl: reading standard input; end with ctrl-d")
 		}
-		data, err := io.ReadAll(io.LimitReader(stdin, maxAssistantStdin+1))
+		data, err := untilDone(c.ctx, func() ([]byte, error) { return io.ReadAll(io.LimitReader(stdin, maxAssistantStdin+1)) })
 		if err != nil {
 			fmt.Fprintf(c.stderr, "atl: read stdin: %v\n", err)
 			return exitErr
