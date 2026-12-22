@@ -128,9 +128,7 @@ func parse(r io.Reader, cfg Config, pastes *Pastes, emit func(Prompt)) error {
 					if kind, text, ok := typed(&e, pastes); ok {
 						p := Prompt{Kind: kind, Text: capBytes(text, cfg.PromptCap), ReplyBefore: reply.String(),
 							uuid: e.UUID}
-						if ts, err := time.Parse(time.RFC3339Nano, e.Timestamp); err == nil {
-							p.At = ts.UTC()
-						}
+						p.At = parseTime(e.Timestamp)
 						emit(p)
 						reply.reset()
 					}
@@ -423,4 +421,15 @@ func lastRunes(s string, n int) string {
 		i -= size
 	}
 	return s[i:]
+}
+
+// parseTime is transcript timestamp s in UTC; the zero time if it is none,
+// or if its year is outside 1 to 9999: JSON takes no other (Encode), and an
+// offset can move a date there.
+func parseTime(s string) time.Time {
+	t, err := time.Parse(time.RFC3339Nano, s)
+	if t = t.UTC(); err != nil || t.Year() < 1 || t.Year() > 9999 {
+		return time.Time{}
+	}
+	return t
 }

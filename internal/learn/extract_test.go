@@ -284,6 +284,40 @@ func TestCollector(t *testing.T) {
 	}
 }
 
+// A date JSON takes no year of (UTC moved it out of 1 to 9999) is no date:
+// the prompt is kept and encodes, whichever agent's transcript has it.
+func TestCollectorDates(t *testing.T) {
+	for _, c := range []struct{ date, want string }{
+		{"9999-12-31T23:59:59-01:00", ""},
+		{"0000-01-01T00:00:00+01:00", ""},
+		{"0000-06-01T00:00:00Z", ""},
+		{"not a date", ""},
+		{"2026-05-01T10:00:00+02:00", "2026-05-01T08:00:00Z"},
+	} {
+		col := NewCollector(Defaults(), nil)
+		if err := col.Parse(strings.NewReader(strings.ReplaceAll(human(`"claude"`), "2026-05-01T10:00:00Z", c.date)), 1); err != nil {
+			t.Fatal(err)
+		}
+		agy := `{"source":"USER_EXPLICIT","type":"USER_INPUT","created_at":"` + c.date + `","content":"agy"}`
+		if err := col.ParseAgy(strings.NewReader(agy), 2, "", nil); err != nil {
+			t.Fatal(err)
+		}
+		ps, _ := col.Prompts()
+		if len(ps) != 2 || ps[0].Text != "claude" || ps[1].Text != "agy" {
+			t.Fatalf("%s: prompts %+v", c.date, ps)
+		}
+		for _, p := range ps {
+			got := ""
+			if !p.At.IsZero() {
+				got = p.At.Format(time.RFC3339)
+			}
+			if got != c.want {
+				t.Errorf("%s: %s prompt at %q, want %q", c.date, p.Text, got, c.want)
+			}
+		}
+	}
+}
+
 func TestConfigDefaults(t *testing.T) {
 	c := Defaults()
 	if err := c.Validate(); err != nil {

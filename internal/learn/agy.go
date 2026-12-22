@@ -10,7 +10,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/andreujuanc/atelier/internal/textutil"
 )
@@ -168,9 +167,7 @@ func parseAgy(r io.Reader, cfg Config, conversation string, hist *AgyHistory, em
 						if conversation != "" && s.StepIndex != nil {
 							p.uuid = "agy:" + conversation + ":" + strconv.FormatInt(*s.StepIndex, 10)
 						}
-						if ts, err := time.Parse(time.RFC3339Nano, s.CreatedAt); err == nil {
-							p.At = ts.UTC()
-						}
+						p.At = parseTime(s.CreatedAt)
 						emit(p)
 						reply.reset()
 					}
